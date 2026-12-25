@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test"
 import type { ThreadItem } from "@comet/protocol"
 import { fakeAgent } from "../test-support"
-import { startTask } from "./tasks"
+import { startRun } from "./run"
 
 test("accumulates text.delta and thought.delta into subagent items and final outcome", async () => {
   const fake = fakeAgent("antigravity")
   const seen: ThreadItem[] = []
-  const task = startTask(
+  const run = startRun(
     fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => s } }),
     "/repo",
     { settings: { agent: "antigravity", model: "default", permissionMode: "default" } },
@@ -27,7 +27,7 @@ test("accumulates text.delta and thought.delta into subagent items and final out
 
   session.emit({ kind: "item", item: { type: "result", id: "r1", durationMs: 10, isError: false, stopped: true } })
   session.emit({ kind: "status", busy: false })
-  const outcome = await task.done
+  const outcome = await run.done
   expect(outcome).toEqual({ status: "stopped", lastAnswer: "Hello world!" })
   expect(seen.findLast((item) => item.id === "th1")).toEqual({ type: "thinking", id: "th1", text: "First second line", kind: "thought", label: "Heading" })
   expect(seen.findLast((item) => item.id === "tx1")).toEqual({ type: "text", id: "tx1", text: "Hello world!", done: false })
@@ -36,7 +36,7 @@ test("accumulates text.delta and thought.delta into subagent items and final out
 
 test("accumulated streaming text serves as completed answer when result arrives", async () => {
   const fake = fakeAgent("antigravity")
-  const task = startTask(
+  const run = startRun(
     fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => s } }),
     "/repo",
     { settings: { agent: "antigravity", model: "default", permissionMode: "default" } },
@@ -48,20 +48,20 @@ test("accumulated streaming text serves as completed answer when result arrives"
   session.emit({ kind: "text.delta", id: "tx1", delta: "Part 2" })
   session.emit({ kind: "item", item: { type: "result", id: "r1", durationMs: 5, isError: false } })
   session.emit({ kind: "status", busy: false })
-  expect(await task.done).toEqual({ status: "completed", answer: "Part 1 Part 2", stopReasons: [] })
+  expect(await run.done).toEqual({ status: "completed", answer: "Part 1 Part 2", stopReasons: [] })
 })
 
-test("resolves idle delegated task without owedTurn as soon as last background subagent ends", async () => {
+test("resolves an idle run without owedTurn as soon as last background subagent ends", async () => {
   const fake = fakeAgent("codex")
   let resolved = false
-  const task = startTask(
+  const run = startRun(
     fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => s } }),
     "/repo",
     { settings: { agent: "codex", model: "default", permissionMode: "default" } },
     "Work in background",
     { request: () => {} },
   )
-  void task.done.then(() => (resolved = true))
+  void run.done.then(() => (resolved = true))
   const session = fake.sessions[0]!
   session.emit({
     kind: "subagent.meta",
@@ -77,17 +77,17 @@ test("resolves idle delegated task without owedTurn as soon as last background s
     kind: "subagent.meta",
     subagent: { id: "s1", description: "Helper", status: "completed", background: true, startedAt: 1, endedAt: 20, toolUses: 0 },
   })
-  expect(await task.done).toEqual({ status: "completed", answer: "Subagent finished it.", stopReasons: [] })
+  expect(await run.done).toEqual({ status: "completed", answer: "Subagent finished it.", stopReasons: [] })
 
   let owedResolved = false
-  const owedTask = startTask(
+  const owedRun = startRun(
     fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => s } }),
     "/repo",
     { settings: { agent: "claude", model: "default", permissionMode: "default" } },
     "Work then wake",
     { request: () => {} },
   )
-  void owedTask.done.then(() => (owedResolved = true))
+  void owedRun.done.then(() => (owedResolved = true))
   const claudeSession = fake.sessions[1]!
   claudeSession.emit({ kind: "subagent.meta", subagent: { id: "s2", description: "Helper", status: "running", background: true, startedAt: 1, toolUses: 0 } })
   claudeSession.emit({ kind: "item", item: { type: "text", id: "t2", text: "Before wake", done: true } })
@@ -97,7 +97,7 @@ test("resolves idle delegated task without owedTurn as soon as last background s
   await Bun.sleep(10)
   expect(owedResolved).toBe(false)
   settleOwed()
-  expect(await owedTask.done).toEqual({ status: "completed", answer: "Before wake", stopReasons: [] })
+  expect(await owedRun.done).toEqual({ status: "completed", answer: "Before wake", stopReasons: [] })
 })
 
 test("defers events emitted synchronously during driver.open() until session is assigned", async () => {
@@ -124,14 +124,14 @@ test("defers events emitted synchronously during driver.open() until session is 
     },
   }
   const seen: ThreadItem[] = []
-  const task = startTask(eagerDriver, "/repo", { settings: { agent: "codex", model: "default", permissionMode: "default" } }, "Go", {
+  const run = startRun(eagerDriver, "/repo", { settings: { agent: "codex", model: "default", permissionMode: "default" } }, "Go", {
     item: (item) => seen.push(item),
     request: (item, sess) => requests.push({ id: item.id, session: sess }),
   })
   expect(sentPrompts).toBe(1)
   expect(seen.map((i) => i.id)).toEqual(["th0", "tx-after"])
-  expect(requests).toEqual([{ id: "p0", session: task.session }])
-  expect(await task.done).toEqual({ status: "completed", answer: "Done", stopReasons: [] })
+  expect(requests).toEqual([{ id: "p0", session: run.session }])
+  expect(await run.done).toEqual({ status: "completed", answer: "Done", stopReasons: [] })
 
   let fatalSent = 0
   const failDuringOpen = {
@@ -149,7 +149,7 @@ test("defers events emitted synchronously during driver.open() until session is 
       }
     },
   }
-  const failedTask = startTask(failDuringOpen, "/repo", { settings: { agent: "codex", model: "default", permissionMode: "default" } }, "Go", { request: () => {} })
+  const failedRun = startRun(failDuringOpen, "/repo", { settings: { agent: "codex", model: "default", permissionMode: "default" } }, "Go", { request: () => {} })
   expect(fatalSent).toBe(0)
-  expect(await failedTask.done).toEqual({ status: "failed", error: "boom" })
+  expect(await failedRun.done).toEqual({ status: "failed", error: "boom" })
 })

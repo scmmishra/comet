@@ -36,7 +36,7 @@ test("runs the prompt on the tab's agent and model, in its folder, in a session 
   const { agents: found, codex } = await agents()
   const run = runForPlugin(found, TAB, "Write a guide.")
   const [session] = codex.sessions
-  expect(session).toMatchObject({ dir: "/work/app", options: { ephemeral: true, settings: { agent: "codex", model: "gpt", effort: "high", permissionMode: "default" } } })
+  expect(session).toMatchObject({ dir: "/work/app", options: { ephemeral: true, reportsIdle: true, settings: { agent: "codex", model: "gpt", effort: "high", permissionMode: "default" } } })
   expect(session!.options.tools).toBeUndefined()
   expect(codex.calls).toEqual(["send Write a guide."])
 

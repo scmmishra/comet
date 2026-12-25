@@ -1,7 +1,7 @@
 import { AGENTS, type AgentId, type RunSettings, type TabInfo } from "@comet/protocol"
 import { requireFeature } from "../engine/driver"
 import type { Agents } from "../engine/registry"
-import { notReady, resolveTaskAgent, startTask } from "../engine/tasks"
+import { notReady, resolveRunAgent, startRun } from "../engine/run"
 import { isRecord } from "../platform/text"
 
 export interface RunOptions { readonly agent?: unknown; readonly model?: unknown; readonly effort?: unknown; readonly schema?: unknown }
@@ -21,15 +21,15 @@ export function runForPlugin(agents: Pick<Agents, "get" | "info">, tab: TabInfo,
   const agent = agents.get(id)
   if (schema !== undefined) requireFeature(agent, "structured-output", "give a reply that follows a JSON schema")
 
-  const picked = !ownAgent || askedEffort !== undefined ? resolveTaskAgent(agents, id, ownAgent ? tab.model : asked, askedEffort) : undefined
+  const picked = !ownAgent || askedEffort !== undefined ? resolveRunAgent(agents, id, ownAgent ? tab.model : asked, askedEffort) : undefined
   const model = ownAgent ? tab.model : picked!.model.value, effort = askedEffort !== undefined ? picked!.effort : ownAgent ? tab.effort : undefined
   const settings: RunSettings = { agent: id, model, ...(effort ? { effort } : {}), ...(ownAgent && tab.fast ? { fast: true } : {}), permissionMode: "default" }
-  const task = startTask(agent, tab.project, { settings, ...(schema ? { outputSchema: schema } : {}) }, prompt, {
+  const run = startRun(agent, tab.project, { settings, ...(schema ? { outputSchema: schema } : {}) }, prompt, {
     request: (item, s) => { if (!item.answered) item.type === "permission" ? s.answerPermission(item.requestId, "decline") : s.answerQuestion(item.requestId, undefined) },
   })
   return {
-    stop: task.stop, close: task.close,
-    done: task.done.then((o) => {
+    stop: run.stop, close: run.close,
+    done: run.done.then((o) => {
       if (o.status === "stopped") throw new Error("The run was stopped before it finished.")
       if (o.status === "failed") throw new Error(o.error ? `The run failed: ${o.error}` : "The run ended without an answer.")
       if (schema !== undefined && o.output === undefined) throw new Error("The agent's reply did not follow the run's schema.")

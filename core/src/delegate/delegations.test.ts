@@ -117,7 +117,7 @@ test("runs a task on the agent it names, in the caller's folder, and answers wit
   const answer = call({ agent: "codex", task: "Review the login form.\nReport the bugs.", effort: "high", title: "Review login" })
   const [session] = codex.sessions
   expect(codex.calls).toEqual(["send Review the login form.\nReport the bugs."])
-  expect(session).toMatchObject({ dir: "/work/app", options: { ephemeral: true, settings: { agent: "codex", model: "default", effort: "high", permissionMode: "acceptEdits" } } })
+  expect(session).toMatchObject({ dir: "/work/app", options: { ephemeral: true, reportsIdle: true, settings: { agent: "codex", model: "default", effort: "high", permissionMode: "acceptEdits" } } })
   expect(session!.options.tools).toBeUndefined()
   expect(last()).toMatchObject({ description: "Review login", agent: "codex", model: "GPT-6 Astra", status: "running", background: false, prompt: "Review the login form.\nReport the bugs.", items: [] })
 

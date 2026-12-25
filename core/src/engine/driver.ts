@@ -104,7 +104,7 @@ export interface DriverSessionConfig {
   readonly settings: RunSettings; readonly onSessionId: (id: string) => void; readonly onSessionLost?: () => void
   readonly onRenamed?: (title: string) => void; readonly onModeChanged?: (mode: PermissionMode) => void
   readonly onMoved?: (dir: string) => void; readonly onUnsent?: (messages: readonly QueuedMessage[]) => void
-  readonly tools?: McpEndpoint; readonly ephemeral?: boolean; readonly outputSchema?: Readonly<Record<string, unknown>>
+  readonly tools?: McpEndpoint; readonly ephemeral?: boolean; readonly reportsIdle?: boolean; readonly outputSchema?: Readonly<Record<string, unknown>>
 }
 
 export interface DriverSession {

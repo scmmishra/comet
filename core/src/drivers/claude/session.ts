@@ -143,7 +143,7 @@ export class ClaudeSession implements DriverSession {
         canUseTool: this.askPermission, model: sdkModel(settings.model), ...(settings.effort ? { effort: sdkEffort(settings.effort) } : {}),
         // Always set fastMode, or the user's `/fast` from settings.json applies unseen. The `thinking` option would turn thinking on against settings.
         settings: { fastMode: !!settings.fast, showThinkingSummaries: true }, permissionMode: settings.permissionMode, allowDangerouslySkipPermissions: true, ...mcpOptions({}),
-        env: { ...process.env, ENABLE_CLAUDEAI_MCP_SERVERS: "false", ...(this.options.ephemeral ? REPORT_STATE : {}) }, ...(this.options.ephemeral ? { persistSession: false } : {}),
+        env: { ...process.env, ENABLE_CLAUDEAI_MCP_SERVERS: "false", ...(this.options.reportsIdle ? REPORT_STATE : {}) }, ...(this.options.ephemeral ? { persistSession: false } : {}),
         ...(this.options.outputSchema ? { outputFormat: { type: "json_schema", schema: { ...this.options.outputSchema } } } : {}),
         ...(id ? { resume: id } : {}), ...(id && resumeAt ? { resumeSessionAt: resumeAt } : {}), enableFileCheckpointing: true, supportedDialogKinds: ["resume_return"],
         onUserDialog: async (req) => req.dialogKind === "resume_return" ? { behavior: "completed", result: this.options.compactIdle() ? "compact" : "continue" } : { behavior: "cancelled" },

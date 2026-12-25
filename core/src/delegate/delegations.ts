@@ -4,8 +4,8 @@ import { taskEndedPrompt } from "../engine/handoff"
 import type { ToolResult } from "../engine/mcp/server"
 import type { ToolGroup } from "../engine/mcp/tool"
 import type { Agents } from "../engine/registry"
+import { notReady, resolveRunAgent, startRun, type RunOutcome } from "../engine/run"
 import { SubagentTracker } from "../engine/subagents"
-import { notReady, resolveTaskAgent, startTask, type TaskOutcome } from "../engine/tasks"
 import { trimString } from "../platform/text"
 import { DELEGATE, INSTRUCTIONS, LIST_AGENTS, taskWords } from "./tools"
 
@@ -49,11 +49,11 @@ export class Delegations {
     const agentId = String(input.agent ?? "") as AgentId, found = this.agents.info(agentId)
     if (!found) throw new Error(`Comet runs no agent called "${agentId}". Call list_agents to see the agents it runs.`)
     if (found.state !== "ready") throw new Error(`${notReady(found)} The user can set it up in Comet's Settings, under Providers.`)
-    const { agent: driver, info, model, effort } = resolveTaskAgent(this.agents, agentId, input.model, input.effort)
+    const { agent: driver, info, model, effort } = resolveRunAgent(this.agents, agentId, input.model, input.effort)
     const settings: RunSettings = { agent: info.id, model: model.value, ...(effort ? { effort } : {}), permissionMode: narrowed(host.settings().permissionMode, model.permissionModes) }
 
     const tracker = new SubagentTracker(host.emit), id = `delegated:${crypto.randomUUID()}`, requests = new Map<string, ThreadItem>()
-    const running = startTask(driver, host.project, { settings }, driver.escapesMidPromptSlashCommands ? inertCommands(task) : task, {
+    const running = startRun(driver, host.project, { settings }, driver.escapesMidPromptSlashCommands ? inertCommands(task) : task, {
       item: (item) => tracker.addItems(id, [item], true), removeItems: (ids) => tracker.removeItems(id, ids),
       request: (item) => { if (item.answered) requests.delete(item.requestId); else requests.set(item.requestId, item); host.emit({ kind: "item", item }) },
     })
@@ -94,7 +94,7 @@ const inertCommands = (task: string) => { const lead = isSlashCommand(task) ? /^
 /** A task never gets more than the user gave the thread. */
 export const narrowed = (parent: PermissionMode, modes: readonly PermissionMode[]): PermissionMode =>
   PERMISSION_MODES.findLast((mode, rank) => rank <= PERMISSION_MODES.indexOf(parent) && modes.includes(mode)) ?? PERMISSION_MODES[0]
-function taskText(outcome: TaskOutcome): string {
+function taskText(outcome: RunOutcome): string {
   const report = (end: string) => ("lastAnswer" in outcome && outcome.lastAnswer ? `\n\nIts last report before it ${end}:\n\n${outcome.lastAnswer}` : "")
   if (outcome.status === "failed") return outcome.error ? `The task failed: ${outcome.error}${report("failed")}` : "The task ended without an answer."
   if (outcome.status === "stopped") return `The task was stopped before it finished.${report("was stopped")}`

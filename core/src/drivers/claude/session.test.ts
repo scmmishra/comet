@@ -4,7 +4,7 @@ import type { RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
 import type { DriverSessionConfig } from "../../engine/driver"
 import { until } from "../../test-support"
 import { mcpOptions } from "./runtime"
-import { startTask } from "../../engine/tasks"
+import { startRun } from "../../engine/run"
 import { WAKE_LIMIT_MS } from "./subagents"
 import { ClaudeSession } from "./session"
 
@@ -109,6 +109,7 @@ class FakeQuery implements AsyncIterable<SDKMessage> {
 interface SetupOptions {
   idleMs?: number
   ephemeral?: boolean
+  reportsIdle?: boolean
   outputSchema?: Record<string, unknown>
   tools?: DriverSessionConfig["tools"]
   settings?: RunSettings
@@ -120,7 +121,7 @@ interface SetupOptions {
   initError?: Error
 }
 
-function setup(resume?: string, onUnsent?: DriverSessionConfig["onUnsent"], { idleMs, ephemeral, outputSchema, tools, settings = SETTINGS, resumeAt, compactIdle = false, requestLimitMs, backgroundMoveMs, codeFile = async () => "/versions/1", initError }: SetupOptions = {}) {
+function setup(resume?: string, onUnsent?: DriverSessionConfig["onUnsent"], { idleMs, ephemeral, reportsIdle, outputSchema, tools, settings = SETTINGS, resumeAt, compactIdle = false, requestLimitMs, backgroundMoveMs, codeFile = async () => "/versions/1", initError }: SetupOptions = {}) {
   const events: ThreadEvent[] = []
   const queries: FakeQuery[] = []
   const run = ({ prompt, options }: { prompt?: AsyncIterable<SDKUserMessage>; options?: Options }) => {
@@ -150,6 +151,7 @@ function setup(resume?: string, onUnsent?: DriverSessionConfig["onUnsent"], { id
       onModeChanged: (mode) => void modes.push(mode),
       ...(onUnsent ? { onUnsent } : {}),
       ...(ephemeral ? { ephemeral } : {}),
+      ...(reportsIdle ? { reportsIdle } : {}),
       ...(outputSchema ? { outputSchema } : {}),
       ...(tools ? { tools } : {}),
       onRateLimit: (info) => void rateLimits.push(info),
@@ -1172,11 +1174,18 @@ test("a session that leaves no transcript keeps its process, since nothing could
   const s = setup(undefined, undefined, { idleMs: IDLE_MS, ephemeral: true })
   const running = await started(s)
   expect(running.options.env?.ENABLE_CLAUDEAI_MCP_SERVERS).toBe("false")
-  expect(running.options.env?.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS).toBe("1")
+  expect(running.options.persistSession).toBe(false)
+  expect(running.options.env).not.toHaveProperty("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS")
   running.push(result("r1"))
   await until(() => !s.session.busy)
   await pastIdle()
   expect(running.closed).toBe(false)
+})
+
+test("a saved session can have Claude Code report its state", async () => {
+  const running = await started(setup(undefined, undefined, { reportsIdle: true }))
+  expect(running.options.env?.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS).toBe("1")
+  expect(running.options).not.toHaveProperty("persistSession")
 })
 
 test("an idle close that fails Claude Code's stream shows nothing", async () => {
@@ -1340,17 +1349,17 @@ test("a new title waits for /rename's result, and another turn's result does not
   expect(s.renames).toEqual(["Probe title"])
 })
 
-async function taskWithSubagent(schema?: Record<string, unknown>) {
+async function runWithSubagent(schema?: Record<string, unknown>) {
   let running!: FakeQuery
-  const run = ({ options }: { options?: Options }) => (running = new FakeQuery(options ?? {})) as unknown as Query
-  const open = (dir: string, emit: (event: ThreadEvent) => void, options: DriverSessionConfig) => new ClaudeSession(dir, emit, { ...options, onRateLimit: () => {}, compactIdle: () => false }, run as never)
-  const task = startTask({ open }, DIR, { settings: SETTINGS, ...(schema ? { outputSchema: schema } : {}) }, "Explore it.", { request: () => {} })
+  const query = ({ options }: { options?: Options }) => (running = new FakeQuery(options ?? {})) as unknown as Query
+  const open = (dir: string, emit: (event: ThreadEvent) => void, options: DriverSessionConfig) => new ClaudeSession(dir, emit, { ...options, onRateLimit: () => {}, compactIdle: () => false }, query as never)
+  const run = startRun({ open }, DIR, { settings: SETTINGS, ...(schema ? { outputSchema: schema } : {}) }, "Explore it.", { request: () => {} })
   let ended: string | undefined
-  void task.done.then((outcome) => (ended = outcome.status === "completed" ? outcome.answer : outcome.status))
+  void run.done.then((outcome) => (ended = outcome.status === "completed" ? outcome.answer : outcome.status))
   await until(() => running !== undefined)
   const push = (...messages: object[]) => messages.forEach((message) => running.push({ session_id: "s1", ...message }))
   push({ type: "system", subtype: "task_started", task_id: "t1", task_type: "local_agent", description: "Explore", uuid: "ts" })
-  return { task, running, push, ended: () => ended }
+  return { run, running, push, ended: () => ended }
 }
 
 const said = (uuid: string, text: string) => ({ type: "assistant", uuid, parent_tool_use_id: null, message: { content: [{ type: "text", text }] } })
@@ -1359,8 +1368,8 @@ const reported = { type: "system", subtype: "task_notification", task_id: "t1", 
 const idle = { type: "system", subtype: "session_state_changed", state: "idle", uuid: "st" }
 const woken = { type: "system", subtype: "init", uuid: "i2", model: "claude-haiku-5-5" }
 
-test("a task whose subagent reports while the last text is written waits for the turn that uses the report", async () => {
-  const s = await taskWithSubagent()
+test("a run whose subagent reports while the last text is written waits for the turn that uses the report", async () => {
+  const s = await runWithSubagent()
   expect(s.running.options.env).toMatchObject({ CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1", PATH: process.env.PATH })
   expect(s.running.options.persistSession).toBe(false)
   s.push(toolResult, reported, said("a1", "The subagent still runs."), result("r1"))
@@ -1375,15 +1384,15 @@ test("a task whose subagent reports while the last text is written waits for the
   expect(s.running.closed).toBe(true)
 })
 
-test("a task whose subagent reported before a tool's result ends with its turn, since that turn read the report", async () => {
-  const s = await taskWithSubagent()
+test("a run whose subagent reported before a tool's result ends with its turn, since that turn read the report", async () => {
+  const s = await runWithSubagent()
   s.push(reported, toolResult, said("a1", "Three callers."), result("r1"))
   await until(() => s.ended() !== undefined)
   expect(s.ended()).toBe("Three callers.")
 })
 
-test("a task with a schema does not take its last tool result, which is its output's, as a sign that the report was read", async () => {
-  const s = await taskWithSubagent({ type: "object" })
+test("a run with a schema does not take its last tool result, which is its output's, as a sign that the report was read", async () => {
+  const s = await runWithSubagent({ type: "object" })
   s.push(reported, toolResult, said("a1", "Draft."), result("r1"))
   await Bun.sleep(30)
   expect(s.ended()).toBeUndefined()
@@ -1391,8 +1400,8 @@ test("a task with a schema does not take its last tool result, which is its outp
   await until(() => s.ended() === "Draft.")
 })
 
-test("a task ends with its turn when only a subagent's own subagent reports after the last tool result", async () => {
-  const s = await taskWithSubagent()
+test("a run ends with its turn when only a subagent's own subagent reports after the last tool result", async () => {
+  const s = await runWithSubagent()
   const nested = { task_id: "t2", owned_by_subagent: true }
   s.push({ type: "system", subtype: "task_started", task_type: "local_agent", description: "Look deeper", uuid: "ts2", ...nested })
   s.push(reported, toolResult, { ...reported, uuid: "tn2", ...nested }, said("a1", "Three callers."), result("r1"))
@@ -1400,12 +1409,12 @@ test("a task ends with its turn when only a subagent's own subagent reports afte
   expect(s.ended()).toBe("Three callers.")
 })
 
-test("a task whose subagent's report starts no turn ends once Claude Code rests, or once the wait is over", async () => {
-  const rested = await taskWithSubagent()
+test("a run whose subagent's report starts no turn ends once Claude Code rests, or once the wait is over", async () => {
+  const rested = await runWithSubagent()
   rested.push(reported, said("a1", "Done."), result("r1"), idle)
   await until(() => rested.ended() === "Done.")
 
-  const silent = await taskWithSubagent()
+  const silent = await runWithSubagent()
   jest.useFakeTimers()
   try {
     silent.push(reported, said("a1", "Done."), result("r1"))
@@ -1421,14 +1430,14 @@ test("a task whose subagent's report starts no turn ends once Claude Code rests,
   }
 })
 
-test("a task that waits for a turn ends at once when it is stopped, and when Claude Code exits", async () => {
-  const stopped = await taskWithSubagent()
+test("a run that waits for a turn ends at once when it is stopped, and when Claude Code exits", async () => {
+  const stopped = await runWithSubagent()
   stopped.push(reported, said("a1", "Done."), result("r1"))
   await Bun.sleep(30)
-  stopped.task.stop()
+  stopped.run.stop()
   await until(() => stopped.ended() === "stopped")
 
-  const exited = await taskWithSubagent()
+  const exited = await runWithSubagent()
   exited.push(reported, said("a1", "Done."), result("r1"))
   await Bun.sleep(30)
   expect(exited.ended()).toBeUndefined()
@@ -1436,8 +1445,8 @@ test("a task that waits for a turn ends at once when it is stopped, and when Cla
   await until(() => exited.ended() === "Done.")
 })
 
-test("a task ends with its turn whatever a background command reports", async () => {
-  const s = await taskWithSubagent()
+test("a run ends with its turn whatever a background command reports", async () => {
+  const s = await runWithSubagent()
   s.push({ type: "system", subtype: "task_started", task_id: "b1", task_type: "local_bash", description: "sleep", uuid: "ts2" }, reported, toolResult, { ...reported, task_id: "b1" }, said("a1", "Done."), result("r1"))
   await until(() => s.ended() === "Done.")
 })
@@ -1492,10 +1501,10 @@ test("result frame settles any open compaction or streaming reply left open when
   expect(s.items().findLast((item) => item.id === "txt-2")).toMatchObject({ type: "text", id: "txt-2", text: "Interrupted line", done: true, interrupted: true })
 })
 
-test("a task whose background subagent finishes after result (while idle) still waits for Claude's owed wake turn", async () => {
-  const s = await taskWithSubagent()
+test("a run whose background subagent finishes after result (while idle) still waits for Claude's owed wake turn", async () => {
+  const s = await runWithSubagent()
   s.push(said("a1", "Subagent still running."), result("r1"))
-  await until(() => !s.task.session.busy)
+  await until(() => !s.run.session.busy)
   s.push(reported)
   await Bun.sleep(20)
   expect(s.ended()).toBeUndefined()
@@ -1503,9 +1512,9 @@ test("a task whose background subagent finishes after result (while idle) still 
   await until(() => s.ended() !== undefined)
   expect(s.ended()).toBe("Followed up after wake.")
 
-  const noWake = await taskWithSubagent()
+  const noWake = await runWithSubagent()
   noWake.push(said("a1", "Already done."), result("r1"))
-  await until(() => !noWake.task.session.busy)
+  await until(() => !noWake.run.session.busy)
   noWake.push(reported)
   await Bun.sleep(20)
   expect(noWake.ended()).toBeUndefined()
