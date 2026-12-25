@@ -55,7 +55,7 @@ export const DELEGATE: CometTool = {
       mode: { type: "string", enum: MODES, description: "`async`, the default, returns at once. `wait` returns when the task ends, when it asks a question or for permission, or when the time is up. The task then goes on, and its result comes in a message." },
       timeoutMs: timeoutMs(" in `wait` mode"),
       clientRequestId: str("An id you choose for this call. A repeat of the call with the same id returns the first task and starts nothing."),
-      isolation: { type: "string", enum: ISOLATIONS, description: "`shared`, the default, works in your folder. `worktree` makes a new Git worktree with a branch of its own, from your folder's HEAD commit. Use it when tasks that run at once would edit the same files. Your uncommitted changes are not in it, and the call returns once it is made. `dir` and `branch` in the status name it. Comet never removes it: you or the user decide what to do with the branch." },
+      isolation: { type: "string", enum: ISOLATIONS, description: "`shared`, the default, works in your folder. `worktree` makes a new Git worktree with a branch of its own, from your folder's HEAD commit. Use it when tasks that run at once would edit the same files. Your uncommitted changes are not in it, and the call returns once it is made. `dir` and `branch` in the status name it. It is refused if this thread asks the user before every change. Comet never removes it: you or the user decide what to do with the branch." },
       outputSchema: outputSchema("the task"),
     },
   },

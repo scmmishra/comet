@@ -426,7 +426,7 @@ function openWithAgents(state: object, hooks: Pick<DesktopHooks, "onActiveTurnsC
     threadShown: () => {},
     ...hooks,
   })
-  return { window, sent, ended, stale, closed, shownChanges: () => shownChanges, claude, codex }
+  return { window, agents, sent, ended, stale, closed, shownChanges: () => shownChanges, claude, codex }
 }
 
 test("a session the agent lost is dropped with its rewind, so a restart does not resume it", async () => {
@@ -587,7 +587,7 @@ test("the thread list leaves out a task whose session its agent lists", async ()
   expect((await window.threads.list(project)).map((thread) => thread.id)).toEqual(["c1"])
 })
 
-test("deleting a thread deletes its tasks' sessions first, deepest first, and a session that is gone does not keep the rows", async () => {
+test("deleting a thread deletes its tasks' sessions, deepest first, and one that fails stops no other", async () => {
   const project = tempFolder("agents")
   const { window, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
   const ls = window.loopStore, parent = window.store.threadIdOf("a")!
@@ -597,6 +597,73 @@ test("deleting a thread deletes its tasks' sessions first, deepest first, and a 
   await expect(ask(window, { type: "thread.delete", tabId: "a" })).rejects.toThrow("No such session")
   expect(claude.calls).toEqual(["delete grandchild", "delete child", "delete c1"])
   expect([parent, child, grandchild].map((id) => ls.getThreadById(id))).toEqual([undefined, undefined, undefined])
+})
+
+test("a deleted thread's rows go before its agents answer, one that never answers holds up no other, and the first error is shown", async () => {
+  const project = tempFolder("agents")
+  const { window, claude, agents, stale } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
+  const ls = window.loopStore, parent = window.store.threadIdOf("a")!, codex = agents.get("codex")
+  const child = ls.createThread({ project, agent: "codex", nativeSessionId: "x1", parentThreadId: parent, task: TASK })
+  const never = Promise.withResolvers<void>()
+  Object.assign(codex.threads, { delete: () => never.promise })
+  claude.holdDelete = Promise.reject(new Error("No such session"))
+  claude.holdDelete.catch(() => undefined)
+  const failed = ask(window, { type: "thread.delete", tabId: "a" }).then(() => "done", (error: Error) => error.message)
+  expect([parent, child].map((id) => ls.getThreadById(id))).toEqual([undefined, undefined])
+  expect(stale).toContain(`threads ${project}`)
+  expect(claude.calls).toEqual(["delete c1"])
+  await Bun.sleep(0)
+  // Codex still lists the task's session, which must not show as a thread.
+  expect((await window.threads.list(project)).map((thread) => thread.id)).toEqual(["c1"])
+  never.resolve()
+  expect(await failed).toBe("No such session")
+})
+
+test("a thread's tasks go with it to its next agent, back again, and through a rewind to the switch", async () => {
+  const project = tempFolder("handoff")
+  const { window, claude } = openWithAgents({ tabs: [codexTab("a", project), tab("b", project)], threads: { a: { sessionId: "x1", agent: "codex" } }, recent: [] })
+  const ls = window.loopStore, codexRow = window.store.threadIdOf("a")!
+  const made = (parentThreadId: string) => ls.createThread({ project, agent: "codex", parentThreadId, task: TASK })
+  const tasks = (id: string) => ls.listTasks(id).map((t) => t.id)
+  const before = made(codexRow)
+  await saveTabs(window, [tab("a", project), tab("b", project)], "a")
+  expect(tasks(codexRow)).toEqual([before])
+  await saveTabs(window, [codexTab("a", project), tab("b", project)], "a")
+  expect(window.store.threadIdOf("a")).toBe(codexRow)
+  expect(tasks(codexRow)).toEqual([before])
+
+  await saveTabs(window, [tab("a", project), tab("b", project)], "a")
+  await send(window, "a", "Go on")
+  claude.sessions[0]!.finish()
+  await settled(window, "a")
+  const claudeRow = window.store.threadIdOf("a")!, after = made(claudeRow)
+  expect([tasks(codexRow), tasks(claudeRow).sort()]).toEqual([[], [before, after].sort()])
+
+  await ask(window, { type: "thread.fork", tabId: "a" })
+  await ask(window, { type: "thread.resume", tabId: "b", agent: "claude", threadId: "claude-session-fork" })
+  await send(window, "b", "Fork on")
+  expect(tasks(window.store.threadIdOf("b")!)).toEqual([])
+  expect(tasks(claudeRow)).toHaveLength(2)
+
+  claude.rewound = { empty: true }
+  await ask(window, { type: "thread.rewind", tabId: "a", messageId: "u1", restoreFiles: false })
+  await send(window, "a", "Again")
+  expect([tasks(claudeRow), tasks(window.store.threadIdOf("a")!)]).toEqual([[after], [before]])
+})
+
+test("a thread that lost its session and goes back to its earlier agent brings all its tasks", async () => {
+  const project = tempFolder("handoff")
+  const { window, claude } = openWithAgents({ tabs: [codexTab("a", project)], threads: { a: { sessionId: "x1", agent: "codex" } }, recent: [] })
+  const ls = window.loopStore, codexRow = window.store.threadIdOf("a")!
+  await saveTabs(window, [tab("a", project)], "a")
+  await send(window, "a", "Go on")
+  claude.sessions[0]!.finish()
+  await settled(window, "a")
+  const task = ls.createThread({ project, agent: "codex", parentThreadId: window.store.threadIdOf("a")!, task: TASK })
+  claude.sessions[0]!.options.onSessionLost!()
+  await saveTabs(window, [codexTab("a", project)], "a")
+  expect(window.store.threadIdOf("a")).toBe(codexRow)
+  expect(ls.listTasks(codexRow).map((t) => t.id)).toEqual([task])
 })
 
 test("resumes a past thread on the agent it ran on, and reads its history from that agent", async () => {
@@ -1946,6 +2013,25 @@ test("a task that ends while its thread's agent works, and takes no steer, waits
   expect(tabQueue(window, "a").messages).toEqual([])
 })
 
+test("deleting a thread closes a task it runs in another tab, and saves nothing for it", async () => {
+  const delegating = await openDelegating()
+  const { window, claude, codex, agents } = delegating
+  Object.assign(agents.get("claude"), { features: ["steer", "delete"] })
+  const { answer, task } = await delegate(delegating), id = JSON.parse((await answer).text).task as string
+  const store = window.loopStore, { project } = window.store.tab("a")
+  await saveTabs(window, [window.store.tab("a"), tab("b", project)], "a")
+  await ask(window, { type: "thread.resume", tabId: "b", agent: "claude", threadId: "claude-session" })
+  expect(window.store.threadIdOf("b")).toBe(window.store.threadIdOf("a")!)
+  await ask(window, { type: "thread.delete", tabId: "b" })
+  expect(codex.calls).toContain("close")
+  expect(window.sessions.working("a")).toBe(true)
+  task.emit({ kind: "item", item: { type: "text", id: "x1", text: "Late.", done: true } })
+  task.finish()
+  expect(store.getThreadById(id)).toBeUndefined()
+  expect(store.hasItemsById(id)).toBe(false)
+  expect(claude.calls).toEqual(["send Hand this off"])
+})
+
 test("a plugin thread that leaves its tab keeps its task running, and gets the answer when it comes back", async () => {
   const delegating = await openDelegating({ a: { key: "x.one" } })
   const { window, claude } = delegating
@@ -1997,7 +2083,7 @@ test("a thread whose handed-off task still runs counts as working, so it cannot 
   claude.sessions[0]!.finish()
   await settled(window, "a")
   expect(window.sessions.working("a")).toBe(true)
-  expect(() => window.sessions.requireIdle("a", "rewind the thread")).toThrow("Wait for the tasks this thread handed off, or stop them, before you rewind the thread.")
+  expect(() => window.sessions.requireIdle("a", "rewind the thread")).toThrow("Wait for the subagents this thread started, or stop them, before you rewind the thread.")
   end()
   await until(() => claude.calls.length === 2)
   claude.sessions[0]!.finish()

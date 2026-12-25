@@ -38,7 +38,7 @@ export class Threads {
   }
   constructor(
     private readonly store: Store, private readonly sessions: Sessions, private readonly turns: Turns,
-    private readonly transcripts: Transcripts, private readonly tabs: Pick<Tabs, "resumed">, private readonly hooks: Pick<SessionHooks, "broadcast" | "agents" | "stale">,
+    private readonly transcripts: Transcripts, private readonly tabs: Pick<Tabs, "resumed">, private readonly hooks: Pick<SessionHooks, "broadcast" | "agents" | "delegations" | "stale">,
   ) {}
 
   private clear(tabId: string) {
@@ -56,22 +56,26 @@ export class Threads {
     this.hooks.broadcast({ type: "tab.title", tabId, title: name }); this.listsStale(project)
   }
   private async delete(tabId: string) {
-    const { agent, project, row, sessionId } = this.started(tabId), ref = threadRef(agent.id, sessionId)
-    requireFeature(agent, "delete", "delete a thread"); this.deleting.add(ref)
-    try {
-      this.clear(tabId); this.listsStale(project)
-      await this.deleteWithTasks({ ...row, agent: agent.id, project })
-    } finally { this.deleting.delete(ref); this.listsStale(project) }
+    const { agent, project, row } = this.started(tabId)
+    requireFeature(agent, "delete", "delete a thread")
+    this.clear(tabId)
+    await this.deleteWithTasks({ ...row, agent: agent.id, project })
   }
-  // An agent refuses to delete a session it no longer has. That must not keep the thread, so the rows go either way.
+  // An agent refuses to delete a session it no longer has, and a slow one may never answer. Neither must keep the thread, so the rows go first.
   private async deleteWithTasks(row: MirroredThreadMeta, { keepSession = false } = {}) {
-    const ls = this.store.loopStore, failures: unknown[] = []
-    for (const { agent, project, nativeSessionId } of [...ls.tasksUnder(row.id), ...(keepSession ? [] : [row])]) {
-      if (!agent || !nativeSessionId) continue
-      try { await this.hooks.agents.get(agent).threads.delete?.(project, nativeSessionId) } catch (e) { failures.push(e) }
-    }
-    ls.deleteById(row.id)
-    if (failures.length) throw failures[0]
+    const ls = this.store.loopStore
+    this.hooks.delegations.closeUnder(row.id)
+    const sessions = [...ls.tasksUnder(row.id), ...(keepSession ? [] : [row])].flatMap(({ agent, project, nativeSessionId: id }) => (agent && id ? [{ agent, project, id, ref: threadRef(agent, id) }] : []))
+    // Without its row, a session its agent still lists would show as a thread, and a task's too.
+    for (const { ref } of sessions) this.deleting.add(ref)
+    ls.deleteById(row.id); this.listsStale(row.project)
+    if (!sessions.length) return
+    const results = await Promise.allSettled(sessions.map(async ({ agent, project, id, ref }) => {
+      try { await this.hooks.agents.get(agent).threads.delete?.(project, id) } finally { this.deleting.delete(ref) }
+    }))
+    this.listsStale(row.project)
+    const failed = results.find((result) => result.status === "rejected")
+    if (failed) throw failed.reason
   }
   private async restoreBranch(tabId: string) {
     const project = this.store.projectOf(tabId), branch = this.store.threadRow(tabId)?.branch
@@ -129,7 +133,6 @@ export class Threads {
     if (!emptied) return
     // The thread is already rewound, so a task's session its agent does not delete must not fail the request.
     await this.deleteWithTasks(emptied, { keepSession: true }).catch((e) => this.hooks.broadcast({ type: "error", message: "Comet could not delete the session of a subagent the rewound thread had", detail: errorMessage(e) }))
-    this.listsStale(emptied.project)
   }
 
   /** Returns the row a rewind through the mirror left empty, which the caller deletes. */
@@ -178,7 +181,10 @@ export class Threads {
     const thread = this.store.thread(tabId), threadStart = turnTo && thread.threadStart
     if (rewound.empty) {
       const h = row.handoff, needsRow = Boolean(thread.pluginKey || h || threadStart || turnTo)
-      this.store.bindThread(tabId, needsRow ? ls.createThread({ project, ...(thread.pluginKey ? { pluginKey: thread.pluginKey } : {}), ...(threadStart ? { threadStart } : {}), ...(turnTo ? { turnTo } : {}), ...(h ? { handoff: handOffAgain(h) } : {}) }) : undefined)
+      const next = needsRow ? ls.createThread({ project, ...(thread.pluginKey ? { pluginKey: thread.pluginKey } : {}), ...(threadStart ? { threadStart } : {}), ...(turnTo ? { turnTo } : {}), ...(h ? { handoff: handOffAgain(h), forkedFrom: row.forkedFrom } : {}) }) : undefined
+      this.store.bindThread(tabId, next)
+      // The thread is back at its handoff, and so are the tasks it had then.
+      if (h && next) ls.moveTasks(row.id, this.transcripts.resolveHandoffSource(h.from)?.id ?? next, { earlier: true })
     } else this.store.updateThread(tabId, { threadStart, turnFrom: undefined, turnTo, rewind: rewound.resumeAt ? { at: rewound.resumeAt, from: messageId } : undefined, context: undefined })
     reply({ type: "thread.rewound", tabId, messageId })
     this.hooks.broadcast(this.transcripts.message(tabId, await this.transcripts.read(tabId)))

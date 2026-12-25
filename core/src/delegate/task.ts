@@ -62,7 +62,7 @@ export class DelegatedTask implements LiveTask {
   /** The `clientRequestId`s of the messages it took. */
   readonly taken = new Set<string>()
   private readonly requests = new Map<string, RunRequest>()
-  private readonly waits = new Set<() => void>()
+  private readonly waits = new Map<() => void, boolean>()
   private run: number
   settings: RunSettings
   // Outlives the run it stopped, until the next message to the task. Meanwhile a turn the agent starts by itself is stopped, and is no run.
@@ -166,20 +166,21 @@ export class DelegatedTask implements LiveTask {
   answerPermission(requestId: string, answer: PermissionAnswer) { const asked = this.requests.has(requestId); if (asked) this.runs.session.answerPermission(requestId, answer); return asked }
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined) { const asked = this.requests.has(requestId); if (asked) this.runs.session.answerQuestion(requestId, answers); return asked }
 
-  /** Ends when the run ends, the task asks something, the time is up or the caller gives up. `read` runs right then, so a result is never both returned and sent, or neither. */
-  wait<T>(ms: number, signal: AbortSignal, read: (timedOut: boolean) => T): Promise<T> {
+  /** Ends when the run ends, the task asks something, the time is up or the caller gives up. `read` runs right then, so a result is never both returned and sent, or neither. `takes` is false for a thread that does not get the task's messages. */
+  wait<T>(ms: number, signal: AbortSignal, read: (timedOut: boolean) => T, takes = true): Promise<T> {
     const { promise, resolve } = Promise.withResolvers<T>()
     const finish = (timedOut: boolean) => {
       this.waits.delete(end); clearTimeout(timer); signal.removeEventListener("abort", end)
       resolve(new Promise<T>((answer) => answer(read(timedOut))))
     }
     const end = () => finish(false), timer = setTimeout(() => finish(true), ms)
-    this.waits.add(end)
+    this.waits.set(end, takes)
     if (signal.aborted) end(); else signal.addEventListener("abort", end, { once: true })
     return promise
   }
 
-  private endWaits() { const waited = this.waits.size > 0; for (const end of [...this.waits]) end(); return waited }
+  /** Says whether one of them took the result or the question from the thread that gets the task's messages. */
+  private endWaits() { const waits = [...this.waits]; for (const [end] of waits) end(); return waits.some(([, takes]) => takes) }
   // A subagent the task left running would work on, and wake the task when it ends.
   private halt() {
     const { subagentIds } = this.runs

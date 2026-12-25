@@ -170,7 +170,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   const desktop = openDesktop({
     broadcast, terminals, agents, loopStore, delegations, tools, mcpGateway,
     tabClosed: (tabId) => { clients.forget(tabId); ui?.dropTab(tabId) },
-    projectClosed: (dir) => mcpGateway.releaseProject(dir),
+    projectClosed: (dir) => mcpGateway.release(dir),
     worktreeGoing: (root) => commands.stopInside(root),
     turnEnded: (tabId, threadKey, outcome) => ui?.plugins.turnEnded(tabId, threadKey, outcome),
     tabsChanged: () => ui?.layouts.sendVisible(),

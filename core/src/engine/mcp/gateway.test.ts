@@ -271,7 +271,7 @@ test("surfaces a corrupt ~/.comet/mcp.json from read() and search(), but enabled
   }
 })
 
-test("releaseProject closes per-project stdio servers immediately and closes shared HTTP servers once the last project leaves", async () => {
+test("releasing a project closes per-project stdio servers immediately and closes shared HTTP servers once the last project leaves", async () => {
   const dirA = tempFolder("gw-rel-a")
   const dirB = tempFolder("gw-rel-b")
   writeFileSync(
@@ -297,12 +297,12 @@ test("releaseProject closes per-project stdio servers immediately and closes sha
     await gateway.search(dirB)
     expect(clients).toHaveLength(3)
 
-    gateway.releaseProject(dirA)
+    gateway.release(dirA)
     expect(clients.filter((c) => c.name === "stdio" && c.dir === dirA)[0]!.closed).toBe(1)
     expect(clients.filter((c) => c.name === "stdio" && c.dir === dirB)[0]!.closed).toBe(0)
     expect(clients.find((c) => c.name === "http")!.closed).toBe(0)
 
-    gateway.releaseProject(dirB)
+    gateway.release(dirB)
     expect(clients.filter((c) => c.name === "stdio" && c.dir === dirB)[0]!.closed).toBe(1)
     expect(clients.find((c) => c.name === "http")!.closed).toBe(1)
   } finally {
@@ -403,6 +403,63 @@ test("reconnects end-to-end through real connectHttpMcp when an HTTP MCP session
   try {
     expect(await gateway.call(dir, "docs", "ping", {}, new AbortController().signal)).toEqual({ text: "ok:sess-2" })
     expect(sessionSeq).toBe(2)
+  } finally {
+    gateway.close()
+  }
+})
+
+async function withLeases() {
+  const project = tempFolder("gw-lease"), worktree = tempFolder("gw-lease-tree"), signal = new AbortController().signal
+  writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { local: { command: "stdio-mcp" }, off: { command: "off-mcp" }, remote: { url: "https://remote.example/mcp" }, pinned: { command: "pinned-mcp", cwd: "/opt" } } }))
+  writeFileSync(join(project, ".mcp.json"), JSON.stringify({ mcpServers: { repo: { command: "repo-mcp" } } }))
+  const clients: { target: string; dir: string; closed: number }[] = []
+  const gateway = new McpGateway({
+    autoImport: false,
+    connect: async (entry, dir) => {
+      const rec = { target: "url" in entry ? "remote" : entry.command, dir, closed: 0 }
+      clients.push(rec)
+      return fakeClient([{ name: "ping", description: "Ping." }], { close: () => void rec.closed++ })
+    },
+  })
+  await gateway.toggle(project, "repo", true, () => {}, loadMcpServers(project).find((s) => s.name === "repo")!.fingerprint)
+  await gateway.toggle(project, "off", false, () => {})
+  gateway.release(project)
+  clients.length = 0
+  return { project, worktree, gateway, signal, clients, open: () => clients.filter((c) => !c.closed).map((c) => [c.target, c.dir]).sort() }
+}
+
+test("a lease has the servers of its settings folder, and runs them in its own", async () => {
+  const { project, worktree, gateway, signal, open } = await withLeases(), lease = { settings: project, dir: worktree }
+  try {
+    expect(gateway.enabledNames(lease).sort()).toEqual(["local", "pinned", "remote", "repo"])
+    await gateway.search(lease)
+    expect(open()).toEqual(["pinned-mcp", "remote", "repo-mcp", "stdio-mcp"].map((target) => [target, worktree]))
+    await expect(gateway.call(lease, "off", "ping", {}, signal)).rejects.toThrow("disabled in Comet")
+    await gateway.toggle(project, "local", false, () => {})
+    expect(open().map(([target]) => target)).toEqual(["pinned-mcp", "remote", "repo-mcp"])
+  } finally {
+    gateway.close()
+  }
+})
+
+test("releasing a lease closes what only it held, and it can start nothing after", async () => {
+  const { project, worktree, gateway, signal, clients, open } = await withLeases()
+  const [apart, under, shared] = [{ settings: project, dir: worktree }, { settings: project, dir: worktree }, { settings: project, dir: project }]
+  try {
+    for (const user of [apart, under, shared]) await gateway.search(user)
+    expect(clients).toHaveLength(6)
+    // The project only shows its servers, and holds them by that.
+    await gateway.read(project, () => {})
+    expect(clients).toHaveLength(6)
+    gateway.release(shared)
+    gateway.release(apart)
+    expect(open()).toHaveLength(6)
+    gateway.release(under)
+    expect(open()).toEqual([["pinned-mcp", worktree], ["remote", worktree], ["repo-mcp", project], ["stdio-mcp", project]])
+    await expect(gateway.call(under, "local", "ping", {}, signal)).rejects.toThrow("The session that asked for this MCP server is closed.")
+    expect(clients).toHaveLength(6)
+    gateway.release(project)
+    expect(open()).toEqual([])
   } finally {
     gateway.close()
   }

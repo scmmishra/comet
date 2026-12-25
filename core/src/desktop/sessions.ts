@@ -32,7 +32,7 @@ interface Starting extends Message { newWorktree?: boolean; settled?: "removed" 
 class Unsent extends Error { constructor(override readonly cause: unknown, readonly settled?: "waits" | Starting["settled"]) { super(errorMessage(cause)) } }
 export interface SessionHooks {
   readonly broadcast: Send; readonly agents: Pick<Agents, "get" | "all"> & { readonly store?: LoopStore }
-  readonly delegations: Pick<Delegations, "open">; readonly tools: Pick<ToolSessions, "open">; readonly mcpGateway?: McpGateway
+  readonly delegations: Pick<Delegations, "open" | "closeUnder">; readonly tools: Pick<ToolSessions, "open">; readonly mcpGateway?: McpGateway
   readonly stale: (project: string, part: ProjectPart) => void; readonly turnEnded: (tabId: string, threadKey: string, outcome: TurnOutcome) => void
   readonly projectClosed?: (project: string) => void
   readonly onActiveTurnsChanged?: () => void
@@ -86,7 +86,7 @@ export class Sessions {
   requireIdle(tabId: string, action: string) {
     if (!this.working(tabId)) return
     if (this.starting.has(tabId) || this.sessions.get(tabId)?.session.busy) throw new Error(`Stop ${this.agent(tabId).name} before you ${action}.`)
-    throw new Error(`Wait for the tasks this thread handed off, or stop them, before you ${action}.`)
+    throw new Error(`Wait for the subagents this thread started, or stop them, before you ${action}.`)
   }
   restoreFiles(tabId: string, messageId: string) { return this.live(this.store.tab(tabId)).session.restoreFiles!(messageId) }
   rewindLive(tabId: string, messageId: string): Promise<Rewound> | undefined { const l = this.sessions.get(tabId); return l && this.agent(tabId).features.includes("live-rewind") ? l.session.rewind!(messageId) : undefined }
@@ -248,7 +248,7 @@ export class Sessions {
         const pendingId = this.store.threadIdOf(tabId), targetId = source?.id ?? ls.ensureByNative(sourceAgent, refSession(h.from), this.store.projectOf(tabId))
         if (h.rewind) ls.updateThreadById(targetId, { rewind: h.rewind })
         this.store.bindThread(tabId, targetId)
-        if (pendingId && pendingId !== targetId) ls.deleteById(pendingId)
+        if (pendingId && pendingId !== targetId) { ls.moveTasks(pendingId, targetId); ls.deleteById(pendingId) }
       }
     } else return
     void this.transcripts.show(tabId, this.hooks.broadcast)
@@ -319,6 +319,8 @@ export class Sessions {
     if (found) return found
     const ls = this.store.loopStore, threadId = this.store.ensureThreadId(tab.id), row = ls.getThreadById(threadId)!
     const { pluginKey: key, rewind, handoff } = row, agent = this.agent(tab.id)
+    // The tasks go with a thread once its next agent takes over, so one that goes back first still has them. A fork copies its source's handoff, but not its tasks.
+    if (handoff && !row.forkedFrom && !publicSessionId(row)) ls.moveTasks(handoff.from, threadId)
     let created: Live | undefined
     const early: (() => void)[] = []
     const onceReady = (run: (live: Live) => void) => (created ? run(created) : void early.push(() => run(created!)))

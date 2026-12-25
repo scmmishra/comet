@@ -3,7 +3,7 @@ import { chmodSync, existsSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import type { AgentFeature, AgentId, AgentInfo, PermissionMode, RunSettings, Subagent, ThreadEvent, ThreadItem } from "@comet/protocol"
 import type { Driver, DriverHost } from "../engine/driver"
-import { McpGateway } from "../engine/mcp/gateway"
+import { McpGateway, type McpUser } from "../engine/mcp/gateway"
 import { ToolSessions } from "../engine/mcp/sessions"
 import { Agents } from "../engine/registry"
 import { LoopStore, type StoredTask } from "../engine/store"
@@ -548,6 +548,56 @@ test("only the thread that delegated a task can use the task tools on it, and a 
   expect(await refusal("task_status", { task: "thr_no" })).toBe(`Task thr_no is not a task of this thread. Only the thread that delegated a task can use the task tools on it.\n\nThis thread's tasks:\n- ${id} (Fix)`)
   for (let n = 0; n < 10; n++) store.createThread({ project: APP, title: `T${n}`, parentThreadId: threadId, task: { model: "default", run: 1 } })
   expect((await refusal("task_wait", { task: "thr_no" })).match(/^- /gmu)).toHaveLength(10)
+})
+
+test("a thread open twice shares one live task, which only the host that launched it can message, and which closes with that host", async () => {
+  const { store, service, host, codex, handoffs, detached, wakes } = await delegations()
+  const second: string[] = [], other = service.open({ ...host, wake: (text: string) => second.push(text) > 0 })
+  opened.push(other)
+  const useThere = async (tool: string, input: Record<string, unknown>) => JSON.parse((await other.tools.call(tool, input, new AbortController().signal)).text)
+  const { id } = await detached({ agent: "codex", task: "Fix it." }), session = codex.sessions[0]!
+  const status = await useThere("task_status", { task: id })
+  expect(status).toMatchObject({ status: "running", workState: "working" })
+  expect(status.next).toContain("Completion does not wake this thread")
+  expect((await useThere("task_read", { task: id })).status).toBe("running")
+  await expect(useThere("task_send", { task: id, message: "Hi." })).rejects.toThrow(`Nothing was sent: task ${id} is open in another thread. Message it from there, or after that thread closes.`)
+
+  const asked = useThere("task_wait", { task: id })
+  session.emit({ kind: "item", item: { type: "question", id: "q1", requestId: "q1", questions: [{ question: "Which?", header: "Which", options: [], multiSelect: false }] } })
+  expect(await asked).toMatchObject({ pendingQuestion: { requestId: "q1" } })
+  expect(wakes).toHaveLength(1)
+  await useThere("task_answer", { task: id, requestId: "q1", answers: { "Which?": "This" } })
+  expect(codex.calls).toContain("question q1")
+  session.emit({ kind: "item", item: { type: "question", id: "q1", requestId: "q1", questions: [], answered: true } })
+
+  // The wait there takes nothing from the host that launched the task.
+  const waited = useThere("task_wait", { task: id })
+  answered(session, "Fixed.")
+  expect(await waited).toMatchObject({ status: "completed", summary: "Fixed." })
+  expect([wakes.length, second.length]).toEqual([2, 0])
+
+  const { id: next } = await detached({ agent: "codex", task: "Go." })
+  expect(await useThere("task_cancel", { task: next })).toMatchObject({ status: "cancel_requested" })
+  expect(store.getThreadById(next)!.task!.result).toMatchObject({ status: "cancelled" })
+  expect(codex.sessions).toHaveLength(2)
+
+  other.close()
+  expect(codex.calls).not.toContain("close")
+  handoffs.close()
+  expect(codex.calls.filter((call) => call === "close")).toHaveLength(2)
+  const third = service.open(host)
+  opened.push(third)
+  await third.tools.call("task_send", { task: id, message: "Go on." }, new AbortController().signal)
+  expect(codex.sessions).toHaveLength(3)
+})
+
+test("closeUnder closes the live tasks of a thread at every depth, whichever host launched them", async () => {
+  const { service, host, threadId, ids, codex, handoffs, result } = await nested()
+  opened.push(service.open(host))
+  service.closeUnder(threadId)
+  expect(codex.calls.filter((call) => call === "close")).toHaveLength(2)
+  expect(ids.map((_, at) => result(at)!.status)).toEqual(["interrupted", "interrupted"])
+  expect(handoffs.running()).toBe(false)
 })
 
 test("the task tools refuse bad input", async () => {
@@ -1402,43 +1452,48 @@ test("a result the thread did not take is listed as unread until it is read", as
 const TASK_TOOLS = ["list_agents", "delegate", "task_status", "task_wait", "task_send", "task_read", "task_answer", "task_cancel"]
 const GATEWAY_TOOLS = ["mcp_search", "mcp_describe", "mcp_call", "mcp_read_resource"]
 const CHILD_TOOLS = [...TASK_TOOLS, ...GATEWAY_TOOLS, "submit_output"]
-async function withGateway() {
-  const sessions = new ToolSessions(() => "http://127.0.0.1:0/mcp"), gateway = new McpGateway({ autoImport: false }), folders: string[] = []
-  spyOn(gateway, "search").mockImplementation(async (dir) => (folders.push(dir), "No servers."))
-  const made = await delegations("acceptEdits", {}, { options: { tools: sessions, gateway } })
+async function withGateway(project = APP) {
+  const sessions = new ToolSessions(() => "http://127.0.0.1:0/mcp"), gateway = new McpGateway({ autoImport: false }), users: McpUser[] = [], released: McpUser[] = []
+  spyOn(gateway, "search").mockImplementation(async (user) => (users.push(user), "No servers."))
+  spyOn(gateway, "release").mockImplementation((user) => void released.push(user))
+  const made = await delegations("acceptEdits", {}, { project, options: { tools: sessions, gateway } })
   const toolsOf = (index: number) => sessions.toolsFor(made.codex.sessions[index]!.options.tools!.authorization)
-  return { ...made, folders, toolsOf, namesOf: (index: number) => toolsOf(index)?.tools.map((tool) => tool.name) }
+  return { ...made, users, released, toolsOf, namesOf: (index: number) => toolsOf(index)?.tools.map((tool) => tool.name) }
 }
 
-test("a task's session gets the gateway tools for its own folder and no other, whether it is new or reopened", async () => {
-  const { codex, detached, use, store, threadId, folders, toolsOf, namesOf } = await withGateway()
+test("a task's session gets the gateway tools with its parent's MCP settings and its own folder, whether it is new or reopened", async () => {
+  const { codex, detached, use, store, threadId, users, toolsOf, namesOf } = await withGateway()
   await detached({ agent: "codex", task: "Fix it." })
   const old = store.createThread({ project: OTHER, agent: "codex", title: "Old", nativeSessionId: "old", parentThreadId: threadId, task: { model: "default", run: 1 } })
   await use("task_send", { task: old, message: "Go on." })
   expect([namesOf(0), namesOf(1)]).toEqual([CHILD_TOOLS, CHILD_TOOLS])
   for (const index of [0, 1]) await toolsOf(index)!.call("mcp_search", {}, new AbortController().signal)
-  expect(folders).toEqual([APP, OTHER])
+  expect(users).toEqual([{ settings: APP, dir: APP }, { settings: APP, dir: OTHER }])
   const { instructions } = codex.sessions[0]!.options.tools!
   for (const name of GATEWAY_TOOLS) expect(instructions).toContain(name)
   for (const name of ["`show`", "open_file", "move_to_worktree"]) expect(instructions).not.toContain(name)
 })
 
 test("a task's tools outlive its run and close with its session", async () => {
-  const { handoffs, codex, detached, use, namesOf } = await withGateway()
+  const { handoffs, codex, detached, use, namesOf, released } = await withGateway()
   const { id } = await detached({ agent: "codex", task: "Fix it." })
   answered(codex.sessions[0]!, "Fixed.")
   expect(namesOf(0)).toEqual(CHILD_TOOLS)
+  expect(released).toEqual([])
   codex.sessions[0]!.options.onSessionLost!()
   expect(namesOf(0)).toBeUndefined()
+  expect(released).toHaveLength(1)
 
   await use("task_send", { task: id, message: "Go on." })
   expect(namesOf(1)).toEqual(CHILD_TOOLS)
   handoffs.close()
   expect(namesOf(1)).toBeUndefined()
+  expect(released).toHaveLength(2)
+  expect(released[1]).not.toBe(released[0])
 })
 
 test("a task's tools close when its session cannot take a message, whether it is new, open or reopened", async () => {
-  const { codex, detached, refusal, namesOf } = await withGateway()
+  const { codex, detached, refusal, namesOf, released } = await withGateway()
   codex.failSend = true
   expect(await refusal("delegate", { agent: "codex", task: "Fix it." })).toBe("the agent broke")
   expect(namesOf(0)).toBeUndefined()
@@ -1450,6 +1505,7 @@ test("a task's tools close when its session cannot take a message, whether it is
     expect(await refusal("task_send", message)).toBe("the agent broke")
     expect(codex.sessions).toHaveLength(index + 1)
     expect(namesOf(index)).toBeUndefined()
+    expect(released).toHaveLength(index + 1)
   }
 })
 
@@ -1983,6 +2039,40 @@ test("a failed post-checkout hook starts the task and is told once", async () =>
   expect(codex.calls).toEqual(["send Fix it."])
   expect(await use("task_status", { task: status.task })).not.toHaveProperty("warning")
   expect(await use("delegate", { ...apart, clientRequestId: "one" })).not.toHaveProperty("warning")
+})
+
+test("a worktree task and the tasks under it use the MCP settings of the thread at the top, each in its own folder", async () => {
+  const repo = gitRepo({ "app/a.ts": "one\n" }), top = join(repo.dir, "app")
+  const { codex, use, users, released, handoffs, toolsOf } = await withGateway(top), signal = new AbortController().signal
+  await use("delegate", apart)
+  await toolsOf(0)!.call("delegate", { agent: "codex", task: "Under it." }, signal)
+  await toolsOf(0)!.call("delegate", { ...apart, title: "Apart again" }, signal)
+  for (const index of [0, 1, 2]) await toolsOf(index)!.call("mcp_search", {}, signal)
+  const [first, under, again] = codex.sessions.map(({ dir }) => dir)
+  expect(under).toBe(first!)
+  expect(new Set([top, first, again]).size).toBe(3)
+  expect(users).toEqual([first!, first!, again!].map((dir) => ({ settings: top, dir })))
+  expect(new Set(users).size).toBe(3)
+  handoffs.close()
+  expect(new Set(released)).toEqual(new Set(users))
+})
+
+test("a worktree is refused while the thread or task that asks is in `default` mode, and nothing is made", async () => {
+  const sessions = new ToolSessions(() => "http://127.0.0.1:0/mcp"), { repo, own, codex, use, refusal, handoffs } = await inRepo({ options: { tools: sessions } })
+  const refused = `Comet did not make a worktree: this thread asks the user before every change, and making one creates a branch and runs the repo's checkout hook. Delegate with isolation "shared", or ask the user to change the permission mode.`
+  const nothingMade = () => { expect(repo.git("worktree", "list").split("\n")).toHaveLength(1); expect(repo.git("branch", "--list", "comet/*")).toBe("") }
+  own.permissionMode = "default"
+  expect(await refusal("delegate", apart)).toBe(refused)
+  expect(codex.sessions).toEqual([])
+  await use("delegate", { agent: "codex", task: "Look." })
+  await expect(sessions.toolsFor(codex.sessions[0]!.options.tools!.authorization)!.call("delegate", apart, new AbortController().signal)).rejects.toThrow(refused)
+  nothingMade()
+  for (const [at, mode] of (["acceptEdits", "auto", "bypassPermissions"] as const).entries()) {
+    own.permissionMode = mode
+    expect(await use("delegate", { ...apart, title: mode })).toMatchObject({ status: "running" })
+    expect(repo.git("worktree", "list").split("\n")).toHaveLength(at + 2)
+  }
+  handoffs.close()
 })
 
 test("two calls with one `clientRequestId` make one worktree and one task", async () => {

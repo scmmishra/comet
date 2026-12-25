@@ -1,5 +1,5 @@
 import { firstLine, isRecord, textStart, trimString } from "../../platform/text"
-import type { McpGateway } from "./gateway"
+import type { McpGateway, McpUser } from "./gateway"
 import type { CometTool, ToolGroup } from "./tool"
 
 const str = (description: string) => ({ type: "string", description })
@@ -35,8 +35,8 @@ export const MCP_READ_RESOURCE: CometTool = {
   label: (s, done) => `${done ? "Read" : "Reading"} MCP resource${s ? ` ${s}` : ""}`,
 }
 
-export function mcpGatewayTools(gateway: McpGateway, dir: string): ToolGroup {
-  const enabled = gateway.enabledNames(dir)
+export function mcpGatewayTools(gateway: McpGateway, user: McpUser): ToolGroup {
+  const enabled = gateway.enabledNames(user)
   return {
     instructions: [
       "Comet manages external MCP servers through progressive disclosure (`mcp_search`, `mcp_describe`, `mcp_call`, `mcp_read_resource`).",
@@ -45,13 +45,13 @@ export function mcpGatewayTools(gateway: McpGateway, dir: string): ToolGroup {
     ].join("\n"),
     tools: [MCP_SEARCH, MCP_DESCRIBE, MCP_CALL, MCP_READ_RESOURCE],
     async call(name, input, signal) {
-      if (name === MCP_SEARCH.name) return { text: await gateway.search(dir, trimString(input.query), trimString(input.server)) }
-      if (name === MCP_DESCRIBE.name) return { text: JSON.stringify(await gateway.describe(dir, req(input, "server"), req(input, "tool")), null, 2) }
+      if (name === MCP_SEARCH.name) return { text: await gateway.search(user, trimString(input.query), trimString(input.server)) }
+      if (name === MCP_DESCRIBE.name) return { text: JSON.stringify(await gateway.describe(user, req(input, "server"), req(input, "tool")), null, 2) }
       if (name === MCP_CALL.name) {
         if (input.arguments !== undefined && !isRecord(input.arguments)) throw new Error('mcp_call field "arguments" must be a JSON object.')
-        return gateway.call(dir, req(input, "server"), req(input, "tool"), input.arguments ?? {}, signal)
+        return gateway.call(user, req(input, "server"), req(input, "tool"), input.arguments ?? {}, signal)
       }
-      if (name === MCP_READ_RESOURCE.name) return { text: await gateway.readResource(dir, req(input, "server"), trimString(input.uri), signal) }
+      if (name === MCP_READ_RESOURCE.name) return { text: await gateway.readResource(user, req(input, "server"), trimString(input.uri), signal) }
       throw new Error(`Unknown MCP gateway tool: ${name}`)
     },
   }

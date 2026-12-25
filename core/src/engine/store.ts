@@ -249,14 +249,17 @@ export class LoopStore implements ThreadMirror {
     )
   }
 
-  // The tasks of a thread, newest first. An agent switch gives the thread a new row, which keeps the tasks of the rows it was handed from.
-  // A fork copies its source's handoff, so the walk stops at one.
+  // The tasks of a thread, newest first.
   listTasks(threadId: string): MirroredThreadMeta[] {
     if (this.closed) return []
-    return this.q<ThreadRow>(`
-      WITH RECURSIVE line(id) AS (SELECT ? UNION SELECT t.handoff_from FROM threads t JOIN line ON t.id = line.id WHERE t.handoff_from IS NOT NULL AND t.forked_from IS NULL)
-      SELECT * FROM threads WHERE parent_thread_id IN (SELECT id FROM line) AND deleted = 0 ORDER BY updated_at DESC, rowid DESC
-    `).all(threadId).map(mapThreadRow)
+    return this.q<ThreadRow>("SELECT * FROM threads WHERE parent_thread_id = ? AND deleted = 0 ORDER BY updated_at DESC, rowid DESC").all(threadId).map(mapThreadRow)
+  }
+
+  // A thread whose row changes takes its tasks along, so one row owns each task. `earlier` moves only the tasks older than the row they leave.
+  moveTasks(from: string, to: string, { earlier = false } = {}) {
+    if (this.closed) return
+    if (earlier) this.q("UPDATE threads SET parent_thread_id = ?1 WHERE parent_thread_id = ?2 AND deleted = 0 AND rowid < (SELECT rowid FROM threads WHERE id = ?2)").run(to, from)
+    else this.q("UPDATE threads SET parent_thread_id = ? WHERE parent_thread_id = ? AND deleted = 0").run(to, from)
   }
 
   // The tasks that go when the thread's row does: its own and theirs, deepest first.
