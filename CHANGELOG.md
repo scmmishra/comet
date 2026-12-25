@@ -35,29 +35,25 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - A link to a file in a reply is now a chip with the file type's icon before the name.
 - ⌘Q now asks you to press it again before Comet quits. The second press counts while the message shows, for 5 seconds. Quit in the menu and in the Dock still quits at once.
 - Comet's core now runs on Bun 1.5 and is compiled ahead of time. It starts in about a third of the time and uses less than half the memory. A plugin builds about four times faster the first time. A plugin that does heavy computing may run slower.
-- A task an agent hands off now runs in the background by default. The agent goes on with other work, and gets the result in a message when the task ends. For a short task it can wait for the result, up to 45 seconds.
-- An agent can check on the tasks it handed off, wait for one and stop one. A task it stops says why, if the agent gave a reason, and sends nothing more to the thread.
-- An agent can send a message to a task it handed off, to correct it while it runs or to continue it after it ended. The task keeps its full context, also after Comet restarts.
-- An agent can hand a task to a new session of its own agent, with the same model and effort, and give the task a role, such as review or research.
-- The message that brings a task's result back to the agent now names the task and says whether it completed or failed. The agent reads a result over 16,000 bytes on demand.
-- An agent can read what a task it handed off said and did, not only its result.
-- When a task asks a question, the agent that handed it off is told and can answer it. You still see the question in the thread, and the first answer counts. Only you can answer a task's permission prompt.
-- A task an agent hands off can use your MCP servers, whichever agent does it. A call that needs your approval asks you in the thread that handed the task off.
-- A task an agent hands off can hand off tasks of its own, when its instructions say so. It reports only after they have reported to it. They show in the same thread, with their prompts and questions, and stopping a task stops the tasks under it.
-- Stop on a thread now stops every task it handed off, and the tasks under them. Before, it stopped only a task the agent was waiting for. The agent learns with your next message which tasks were stopped.
-- An agent that lists its tasks sees which results it never received, such as after Comet restarts.
-- A task Claude Code does can wait for a background command, such as a test run, before it reports. A command it does not wait for, such as a dev server, keeps running and does not hold the report.
-- A task's result names the commands that still run in it, and the agent that handed it off can list them.
-- An agent can give a task a Git worktree and a branch of its own, so tasks that run at once do not edit the same files. Uncommitted changes stay out of it. Comet never removes the worktree.
-- An agent can ask a task for its result as data, with a JSON Schema the result must match. This works the same with Claude Code, Codex and Antigravity.
-- Comet closes a finished task's session after 20 minutes with no command running, which frees its process. A later message to the task opens it again with its full context.
+- An agent can now manage the subagents it starts with `delegate`, on Claude Code, Codex or Antigravity. A subagent works in the background by default. Its agent goes on with other work, and gets the result in a message. For a short task it can wait for the result, up to 45 seconds.
+- An agent can check on a subagent, read what it said and did, and stop it. It can also send it a message, to correct it while it works or to continue it later. The subagent keeps its full context, also after Comet restarts.
+- An agent can start a subagent on its own agent, with the same model and effort, and give it a role, such as review or research.
+- An agent can give a subagent a Git worktree and a branch of its own, so subagents that work at once do not edit the same files. Uncommitted changes stay out of it. Comet never removes the worktree.
+- An agent can ask a subagent for its result as data, with a JSON Schema the result must match.
+- A subagent can use your MCP servers, whichever agent it runs on. A call that needs your approval asks you in the thread.
+- A subagent can start subagents of its own, when its instructions say so. They show in the same thread, with their prompts and questions. It reports only after they have reported to it.
+- When a subagent asks a question, the agent that started it can answer it. You see the question in the thread too, and the first answer counts. Only you can answer a permission prompt.
+- When a subagent finishes, fails or asks a question, the thread shows one quiet line that names its agent and its task. It does not look like a message you wrote, and it cannot be edited in the queue.
+- Stop on a thread now stops all its subagents, and the ones under them. It is there while only subagents work. Before, Stop ended only a subagent the agent was waiting for. The agent learns with your next message which ones were stopped.
+- A Claude Code subagent can wait for a background command, such as a test run, before it reports. A command it does not wait for, such as a dev server, keeps running, and the result names it.
+- Comet closes a subagent's session after 20 minutes with no work and no command running, which frees its process. A later message opens it again with its full context.
 
 ### Fixed
 
-- A task handed to another agent keeps its background commands running after it reports. If the agent goes on by itself when one ends, Comet sends its new answer to the thread. Before, the commands stopped as soon as the task ended.
+- A subagent on another agent keeps its background commands running after it reports. If it goes on by itself when one ends, Comet sends its new answer to the thread. Before, the commands stopped as soon as it reported.
 - When an agent asks to move its thread into a worktree, Review and `open_diff` show the worktree's uncommitted and branch changes at once. Before, they showed the old folder until the turn ended. The Space card names the worktree the thread moves to after the turn.
 - In a project that is a folder inside a repo, opening a file from Review opens the right file.
-- Handing a task from Antigravity to another agent no longer fails after 3 minutes. A long task runs on in the background, and its answer comes back to the thread when it ends.
+- A subagent that Antigravity starts on another agent no longer fails after 3 minutes. It works on in the background, and its answer comes back to the thread when it ends.
 - On iPhone and iPad, an open thread no longer redraws when an agent writes in another tab, or on each key you type. A reply's text is no longer parsed again each time its row redraws.
 - A message to Antigravity starts a new turn once the agent has replied and only a command or subagent it started while answering you still works. Before, it showed as steered into the old turn. The new turn keeps waiting on that work.
 - An Antigravity turn no longer stops at a passing `INVALID_ARGUMENT` (400) error from Google after the model has replied. Comet asks the agent to go on once, as it does for a passing 404.
