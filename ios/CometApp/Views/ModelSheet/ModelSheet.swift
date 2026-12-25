@@ -8,7 +8,8 @@ struct ModelSheet: View {
     enum HandOver {
         case none
         case note
-        case blocked
+        case agentWorks
+        case subagentsWork
     }
 
     enum Presentation {
@@ -124,7 +125,7 @@ struct ModelSheet: View {
 
     @ViewBuilder
     private func models(_ agent: AgentInfo) -> some View {
-        let blocked = !own && handOver == .blocked
+        let blocked = !own && (handOver == .agentWorks || handOver == .subagentsWork)
         let shown = agent.models(showingOlder: showOlder)
         VStack(spacing: 0) {
             if agent.models.isEmpty {
@@ -161,15 +162,22 @@ struct ModelSheet: View {
             }
             .background(groupFill, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .padding(.top, 16)
-        } else if handOver != .none {
-            Text(blocked
-                ? "\(choice.agent.displayName) is working on this thread. Stop it to hand the thread to \(agent.name)."
-                : "Picking a model hands this thread over to \(agent.name). Its first message carries the transcript.")
+        } else if let note = handOverNote(to: agent) {
+            Text(note)
                 .cometFont(13)
                 .foregroundStyle(CometTheme.fg3)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
+        }
+    }
+
+    private func handOverNote(to agent: AgentInfo) -> String? {
+        switch handOver {
+        case .none: nil
+        case .note: "Picking a model hands this thread over to \(agent.name). Its first message carries the transcript."
+        case .agentWorks: "\(choice.agent.displayName) is working on this thread. Stop it to hand the thread to \(agent.name)."
+        case .subagentsWork: "Subagents are working on this thread. Stop them to hand the thread to \(agent.name)."
         }
     }
 
@@ -284,14 +292,15 @@ struct ModelSheet: View {
 }
 
 extension ModelSheet {
-    // A thread's choices. Another agent's model hands the thread over, which waits until the agent stops.
+    // A thread's choices. Another agent's model hands the thread over, which waits until the agent and
+    // the subagents stop.
     init(store: CometStore, tab: TabInfo, viewing: AgentId? = nil, presentation: Presentation = .sheet) {
-        let tabId = tab.id
+        let tabId = tab.id, session = store.session(for: tab.id)
         self.init(
             agents: store.agents,
             choice: store.modelChoice(for: tab),
             viewing: viewing ?? Self.sceneAgent,
-            handOver: store.session(for: tabId).busy ? .blocked : .note,
+            handOver: session.busy ? .agentWorks : session.canStop ? .subagentsWork : .note,
             presentation: presentation,
             onPick: { store.pickModel(tabId: tabId, agent: $0, model: $1) },
             onEffort: { store.setEffort(tabId: tabId, $0) },

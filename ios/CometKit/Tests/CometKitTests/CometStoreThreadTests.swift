@@ -115,6 +115,16 @@ struct CometStoreThreadTests {
         #expect(store.tabs[0].model == "haiku", "a model of the same agent still changes")
     }
 
+    @Test(arguments: [("codex", "running", AgentId.claude), (nil, "running", .codex), ("codex", "completed", .codex)] as [(String?, String, AgentId)])
+    func `an idle thread keeps its agent only while a delegated task runs`(agent: String?, status: String, kept: AgentId) throws {
+        let store = try store()
+        let named = agent.map { #""agent": "\#($0)", "# } ?? ""
+        let event = #"{"kind": "subagent", "subagent": {"id": "s1", "description": "Review", \#(named)"status": "\#(status)", "startedAt": 1, "toolUses": 0, "items": []}}"#
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: try JSONDecoder().decode(ThreadEvent.self, from: Data(event.utf8))))
+        store.pickModel(tabId: "t1", agent: .codex, model: "gpt-5-codex")
+        #expect(store.tabs[0].agent == kept)
+    }
+
     @Test func `skills arrive per agent, and list only for an agent that runs slash commands`() throws {
         let store = try store()
         store.handleIncoming(try decode("""

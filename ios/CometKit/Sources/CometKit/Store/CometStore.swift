@@ -922,10 +922,10 @@ public final class CometStore {
     }
 
     // A model of another agent hands the thread over, which the core does when the saved tab names a new agent.
-    // A busy thread keeps its agent, as on the Mac.
+    // The core refuses that while the turn or a delegated task runs, so the thread keeps its agent until they stop.
     public func pickModel(tabId: String, agent: AgentId, model: String) {
         guard let tab = tabs.first(where: { $0.id == tabId }), let info = self.agent(agent) else { return }
-        if agent != tab.agent && session(for: tabId).busy { return }
+        if agent != tab.agent && session(for: tabId).canStop { return }
         guard let next = modelChoice(for: tab).picking(model, on: info, defaults: settings?.agents[agent.rawValue]) else { return }
         applyChoice(next, to: tabId)
     }
