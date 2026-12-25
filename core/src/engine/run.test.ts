@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import type { ThreadItem } from "@comet/protocol"
 import { fakeAgent } from "../test-support"
-import { startRun } from "./run"
+import { SessionRuns, startRun, type RunOutcome } from "./run"
 
 test("accumulates text.delta and thought.delta into subagent items and final outcome", async () => {
   const fake = fakeAgent("antigravity")
@@ -152,4 +152,53 @@ test("defers events emitted synchronously during driver.open() until session is 
   const failedRun = startRun(failDuringOpen, "/repo", { settings: { agent: "codex", model: "default", permissionMode: "default" } }, "Go", { request: () => {} })
   expect(fatalSent).toBe(0)
   expect(await failedRun.done).toEqual({ status: "failed", error: "boom" })
+})
+
+test("two runs on one session each report their own outcome, and startRun closes after its first", async () => {
+  const fake = fakeAgent("codex")
+  const driver = fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => s } })
+  const settings = { agent: "codex", model: "default", permissionMode: "default" } as const
+  const seen: ("began" | RunOutcome)[] = []
+  const runs = new SessionRuns(driver, "/repo", { settings, onSessionId: () => {} }, { request: () => {}, began: () => seen.push("began"), ended: (outcome) => seen.push(outcome) })
+  runs.send("Go")
+  const session = fake.sessions[0]!
+  session.emit({ kind: "item", item: { type: "text", id: "t1", text: "First.", done: true } })
+  session.finish()
+  expect(seen).toEqual(["began", { status: "completed", answer: "First.", stopReasons: [] }])
+  expect(runs.running).toBe(false)
+  runs.stop()
+  expect(fake.calls).toEqual(["send Go"])
+
+  session.emit({ kind: "status", busy: true })
+  expect(runs.running).toBe(true)
+  session.finish()
+  expect(seen.slice(2)).toEqual(["began", { status: "failed" }])
+  runs.close()
+  expect(fake.calls).toEqual(["send Go", "close"])
+  expect(seen).toHaveLength(4)
+
+  const once = startRun(driver, "/repo", { settings }, "Once", { request: () => {} })
+  fake.sessions[1]!.emit({ kind: "item", item: { type: "text", id: "t2", text: "Only.", done: true } })
+  fake.sessions[1]!.finish()
+  expect(await once.done).toEqual({ status: "completed", answer: "Only.", stopReasons: [] })
+  expect(fake.calls.slice(2)).toEqual(["send Once", "close"])
+})
+
+test("a turn the agent owed the last run does not end the next one", async () => {
+  const fake = fakeAgent("claude")
+  const driver = fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => s } })
+  const ended: RunOutcome[] = []
+  const runs = new SessionRuns(driver, "/repo", { settings: { agent: "claude", model: "default", permissionMode: "default" }, onSessionId: () => {} }, { request: () => {}, ended: (outcome) => ended.push(outcome) })
+  runs.send("Go")
+  const session = fake.sessions[0]!, settleOwed = session.oweTurn()
+  session.finish()
+  runs.stop()
+  expect(ended).toEqual([{ status: "stopped" }])
+  session.emit({ kind: "status", busy: true })
+  session.emit({ kind: "subagent.meta", subagent: { id: "s1", description: "Helper", status: "running", background: true, startedAt: 1, toolUses: 0 } })
+  session.finish()
+  settleOwed()
+  await Bun.sleep(0)
+  expect(ended).toHaveLength(1)
+  expect(runs.running).toBe(true)
 })

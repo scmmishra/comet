@@ -5,60 +5,101 @@ import { WorkWatch } from "./work"
 
 export type RunRequest = Extract<ThreadItem, { readonly type: "permission" | "question" }>
 export interface RunWatch { readonly item?: (item: ThreadItem) => void; readonly removeItems?: (ids: readonly string[]) => void; readonly request: (item: RunRequest, session: DriverSession) => void }
+export interface RunsWatch extends RunWatch { readonly began?: () => void; readonly ended: (outcome: RunOutcome) => void }
 export type RunOutcome =
   | { readonly status: "completed"; readonly answer: string; readonly stopReasons: readonly string[]; readonly output?: unknown }
   | { readonly status: "failed"; readonly error?: string; readonly lastAnswer?: string }
   | { readonly status: "stopped"; readonly lastAnswer?: string }
 export interface Run { readonly session: DriverSession; readonly done: Promise<RunOutcome>; stop(): void; close(): void }
 
-export function startRun(agent: Pick<Driver, "open">, dir: string, run: Pick<DriverSessionConfig, "settings" | "outputSchema">, prompt: string, watch: RunWatch): Run {
-  const items = new Map<string, ThreadItem>()
-  const early: ThreadEvent[] = []
-  let session: DriverSession | undefined
-  let failed = false, stopping = false, ended = false
-  const { promise: done, resolve } = Promise.withResolvers<RunOutcome>()
+export class SessionRuns {
+  readonly session: DriverSession
+  private readonly items = new Map<string, ThreadItem>()
+  private readonly work = new WorkWatch({ turnEnded: () => this.turnEnded(), subagentsEnded: () => { if (this.work.settled) this.turnEnded() } })
+  // What the session emits before its first message, held until that message begins a run.
+  private early?: ThreadEvent[] = []
+  private run?: { failed: boolean; stopping: boolean }
+  private closed = false
 
-  const finish = (stopped = false) => {
-    if (ended) return
-    ended = true
-    session?.close()
-    resolve(outcomeOf([...items.values()], stopped))
+  constructor(agent: Pick<Driver, "open">, dir: string, config: DriverSessionConfig, private readonly watch: RunsWatch) {
+    this.session = agent.open(dir, (event) => this.take(event), config)
   }
-  const turnEnded = () => {
-    if (stopping || failed) return finish(stopping)
-    if (!work.settled) return
-    const owed = session?.owedTurn?.()
-    if (!owed) return finish()
-    void owed.then(() => session?.busy || finish())
+
+  get running() { return this.run !== undefined }
+  get subagentIds() { return this.work.subagentIds }
+
+  send(prompt: string) {
+    this.begin()
+    const early = this.early ?? []
+    this.early = undefined
+    for (const event of early) this.take(event)
+    if (this.run) this.session.send(prompt)
   }
-  const work = new WorkWatch({ turnEnded, subagentsEnded: () => { if (work.settled) turnEnded() } })
-  const setItem = (item: ThreadItem) => { items.set(item.id, item); watch.item?.(item) }
-  const emit = (event: ThreadEvent) => {
-    if (ended) return
-    if (!session) return void early.push(event)
-    if (event.kind === "status" && event.busy) failed = false
-    work.take(event)
-    if (event.kind === "items.remove") { event.ids.forEach((id) => items.delete(id)); watch.removeItems?.(event.ids); return }
+  stop() {
+    if (!this.run) return
+    if (!this.session.busy) return this.end(true)
+    this.run.stopping = true
+    void this.session.interrupt().catch(() => undefined)
+  }
+  fail(message: string) {
+    if (!this.run) return
+    this.items.set("run-failed", { type: "error", id: "run-failed", message })
+    this.end()
+  }
+  close() {
+    if (this.closed) return
+    this.closed = true
+    this.session.close()
+    this.end(true)
+  }
+
+  private begin() {
+    if (this.run) return
+    this.items.clear()
+    this.run = { failed: false, stopping: false }
+    this.watch.began?.()
+  }
+  private end(stopped = false) {
+    if (!this.run) return
+    this.run = undefined
+    this.watch.ended(outcomeOf([...this.items.values()], stopped))
+  }
+  private turnEnded() {
+    const run = this.run
+    if (!run) return
+    if (run.stopping || run.failed) return this.end(run.stopping)
+    if (!this.work.settled) return
+    const owed = this.session.owedTurn?.()
+    if (!owed) return this.end()
+    void owed.then(() => { if (this.run === run && !this.session.busy) this.end() })
+  }
+  private setItem(item: ThreadItem) { this.items.set(item.id, item); this.watch.item?.(item) }
+  private take(event: ThreadEvent) {
+    if (this.closed) return
+    if (this.early) return void this.early.push(event)
+    if (event.kind === "status" && event.busy) { this.begin(); this.run!.failed = false }
+    this.work.take(event)
+    if (event.kind === "items.remove") { event.ids.forEach((id) => this.items.delete(id)); this.watch.removeItems?.(event.ids); return }
     if (event.kind === "text.delta" || event.kind === "thought.delta") {
-      const current = items.get(event.id)
-      if (event.kind === "text.delta" && current?.type === "text") setItem({ ...current, text: current.text + event.delta })
-      else if (event.kind === "thought.delta" && current?.type === "thinking") setItem({ ...current, text: current.text + event.delta, ...(event.label !== undefined ? { label: event.label } : {}) })
+      const current = this.items.get(event.id)
+      if (event.kind === "text.delta" && current?.type === "text") this.setItem({ ...current, text: current.text + event.delta })
+      else if (event.kind === "thought.delta" && current?.type === "thinking") this.setItem({ ...current, text: current.text + event.delta, ...(event.label !== undefined ? { label: event.label } : {}) })
       return
     }
     if (event.kind !== "item") return
-    if (event.item.type === "permission" || event.item.type === "question") return watch.request(event.item, session)
+    if (event.item.type === "permission" || event.item.type === "question") return this.watch.request(event.item, this.session)
     if (event.item.type === "user") return
-    setItem(event.item)
-    if (event.item.type === "error") { failed = true; if (!session.busy) finish() }
+    this.setItem(event.item)
+    if (event.item.type === "error" && this.run) { this.run.failed = true; if (!this.session.busy) this.end() }
   }
-  session = agent.open(dir, emit, { ...run, onSessionId: () => {}, ephemeral: true, reportsIdle: true })
-  for (const event of early.splice(0)) emit(event)
-  if (!ended) session.send(prompt)
-  return {
-    session, done,
-    stop: () => { if (!ended) { if (!session.busy) finish(true); else { stopping = true; void session.interrupt().catch(() => undefined) } } },
-    close: () => finish(true),
-  }
+}
+
+/** One run in a session that is never saved, and closes when the run ends. */
+export function startRun(agent: Pick<Driver, "open">, dir: string, run: Pick<DriverSessionConfig, "settings" | "outputSchema">, prompt: string, watch: RunWatch): Run {
+  const { promise: done, resolve } = Promise.withResolvers<RunOutcome>()
+  const runs: SessionRuns = new SessionRuns(agent, dir, { ...run, onSessionId: () => {}, ephemeral: true, reportsIdle: true }, { ...watch, ended: (outcome) => { runs.close(); resolve(outcome) } })
+  runs.send(prompt)
+  return { session: runs.session, done, stop: () => runs.stop(), close: () => runs.close() }
 }
 
 export const notReady = (info: AgentInfo) => (info.state === "ready" ? undefined : `${info.name} is not ready: ${(info.problem ?? info.state).replace(/\.$/, "")}.`)

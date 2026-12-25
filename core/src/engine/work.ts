@@ -7,6 +7,7 @@ export class WorkWatch {
   private readonly subagents = new Set<string>()
   constructor(private readonly ends: WorkEnds) {}
 
+  get subagentIds() { return [...this.subagents] }
   get settled() { return !this.turnRuns && !this.subagents.size }
 
   take(event: ThreadEvent) {

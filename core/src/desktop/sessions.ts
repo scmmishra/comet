@@ -329,7 +329,7 @@ export class Sessions {
       if (shows) { this.store.addQueue(shows, text, [], false); this.sendNextQueued(shows) } else if (key) this.store.putFirstKeyedQueue(tab.project, key, [{ id: crypto.randomUUID(), text }])
     })
     const taskEnded = () => onceReady((live) => { if (!current()) this.releaseParked(live) })
-    const handoffs = this.hooks.delegations.open({ wake, taskEnded, escapesMidPromptSlashCommands: agent.escapesMidPromptSlashCommands, project: tab.project, settings: () => this.store.findTab(tab.id) ?? tab, emit: (e) => onceReady(() => { created!.liveState.take(e); if (e.kind === "subagent" || e.kind === "subagent.meta") this.notifyActiveTurns(); if (current()) this.coalescer.push(tab.id, e) }) })
+    const handoffs = this.hooks.delegations.open({ threadId, wake, taskEnded, escapesMidPromptSlashCommands: agent.escapesMidPromptSlashCommands, project: tab.project, settings: () => this.store.findTab(tab.id) ?? tab, emit: (e) => onceReady(() => { created!.liveState.take(e); if (e.kind === "subagent" || e.kind === "subagent.meta") this.notifyActiveTurns(); if (current()) this.coalescer.push(tab.id, e) }) })
     const tools = this.hooks.tools.open([handoffs.tools, ...this.tools(tab, agent, key, () => created!)])
     const followEvent = this.follow(tab, key, () => created!)
     let handing = !row.nativeSessionId ? handoff : undefined, wasReplaying = !!row.replayReason, advertisedId = publicSessionId(row), advertisedAgent = row.agent

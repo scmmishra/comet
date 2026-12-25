@@ -48,7 +48,7 @@ test("supports agent/model metadata and incremental addItems/removeItems updates
   const events: ThreadEvent[] = []
   const tracker = new SubagentTracker((event) => events.push(event))
 
-  tracker.open("delegated:1", {
+  tracker.open("thr_1", {
     description: "Review login",
     agent: "codex",
     model: "GPT-6",
@@ -56,21 +56,21 @@ test("supports agent/model metadata and incremental addItems/removeItems updates
     prompt: "Check login",
     startedAt: 200,
   })
-  expect(tracker.get("delegated:1")).toMatchObject({ id: "delegated:1", agent: "codex", model: "GPT-6", toolUses: 0 })
+  expect(tracker.get("thr_1")).toMatchObject({ id: "thr_1", agent: "codex", model: "GPT-6", toolUses: 0 })
 
   const readTool = toolItem("t1")
   const msg1: ThreadItem = { type: "text", id: "txt1", text: "Scanning", done: false }
-  expect(tracker.addItems("delegated:1", [readTool, msg1], true)).toBe(true)
-  expect(tracker.get("delegated:1")?.toolUses).toBe(1)
-  expect(events.at(-1)).toEqual({ kind: "subagent.items", id: "delegated:1", items: [readTool, msg1], toolUses: 1 })
+  expect(tracker.addItems("thr_1", [readTool, msg1], true)).toBe(true)
+  expect(tracker.get("thr_1")?.toolUses).toBe(1)
+  expect(events.at(-1)).toEqual({ kind: "subagent.items", id: "thr_1", items: [readTool, msg1], toolUses: 1 })
 
-  expect(tracker.removeItems("delegated:1", ["missing"])).toBe(false)
+  expect(tracker.removeItems("thr_1", ["missing"])).toBe(false)
   const writeTool: ThreadItem = { ...toolItem("t2"), name: "Edit" }
-  expect(tracker.removeItems("delegated:1", ["txt1"])).toBe(true)
-  expect(tracker.addItems("delegated:1", [writeTool], true)).toBe(true)
+  expect(tracker.removeItems("thr_1", ["txt1"])).toBe(true)
+  expect(tracker.addItems("thr_1", [writeTool], true)).toBe(true)
   expect(events.slice(-2)).toEqual([
-    { kind: "subagent.items.remove", id: "delegated:1", ids: ["txt1"] },
-    { kind: "subagent.items", id: "delegated:1", items: [writeTool], toolUses: 2 },
+    { kind: "subagent.items.remove", id: "thr_1", ids: ["txt1"] },
+    { kind: "subagent.items", id: "thr_1", items: [writeTool], toolUses: 2 },
   ])
-  expect(tracker.get("delegated:1")?.items).toEqual([readTool, writeTool])
+  expect(tracker.get("thr_1")?.items).toEqual([readTool, writeTool])
 })

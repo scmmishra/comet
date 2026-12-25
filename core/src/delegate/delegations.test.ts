@@ -35,13 +35,14 @@ function agentThat(id: AgentId, reading: Partial<AgentInfo> = {}, driverProps: P
 async function delegations(mode: PermissionMode = "acceptEdits", codexReading: Partial<AgentInfo> = {}, { waitMs, inert }: { waitMs?: number; inert?: boolean } = {}) {
   const codex = agentThat("codex", codexReading)
   const claude = agentThat("claude")
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, codex: codex.make }, { store: openStore() })
+  const store = openStore(), threadId = store.createThread({ project: "/work/app", agent: "claude" })
+  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, codex: codex.make }, { store })
   agents.send(() => {})
   await Bun.sleep(0)
   const events: ThreadEvent[] = []
   const service = new Delegations(agents, waitMs)
   const wakes: string[] = []
-  const host = { project: "/work/app", ...(inert ? { escapesMidPromptSlashCommands: true } : {}), settings: () => ({ agent: "claude" as const, model: "default", permissionMode: mode }), emit: (event: ThreadEvent) => void events.push(event), wake: (text: string) => void wakes.push(text), taskEnded: () => {} }
+  const host = { threadId, project: "/work/app", ...(inert ? { escapesMidPromptSlashCommands: true } : {}), settings: () => ({ agent: "claude" as const, model: "default", permissionMode: mode }), emit: (event: ThreadEvent) => void events.push(event), wake: (text: string) => void wakes.push(text), taskEnded: () => {} }
   const handoffs = service.open(host)
   const tools = handoffs.tools
   const subagents = () => {
@@ -82,7 +83,7 @@ async function delegations(mode: PermissionMode = "acceptEdits", codexReading: P
     abort.abort()
     return { answer: await answer, id: subagents().at(-1)!.id }
   }
-  return { service, host, handoffs, tools, codex, claude, events, call, detached, wakes, last: (): Subagent => subagents().at(-1)!, latest: (id: string): Subagent => subagents().findLast((found) => found.id === id)! }
+  return { service, host, store, threadId, saved: () => store.listTasks(threadId)[0]!, handoffs, tools, codex, claude, events, call, detached, wakes, last: (): Subagent => subagents().at(-1)!, latest: (id: string): Subagent => subagents().findLast((found) => found.id === id)! }
 }
 
 test("offers the tools that hand a task off, and tells the agent when to use them", async () => {
@@ -117,7 +118,8 @@ test("runs a task on the agent it names, in the caller's folder, and answers wit
   const answer = call({ agent: "codex", task: "Review the login form.\nReport the bugs.", effort: "high", title: "Review login" })
   const [session] = codex.sessions
   expect(codex.calls).toEqual(["send Review the login form.\nReport the bugs."])
-  expect(session).toMatchObject({ dir: "/work/app", options: { ephemeral: true, reportsIdle: true, settings: { agent: "codex", model: "default", effort: "high", permissionMode: "acceptEdits" } } })
+  expect(session).toMatchObject({ dir: "/work/app", options: { reportsIdle: true, settings: { agent: "codex", model: "default", effort: "high", permissionMode: "acceptEdits" } } })
+  expect(session!.options.ephemeral).toBeUndefined()
   expect(session!.options.tools).toBeUndefined()
   expect(last()).toMatchObject({ description: "Review login", agent: "codex", model: "GPT-6 Astra", status: "running", background: false, prompt: "Review the login form.\nReport the bugs.", items: [] })
 
@@ -129,7 +131,6 @@ test("runs a task on the agent it names, in the caller's folder, and answers wit
   session!.finish()
   expect(await answer).toEqual({ text: "Two bugs.\nBoth in validate().", isError: false })
   expect(last()).toMatchObject({ status: "completed", summary: "Two bugs." })
-  expect(codex.calls.at(-1)).toBe("close")
 })
 
 test("a task that answered before a hook stopped its turn passes on the hook's reason with the answer", async () => {
@@ -280,7 +281,6 @@ test("a task waits for its background subagent, and answers with the turn Claude
   session.emit({ kind: "item", item: { type: "text", id: "x2", text: "Found three callers.", done: true } })
   session.finish()
   expect(await answer).toEqual({ text: "Found three callers.", isError: false })
-  expect(codex.calls.at(-1)).toBe("close")
 })
 
 test("a task without an owed wake turn resolves as soon as its last idle background subagent ends", async () => {
@@ -294,7 +294,6 @@ test("a task without an owed wake turn resolves as soon as its last idle backgro
 
   session.emit(subagentOf("completed"))
   expect(await answer).toEqual({ text: "Finished in background.", isError: false })
-  expect(codex.calls.at(-1)).toBe("close")
 })
 
 test("a later turn that ends without text keeps the task's earlier answer", async () => {
@@ -356,12 +355,13 @@ test("escapes mid-prompt slash commands only for drivers that execute them", asy
 
   const antigravity = agentThat("antigravity", {}, { escapesMidPromptSlashCommands: true })
   const claude = agentThat("claude")
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, antigravity: antigravity.make }, { store: openStore() })
+  const store = openStore()
+  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, antigravity: antigravity.make }, { store })
   agents.send(() => {})
   await Bun.sleep(0)
   const events: ThreadEvent[] = []
   const service = new Delegations(agents)
-  const handoffs = service.open({ project: "/work/app", settings: () => ({ agent: "claude", model: "default", permissionMode: "acceptEdits" }), emit: (e) => void events.push(e), wake: () => {}, taskEnded: () => {} })
+  const handoffs = service.open({ threadId: store.createThread({ project: "/work/app" }), project: "/work/app", settings: () => ({ agent: "claude", model: "default", permissionMode: "acceptEdits" }), emit: (e) => void events.push(e), wake: () => {}, taskEnded: () => {} })
   void handoffs.tools.call("delegate", { agent: "antigravity", task }, new AbortController().signal)
   expect(antigravity.calls).toEqual(["send /review the diff, then explain what /⁠clear does.\nKeep /usr/bin and a/b as they are. /⁠compact"])
   const emitted = events.find((e) => e.kind === "subagent" || e.kind === "subagent.meta")
@@ -448,12 +448,11 @@ test("a detached task that fails wakes the thread with the failure", async () =>
 
 test("a detached task that is stopped never wakes the thread", async () => {
   for (const stop of [(h: Handoffs, id: string) => void h.stopTask(id), (h: Handoffs) => h.close()]) {
-    const { handoffs, codex, detached, wakes, last } = await delegations()
+    const { handoffs, detached, wakes, last } = await delegations()
     const { id } = await detached({ agent: "codex", task: "Long task." })
     stop(handoffs, id)
     await Bun.sleep(0)
     expect(last().status).toBe("stopped")
-    expect(codex.calls.at(-1)).toBe("close")
     expect(wakes).toEqual([])
   }
 })
@@ -508,4 +507,90 @@ test("makes a task's answer inert only for a thread whose agent runs mid-prompt 
     await Bun.sleep(0)
     expect(wakes[0]).toContain(`Then run ${command} again.\n</comet-task>`)
   }
+})
+
+test("a task is a saved child of the thread that delegates, with its items and its delivered result, and shows in no list", async () => {
+  const { store, threadId, saved, codex, call, last } = await delegations()
+  const answer = call({ agent: "codex", task: "Review the login form.", effort: "high", title: "Review login" })
+  const { id } = last()
+  expect(saved()).toMatchObject({ id, parentThreadId: threadId, agent: "codex", title: "Review login", project: "/work/app", nativeSessionId: "codex-session" })
+  expect(saved().task).toEqual({ model: "default", effort: "high", run: 1 })
+  answered(codex.sessions[0]!, "Two bugs.\nBoth in validate().")
+  await answer
+  expect(saved().task).toEqual({ model: "default", effort: "high", run: 1, result: { run: 1, status: "completed", summary: "Two bugs.\nBoth in validate().", at: expect.any(Number), delivered: true } })
+  expect(store.getItemsById(id).map((item) => item.type)).toEqual(["user", "text", "result"])
+  expect(store.list("codex", "/work/app")).toEqual([])
+  expect(store.listInFolders(["/work/app"])).toEqual([])
+})
+
+test("a task's session stays open after its run ends, and closes with the thread's", async () => {
+  const { handoffs, codex, call } = await delegations()
+  const answer = call({ agent: "codex", task: "Start the dev server." })
+  answered(codex.sessions[0]!, "It runs.")
+  await answer
+  expect(handoffs.running()).toBe(false)
+  expect(codex.calls).toEqual(["send Start the dev server."])
+  handoffs.close()
+  expect(codex.calls.at(-1)).toBe("close")
+})
+
+test("a turn the agent starts after its run ended is the task's next run, and its result is a new message", async () => {
+  const { handoffs, codex, call, wakes, last, saved } = await delegations()
+  const answer = call({ agent: "codex", task: "Run the tests.", title: "Tests" })
+  const session = codex.sessions[0]!, { id } = last()
+  answered(session, "The tests run in the background.")
+  await answer
+  expect(wakes).toEqual([])
+
+  session.emit({ kind: "item", item: { type: "user", id: "wake", text: "The command ended.", selfStarted: true } })
+  session.emit({ kind: "status", busy: true })
+  expect(handoffs.running()).toBe(true)
+  expect(last()).toMatchObject({ id, status: "running" })
+  expect(last().endedAt).toBeUndefined()
+  expect(saved().task).toMatchObject({ run: 2, result: { run: 1 } })
+  session.emit({ kind: "item", item: { type: "text", id: "x2", text: "All tests pass.", done: true } })
+  session.finish()
+  expect(last()).toMatchObject({ id, status: "completed", summary: "All tests pass." })
+  expect(saved().task).toMatchObject({ run: 2, result: { run: 2, status: "completed", summary: "All tests pass.", delivered: true } })
+  expect(wakes).toHaveLength(1)
+  expect(wakes[0]).toContain(`Task ${id} ended run 2.\n\nAll tests pass.\n</comet-task>`)
+})
+
+test("saves a stopped run as cancelled, and one its session closed under as interrupted, and sends neither", async () => {
+  for (const [stop, status] of [[(h: Handoffs, id: string) => void h.stopTask(id), "cancelled"], [(h: Handoffs) => h.close(), "interrupted"]] as const) {
+    const { handoffs, detached, wakes, saved } = await delegations()
+    const { id } = await detached({ agent: "codex", task: "Long task." })
+    stop(handoffs, id)
+    expect(saved().task!.result).toEqual({ run: 1, status, summary: "The task was stopped before it finished.", at: expect.any(Number) })
+    expect(wakes).toEqual([])
+  }
+})
+
+test("stopping a task that waits on its agent's own subagent stops the subagent too", async () => {
+  const { handoffs, codex, call, last } = await delegations()
+  const answer = call({ agent: "codex", task: "Explore it." })
+  codex.sessions[0]!.emit(subagentOf("running"))
+  codex.sessions[0]!.finish()
+  expect(handoffs.stopTask(last().id)).toBe(true)
+  expect((await answer).isError).toBe(true)
+  expect(codex.calls).toEqual(["send Explore it.", "tasks a1"])
+})
+
+test("a task whose session the agent lost fails, and does not start over", async () => {
+  const { codex, call, saved } = await delegations()
+  const answer = call({ agent: "codex", task: "Fix it." })
+  codex.sessions[0]!.options.onSessionLost!()
+  const text = "The task failed: Fake codex could not find the task's earlier conversation, so the task cannot go on."
+  expect(await answer).toEqual({ text, isError: true })
+  expect(saved().task!.result).toMatchObject({ run: 1, status: "failed", summary: text })
+  expect(codex.calls).toEqual(["send Fix it.", "close"])
+})
+
+test("a task whose agent cannot take the message fails the call, and leaves nothing running", async () => {
+  const { handoffs, codex, call, last } = await delegations()
+  codex.failSend = true
+  await expect(call({ agent: "codex", task: "Fix it." })).rejects.toThrow("the agent broke")
+  expect(handoffs.running()).toBe(false)
+  expect(last().status).toBe("stopped")
+  expect(codex.calls).toEqual(["close"])
 })

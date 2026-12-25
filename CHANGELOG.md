@@ -38,6 +38,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 ### Fixed
 
+- A task handed to another agent keeps its background commands running after it reports. If the agent goes on by itself when one ends, Comet sends its new answer to the thread. Before, the commands stopped as soon as the task ended.
 - When an agent asks to move its thread into a worktree, Review and `open_diff` show the worktree's uncommitted and branch changes at once. Before, they showed the old folder until the turn ended. The Space card names the worktree the thread moves to after the turn.
 - In a project that is a folder inside a repo, opening a file from Review opens the right file.
 - Handing a task from Antigravity to another agent no longer fails after 3 minutes. A long task runs on in the background, and its answer comes back to the thread when it ends.

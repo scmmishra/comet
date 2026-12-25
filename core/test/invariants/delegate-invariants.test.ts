@@ -47,6 +47,7 @@ async function world() {
   const opened: string[] = []
   const ended = { count: 0 }
   const handoffs = new Delegations(agents, 60_000).open({
+    threadId: store.createThread({ project: "/work/app" }),
     project: "/work/app",
     settings: () => ({ agent: "codex", model: "default", permissionMode: "default" }),
     emit: (event) => void (event.kind === "subagent.meta" && !opened.includes(event.subagent.id) && opened.push(event.subagent.id)),
