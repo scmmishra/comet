@@ -490,7 +490,7 @@ impl Comet {
             Some(at) if at.elapsed() < STOP_AGAIN => self.interrupt(tab),
             _ => {
                 self.drafts.escaped_at = Some(Instant::now());
-                let what = if self.busy(tab) { self.agent_name(self.tab_agent(tab)) } else { "the delegated tasks" };
+                let what = if self.busy(tab) { self.agent_name(self.tab_agent(tab)) } else { "the subagents" };
                 self.toasts.show(format!("Press Esc again to stop {what}."), false);
             }
         }
@@ -1864,7 +1864,7 @@ mod tests {
             let mut rt = idle_with(Some("codex"), "running");
             press(&mut rt, Key::Escape);
             assert!(sent(&rt, "session.interrupt").is_empty());
-            assert_eq!(rt.state.toasts.messages(), ["Press Esc again to stop the delegated tasks."]);
+            assert_eq!(rt.state.toasts.messages(), ["Press Esc again to stop the subagents."]);
             press(&mut rt, Key::Escape);
             assert_eq!(sent(&rt, "session.interrupt").len(), 1);
         }
