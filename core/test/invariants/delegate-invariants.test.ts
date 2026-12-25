@@ -109,7 +109,7 @@ test("property: every task answers its call or wakes the thread exactly once, un
           if (!task.ended) stop(task)
           break
         case 5:
-          for (const t of live()) if (!t.detached) stop(t)
+          for (const t of live()) stop(t)
           handoffs.stop()
           break
         case 6:

@@ -44,6 +44,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - When a task asks a question, the agent that handed it off is told and can answer it. You still see the question in the thread, and the first answer counts. Only you can answer a task's permission prompt.
 - A task an agent hands off can use your MCP servers, whichever agent does it. A call that needs your approval asks you in the thread that handed the task off.
 - A task an agent hands off can hand off tasks of its own, when its instructions say so. It reports only after they have reported to it. They show in the same thread, with their prompts and questions, and stopping a task stops the tasks under it.
+- Stop on a thread now stops every task it handed off, and the tasks under them. Before, it stopped only a task the agent was waiting for. The agent learns with your next message which tasks were stopped.
 - An agent that lists its tasks sees which results it never received, such as after Comet restarts.
 - A task Claude Code does can wait for a background command, such as a test run, before it reports. A command it does not wait for, such as a dev server, keeps running and does not hold the report.
 - A task's result names the commands that still run in it, and the agent that handed it off can list them.

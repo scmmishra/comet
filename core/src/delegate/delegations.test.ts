@@ -230,11 +230,13 @@ test("a task that ends without an answer says so", async () => {
   expect(await answer).toMatchObject({ status: "failed", summary: "The task ended without an answer." })
 })
 
+const USER_STOPPED = "Stopped when the user stopped the thread that delegated it."
+
 test("a stopped thread stops its tasks, and a task that was stopped or failed says so", async () => {
   const { handoffs, codex, call, last } = await delegations()
   const stopped = call({ agent: "codex", task: "Long task." })
   handoffs.stop()
-  expect(await stopped).toMatchObject({ status: "cancelled", summary: "The task was stopped before it finished." })
+  expect(await stopped).toMatchObject({ status: "cancelled", summary: `${USER_STOPPED}\n\nThe task was stopped before it finished.` })
   expect(last().status).toBe("stopped")
 
   const failed = call({ agent: "codex", task: "Bad task." })
@@ -354,7 +356,7 @@ test("a task stopped in its turn waits for that turn to end, whatever its subage
   const answer = call({ agent: "codex", task: "Explore it." })
   codex.sessions[0]!.emit(subagentOf("running"))
   handoffs.stop()
-  expect(await answer).toMatchObject({ status: "cancelled", summary: "The task was stopped before it finished." })
+  expect((await answer).status).toBe("cancelled")
 })
 
 test("escapes mid-prompt slash commands only for drivers that execute them", async () => {
@@ -688,21 +690,59 @@ test("a background task that is stopped never wakes the thread", async () => {
   }
 })
 
-test("stopping the turn stops a task its call still waits on, and leaves a detached one running", async () => {
-  const { handoffs, codex, call, detached, wakes, last, latest } = await delegations()
-  expect(handoffs.running()).toBe(false)
-  await detached({ agent: "codex", task: "Long task." })
-  const earlier = last()
-  const waiting = call({ agent: "codex", task: "Second task." })
-  expect(handoffs.running()).toBe(true)
-  handoffs.stop()
-  await waiting
-  expect(last().status).toBe("stopped")
-  expect(latest(earlier.id).status).toBe("running")
+test("Stop on the thread stops every running task, also one from an earlier turn and one with no wait, and none sends a message", async () => {
+  const { handoffs, codex, call, detached, use, wakes, store, threadId } = await delegations()
+  const { id: continued } = await detached({ agent: "codex", task: "Earlier task." })
   answered(codex.sessions[0]!, "Done.")
-  await Bun.sleep(0)
-  expect(wakes).toHaveLength(1)
+  await use("task_send", { task: continued, message: "Go on." })
+  await detached({ agent: "codex", task: "Long task." })
+  const waiting = call({ agent: "codex", task: "Second task." })
+  wakes.length = 0
+  handoffs.stop()
+  expect((await waiting).status).toBe("cancelled")
   expect(handoffs.running()).toBe(false)
+  expect(store.listTasks(threadId).map(({ task }) => [task!.result!.status, task!.result!.summary.split("\n\n")[0]])).toEqual(Array(3).fill(["cancelled", USER_STOPPED]))
+  codex.sessions[1]!.emit({ kind: "status", busy: true })
+  await Bun.sleep(0)
+  expect(handoffs.running()).toBe(false)
+  expect(wakes).toEqual([])
+})
+
+const noteOf = (...lines: string[]) => `Note: Stop on this thread also stopped these delegated tasks before they finished. They will not report back on their own, so check them with task_status and start again what you still need:\n${lines.join("\n")}`
+
+test("the note names the tasks Stop stopped until it is sent, and no finished, cancelled or restarted one", async () => {
+  const { handoffs, codex, detached, use } = await delegations()
+  handoffs.stop()
+  expect(handoffs.stopNote()).toBeUndefined()
+  const start = async (title: string) => (await detached({ agent: "codex", task: "Work.", title })).id
+  await start("Finished")
+  answered(codex.sessions[0]!, "Done.")
+  handoffs.stop()
+  expect(handoffs.stopNote()).toBeUndefined()
+  const cancelled = await start("Cancelled")
+  codex.slowInterrupt = true
+  await use("task_cancel", { task: cancelled })
+  codex.slowInterrupt = false
+  const first = await start("First")
+  handoffs.stop()
+  const second = await start("Second")
+  handoffs.stop()
+  const lines = [`- ${first} (First)`, `- ${second} (Second)`]
+  expect([noteOf(...lines), noteOf(...lines.toReversed())]).toContain(handoffs.stopNote()!)
+  await use("task_send", { task: second, message: "Go on." })
+  expect(handoffs.stopNote()).toBe(noteOf(lines[0]!))
+  handoffs.stopNoteSent()
+  expect(handoffs.stopNote()).toBeUndefined()
+})
+
+test("the note names 10 tasks and counts the rest, and is made inert for an agent that runs commands mid-prompt", async () => {
+  const { handoffs, detached } = await delegations("acceptEdits", {}, { inert: true })
+  for (let at = 0; at < 12; at++) await detached({ agent: "codex", task: "Work.", title: "Run /clear now" })
+  handoffs.stop()
+  const lines = handoffs.stopNote()!.split("\n")
+  expect(lines).toHaveLength(12)
+  for (const line of lines.slice(1, 11)) expect(line).toMatch(/^- thr_\S+ \(Run \/\u2060clear now\)$/)
+  expect(lines.at(-1)).toBe("And 2 more.")
 })
 
 test("a wait that outlasts a slow stop ends on its limit, and promises no wake", async () => {
@@ -1614,10 +1654,27 @@ test("cancelling a task stops the tasks under it first, deepest first, and none 
     expect(events.flatMap((event) => (event.kind === "subagent.meta" && event.subagent.status === "stopped" ? [event.subagent.id] : []))).toEqual(ids.toReversed())
     expect(ids.map((_, at) => result(at)!.status)).toEqual(["cancelled", "cancelled", "cancelled"])
     expect(result(0)!.summary).toStartWith("Stopped by the agent that delegated it: Wrong branch.\n\nThe task was stopped before it finished.")
+    for (const at of [1, 2]) expect(result(at)!.summary).toStartWith("The task was stopped before it finished.")
     expect(codex.calls.filter((call) => call.startsWith("send "))).toHaveLength(3)
     expect(wakes).toEqual([])
     expect(handoffs.running()).toBe(false)
   }
+})
+
+test("Stop on the thread stops tasks at every depth, leaves first, and its note names only the thread's own", async () => {
+  const { ids, codex, events, wakes, result, handoffs } = await nested(3)
+  events.length = 0
+  handoffs.stop()
+  await Bun.sleep(0)
+  expect(events.flatMap((event) => (event.kind === "subagent.meta" && event.subagent.status === "stopped" ? [event.subagent.id] : []))).toEqual(ids.toReversed())
+  for (const at of [0, 1, 2]) {
+    expect(result(at)!.status).toBe("cancelled")
+    expect(result(at)!.summary).toStartWith(USER_STOPPED)
+  }
+  expect(codex.calls.filter((call) => call.startsWith("send "))).toHaveLength(3)
+  expect(wakes).toEqual([])
+  expect(handoffs.running()).toBe(false)
+  expect(handoffs.stopNote()).toBe(noteOf(`- ${ids[0]} (Task 0.)`))
 })
 
 test("a cancel drops a result the task did not read, and stops a task it delegates while it stops", async () => {

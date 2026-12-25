@@ -8,11 +8,13 @@ import { firstLine } from "../platform/text"
 import type { LiveTask } from "./status"
 import { taskWords, type SendMode } from "./tools"
 
+/** Who stopped a task: the user, with Stop on the thread at the top, or the agent that delegated it, with a reason. */
+export type StopCause = { readonly by: "user" } | { readonly by: "agent"; readonly reason: string }
 /** The tasks under a thread or a task, at any depth. */
 export interface TasksUnder {
   answerPermission(requestId: string, answer: PermissionAnswer): boolean
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined): boolean
-  pending(): ThreadItem[]; running(): boolean; idle(): boolean; stopAll(): void; stopTask(id: string): boolean; close(): void
+  pending(): ThreadItem[]; running(): boolean; idle(): boolean; stopAll(cause?: StopCause): void; stopTask(id: string): boolean; close(): void
 }
 export interface TaskSpec {
   readonly id: string; readonly run: number; readonly driver: Driver; readonly project: string; readonly settings: RunSettings
@@ -51,7 +53,7 @@ export class DelegatedTask implements LiveTask {
   private run: number
   settings: RunSettings
   // Outlives the run it stopped, until the next message to the task. Meanwhile a turn the agent starts by itself is stopped, and is no run.
-  private stopped?: { readonly status: "cancelled" | "interrupted"; readonly reason?: string }
+  private stopped?: { readonly status: "cancelled" | "interrupted"; readonly cause?: StopCause }
   private quiet = false
   private over = false
   private idleTimer?: ReturnType<typeof setTimeout>
@@ -78,7 +80,6 @@ export class DelegatedTask implements LiveTask {
   get running() { return (this.runs.running && !this.quiet) || this.runs.holdsNextRun }
   get working() { return this.running && this.runs.session.busy }
   get stopping() { return this.running && this.stopped !== undefined && !this.runs.holdsNextRun }
-  get awaited() { return this.waits.size > 0 }
   get pending() { return [...this.requests.values()] }
   get tasks() { return this.spec.tasks }
   get idle() { return this.sessionIdle && this.tasks.idle() }
@@ -123,15 +124,17 @@ export class DelegatedTask implements LiveTask {
   /** A task under this one ended. The halt of a stopped run ends it, not this. */
   taskEnded() { this.waitIdle(); if (!this.stopped) this.runs.settle() }
   /** Stops the tasks under it first, deepest first, also when it has no open run itself. */
-  stop(reason?: string) {
+  stop(cause?: StopCause) {
     const { running } = this
     // Set before its tasks stop, so the end of the last one does not end this run as completed.
-    if (running) this.stopped ??= { status: "cancelled", ...(reason ? { reason } : {}) }
-    this.tasks.stopAll()
+    if (running) this.stopped ??= { status: "cancelled", ...(cause ? { cause } : {}) }
+    this.stopUnder(cause)
     if (!running) return
     this.runs.dropNextRun()
     this.halt()
   }
+  // The agent's reason is about this task, not about the ones under it.
+  private stopUnder(cause: StopCause | undefined) { this.tasks.stopAll(cause?.by === "user" ? cause : undefined) }
   close() { if (this.running) this.stopped ??= { status: "interrupted" }; this.runs.close(); this.closed() }
   answerPermission(requestId: string, answer: PermissionAnswer) { const asked = this.requests.has(requestId); if (asked) this.runs.session.answerPermission(requestId, answer); return asked }
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined) { const asked = this.requests.has(requestId); if (asked) this.runs.session.answerQuestion(requestId, answers); return asked }
@@ -149,7 +152,7 @@ export class DelegatedTask implements LiveTask {
     return promise
   }
 
-  private endWaits() { const waited = this.awaited; for (const end of [...this.waits]) end(); return waited }
+  private endWaits() { const waited = this.waits.size > 0; for (const end of [...this.waits]) end(); return waited }
   // A subagent the task left running would work on, and wake the task when it ends.
   private halt() {
     const { subagentIds } = this.runs
@@ -173,14 +176,14 @@ export class DelegatedTask implements LiveTask {
     const { id } = this.spec, { run } = this, at = Date.now()
     const status = stopped?.status ?? (outcome.status === "stopped" ? "cancelled" : outcome.status)
     const text = [
-      ...(stopped?.reason ? [`Stopped by the agent that delegated it: ${stopped.reason}`] : []), taskText(outcome),
+      ...(stopped?.cause ? [stopLine(stopped.cause)] : []), taskText(outcome),
       ...(unread.length ? [`Messages the task did not read before it stopped:\n${unread.map((message) => `- ${firstLine(stripPromptWrappers(message))}`).join("\n")}`] : []),
     ].join("\n\n")
     saveTask(this.store, id, () => ({ result: { run, status, summary: text, at } }))
     this.tracker.end(id, SHOWN[status], at, { summary: taskWords(text) })
     this.hooks.ended({ run, status, text, returned: !goesOn && this.endWaits(), leftRunning: this.background.map(({ label }) => label) })
     // Its agent may have delegated more while it was stopping.
-    if (stopped?.status === "cancelled") this.tasks.stopAll()
+    if (stopped?.status === "cancelled") this.stopUnder(stopped.cause)
   }
   // The drivers start a new conversation on the next message, so the session closes to keep the task from starting over.
   private lost() { this.runs.fail(`${this.spec.driver.name} could not find the task's earlier conversation, so the task cannot go on.`); this.closed() }
@@ -196,6 +199,8 @@ export class DelegatedTask implements LiveTask {
   // A task under it can start or end work without a word to this one, so it looks at them when the time is up.
   private waitIdle() { clearTimeout(this.idleTimer); if (!this.over && this.sessionIdle) this.idleTimer = setTimeout(() => (this.idle ? this.close() : this.waitIdle()), this.spec.idleMs) }
 }
+
+const stopLine = (cause: StopCause) => (cause.by === "user" ? "Stopped when the user stopped the thread that delegated it." : `Stopped by the agent that delegated it: ${cause.reason}`)
 
 function taskText(outcome: RunOutcome): string {
   const report = (end: string) => ("lastAnswer" in outcome && outcome.lastAnswer ? `\n\nIts last report before it ${end}:\n\n${outcome.lastAnswer}` : "")

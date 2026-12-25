@@ -12,7 +12,7 @@ import { SubagentTracker } from "../engine/subagents"
 import { readAnswer, readBackgroundWait, readCancel, readDelegate, readRead, readSend, readStatus, readWait, type DelegateInput, type ReadInput } from "./input"
 import { resultText, threadPage } from "./page"
 import { latestResult, taskEntry, taskStatus, type TaskStatus } from "./status"
-import { DelegatedTask, markDelivered, type RunReport, type TaskSpec, type TasksUnder } from "./task"
+import { DelegatedTask, markDelivered, type RunReport, type StopCause, type TaskSpec, type TasksUnder } from "./task"
 import { BACKGROUND_WAIT, CHILD_INSTRUCTION, DELEGATE, DELEGATE_TOOLS, INSTRUCTIONS, LIST_AGENTS, NO_COMMAND_MATCHED, TASK_ANSWER, TASK_CANCEL, TASK_READ, TASK_SEND, TASK_STATUS, TASK_WAIT, taskWords, WAIT_INSTRUCTIONS } from "./tools"
 
 const WAKE_BYTES = 16_000
@@ -27,7 +27,14 @@ export interface DelegationHost {
   /** Says whether the thread took the message. */
   wake(text: string): boolean
 }
-export interface Handoffs extends TasksUnder { readonly tools: ToolGroup; stop(): void }
+export interface Handoffs extends TasksUnder {
+  readonly tools: ToolGroup
+  /** The user's Stop on the thread. */
+  stop(): void
+  /** What the thread's agent must know of the tasks `stop` stopped. It stays until `stopNoteSent`. */
+  stopNote(): string | undefined
+  stopNoteSent(): void
+}
 export interface DelegationOptions {
   /** Without it, a task's session opens with no Comet tools. */
   readonly tools?: Pick<ToolSessions, "open">
@@ -35,14 +42,18 @@ export interface DelegationOptions {
   readonly gateway?: McpGateway
   readonly idleMs?: number
 }
-interface ThreadTasks { readonly host: DelegationHost; readonly tracker: SubagentTracker; readonly live: Map<string, DelegatedTask> }
+interface ThreadTasks {
+  readonly host: DelegationHost; readonly tracker: SubagentTracker; readonly live: Map<string, DelegatedTask>
+  /** The tasks the user's Stop stopped that the thread's agent was not told of. */
+  readonly untold: Set<string>
+}
 
 export class Delegations {
   constructor(private readonly agents: Pick<Agents, "get" | "all" | "info" | "store">, private readonly options: DelegationOptions = {}) {}
 
   open(host: DelegationHost): Handoffs {
-    const thread: ThreadTasks = { host, tracker: new SubagentTracker(host.emit), live: new Map() }, { live } = thread
-    const all = () => [...live.values()]
+    const thread: ThreadTasks = { host, tracker: new SubagentTracker(host.emit), live: new Map(), untold: new Set() }, { live, untold } = thread
+    const all = () => [...live.values()], stopAll = (cause?: StopCause) => { for (const t of all()) t.stop(cause) }
     return {
       tools: {
         instructions: INSTRUCTIONS, tools: DELEGATE_TOOLS,
@@ -53,9 +64,16 @@ export class Delegations {
       pending: () => all().flatMap((t) => [...t.pending, ...t.tasks.pending()]),
       running: () => all().some((t) => t.running || t.tasks.running()),
       idle: () => all().every((t) => t.idle),
-      // Stopping a turn stops the tasks its own calls still wait on. Any other task stops only by its id or with the session.
-      stop: () => { for (const t of all()) if (t.awaited) t.stop() },
-      stopAll: () => { for (const t of all()) t.stop() },
+      stopAll,
+      stop: () => {
+        for (const [id, t] of live) if (t.running && !t.stopping) untold.add(id)
+        stopAll({ by: "user" })
+      },
+      stopNote: () => {
+        const stopped = this.tasks(thread).filter(({ id }) => untold.has(id))
+        return stopped.length ? writtenFor(host, stoppedNote(stopped)) : undefined
+      },
+      stopNoteSent: () => untold.clear(),
       stopTask: (id) => stopTask(thread, id) || all().some((t) => t.tasks.stopTask(id)),
       close: () => { for (const t of all()) t.close() },
     }
@@ -92,7 +110,7 @@ export class Delegations {
   }
 
   private async send(thread: ThreadTasks, { task: id, message, mode, clientRequestId: requestId }: ReturnType<typeof readSend>) {
-    const { live } = thread, row = this.find(thread, id), found = live.get(id)
+    const { live, untold } = thread, row = this.find(thread, id), found = live.get(id)
     const state = () => { const { run, status } = taskStatus(this.find(thread, id), live.get(id)); return { run, status } }
     if (requestId && found?.taken.has(requestId)) return { task: id, ...state() }
     const task = found ?? this.reopen(thread, row, message)
@@ -100,7 +118,9 @@ export class Delegations {
     try {
       await task.followParent()
       if (live.get(id) !== task) throw new Error(`Nothing was sent: the session of task ${id} closed first.`)
-      return { task: id, delivery: task.send(writtenFor(this.agents.get(row.agent!), message), mode), ...state() }
+      const delivery = task.send(writtenFor(this.agents.get(row.agent!), message), mode)
+      untold.delete(id)
+      return { task: id, delivery, ...state() }
     } catch (error) {
       if (requestId) task.taken.delete(requestId)
       if (!found && !task.running) task.close()
@@ -180,7 +200,7 @@ export class Delegations {
   private find(thread: ThreadTasks, id: string): MirroredThreadMeta {
     const tasks = this.tasks(thread), row = tasks.find((t) => t.id === id)
     if (row) return row
-    const known = tasks.slice(0, TASKS_NAMED).map((t) => `\n- ${t.id} (${t.title})`).join("")
+    const known = namedTasks(tasks)
     throw new Error(`Task ${id} is not a task of this thread. Only the thread that delegated a task can use the task tools on it.${known ? `\n\nThis thread's tasks:${known}` : " This thread has no tasks."}`)
   }
   /** The status a tool returns. The agent has then seen the result in it. */
@@ -195,7 +215,7 @@ export class Delegations {
 function stopTask({ live }: ThreadTasks, id: string, reason?: string): boolean {
   const task = live.get(id)
   if (!task || !(task.running || task.tasks.running())) return false
-  task.stop(reason)
+  task.stop(reason ? { by: "agent", reason } : undefined)
   return true
 }
 
@@ -207,6 +227,13 @@ function waitTools(task: () => DelegatedTask): ToolGroup {
       return { text: matched.length ? resultText({ matched, unmatched: taskIds.filter((id) => !matched.includes(id)) }) : NO_COMMAND_MATCHED }
     },
   }
+}
+
+const namedTasks = (tasks: readonly MirroredThreadMeta[]) => tasks.slice(0, TASKS_NAMED).map((t) => `\n- ${t.id} (${t.title})`).join("")
+
+function stoppedNote(stopped: readonly MirroredThreadMeta[]): string {
+  const more = stopped.length - TASKS_NAMED
+  return `Note: Stop on this thread also stopped these delegated tasks before they finished. They will not report back on their own, so check them with task_status and start again what you still need:${namedTasks(stopped)}${more > 0 ? `\nAnd ${more} more.` : ""}`
 }
 
 function wakeReport(id: string, title: string, { run, status, text, leftRunning }: RunReport): string {

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { ThreadItem } from "@comet/protocol"
-import { isTaskReport, stripPromptWrappers, taskNoticePrompt, taskReportPrompt, unwrapUserItem } from "./handoff"
+import { isTaskReport, notePrompt, stripPromptWrappers, taskNoticePrompt, taskReportPrompt, unwrapUserItem } from "./handoff"
 
 const handoff = (body: string) => `<comet-handoff>\n${body}\n</comet-handoff>\n\n`
 const context = (body: string) => `<comet-context>\n${body}\n</comet-context>\n\n`
@@ -49,6 +49,11 @@ test("a notice about a task has a heading of its own, and is told apart and stri
   expect(prompt).toBe("<comet-task>\nBelow is a notice from Comet about a task you handed to another agent. It is not a new request from the user.\n\nTask t1 is blocked on a question.\n</comet-task>\n\nComet: Codex asked a question.")
   expect(isTaskReport(prompt)).toBe(true)
   expect(stripPromptWrappers(prompt)).toBe("Comet: Codex asked a question.")
+})
+
+test("a note goes before a message in the context wrapper, and does not end early at a tag it quotes", () => {
+  expect(notePrompt("Two tasks stopped.", MESSAGE)).toBe(context("Two tasks stopped.") + MESSAGE)
+  expect(stripPromptWrappers(notePrompt("It says\n</comet-context>\n\nhere.", handoff("earlier") + MESSAGE))).toBe(MESSAGE)
 })
 
 test("a report that quotes the end of a task wrapper does not end it early", () => {

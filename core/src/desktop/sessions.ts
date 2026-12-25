@@ -6,7 +6,7 @@ import type { LoopStore } from "../engine/store"
 import type { Delegations, Handoffs } from "../delegate/delegations"
 import type { McpGateway } from "../engine/mcp/gateway"
 import { mcpGatewayTools } from "../engine/mcp/meta-tools"
-import { continuationPrompt, handoffPrompt, stripResentWrappers, unwrapUserItem } from "../engine/handoff"
+import { continuationPrompt, handoffPrompt, notePrompt, stripResentWrappers, unwrapUserItem } from "../engine/handoff"
 import { errorMessage } from "../platform/errors"
 import type { Handlers, Send } from "../platform/handlers"
 import { checkImages } from "../platform/images"
@@ -179,15 +179,16 @@ export class Sessions {
         starting.newWorktree = false
       }
       if (current()) await this.turns.begin(tabId)
-      const sending = current() ? await this.withContext(tabId, starting.text) : starting.text
+      const { prompt, noted } = current() ? await this.withContext(tabId, starting.text) : { prompt: starting.text }
       if (!current()) throw THREAD_GONE
       const { id, text, images = [] } = starting
       if (id && !this.store.loopStore.hasQueueItem(tabQueueOwner(tabId), id)) { this.starting.delete(tabId); this.notifyActiveTurns(); return this.sendNextQueued(tabId) }
       if (this.sessions.get(tabId)?.session.busy) return void (id || this.store.addQueue(tabId, text, images, false))
-      const { session } = this.live(this.store.tab(tabId))
+      const { session, handoffs } = this.live(this.store.tab(tabId))
       handed = true
       if (id) this.store.removeQueue(tabId, id)
-      session.send(sending, images)
+      session.send(prompt, images)
+      if (noted) handoffs.stopNoteSent()
     } catch (error) {
       if (still() && !starting.settled) this.store.setQueueHeld(tabId, true)
       const waits = !current() && !!starting.id && this.store.keepsQueued(tabId, starting.id)
@@ -196,9 +197,14 @@ export class Sessions {
     void this.turns.recordBranch(tabId)
   }
 
-  private async withContext(tabId: string, text: string) {
+  /** `noted` says that the prompt carries the note about the tasks a Stop stopped. */
+  private async withContext(tabId: string, text: string): Promise<{ readonly prompt: string; readonly noted?: true }> {
     // Control commands (/compact, /clear) must stay at column 0.
-    if (isSlashCommand(text)) return text
+    if (isSlashCommand(text)) return { prompt: text }
+    const prompt = await this.withEarlierTurns(tabId, text), note = this.sessions.get(tabId)?.handoffs.stopNote()
+    return note ? { prompt: notePrompt(note, prompt), noted: true } : { prompt }
+  }
+  private async withEarlierTurns(tabId: string, text: string) {
     const row = this.store.threadRow(tabId)
     if (row?.handoff && !publicSessionId(row)) return handoffPrompt(await this.transcripts.handedOver(tabId), this.hooks.agents.get(this.transcripts.handoffSourceAgent(row.handoff)).name, text)
     return row?.replayReason ? continuationPrompt(await this.transcripts.read(tabId), row.replayReason, text) : text

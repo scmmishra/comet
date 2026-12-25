@@ -1756,6 +1756,61 @@ test("a stop ends the work the agent handed off too", async () => {
   expect(JSON.parse((await answer).text)).toMatchObject({ status: "cancelled", workState: "result_available" })
 })
 
+const stopNote = (id: string, title = "Look") => `<comet-context>\nNote: Stop on this thread also stopped these delegated tasks before they finished. They will not report back on their own, so check them with task_status and start again what you still need:\n- ${id} (${title})\n</comet-context>\n\n`
+
+test("a stop while only tasks run stops them, and the next message that is no slash command tells the agent once, unseen in the thread", async () => {
+  const delegating = await openDelegating()
+  const { window, claude, codex, sent } = delegating
+  const { answer } = await delegate(delegating), id = JSON.parse((await answer).text).task as string
+  const finish = async () => { claude.sessions[0]!.finish(); await settled(window, "a") }
+  await finish()
+  await ask(window, { type: "session.interrupt", tabId: "a" })
+  expect(codex.calls).toContain("interrupt")
+  expect(window.sessions.working("a")).toBe(false)
+  for (const text of ["/compact", "Go on", "And then"]) {
+    await send(window, "a", text)
+    await finish()
+  }
+  expect(claude.calls.filter((call) => call.startsWith("send "))).toEqual(["send Hand this off", "send /compact", `send ${stopNote(id)}Go on`, "send And then"])
+  window.sessions.flush("a")
+  expect(sent.flatMap((message) => (message.type === "session.event" && message.event.kind === "item" && message.event.item.type === "user" ? [message.event.item.text] : []))).toEqual(["Hand this off", "/compact", "Go on", "And then"])
+})
+
+test("the note about stopped tasks waits while a message is steered or cannot be sent", async () => {
+  const delegating = await openDelegating()
+  const { window, claude } = delegating
+  const { answer } = await delegate(delegating), id = JSON.parse((await answer).text).task as string
+  claude.slowInterrupt = true
+  await ask(window, { type: "session.interrupt", tabId: "a" })
+  await send(window, "a", "Steered")
+  expect(claude.calls.at(-1)).toBe("steer Steered")
+  claude.sessions[0]!.finish()
+  await settled(window, "a")
+  claude.failSend = true
+  await expect(send(window, "a", "Lost")).rejects.toThrow("the agent broke")
+  claude.failSend = false
+  await send(window, "a", "Go on")
+  expect(claude.calls.at(-1)).toBe(`send ${stopNote(id)}Go on`)
+})
+
+test("a task's report that starts the next turn carries the note about stopped tasks", async () => {
+  const delegating = await openDelegating({}, [])
+  const { window, claude, codex, tools } = delegating
+  const end = await handOff(delegating)
+  const other = await tools.toolsFor(claude.sessions[0]!.options.tools!.authorization)!.call("delegate", { agent: "codex", task: "Other" }, new AbortController().signal)
+  end()
+  await until(() => tabQueue(window, "a").messages.length === 1)
+  await ask(window, { type: "session.interrupt", tabId: "a" })
+  await settled(window, "a")
+  expect(codex.calls.filter((call) => call === "interrupt")).toHaveLength(1)
+  await ask(window, { type: "queue.resume", tabId: "a" })
+  await until(() => claude.calls.at(-1)!.startsWith("send <comet-context>"))
+  const sentText = claude.calls.at(-1)!.slice("send ".length), note = stopNote(JSON.parse(other.text).task, "Other")
+  expect(sentText).toStartWith(note)
+  expect(sentText.slice(note.length)).toMatch(report())
+  expect(window.sessions.mergeLiveItems("a", []).findLast((item) => item.type === "user")).toMatchObject({ text: "Comet: Fake codex ended the task “Look”." })
+})
+
 test("a task's events show in its thread's tab, and not while the thread is away", async () => {
   const delegating = await openDelegating({ a: { key: "x.one" } })
   const { window, sent } = delegating
