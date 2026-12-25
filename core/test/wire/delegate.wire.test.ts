@@ -70,4 +70,35 @@ describe("delegate over the wire", () => {
     expect(view.busy).toBe(false)
     client.assertConsistent("t1")
   }, 15_000)
+
+  test("a task reaches the gateway tools and no delegate tool", async () => {
+    world = await startWireWorld()
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir })], active: "t1" })
+    const taskAnswers = async (task: string, answer: string) => {
+      client.send({ type: "session.send", tabId: "t1", text: `[call-mcp delegate ${JSON.stringify({ agent: "codex", task, mode: "wait" })}]` })
+      await client.waitFor(() => !client.tab("t1").busy && doneTexts(client.tab("t1").items).some((t) => t.includes(answer)), 8000, answer)
+    }
+    await taskAnswers("[call-mcp mcp_search {}]", "MCP:mcp_search:No external MCP servers")
+    await taskAnswers("[call-mcp list_agents {}]", "Tool list_agents missing from MCP list")
+  }, 20_000)
+
+  test("a task's prompt for mcp_call reaches the parent's thread, and the user's answer reaches the task", async () => {
+    world = await startWireWorld()
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir })], active: "t1" })
+    client.send({ type: "session.send", tabId: "t1", text: '[call-mcp delegate {"agent":"codex","task":"[elicit-comet mcp_call]","title":"Look"}]' })
+    const permission = () => client.tab("t1").items.find((item) => item.type === "permission")
+    await client.waitFor(() => permission() !== undefined, 8000, "the task's prompt")
+    const asked = permission()!
+    expect(asked).toMatchObject({ allowSession: false, detail: "Allow comet to run mcp_call?" })
+    expect(asked.answered).toBeFalsy()
+
+    client.send({ type: "permission.answer", tabId: "t1", requestId: asked.requestId, answer: "allow" })
+    await client.waitFor(() => doneTexts(client.tab("t1").items).some((t) => t.includes('Elicitation:{"action":"accept"')), 10_000, "the task goes on with the answer")
+  }, 20_000)
 })

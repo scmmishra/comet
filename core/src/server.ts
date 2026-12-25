@@ -120,7 +120,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   const engine = createEngine(broadcast, { compactIdle: () => settings.threads.compactIdle }, { makers: MAKERS, legacyAntigravityDir: join(antigravityHome(), "threads") })
   engine.registerTools(...DELEGATE_TOOLS, SHOW, OPEN_FILE, OPEN_DIFF)
   const { agents, mcp: mcpGateway, tools, store: loopStore } = engine
-  const delegations = new Delegations(agents)
+  const delegations = new Delegations(agents, { tools, gateway: mcpGateway })
   // The terminals that each connection that answers its terminals itself has opened.
   const answeredByClient = new Map<Send, Set<string>>()
   const terminalWatchers = new Map<string, Set<Socket>>()

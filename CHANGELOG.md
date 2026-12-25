@@ -42,6 +42,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - The message that brings a task's result back to the agent now names the task and says whether it completed or failed. The agent reads a result over 16,000 bytes on demand.
 - An agent can read what a task it handed off said and did, not only its result.
 - When a task asks a question, the agent that handed it off is told and can answer it. You still see the question in the thread, and the first answer counts. Only you can answer a task's permission prompt.
+- A task an agent hands off can use your MCP servers, whichever agent does it. A call that needs your approval asks you in the thread that handed the task off.
 - An agent that lists its tasks sees which results it never received, such as after Comet restarts.
 
 ### Fixed

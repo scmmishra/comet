@@ -1,5 +1,8 @@
 import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionAnswer, type PermissionMode, type Question, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
-import { taskReportPrompt } from "../engine/handoff"
+import { taskNoticePrompt, taskReportPrompt } from "../engine/handoff"
+import type { McpGateway } from "../engine/mcp/gateway"
+import { mcpGatewayTools } from "../engine/mcp/meta-tools"
+import type { ToolSessions } from "../engine/mcp/sessions"
 import type { ToolGroup } from "../engine/mcp/tool"
 import type { Agents } from "../engine/registry"
 import { questionKey } from "../engine/requests"
@@ -29,7 +32,8 @@ export interface Handoffs {
 interface ThreadTasks { readonly host: DelegationHost; readonly tracker: SubagentTracker; readonly live: Map<string, DelegatedTask> }
 
 export class Delegations {
-  constructor(private readonly agents: Pick<Agents, "get" | "all" | "info" | "store">) {}
+  /** Without `mcp`, a task's session opens with no Comet tools. */
+  constructor(private readonly agents: Pick<Agents, "get" | "all" | "info" | "store">, private readonly mcp?: { readonly tools: Pick<ToolSessions, "open">; readonly gateway: McpGateway }) {}
 
   open(host: DelegationHost): Handoffs {
     const thread: ThreadTasks = { host, tracker: new SubagentTracker(host.emit), live: new Map() }, { live } = thread
@@ -103,12 +107,14 @@ export class Delegations {
   }
 
   private launch({ host, tracker, live }: ThreadTasks, { driver, info, settings, modelName, permissionMode }: ReturnType<Delegations["target"]>, about: Pick<TaskSpec, "id" | "run" | "project" | "title" | "prompt" | "resume">): DelegatedTask {
-    const { store } = this.agents, { id, title } = about, tell = (report: string, line: string) => host.wake(writtenFor(host, taskReportPrompt(report, line)))
-    const task = new DelegatedTask({ ...about, driver, settings, modelName }, store, tracker, {
-      permissionMode, closed: () => live.delete(id), request: (item) => host.emit({ kind: "item", item }),
-      asked: () => void tell(questionReport(id, title), `Comet: ${info.name} asked a question in the task “${title}”.`),
+    const { store } = this.agents, { id, title } = about, tell = (prompt: string) => host.wake(writtenFor(host, prompt))
+    // A task gets no delegate tools, so it cannot hand its work on, and none of the tools that need a tab.
+    const tools = this.mcp?.tools.open([mcpGatewayTools(this.mcp.gateway, about.project)])
+    const task = new DelegatedTask({ ...about, driver, settings, modelName, ...(tools ? { tools: tools.server } : {}) }, store, tracker, {
+      permissionMode, closed: () => { live.delete(id); tools?.close() }, request: (item) => host.emit({ kind: "item", item }),
+      asked: () => void tell(taskNoticePrompt(questionNotice(id, title), `Comet: ${info.name} asked a question in the task “${title}”.`)),
       ended: (report) => {
-        if (!report.returned && (report.status === "completed" || report.status === "failed") && tell(wakeReport(id, title, report), `Comet: ${info.name} ended the task “${title}”.`)) markDelivered(store, id)
+        if (!report.returned && (report.status === "completed" || report.status === "failed") && tell(taskReportPrompt(wakeReport(id, title, report), `Comet: ${info.name} ended the task “${title}”.`))) markDelivered(store, id)
         host.taskEnded()
       },
     })
@@ -186,7 +192,7 @@ function wakeReport(id: string, title: string, { run, status, text }: RunReport)
   return `Task ${id} (${title}) ended${run > 1 ? ` run ${run}` : ""} [${status}].\n\n${body}`
 }
 
-const questionReport = (id: string, title: string) =>
+const questionNotice = (id: string, title: string) =>
   `Task ${id} (${title}) is blocked on a question and cannot continue until it is answered. Read it with task_status, task ${id}. Answer it with task_answer when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it. If it is no longer pending, it was answered or dismissed.`
 
 function checkAnswers(questions: readonly Question[], answers: Readonly<Record<string, string>>) {

@@ -1,11 +1,15 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import type { AgentFeature, AgentId, AgentInfo, PermissionMode, RunSettings, Subagent, ThreadEvent, ThreadItem } from "@comet/protocol"
 import type { Driver, DriverHost } from "../engine/driver"
+import { McpGateway } from "../engine/mcp/gateway"
+import { ToolSessions } from "../engine/mcp/sessions"
 import { Agents } from "../engine/registry"
 import { LoopStore, type StoredTask } from "../engine/store"
-import { fakeAgent } from "../test-support"
+import { fakeAgent, useTempHome } from "../test-support"
 import { Delegations, narrowed, type Handoffs } from "./delegations"
 import { DEFAULT_WAIT_MS, MAX_WAIT_MS } from "./tools"
+
+useTempHome()
 
 const stores: LoopStore[] = []
 const opened: Handoffs[] = []
@@ -34,7 +38,7 @@ function agentThat(id: AgentId, reading: Partial<AgentInfo> = {}, driverProps: P
   return Object.assign(fake, { make })
 }
 
-async function delegations(mode: PermissionMode = "acceptEdits", codexReading: Partial<AgentInfo> = {}, { inert, parent, features }: { inert?: boolean; parent?: Partial<RunSettings>; features?: readonly AgentFeature[] } = {}) {
+async function delegations(mode: PermissionMode = "acceptEdits", codexReading: Partial<AgentInfo> = {}, { inert, parent, features, mcp }: { inert?: boolean; mcp?: ConstructorParameters<typeof Delegations>[1]; parent?: Partial<RunSettings>; features?: readonly AgentFeature[] } = {}) {
   const codex = agentThat("codex", codexReading, {}, features)
   const claude = agentThat("claude")
   const store = openStore(), threadId = store.createThread({ project: "/work/app", agent: "claude" })
@@ -42,7 +46,7 @@ async function delegations(mode: PermissionMode = "acceptEdits", codexReading: P
   agents.send(() => {})
   await Bun.sleep(0)
   const events: ThreadEvent[] = []
-  const service = new Delegations(agents)
+  const service = new Delegations(agents, mcp)
   const wakes: string[] = [], parentThread = { takes: true }
   const own = { agent: "claude" as const, model: "default", permissionMode: mode, ...parent }
   const host = { threadId, project: "/work/app", ...(inert ? { escapesMidPromptSlashCommands: true } : {}), settings: () => own, emit: (event: ThreadEvent) => void events.push(event), wake: (text: string) => parentThread.takes && wakes.push(text) > 0, taskEnded: () => {} }
@@ -1043,6 +1047,7 @@ test("a message to a task whose session closed resumes it, and its run counter g
   const sent = JSON.parse((await again.tools.call("task_send", { task: id, message: "Go on." }, new AbortController().signal)).text)
   expect(sent).toEqual({ task: id, run: 2, delivery: "started", status: "running" })
   expect(codex.sessions[1]).toMatchObject({ dir: "/work/app", options: { resume: "codex-session", reportsIdle: true, settings: { agent: "codex", model: "default", effort: "high", permissionMode: "acceptEdits" } } })
+  expect(codex.sessions[1]!.options.tools).toBeUndefined()
   expect(again.running()).toBe(true)
   answered(codex.sessions[1]!, "Fixed.")
   expect(saved().task).toMatchObject({ run: 2, result: { run: 2, status: "completed", summary: "Fixed." } })
@@ -1239,7 +1244,8 @@ test("task_answer refuses a permission prompt, a question that is over, and answ
   expect(given).toEqual([])
 })
 
-const asked = (id: string, title: string) => `${REPORT}Task ${id} (${title}) is blocked on a question and cannot continue until it is answered. Read it with task_status, task ${id}. Answer it with task_answer when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it. If it is no longer pending, it was answered or dismissed.\n</comet-task>\n\nComet: Fake codex asked a question in the task “${title}”.`
+const NOTICE = "<comet-task>\nBelow is a notice from Comet about a task you handed to another agent. It is not a new request from the user.\n\n"
+const asked = (id: string, title: string) => `${NOTICE}Task ${id} (${title}) is blocked on a question and cannot continue until it is answered. Read it with task_status, task ${id}. Answer it with task_answer when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it. If it is no longer pending, it was answered or dismissed.\n</comet-task>\n\nComet: Fake codex asked a question in the task “${title}”.`
 
 test("a task's question is sent to the thread once, and a permission prompt is not", async () => {
   const { codex, detached, wakes, events } = await delegations()
@@ -1285,5 +1291,57 @@ test("a result the thread did not take is listed as unread until it is read", as
     for (let look = 0; look < 2; look++) expect(await listed()).toEqual({ task: id, title: "Fix it.", agent: "codex", status: "completed", workState: "result_available", run: 1, unread: true })
     expect(await use(tool, { task: id })).toMatchObject({ summary: "Fixed." })
     expect((await listed()).unread).toBeUndefined()
+  }
+})
+
+const GATEWAY_TOOLS = ["mcp_search", "mcp_describe", "mcp_call", "mcp_read_resource"]
+async function withGateway() {
+  const sessions = new ToolSessions(() => "http://127.0.0.1:0/mcp"), gateway = new McpGateway({ autoImport: false }), folders: string[] = []
+  spyOn(gateway, "search").mockImplementation(async (dir) => (folders.push(dir), "No servers."))
+  const made = await delegations("acceptEdits", {}, { mcp: { tools: sessions, gateway } })
+  const toolsOf = (index: number) => sessions.toolsFor(made.codex.sessions[index]!.options.tools!.authorization)
+  return { ...made, folders, toolsOf, namesOf: (index: number) => toolsOf(index)?.tools.map((tool) => tool.name) }
+}
+
+test("a task's session gets the gateway tools for its own folder and no other, whether it is new or reopened", async () => {
+  const { codex, detached, use, store, threadId, folders, toolsOf, namesOf } = await withGateway()
+  await detached({ agent: "codex", task: "Fix it." })
+  const old = store.createThread({ project: "/work/other", agent: "codex", title: "Old", nativeSessionId: "old", parentThreadId: threadId, task: { model: "default", run: 1 } })
+  await use("task_send", { task: old, message: "Go on." })
+  expect([namesOf(0), namesOf(1)]).toEqual([GATEWAY_TOOLS, GATEWAY_TOOLS])
+  for (const index of [0, 1]) await toolsOf(index)!.call("mcp_search", {}, new AbortController().signal)
+  expect(folders).toEqual(["/work/app", "/work/other"])
+  const { instructions } = codex.sessions[0]!.options.tools!
+  for (const name of GATEWAY_TOOLS) expect(instructions).toContain(name)
+  for (const name of ["delegate", "show", "open_file", "move_to_worktree"]) expect(instructions).not.toContain(name)
+})
+
+test("a task's tools outlive its run and close with its session", async () => {
+  const { handoffs, codex, detached, use, namesOf } = await withGateway()
+  const { id } = await detached({ agent: "codex", task: "Fix it." })
+  answered(codex.sessions[0]!, "Fixed.")
+  expect(namesOf(0)).toEqual(GATEWAY_TOOLS)
+  codex.sessions[0]!.options.onSessionLost!()
+  expect(namesOf(0)).toBeUndefined()
+
+  await use("task_send", { task: id, message: "Go on." })
+  expect(namesOf(1)).toEqual(GATEWAY_TOOLS)
+  handoffs.close()
+  expect(namesOf(1)).toBeUndefined()
+})
+
+test("a task's tools close when its session cannot take a message, whether it is new, open or reopened", async () => {
+  const { codex, detached, refusal, namesOf } = await withGateway()
+  codex.failSend = true
+  expect(await refusal("delegate", { agent: "codex", task: "Fix it." })).toBe("the agent broke")
+  expect(namesOf(0)).toBeUndefined()
+  codex.failSend = false
+  const { id } = await detached({ agent: "codex", task: "Fix it." }), message = { task: id, message: "Go on." }
+  answered(codex.sessions[1]!, "Fixed.")
+  codex.failSend = true
+  for (const index of [1, 2]) {
+    expect(await refusal("task_send", message)).toBe("the agent broke")
+    expect(codex.sessions).toHaveLength(index + 1)
+    expect(namesOf(index)).toBeUndefined()
   }
 })

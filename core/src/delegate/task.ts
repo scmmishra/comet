@@ -1,5 +1,5 @@
 import { followUpFor, PERMISSION_MODES, type PermissionAnswer, type PermissionMode, type RunSettings, type Subagent, type ThreadItem } from "@comet/protocol"
-import { canSteer, type Driver } from "../engine/driver"
+import { canSteer, type Driver, type McpEndpoint } from "../engine/driver"
 import { SessionRuns, type RunOutcome, type RunRequest } from "../engine/run"
 import type { LoopStore, StoredTask, TaskRunStatus } from "../engine/store"
 import type { SubagentTracker } from "../engine/subagents"
@@ -9,7 +9,7 @@ import { taskWords, type SendMode } from "./tools"
 
 export interface TaskSpec {
   readonly id: string; readonly run: number; readonly driver: Driver; readonly project: string; readonly settings: RunSettings
-  readonly title: string; readonly modelName: string; readonly prompt: string; readonly resume?: string
+  readonly title: string; readonly modelName: string; readonly prompt: string; readonly resume?: string; readonly tools?: McpEndpoint
 }
 /** `returned` says that a wait took the result. */
 export interface RunReport { readonly run: number; readonly status: TaskRunStatus; readonly text: string; readonly returned: boolean }
@@ -32,7 +32,6 @@ function saveTask(store: TaskStore, id: string, patch: (task: StoredTask) => Par
 }
 export const markDelivered = (store: TaskStore, id: string) => saveTask(store, id, ({ result }) => (result ? { result: { ...result, delivered: true } } : {}))
 
-/** A task gets no Comet tools, so it cannot hand its work on. */
 export class DelegatedTask implements LiveTask {
   private readonly runs: SessionRuns
   /** The `clientRequestId`s of the messages it took. */
@@ -46,11 +45,11 @@ export class DelegatedTask implements LiveTask {
   private quiet = false
 
   constructor(private readonly spec: TaskSpec, private readonly store: TaskStore, private readonly tracker: SubagentTracker, private readonly hooks: TaskHooks) {
-    const { id, driver, project, settings, resume } = spec
+    const { id, driver, project, settings, resume, tools } = spec
     this.run = spec.run
     this.settings = settings
     this.runs = new SessionRuns(driver, project, {
-      threadId: id, settings, reportsIdle: true, ...(resume ? { resume } : {}), onSessionId: () => {}, onSessionLost: () => this.lost(),
+      threadId: id, settings, reportsIdle: true, ...(resume ? { resume } : {}), ...(tools ? { tools } : {}), onSessionId: () => {}, onSessionLost: () => this.lost(),
       onModeChanged: (permissionMode) => { this.settings = { ...this.settings, permissionMode } },
     }, {
       began: () => this.began(), ended: (outcome, unread) => this.ended(outcome, unread),
