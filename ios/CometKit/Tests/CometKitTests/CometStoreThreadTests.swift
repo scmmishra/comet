@@ -618,6 +618,121 @@ struct CometStoreThreadTests {
         #expect(draft.picked == ["/pdf"])
     }
 
+    private func item(_ id: String, _ text: String, images: [ImageAttachment] = []) -> ThreadItem {
+        .user(id: id, text: text, images: images, at: nil, steered: nil, waiting: nil)
+    }
+
+    private func load(_ store: CometStore, _ items: [ThreadItem]) {
+        store.handleIncoming(.sessionHistory(tabId: "t1", items: items, context: nil, rows: nil))
+    }
+
+    private func reconnect(_ store: CometStore) {
+        connect(store)
+        store.handleIncoming(.tabs(tabs: store.tabs, active: "t1"))
+    }
+
+    private func loaded(_ items: [ThreadItem] = []) throws -> CometStore {
+        let store = try connected()
+        load(store, items)
+        return store
+    }
+
+    @Test func `a restored message leaves the draft once the history shows the core had it`() throws {
+        let store = try loaded()
+        send(store, "Ship it", images: [image])
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        #expect(store.drafts["t1"]?.text == "Ship it")
+        reconnect(store)
+        load(store, [item("u1", "Ship it", images: [image])])
+        #expect(store.drafts["t1"] == nil)
+    }
+
+    @Test func `an older message with the same words does not take a restored one`() throws {
+        let store = try loaded([item("old", "Go")])
+        send(store, "Go")
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        reconnect(store)
+        load(store, [item("old", "Go")])
+        #expect(store.drafts["t1"]?.text == "Go")
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .item(item("mac", "Go"))))
+        #expect(store.drafts["t1"]?.text == "Go", "the history settled it, so nothing later takes it")
+    }
+
+    @Test func `an echo that settled one send does not take its lost twin`() throws {
+        let store = try loaded()
+        send(store, "Go")
+        send(store, "Go")
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .item(item("u1", "Go"))))
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        reconnect(store)
+        load(store, [item("u1", "Go")])
+        #expect(store.drafts["t1"]?.text == "Go")
+    }
+
+    @Test func `one queued message takes one of two restored twins, however often it comes`() throws {
+        let store = try loaded()
+        send(store, "Go")
+        send(store, "Go")
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        reconnect(store)
+        let queue = IncomingMessage.queue(tabId: "t1", messages: [QueuedMessage(id: "q1", text: "Go")], held: false)
+        store.handleIncoming(queue)
+        store.handleIncoming(queue)
+        load(store, [])
+        #expect(store.drafts["t1"]?.text == "Go")
+    }
+
+    @Test func `a message sent before the history came stays, since an old one may have the same words`() throws {
+        let store = try connected()
+        send(store, "Go")
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        reconnect(store)
+        load(store, [item("old", "Go")])
+        #expect(store.drafts["t1"]?.text == "Go")
+    }
+
+    @Test func `text typed after a restored message stays when the message goes`() throws {
+        let store = try loaded()
+        send(store, "Ship it")
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        store.drafts["t1"] = ComposerDraft(text: "Ship it\n\nThen test it")
+        reconnect(store)
+        load(store, [item("u1", "Ship it")])
+        #expect(store.drafts["t1"]?.text == "Then test it")
+        #expect(store.drafts["t1"]?.caret == 12)
+    }
+
+    @Test func `a restored message leaves the draft once the queue holds it`() throws {
+        let store = try loaded()
+        send(store, "Ship it")
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        reconnect(store)
+        store.handleIncoming(.queue(tabId: "t1", messages: [QueuedMessage(id: "q1", text: "Ship it")], held: false))
+        #expect(store.drafts["t1"] == nil)
+    }
+
+    @Test func `restored messages all leave when the queue shows the second before the history shows the first`() throws {
+        let store = try loaded()
+        send(store, "First")
+        send(store, "Second")
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        reconnect(store)
+        store.handleIncoming(.queue(tabId: "t1", messages: [QueuedMessage(id: "q1", text: "Second")], held: false))
+        load(store, [item("u1", "First")])
+        #expect(store.drafts["t1"] == nil)
+    }
+
+    @Test func `a new send ends the wait for a restored message`() throws {
+        let store = try loaded()
+        send(store, "Ship it")
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        reconnect(store)
+        send(store, "Something else")
+        store.drafts["t1"] = ComposerDraft(text: "Ship it")
+        load(store, [item("u1", "Ship it"), item("u2", "Something else")])
+        #expect(store.drafts["t1"]?.text == "Ship it")
+    }
+
     @Test(arguments: [true, false])
     func `a message whose thread closed on the way is kept in New Thread`(returned: Bool) throws {
         let store = try connected()

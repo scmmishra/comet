@@ -139,6 +139,36 @@ struct CometStoreNewThreadTests {
         #expect(store.newThread?.message.images.map(\.attachment) == [image])
     }
 
+    private func droppedNewThread() throws -> (store: CometStore, tab: TabInfo) {
+        let store = try store()
+        store.startNewThread()
+        store.editNewThread(ComposerDraft(text: "Ship it "))
+        let id = try #require(store.sendNewThread())
+        let tab = try #require(store.tabs.first { $0.id == id })
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        #expect(store.newThread?.message.text == "Ship it ")
+        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me", features: [CometProtocol.threadLoad]))
+        store.sentForTesting = []
+        return (store, tab)
+    }
+
+    @Test func `a new thread the Mac saved leaves the draft once its history shows the message`() throws {
+        let (store, tab) = try droppedNewThread()
+        store.handleIncoming(.tabs(tabs: [tab], active: nil))
+        #expect(try sent(store).filter { $0["type"] as? String == "thread.load" }.map { $0["tabId"] as? String } == [tab.id])
+        #expect(store.newThread != nil, "the tab alone does not show that the message came")
+        store.handleIncoming(.sessionHistory(tabId: tab.id, items: [.user(id: "u1", text: "Ship it", images: [], at: nil, steered: nil, waiting: nil)], context: nil, rows: nil))
+        #expect(store.newThread == nil)
+    }
+
+    @Test func `a new thread the Mac never saved keeps its draft`() throws {
+        let (store, _) = try droppedNewThread()
+        store.handleIncoming(.tabs(tabs: [], active: nil))
+        #expect(try sent(store).allSatisfy { $0["type"] as? String != "thread.load" })
+        #expect(store.newThread?.message.text == "Ship it ")
+        #expect(store.newThread?.project == desk)
+    }
+
     @Test func `a new thread echoed before a reconnect stays open and does not restore the draft`() throws {
         let store = try store()
         store.startNewThread()

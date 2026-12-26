@@ -102,7 +102,7 @@ public enum MarkdownBlocks {
         var buffer = AttributedString()
         var pendingImage: (url: URL, alt: String)?
         func flushText() {
-            let text = withoutSentinel(buffer)
+            let text = cleanInline(buffer)
             if !text.characters.isEmpty { out.append(.text(text)) }
             buffer = AttributedString()
         }
@@ -166,10 +166,22 @@ public enum MarkdownBlocks {
         text.replacingOccurrences(of: emptyAltSentinel, with: "")
     }
 
-    private static func withoutSentinel(_ text: AttributedString) -> AttributedString {
-        var text = text
-        while let range = text.range(of: emptyAltSentinel) { text.removeSubrange(range) }
-        return text
+    // A linked image with no alt text has nothing to tap once its sentinel goes, so it shows its link's address.
+    // Foundation keeps no `imageURL` on an image inside a link, so only the sentinel tells that one was there.
+    private static func cleanInline(_ text: AttributedString) -> AttributedString {
+        var out = AttributedString()
+        for (link, range) in text.runs[\.link] {
+            let group = text[range]
+            var stripped = AttributedString(group)
+            while let sentinel = stripped.range(of: emptyAltSentinel) { stripped.removeSubrange(sentinel) }
+            let hadEmptyAltImage = String(group.characters).contains(emptyAltSentinel)
+            if let link, hadEmptyAltImage, stripped.characters.allSatisfy(\.isWhitespace), let first = group.runs.first {
+                out += AttributedString(link.absoluteString, attributes: first.attributes)
+            } else {
+                out += stripped
+            }
+        }
+        return out
     }
 
     private static func inline(_ runs: [(PresentationIntent?, Range<AttributedString.Index>)], in document: AttributedString) -> AttributedString {
@@ -215,7 +227,7 @@ public enum MarkdownBlocks {
             return MarkdownListItem(
                 depth: item.depth,
                 ordinal: item.ordinal,
-                text: images.isEmpty ? withoutSentinel(text) : joinedText(of: pieces),
+                text: images.isEmpty ? cleanInline(text) : joinedText(of: pieces),
                 images: images
             )
         }
@@ -247,7 +259,7 @@ public enum MarkdownBlocks {
         let body = rows.keys.sorted().map { index in (0..<width).map { rows[index]?[$0] ?? AttributedString() } }
         header += Array(repeating: AttributedString(), count: width - header.count)
         let images = (header + body.joined()).flatMap { images(in: pieces(of: $0)) }
-        return [.table(header: header.map(withoutSentinel), rows: body.map { $0.map(withoutSentinel) })]
+        return [.table(header: header.map(cleanInline), rows: body.map { $0.map(cleanInline) })]
             + images.map { .image(alt: $0.alt, source: $0.source) }
     }
 }
@@ -257,7 +269,6 @@ extension MarkdownBlocks {
     private static let backtick = UInt8(ascii: "`")
     private static let tilde = UInt8(ascii: "~")
     private static let backslash = UInt8(ascii: "\\")
-    private static let openBracket = UInt8(ascii: "[")
     private static let blanks = Set(" \t\r".utf8)
     private static let emptyImage = "![]("
 
@@ -312,7 +323,6 @@ extension MarkdownBlocks {
     private static func markingEmptyAlts(inProse bytes: [UInt8]) -> [UInt8] {
         var out: [UInt8] = []
         var index = 0
-        var afterOpenBracket = false
         while index < bytes.count {
             let byte = bytes[index]
             var end = index + 1
@@ -320,13 +330,12 @@ extension MarkdownBlocks {
                 end = min(index + 2, bytes.count)
             } else if byte == backtick {
                 end = endOfCode(in: bytes, from: index)
-            } else if !afterOpenBracket, bytes[index...].starts(with: emptyImage.utf8) {
+            } else if bytes[index...].starts(with: emptyImage.utf8) {
                 out += "![\(emptyAltSentinel)]".utf8
                 index += "![]".utf8.count
                 continue
             }
             out += bytes[index..<end]
-            afterOpenBracket = byte == openBracket
             index = end
         }
         return out

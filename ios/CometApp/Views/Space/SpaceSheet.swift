@@ -74,7 +74,7 @@ struct SpaceSheet: View {
                 .padding(.top, isPanel ? Self.panelTop : 22)
                 if let space {
                     SheetGroup {
-                        ChangesRow(changes: space.changes, onReview: onReview)
+                        ChangesRow(changes: matched?.changes, showCount: matched != nil, onReview: onReview)
                         if let pr = matched?.pr {
                             SheetDivider()
                             PullRequestRow(pr: pr)

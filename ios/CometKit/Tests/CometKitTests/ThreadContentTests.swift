@@ -175,6 +175,7 @@ struct ThreadContentTests {
         ("!\\[\\](a.png)", "![](a.png)"),
         ("![](a b.png)", "![](a b.png)"),
         ("See [x ![](badge.png)](https://example.com)", "See x "),
+        ("`[![](badge.png)](https://example.com)`", "[![](badge.png)](https://example.com)"),
     ])
     func `text that is not an image stays text`(markdown: String, shown: String) {
         let blocks = MarkdownBlocks.parse(markdown)
@@ -199,11 +200,55 @@ struct ThreadContentTests {
         ])
     }
 
-    @Test func `a linked badge with no alt text leaves nothing behind`() {
-        let blocks = MarkdownBlocks.parse("Build [![](badge.png)](https://example.com) passes")
+    @Test(arguments: [
+        ("[![](badge.png)](https://example.com)", "https://example.com", ["https://example.com"]),
+        ("Build [![](badge.png)](https://example.com) passes", "Build https://example.com passes", ["https://example.com"]),
+        ("[![CI](badge.png)](https://example.com)", "CI", ["https://example.com"]),
+        ("[![](badge.png) CI](https://example.com)", " CI", ["https://example.com"]),
+        (
+            "[![](a.png)](https://a.example) [![](b.png)](https://b.example)",
+            "https://a.example https://b.example",
+            ["https://a.example", "https://b.example"]
+        ),
+    ])
+    func `a linked badge stays a link in its paragraph`(markdown: String, shown: String, links: [String]) {
+        let blocks = MarkdownBlocks.parse(markdown)
         guard blocks.count == 1, case .paragraph(let text) = blocks[0] else { Issue.record("one paragraph, got \(blocks)"); return }
-        #expect(String(text.characters) == "Build  passes")
-        #expect(MarkdownBlocks.parse("[![](badge.png)](https://example.com)").isEmpty)
+        #expect(String(text.characters) == shown)
+        #expect(linked(text).map(\.url) == links)
+    }
+
+    @Test func `a linked badge with no alt text stays a link in lists, tables, headings and quotes`() {
+        let badge = "[![](badge.png)](https://example.com)"
+        let expected = [Linked(text: "https://example.com", url: "https://example.com")]
+
+        guard case .list(let items) = MarkdownBlocks.parse("- \(badge)\n- ![x](a.png) \(badge)").first else { Issue.record("a list"); return }
+        #expect(items.map { linked($0.text) } == [expected, expected])
+        #expect(items.map { String($0.text.characters) } == ["https://example.com", "https://example.com"])
+        #expect(items.map(\.images) == [[], [MarkdownImageRef(alt: "x", source: "a.png")]])
+
+        let table = MarkdownBlocks.parse("| \(badge) | B |\n| --- | --- |\n| one | \(badge) |")
+        guard table.count == 1, case .table(let header, let rows) = table[0] else { Issue.record("one table, got \(table)"); return }
+        #expect(header.map { String($0.characters) } == ["https://example.com", "B"])
+        #expect(linked(header[0]) == expected)
+        #expect(rows.map { $0.map { String($0.characters) } } == [["one", "https://example.com"]])
+        #expect(linked(rows[0][1]) == expected)
+
+        guard case .heading(_, let heading) = MarkdownBlocks.parse("# \(badge)").first else { Issue.record("a heading"); return }
+        #expect(linked(heading) == expected)
+        guard case .quote(let quote) = MarkdownBlocks.parse("> \(badge)").first else { Issue.record("a quote"); return }
+        #expect(linked(quote) == expected)
+    }
+
+    private struct Linked: Equatable {
+        let text: String
+        let url: String
+    }
+
+    private func linked(_ text: AttributedString) -> [Linked] {
+        text.runs[\.link].compactMap { link, range in
+            link.map { Linked(text: String(text[range].characters), url: $0.absoluteString) }
+        }
     }
 
     @Test func `a list item holds its images beside its text`() {

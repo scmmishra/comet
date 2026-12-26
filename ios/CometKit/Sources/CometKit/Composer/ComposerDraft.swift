@@ -168,6 +168,23 @@ public struct ComposerDraft: Sendable, Equatable {
         }
     }
 
+    // Takes back what `prepend` put in. Text the user edited since stays as it is.
+    public mutating func removePrepended(text: String, images: [ImageAttachment]) {
+        for attachment in images {
+            if let index = self.images.firstIndex(where: { $0.attachment == attachment }) { self.images.remove(at: index) }
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if self.text == text || self.text == trimmed {
+            self.text = ""
+            self.caret = 0
+            self.picked = []
+        } else if let prefix = ["\(text)\n\n", "\(trimmed)\n\n"].first(where: self.text.hasPrefix) {
+            self.text = String(self.text.dropFirst(prefix.count))
+            self.caret = max(0, self.caret - prefix.utf16.count)
+        }
+    }
+
     public mutating func append(text: String, images: [ImageAttachment], skills: Set<String> = []) {
         self.images.append(contentsOf: images.map { DraftImage(attachment: $0) })
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }

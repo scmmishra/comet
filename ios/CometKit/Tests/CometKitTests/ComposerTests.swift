@@ -228,6 +228,44 @@ struct ComposerTests {
         #expect(draft.images.map(\.attachment) == [second, first, first])
     }
 
+    @Test func `removePrepended clears a draft that holds only the restored text`() {
+        for text in ["see @a.swift", "  see @a.swift \n"] {
+            var draft = ComposerDraft()
+            draft.prepend(text: text, images: [])
+            #expect(draft.picked == ["@a.swift"])
+            draft.removePrepended(text: text, images: [])
+            #expect(draft == ComposerDraft())
+        }
+    }
+
+    @Test func `removePrepended keeps what follows the restored text, and the caret in it`() {
+        var draft = ComposerDraft(text: "Later", caret: 2)
+        draft.prepend(text: "Ship 👋", images: [])
+        draft.removePrepended(text: "Ship 👋", images: [])
+        #expect(draft.text == "Later")
+        #expect(draft.caret == 2)
+
+        draft.prepend(text: "Ship 👋", images: [])
+        draft.caret = 1
+        draft.removePrepended(text: "Ship 👋", images: [])
+        #expect(draft.caret == 0, "a caret in the removed text goes to the start")
+    }
+
+    @Test func `removePrepended leaves edited text alone`() {
+        var draft = ComposerDraft(text: "Ship it now", caret: 4)
+        draft.removePrepended(text: "Ship it", images: [])
+        #expect(draft == ComposerDraft(text: "Ship it now", caret: 4))
+    }
+
+    @Test func `removePrepended takes one image for each restored one`() {
+        let first = DraftImage(attachment: ImageAttachment(mediaType: "image/png", data: "YQ=="))
+        let second = DraftImage(attachment: ImageAttachment(mediaType: "image/png", data: "Yg=="))
+        let again = DraftImage(attachment: first.attachment)
+        var draft = ComposerDraft(images: [first, second, again])
+        draft.removePrepended(text: "", images: [first.attachment])
+        #expect(draft.images == [second, again])
+    }
+
     @Test(arguments: [false, true])
     func `restored text gets its mentions and known skills back`(appending: Bool) {
         var draft = ComposerDraft()

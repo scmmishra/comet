@@ -397,6 +397,8 @@ public final class CometStore {
     private var awaitedQuestions: [String: String] = [:]
     // Messages the core has not shown it holds, oldest first. A lost connection gives them back to their drafts.
     private var pendingSends: [PendingSend] = []
+    // Messages a lost connection gave back, oldest first, until the next one tells whether the core has them.
+    private var restoredOnDrop: [PendingSend] = []
     private var fetchedSpaces = Set<String>()
     private var fetchedLayouts: Set<String> = []
     private var fetchedProjectPlugins: Set<String> = []
@@ -425,6 +427,14 @@ public final class CometStore {
         let text: String
         let images: [ImageAttachment]
         var newThread: NewThreadDraft? = nil
+        // What the phone already held, so an older message with the same words does not count as this one.
+        var priorUserIds: Set<String> = []
+        var priorQueueIds: Set<String> = []
+        var arrived = false
+
+        func matches(_ text: String, _ images: [ImageAttachment]) -> Bool {
+            text.trimmingCharacters(in: .whitespacesAndNewlines) == self.text && images == self.images
+        }
     }
 
     // A saved new-thread draft, until the new-thread card first opens.
@@ -790,6 +800,7 @@ public final class CometStore {
             report(error.localizedDescription)
             return nil
         }
+        restoredOnDrop.removeAll { $0.newThread != nil }
         if sentForTesting != nil {
             showNewThread(tab)
             let pending = PendingSend(id: UUID(), tabId: tab.id, text: text, images: images, newThread: draft)
@@ -882,6 +893,7 @@ public final class CometStore {
             resumes.removeValue(forKey: id)
             reviewScopes.removeValue(forKey: id)
         }
+        restoredOnDrop.removeAll { ids.contains($0.tabId) }
         watchedReviews = watchedReviews.filter { !ids.contains($0.value.tabId) }
         pruneQuestionDrafts()
         plugins.prune(keepingTabIds: Set(tabs.map(\.id)))
@@ -951,6 +963,8 @@ public final class CometStore {
         }
 
         guard connectionState.isConnected else { return }
+        // The user moved on, so a later history must not take text out of the next draft.
+        restoredOnDrop.removeAll { $0.tabId == tabId && $0.newThread == nil }
         let chosen = followUpChoice(tabId: tabId, text: trimmed).map { followUp ?? $0.main }
         let payload: String
         do {
@@ -960,7 +974,11 @@ public final class CometStore {
             report(error.localizedDescription)
             return
         }
-        let pending = PendingSend(id: UUID(), tabId: tabId, text: trimmed, images: images)
+        let held = session(for: tabId)
+        let pending = PendingSend(
+            id: UUID(), tabId: tabId, text: trimmed, images: images,
+            priorUserIds: Set(Self.userMessages(in: held.items).map(\.id)), priorQueueIds: Set(held.queued.map(\.id))
+        )
         pendingSends.append(pending)
         if sentForTesting != nil {
             if failNextSendForTesting {
@@ -985,8 +1003,7 @@ public final class CometStore {
 
     // Only the same message counts, so an older one does not settle a newer send.
     private func settlePendingSend(tabId: String, text: String, images: [ImageAttachment]) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let index = pendingSends.firstIndex(where: { $0.tabId == tabId && $0.text == trimmed && $0.images == images }) else { return }
+        guard let index = pendingSends.firstIndex(where: { $0.tabId == tabId && $0.matches(text, images) }) else { return }
         pendingSends.remove(at: index)
     }
 
@@ -994,7 +1011,62 @@ public final class CometStore {
     private func restorePendingSends() {
         let lost = pendingSends
         pendingSends = []
+        for var send in lost {
+            let held = session(for: send.tabId)
+            // Without the thread's history, an old message with the same words would look new.
+            guard held.history == .loaded else { continue }
+            // What came since the send was the echo of another message.
+            send.priorUserIds.formUnion(Self.userMessages(in: held.items).map(\.id))
+            send.priorQueueIds.formUnion(held.queued.map(\.id))
+            restoredOnDrop.append(send)
+        }
         for send in lost.reversed() { restore(send) }
+    }
+
+    private static func userMessages(in items: [ThreadItem]) -> [(id: String, text: String, images: [ImageAttachment])] {
+        items.compactMap { item in
+            if case .user(let id, let text, let images, _, _, _) = item { (id, text, images) } else { nil }
+        }
+    }
+
+    // The core sends a tab's queue before its history, so a message in neither never reached it and stays in the draft.
+    private func reconcileRestored(
+        tabId: String,
+        arrivedUsers: [(id: String, text: String, images: [ImageAttachment])],
+        arrivedQueue: [QueuedMessage],
+        historyComplete: Bool
+    ) {
+        let entries = restoredOnDrop.indices.filter { restoredOnDrop[$0].tabId == tabId }
+        for index in entries where !restoredOnDrop[index].arrived {
+            let entry = restoredOnDrop[index]
+            // One arrived message accounts for one entry, also when the core sends it again.
+            if let user = arrivedUsers.first(where: { !entry.priorUserIds.contains($0.id) && entry.matches($0.text, $0.images) }) {
+                restoredOnDrop[index].arrived = true
+                for other in entries { restoredOnDrop[other].priorUserIds.insert(user.id) }
+            } else if let queued = arrivedQueue.first(where: { !entry.priorQueueIds.contains($0.id) && entry.matches($0.text, $0.images) }) {
+                restoredOnDrop[index].arrived = true
+                for other in entries { restoredOnDrop[other].priorQueueIds.insert(queued.id) }
+            }
+        }
+        // The draft holds them oldest first, so one leaves only once those before it are settled.
+        while let index = restoredOnDrop.firstIndex(where: { $0.tabId == tabId }), restoredOnDrop[index].arrived || historyComplete {
+            let entry = restoredOnDrop.remove(at: index)
+            if entry.arrived { stripRestored(entry) }
+        }
+    }
+
+    private func stripRestored(_ entry: PendingSend) {
+        if entry.newThread != nil || !tabs.contains(where: { $0.id == entry.tabId }) {
+            guard var draft = newThread else { return }
+            // A new thread's draft comes back as it was typed, not trimmed.
+            draft.message.removePrepended(text: entry.newThread?.message.text ?? entry.text, images: entry.images)
+            let unchanged = entry.newThread.map { $0.project == draft.project && $0.choice == draft.choice } ?? true
+            newThread = draft.message.hasContent || !unchanged ? draft : nil
+        } else {
+            guard var draft = drafts[entry.tabId] else { return }
+            draft.removePrepended(text: entry.text, images: entry.images)
+            drafts[entry.tabId] = draft.hasContent ? draft : nil
+        }
     }
 
     private func restore(_ send: PendingSend) {
@@ -1790,6 +1862,11 @@ public final class CometStore {
                     requestHistory(viewed)
                 }
             }
+            // A new thread the Mac never saved keeps its draft. The history of a saved one tells whether its message came.
+            restoredOnDrop.removeAll { $0.newThread != nil && !ids.contains($0.tabId) }
+            for entry in restoredOnDrop where entry.newThread != nil && entry.tabId != viewedTabId && session(for: entry.tabId).history != .loaded {
+                requestHistory(entry.tabId)
+            }
             if reloadWatchedReviewsOnTabs {
                 reloadWatchedReviewsOnTabs = false
                 for tabId in Set(watchedReviews.values.map(\.tabId)) {
@@ -1870,6 +1947,7 @@ public final class CometStore {
             }
             resumes.removeValue(forKey: tabId)
             pendingSends.removeAll { $0.tabId == tabId }
+            reconcileRestored(tabId: tabId, arrivedUsers: Self.userMessages(in: items), arrivedQueue: session(for: tabId).queued, historyComplete: true)
             awaitedQuestions = awaitedQuestions.filter { $0.value != tabId }
             pruneQuestionDrafts()
             requestOlder(tabId)
@@ -1908,6 +1986,7 @@ public final class CometStore {
                 s.queueHeld = held
             }
             for message in messages { settlePendingSend(tabId: tabId, text: message.text, images: message.images) }
+            reconcileRestored(tabId: tabId, arrivedUsers: [], arrivedQueue: messages, historyComplete: false)
 
         case .tabTitle(let tabId, let title):
             if let idx = tabs.firstIndex(where: { $0.id == tabId }) {
@@ -2063,7 +2142,10 @@ public final class CometStore {
         }
         switch event {
         case .item(let item):
-            if case .user(_, let text, let images, _, _, _) = item { settlePendingSend(tabId: tabId, text: text, images: images) }
+            if case .user(let id, let text, let images, _, _, _) = item {
+                settlePendingSend(tabId: tabId, text: text, images: images)
+                reconcileRestored(tabId: tabId, arrivedUsers: [(id, text, images)], arrivedQueue: [], historyComplete: false)
+            }
             // The turn may have written an image that was missing before.
             if case .result = item { sendAssetRequests(assets.retryMissing(force: true)) }
             if case .question(_, let requestId, _, _) = item { awaitedQuestions.removeValue(forKey: requestId) }
@@ -2294,6 +2376,7 @@ public final class CometStore {
         questionDrafts = [:]
         awaitedQuestions = [:]
         pendingSends = []
+        restoredOnDrop = []
         fileSearch = FileSearch()
         demoFiles = [:]
         demoFolders = [:]
