@@ -72,7 +72,7 @@ describe("wire: a client that reconnects catches up", () => {
     const historyAt = clientB.received.indexOf(history)
     const busyAfterHistory = statusEvents(clientB.received, "t1").filter((m) => clientB.received.indexOf(m) > historyAt)
     expect(busyAfterHistory.length).toBeGreaterThan(0)
-    expect(busyAfterHistory[0]!.event).toEqual({ kind: "status", busy: true })
+    expect(busyAfterHistory[0]!.event).toEqual({ kind: "status", busy: true, canStop: true })
     expect(statusEvents(clientB.received, "t1").some((m) => m.event.kind === "status" && !m.event.busy)).toBe(false)
     expect(openPermission(clientB.tab("t1").items)?.requestId).toBe(askedA.requestId)
     expect(histories(clientB.received, "t1")).toHaveLength(1)

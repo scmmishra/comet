@@ -674,8 +674,8 @@ pub(crate) mod tests {
                 match message {
                     CoreMessage::SessionRows { tab_id, .. } | CoreMessage::SessionRowsPatch { tab_id, .. } if tab_id == "a" => rows += 1,
                     CoreMessage::SessionEvent { tab_id, event } if tab_id == "a" => match event {
-                        crate::protocol::ThreadEvent::Status { busy: true } => busy_seen = true,
-                        crate::protocol::ThreadEvent::Status { busy: false } if busy_seen => {
+                        crate::protocol::ThreadEvent::Status { busy: true, .. } => busy_seen = true,
+                        crate::protocol::ThreadEvent::Status { busy: false, .. } if busy_seen => {
                             done = true;
                             break;
                         }

@@ -12,6 +12,7 @@ const upsert = (list: ThreadItem[], item: ThreadItem) => {
 // The store mirrors a turn's items only when it ends, so a client that connects mid-turn reads the rest from here.
 export class LiveState {
   busy = false
+  canStop = false
   private items: ThreadItem[] = []
   private readonly removed = new Set<string>()
   private readonly subagents = new Map<string, Subagent>()
@@ -24,13 +25,15 @@ export class LiveState {
       case "status": {
         const wasBusy = this.busy
         this.busy = event.busy
+        this.canStop = event.canStop ?? event.busy
         this.stopping = undefined
         this.retry = undefined
         // A status that repeats busy mid-turn must keep the turn's finished subagents. Only a new turn drops them.
         if (event.busy && !wasBusy) {
           for (const [id, s] of this.subagents) if (s.status !== "running") this.subagents.delete(id)
         }
-        if (!event.busy) {
+        // An idle status may only change `canStop`, which ends no turn.
+        if (wasBusy && !event.busy) {
           this.items = []
           this.removed.clear()
         }
@@ -89,7 +92,7 @@ export class LiveState {
   }
 
   get active(): boolean {
-    return this.busy || this.items.length > 0 || this.subagents.size > 0 || this.background.length > 0 || this.stopping !== undefined
+    return this.busy || this.canStop || this.items.length > 0 || this.subagents.size > 0 || this.background.length > 0 || this.stopping !== undefined
   }
 
   hasRunningSubagents(): boolean {
@@ -118,7 +121,7 @@ export class LiveState {
 
   catchUpEvents(pendingHandoffs: readonly ThreadItem[], includeRequests = false): ThreadEvent[] {
     const events: ThreadEvent[] = []
-    if (this.busy) events.push({ kind: "status", busy: true })
+    if (this.busy || this.canStop) events.push({ kind: "status", busy: this.busy, ...(this.canStop ? { canStop: true } : {}) })
     for (const subagent of this.subagents.values()) events.push({ kind: "subagent", subagent })
     if (this.background.length) events.push({ kind: "background", tasks: this.background })
     if (this.stopping) events.push({ kind: "stopping", ...this.stopping })

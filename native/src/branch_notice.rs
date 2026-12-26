@@ -234,7 +234,7 @@ mod tests {
         ] {
             let mut s = comet(0);
             type_text(&mut s, "Go on");
-            s.threads.apply("t", crate::protocol::ThreadEvent::Status { busy });
+            s.threads.apply("t", crate::protocol::ThreadEvent::Status { busy, can_stop: None });
             let subagent = serde_json::from_value(serde_json::json!({ "id": "a", "description": "Write tests", "agent": agent, "status": status, "startedAt": 0.0, "items": [] })).unwrap();
             s.threads.apply("t", crate::protocol::ThreadEvent::Subagent { subagent });
             let mut rt = rune::Runtime::new(s, crate::shell::view, (1280.0, 820.0), rune::Env { system_dark: true, scale: 2.0 });

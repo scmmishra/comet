@@ -188,6 +188,7 @@ export class Threads {
     } else this.store.updateThread(tabId, { threadStart, turnFrom: undefined, turnTo, rewind: rewound.resumeAt ? { at: rewound.resumeAt, from: messageId } : undefined, context: undefined })
     reply({ type: "thread.rewound", tabId, messageId })
     this.hooks.broadcast(this.transcripts.message(tabId, await this.transcripts.read(tabId)))
+    this.sessions.catchUp(tabId, this.hooks.broadcast)
     return mirrorRewind && rewound.empty ? row : undefined
   }
 

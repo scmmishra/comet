@@ -74,7 +74,7 @@ impl Kind {
 
 fn kind(thread: Option<&Thread>, event: &ThreadEvent) -> Option<Kind> {
     match event {
-        ThreadEvent::Status { busy: false } => thread.filter(|t| t.busy).and_then(turn_end),
+        ThreadEvent::Status { busy: false, .. } => thread.filter(|t| t.busy).and_then(turn_end),
         ThreadEvent::Item { item: item @ (ThreadItem::Permission { answered: false, .. } | ThreadItem::Question { answered: false, .. }) } => {
             let waiting = matches!(thread.and_then(|t| t.item(item.id())), Some(ThreadItem::Permission { answered: false, .. } | ThreadItem::Question { answered: false, .. }));
             match item {
@@ -123,7 +123,7 @@ mod tests {
 
     fn running(items: Vec<ThreadItem>) -> Threads {
         let mut threads = Threads::default();
-        threads.apply("t", ThreadEvent::Status { busy: true });
+        threads.apply("t", ThreadEvent::Status { busy: true, can_stop: None });
         for item in items {
             threads.apply("t", ThreadEvent::Item { item });
         }
@@ -131,7 +131,7 @@ mod tests {
     }
 
     fn idle() -> ThreadEvent {
-        ThreadEvent::Status { busy: false }
+        ThreadEvent::Status { busy: false, can_stop: None }
     }
 
     fn item(item: ThreadItem) -> ThreadEvent {
@@ -161,7 +161,7 @@ mod tests {
         let mut threads = Threads::default();
         threads.apply("t", idle());
         assert_eq!(kind(threads.get("t"), &idle()), None);
-        assert_eq!(kind(running(vec![]).get("t"), &ThreadEvent::Status { busy: true }), None);
+        assert_eq!(kind(running(vec![]).get("t"), &ThreadEvent::Status { busy: true, can_stop: None }), None);
     }
 
     #[test]
@@ -200,11 +200,11 @@ mod tests {
     }
 
     fn run_turns(rt: &mut rune::Runtime<Comet>) {
-        send(rt, "a", ThreadEvent::Status { busy: true });
+        send(rt, "a", ThreadEvent::Status { busy: true, can_stop: None });
         send(rt, "a", item(user("u1")));
         send(rt, "a", item(result("r1", false, false)));
         send(rt, "a", idle());
-        send(rt, "b", ThreadEvent::Status { busy: true });
+        send(rt, "b", ThreadEvent::Status { busy: true, can_stop: None });
         send(rt, "b", item(permission("p", false)));
     }
 

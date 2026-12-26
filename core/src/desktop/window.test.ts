@@ -920,6 +920,21 @@ test("an agent that rewinds live keeps the tab's session, and its work, through 
   expect(fake.sessions).toHaveLength(1)
 })
 
+test("a live rewind sends the work that goes on again, right after the history", async () => {
+  const project = tempFolder("live")
+  const { window, sent, fake } = openWithLiveRewind({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
+  await send(window, "a", "Start a server")
+  const tasks = [{ id: "b1", label: "npm run dev", startedAt: 5 }]
+  fake.sessions[0]!.emit({ kind: "background", tasks })
+  fake.sessions[0]!.finish()
+  await settled(window, "a")
+  sent.length = 0
+  await ask(window, { type: "thread.rewind", tabId: "a", messageId: "u2", restoreFiles: false })
+  const at = sent.findIndex((message) => message.type === "session.history")
+  expect(at).toBeGreaterThanOrEqual(0)
+  expect(sent.slice(at + 1)).toEqual([{ type: "session.event", tabId: "a", event: { kind: "background", tasks } }])
+})
+
 test("an agent that rewinds live to the first message, or with no session open, closes the session as before", async () => {
   const project = tempFolder("live")
   const { window, fake } = openWithLiveRewind({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
@@ -1085,10 +1100,10 @@ test("a thread that comes back mid-turn shows as running, on the session that ke
   sent.length = 0
   await window.sessions.openKey("a", { key: "inbox.conv-1" })
   expect(sent).toContainEqual({ type: "session.history", tabId: "a", items: [{ type: "user", id: "u1", text: "Draft a reply" }] })
-  expect(sent).toContainEqual({ type: "session.event", tabId: "a", event: { kind: "status", busy: true } })
+  expect(sent).toContainEqual({ type: "session.event", tabId: "a", event: { kind: "status", busy: true, canStop: true } })
   codex.sessions[0]!.finish()
   expect(codex.calls).toEqual(["send Draft a reply"])
-  expect(sent).toContainEqual({ type: "session.event", tabId: "a", event: { kind: "status", busy: false } })
+  expect(sent).toContainEqual({ type: "session.event", tabId: "a", event: { kind: "status", busy: false, canStop: false } })
 })
 
 test("a thread that comes back mid-turn shows what its turn did while it was away", async () => {
@@ -1106,7 +1121,7 @@ test("a thread that comes back mid-turn shows what its turn did while it was awa
   await window.sessions.openKey("a", { key: "inbox.conv-1" })
   expect(sent).toContainEqual({ type: "session.history", tabId: "a", items: [{ type: "user", id: "u1", text: "Draft a reply" }, { type: "text", id: "t1", text: "Hello", done: false }] })
   const events = sent.flatMap((message) => (message.type === "session.event" ? [message.event] : []))
-  expect(events).toEqual([{ kind: "status", busy: true }, { kind: "subagent", subagent: helper }, { kind: "background", tasks: [{ id: "b1", label: "npm test", startedAt: 5 }] }])
+  expect(events).toEqual([{ kind: "status", busy: true, canStop: true }, { kind: "subagent", subagent: helper }, { kind: "background", tasks: [{ id: "b1", label: "npm test", startedAt: 5 }] }])
 })
 
 test("a tab whose first message is still starting has no live turn to catch a client up on", async () => {
@@ -2246,6 +2261,81 @@ test("a thread whose handed-off task still runs counts as working, so it cannot 
   claude.sessions[0]!.finish()
   await settled(window, "a")
   expect(window.sessions.working("a")).toBe(false)
+})
+
+const statuses = (messages: readonly CoreMessage[]) => messages.flatMap((message) => (message.type === "session.event" && message.event.kind === "status" ? [message.event] : []))
+const caughtUp = (window: Desktop) => {
+  const caught: CoreMessage[] = []
+  window.sessions.catchUp("a", (message) => caught.push(message))
+  return statuses(caught)
+}
+const [working, onlyTasks, nothing] = [{ kind: "status", busy: true, canStop: true }, { kind: "status", busy: false, canStop: true }, { kind: "status", busy: false, canStop: false }] as const
+
+test("a thread can be stopped until its turn and its last task have ended", async () => {
+  const delegating = await openDelegating()
+  const { window, claude, codex, sent } = delegating
+  await delegate(delegating)
+  const offered = delegating.tools.toolsFor(claude.sessions[0]!.options.tools!.authorization)!
+  await offered.call("delegate", { agent: "codex", task: "Check", title: "Check", mode: "async" }, new AbortController().signal)
+  expect(statuses(sent)).toEqual([working])
+  claude.sessions[0]!.finish()
+  await settled(window, "a")
+  expect(statuses(sent)).toEqual([working, onlyTasks])
+  expect(caughtUp(window)).toEqual([onlyTasks])
+  sent.length = 0
+  codex.slowInterrupt = true
+  await ask(window, { type: "session.interrupt", tabId: "a" })
+  expect(statuses(sent)).toEqual([])
+  codex.sessions[0]!.emit({ kind: "status", busy: false })
+  expect(statuses(sent)).toEqual([])
+  codex.sessions[1]!.emit({ kind: "status", busy: false })
+  expect(statuses(sent)).toEqual([nothing])
+  expect(caughtUp(window)).toEqual([])
+})
+
+test("a task that starts and is stopped in an idle thread says when there is something to stop", async () => {
+  const delegating = await openDelegating()
+  const { window, claude, codex, tools, sent } = delegating
+  await send(window, "a", "Hello")
+  claude.sessions[0]!.finish()
+  await settled(window, "a")
+  sent.length = 0
+  const offered = tools.toolsFor(claude.sessions[0]!.options.tools!.authorization)!
+  const { text } = await offered.call("delegate", { agent: "codex", task: "Look", title: "Look", mode: "async" }, new AbortController().signal)
+  await until(() => codex.sessions.length > 0)
+  expect(statuses(sent)).toEqual([onlyTasks])
+  await ask(window, { type: "tasks.stop", tabId: "a", ids: [JSON.parse(text).task] })
+  expect(statuses(sent)).toEqual([onlyTasks, nothing])
+})
+
+test("a thread away from its tab keeps whether it can be stopped, and says so when it comes back", async () => {
+  const delegating = await openDelegating({ a: { key: "x.one" } })
+  const { window, claude, sent } = delegating
+  await handOff(delegating)
+  await window.sessions.openKey("a", { key: "x.two" })
+  sent.length = 0
+  claude.sessions[0]!.finish()
+  await Bun.sleep(0)
+  expect(statuses(sent)).toEqual([])
+  await window.sessions.openKey("a", { key: "x.one" })
+  expect(statuses(sent)).toEqual([onlyTasks])
+  const at = sent.findLastIndex((message) => message.type === "session.history")
+  expect(sent[at + 1]).toEqual({ type: "session.event", tabId: "a", event: onlyTasks })
+  window.stop()
+})
+
+test("a setting changed in a handed-over thread's first turn sends the turn again after the history", async () => {
+  const { window, sent, codex } = openWithAgents({ tabs: [tab("a", tempFolder("handed"))], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
+  await saveTabs(window, [codexTab("a", window.store.projectOf("a"))], "a")
+  await send(window, "a", "Go on")
+  const row = window.store.threadIdOf("a")!
+  window.loopStore.updateThreadById(row, { nativeSessionId: null })
+  sent.length = 0
+  await saveTabs(window, [{ ...codexTab("a", window.store.projectOf("a")), model: "other" }], "a")
+  await until(() => sent.some((message) => message.type === "session.history"))
+  await Bun.sleep(0)
+  expect(codex.sessions).toHaveLength(1)
+  expect(statuses(sent)).toEqual([working])
 })
 
 test("a task that ends while its thread is away from the tab sends nothing", async () => {

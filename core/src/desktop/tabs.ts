@@ -106,13 +106,15 @@ export class Tabs {
       if (!state.asks || !state.hydrated.has(tabId)) continue
       holders.push({ client, state, turns: state.hydrated.get(tabId) }); state.hydrated.delete(tabId); state.inFlight.delete(tabId)
     }
-    const whole = (items: readonly ThreadItem[]) => { const shown = this.transcripts.message(tabId, items); for (const [client, state] of this.clients) if (!state.asks) client(shown) }
+    // A message sent while the thread was read may have started its session.
+    const show = (client: Send, items: readonly ThreadItem[]) => { client(this.transcripts.message(tabId, items)); this.sessions.catchUp(tabId, client) }
+    const whole = (items: readonly ThreadItem[]) => { for (const [client, state] of this.clients) if (!state.asks) show(client, items) }
     const current = () => { if (this.resuming.get(tabId) === read) this.resuming.delete(tabId); return still() }
     let items: readonly ThreadItem[]
     try { items = await reading } catch (error) {
       if (!current()) return
       whole([])
-      for (const { client, state, turns } of holders) { state.hydrated.set(tabId, turns); client(this.transcripts.message(tabId, [])) }
+      for (const { client, state, turns } of holders) { state.hydrated.set(tabId, turns); show(client, []) }
       return reply(this.transcripts.unreadable(tabId, error))
     }
     if (!current()) return
@@ -166,7 +168,7 @@ export class Tabs {
     this.retainTerminals()
     for (const { tab } of back) {
       for (const fact of this.store.threadFacts(tab.id)) reply(fact)
-      this.clients.get(reply)?.hydrated.set(tab.id, undefined); void this.transcripts.show(tab.id, reply)
+      this.clients.get(reply)?.hydrated.set(tab.id, undefined); void this.transcripts.show(tab.id, reply).then(() => this.sessions.catchUp(tab.id, reply))
     }
     if (active !== saved.active || !sameTabs(tabs, saved.tabs)) this.mirror(reply, [...tabs.filter((t) => !before.has(t.id)), ...back.map(({ tab }) => tab)])
     if (active) { this.sessions.flush(active); for (const [c, s] of this.clients) if (s.pending.has(active)) void this.hydrateOne(c, s, active) }

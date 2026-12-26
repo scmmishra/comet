@@ -1389,7 +1389,7 @@ mod tests {
     #[test]
     fn while_claude_works_a_message_steers_and_cmd_queues() {
         let mut s = comet();
-        s.threads.apply("t", ThreadEvent::Status { busy: true });
+        s.threads.apply("t", ThreadEvent::Status { busy: true, can_stop: None });
         type_text(&mut s, "go on");
         s.submit(false);
         type_text(&mut s, "and then this");
@@ -1403,7 +1403,7 @@ mod tests {
         let mut s = comet();
         type_text(&mut s, "half a thought");
         s.send_message("t", "Show last week".into(), Vec::new(), false);
-        s.threads.apply("t", ThreadEvent::Status { busy: true });
+        s.threads.apply("t", ThreadEvent::Status { busy: true, can_stop: None });
         s.send_message("t", "Export as CSV".into(), Vec::new(), false);
         let sent: Vec<_> = s.sent().into_iter().filter(|m| m["type"] == "session.send").map(|m| (m["text"].clone(), m["followUp"].clone())).collect();
         assert_eq!(sent, [("Show last week".into(), serde_json::Value::Null), ("Export as CSV".into(), "steer".into())]);
@@ -1819,7 +1819,7 @@ mod tests {
     #[test]
     fn escape_stops_claude_only_when_pressed_twice() {
         let mut s = comet();
-        s.threads.apply("t", ThreadEvent::Status { busy: true });
+        s.threads.apply("t", ThreadEvent::Status { busy: true, can_stop: None });
         s.escape("t", false);
         assert!(s.sent().is_empty());
         s.escape("t", false);
@@ -1829,7 +1829,7 @@ mod tests {
     #[test]
     fn an_escape_long_after_the_first_asks_again() {
         let mut s = comet();
-        s.threads.apply("t", ThreadEvent::Status { busy: true });
+        s.threads.apply("t", ThreadEvent::Status { busy: true, can_stop: None });
         s.escape("t", false);
         s.drafts.escaped_at = Some(Instant::now() - STOP_AGAIN);
         s.escape("t", false);
@@ -1860,6 +1860,15 @@ mod tests {
             assert!(rt.find("stop").is_none());
             click(&mut rt, "send");
             assert!(sent(&rt, "session.send")[0].get("followUp").is_none(), "an idle thread starts a turn");
+        }
+
+        #[test]
+        fn the_core_s_word_offers_stop_in_an_idle_thread_with_no_subagent_and_takes_it_away() {
+            let mut rt = window();
+            for (can_stop, shown) in [(true, "stop"), (false, "send")] {
+                get(&mut rt, message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "status", "busy": false, "canStop": can_stop } })));
+                assert_eq!(["stop", "send"].map(|key| rt.find(key).is_some()), ["stop", "send"].map(|key| key == shown), "canStop: {can_stop}");
+            }
         }
 
         #[test]

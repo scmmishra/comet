@@ -87,6 +87,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - When an agent opens a diff or a file, it comes to the front of the view pane even if a terminal there has focus. It stays behind only while you type in the pane.
 - When agents in two tabs open diffs, each tab now scrolls to its own file.
 - A long reply that links to files takes less work to draw as each word arrives. Comet now runs on a December build of Rune, its UI framework.
+- Stop, Rewind and the agent picker now follow what the core says still runs. A Codex rewind keeps its subagents and background commands on screen, and a thread opened in the tab no longer shows the work of the one before it.
 
 ## 0.7.1
 

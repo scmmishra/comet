@@ -946,7 +946,12 @@ pub enum ThreadEvent {
     #[serde(rename = "items.remove")]
     ItemsRemove { ids: Vec<String> },
     #[serde(rename = "status")]
-    Status { busy: bool },
+    Status {
+        busy: bool,
+        /// None from an older core.
+        #[serde(rename = "canStop", default)]
+        can_stop: Option<bool>,
+    },
     #[serde(rename = "context")]
     Context { reading: Option<ContextReading> },
     #[serde(rename = "init")]

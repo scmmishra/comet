@@ -90,6 +90,7 @@ public struct TabSessionState: Sendable, Equatable {
     // The folds, groups and changes cards the user opened. Nothing opens by default, and nothing is saved.
     public var open: Set<String> = []
     public var busy: Bool = false
+    var coreCanStop: Bool?
     public var stopping: Bool = false
     public var context: ContextReading?
     // In the order the core sent them. `subagentsByStart` is the order to show them in.
@@ -104,8 +105,6 @@ public struct TabSessionState: Sendable, Equatable {
     public var older: String?
     // The page asked for and not yet answered. A page that answers anything else is stale.
     var olderRequest: OlderRequest?
-    // Whether the session changed since the last history, so the next history is another thread's.
-    var replaced = false
 
     public init() {}
 
@@ -174,24 +173,19 @@ public struct TabSessionState: Sendable, Equatable {
         olderRequest = nil
     }
 
-    // The core sends back what still runs, after a reconnect and after the history of another thread.
-    private mutating func forgetWork() {
+    // The core sends back what still runs, after a reconnect and after every history.
+    mutating func forgetWork() {
         busy = false
+        coreCanStop = nil
         stopping = false
         subagents = []
         background = []
     }
 
-    // A history of the same thread must keep the work, since the core sends no catch-up after a rewind, and Codex's
-    // background work goes on through one.
-    mutating func forgetReplacedThread() {
-        if replaced { forgetWork() }
-        replaced = false
-    }
-
     // Stop ends the turn and the delegated tasks. An agent's own background subagent outlives a Stop between turns.
+    // An older core does not say, so its thread goes by the turn and the delegated tasks.
     public var canStop: Bool {
-        busy || subagents.contains(where: \.isRunningTask)
+        coreCanStop ?? (busy || subagents.contains(where: \.isRunningTask))
     }
 
     public var needsAttention: Bool {
@@ -1453,9 +1447,6 @@ public final class CometStore {
             plugins.showPanel(tabId: tabId, id: id)
 
         case .threadSession(let tabId, let sessionId, let agent):
-            // A session that starts in the thread on show is the first one there, so it does not replace the thread.
-            let before = tabSessions[tabId]?.sessionId
-            if before != sessionId { sessions.mutate(tabId) { $0.replaced = before != nil } }
             tabSessions[tabId] = sessionId.map { ($0, agent) }
             if let resume = resumes[tabId], resume.threadId == sessionId { resumes[tabId]?.bound = true }
 
@@ -1471,7 +1462,7 @@ public final class CometStore {
 
         case .sessionHistory(let tabId, let items, let context, let rows, let older):
             sessions.mutate(tabId) { s in
-                s.forgetReplacedThread()
+                s.forgetWork()
                 s.take(history: items, older: older)
                 s.rows = rows
                 s.context = context
@@ -1609,11 +1600,12 @@ public final class CometStore {
                 let set = Set(ids)
                 s.items.removeAll { set.contains($0.id) }
 
-            case .status(let busy):
+            case .status(let busy, let canStop):
                 // A new turn drops the subagents the last one finished, as the core's `LiveState` does. A repeated
                 // `busy` keeps them.
                 if busy && !s.busy { s.subagents.removeAll { $0.state != .running } }
                 s.busy = busy
+                s.coreCanStop = canStop
                 if !busy { s.stopping = false }
 
             case .stopping:

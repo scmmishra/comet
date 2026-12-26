@@ -52,6 +52,29 @@ describe("delegate over the wire", () => {
     client.assertConsistent("t1")
   }, 20_000)
 
+  test("an idle thread whose task runs can be stopped, also for a client that connects then, and shows no working row", async () => {
+    world = await startWireWorld()
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir })], active: "t1" })
+    client.send({ type: "session.send", tabId: "t1", text: '[call-mcp delegate {"agent":"codex","task":"[slow]","title":"Look","mode":"async"}]' })
+    const last = (of: typeof client) => of.received.flatMap((m) => (m.type === "session.event" && m.tabId === "t1" && m.event.kind === "status" ? [m.event] : [])).at(-1)
+    const idle = (canStop: boolean) => (event: ReturnType<typeof last>) => event?.busy === false && event.canStop === canStop
+    await client.waitFor(() => idle(true)(last(client)), 8000, "the turn ends while the task runs")
+    const works = (of: typeof client) => of.tab("t1").rows.some((row) => row.type === "working")
+    await client.waitFor(() => !works(client), 8000, "the rows after the status")
+    client.assertConsistent("t1")
+
+    const other = await world.connect()
+    await other.waitFor(() => idle(true)(last(other)), 8000, "the catch-up")
+
+    client.send({ type: "session.interrupt", tabId: "t1" })
+    for (const each of [client, other]) {
+      await each.waitFor(() => idle(false)(last(each)), 8000, "the task stops")
+      expect(works(each)).toBe(false)
+    }
+  }, 30_000)
+
   test("a task that ends while the agent waits answers the call and sends nothing later", async () => {
     world = await startWireWorld()
     const client = await world.connect()

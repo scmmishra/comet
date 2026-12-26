@@ -364,3 +364,10 @@ test("incremental ThreadRows matches threadRows(items, busy) after every single 
     expect(clientRows).toEqual(threadRows(truthItems, truthBusy))
   }
 })
+
+test("a status of an idle thread that can be stopped changes no row", () => {
+  const rows = new ThreadRows()
+  rows.after({ type: "session.history", tabId: "t", items: [user("u1"), text("hi")] })
+  for (const canStop of [true, false]) expect(rows.after({ type: "session.event", tabId: "t", event: { kind: "status", busy: false, canStop } })).toBeUndefined()
+  expect(rows.after({ type: "session.event", tabId: "t", event: { kind: "status", busy: true, canStop: true } })).toMatchObject({ rows: [{ type: "working" }, { type: "item", id: "hi" }] })
+})

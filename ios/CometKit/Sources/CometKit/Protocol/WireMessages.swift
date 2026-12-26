@@ -455,7 +455,8 @@ public enum ThreadEvent: Sendable, Equatable, Decodable {
     case textDelta(id: String, delta: String)
     case thoughtDelta(id: String, delta: String, label: String?)
     case itemsRemove(ids: [String])
-    case status(busy: Bool)
+    // An older core sends no `canStop`.
+    case status(busy: Bool, canStop: Bool? = nil)
     case started(model: String)
     case context(ContextReading?)
     case stopping(since: Double, unresponsive: Bool)
@@ -469,7 +470,7 @@ public enum ThreadEvent: Sendable, Equatable, Decodable {
     case unknown(kind: String)
 
     private enum CodingKeys: String, CodingKey {
-        case kind, item, id, delta, label, ids, busy, model, reading, since, unresponsive, attempt, maxRetries, delayMs, error
+        case kind, item, id, delta, label, ids, busy, canStop, model, reading, since, unresponsive, attempt, maxRetries, delayMs, error
         case subagent, items, toolUses, tasks
     }
 
@@ -490,7 +491,7 @@ public enum ThreadEvent: Sendable, Equatable, Decodable {
         case "items.remove":
             self = .itemsRemove(ids: try c.decode([String].self, forKey: .ids))
         case "status":
-            self = .status(busy: try c.decode(Bool.self, forKey: .busy))
+            self = .status(busy: try c.decode(Bool.self, forKey: .busy), canStop: try c.decodeIfPresent(Bool.self, forKey: .canStop))
         case "init":
             self = .started(model: try c.decode(String.self, forKey: .model))
         case "context":

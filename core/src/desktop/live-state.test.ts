@@ -125,7 +125,7 @@ describe("LiveState.take", () => {
     for (const status of ["running", "completed", "failed", "stopped"] as const) s.take({ kind: "subagent", subagent: subagent(status, status) })
     s.take({ kind: "stopping", since: 1, unresponsive: false })
     busy(s)
-    expect(s.catchUpEvents([])).toEqual([{ kind: "status", busy: true }, { kind: "subagent", subagent: subagent("running") }])
+    expect(s.catchUpEvents([])).toEqual([{ kind: "status", busy: true, canStop: true }, { kind: "subagent", subagent: subagent("running") }])
   })
 
   test("a busy status mid-turn keeps the turn's finished subagents", () => {
@@ -230,7 +230,7 @@ describe("LiveState.catchUpEvents", () => {
     s.take({ kind: "item", item: text("dup", "live") })
     s.take({ kind: "retry", attempt: 1, delayMs: 3, error: "e" })
     expect(s.catchUpEvents([text("dup", "pending"), text("h", "handoff")])).toEqual([
-      { kind: "status", busy: true },
+      { kind: "status", busy: true, canStop: true },
       { kind: "subagent", subagent: subagent("s1") },
       { kind: "subagent", subagent: subagent("s2") },
       { kind: "background", tasks: [{ id: "b", label: "b", startedAt: 1 }] },
@@ -238,6 +238,24 @@ describe("LiveState.catchUpEvents", () => {
       { kind: "retry", attempt: 1, delayMs: 3, error: "e" },
       { kind: "item", item: text("h", "handoff") },
     ])
+  })
+
+  test("an idle thread with something to stop says so, until it has nothing", () => {
+    const s = new LiveState()
+    s.take({ kind: "status", busy: false, canStop: true })
+    expect([s.busy, s.canStop, s.active]).toEqual([false, true, true])
+    expect(s.catchUpEvents([])).toEqual([{ kind: "status", busy: false, canStop: true }])
+    s.take({ kind: "status", busy: false, canStop: false })
+    expect([s.canStop, s.active]).toEqual([false, false])
+    expect(s.catchUpEvents([])).toEqual([])
+  })
+
+  test("a status that only changes what can be stopped keeps the items of an idle thread", () => {
+    const s = new LiveState()
+    s.take({ kind: "item", item: text("a", "idle") })
+    s.take({ kind: "items.remove", ids: ["gone"] })
+    s.take({ kind: "status", busy: false, canStop: true })
+    expect(s.mergeItems([text("gone", "x")])).toEqual([text("a", "idle")])
   })
 
   test("sends nothing for an idle state", () => {
@@ -257,9 +275,9 @@ describe("LiveState.catchUpEvents", () => {
     s.take({ kind: "item", item: openQuestion })
     s.take({ kind: "item", item: answeredQuestion })
 
-    expect(s.catchUpEvents([], false)).toEqual([{ kind: "status", busy: true }])
+    expect(s.catchUpEvents([], false)).toEqual([{ kind: "status", busy: true, canStop: true }])
     expect(s.catchUpEvents([], true)).toEqual([
-      { kind: "status", busy: true },
+      { kind: "status", busy: true, canStop: true },
       { kind: "item", item: openPerm },
       { kind: "item", item: openQuestion },
     ])

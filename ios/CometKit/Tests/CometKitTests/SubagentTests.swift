@@ -117,42 +117,53 @@ struct SubagentTests {
         #expect(store.session(for: "t1").runningWork == 0)
     }
 
-    @Test func `another thread in the tab replaces the work of the last one, and the core's catch-up brings it back`() throws {
+    @Test(arguments: [(nil, nil), (nil, "B"), ("A", "A"), ("A", "B"), ("A", nil)] as [(before: String?, after: String?)])
+    func `a history drops the thread's work, and the core's catch-up brings it back`(before: String?, after: String?) throws {
         let store = store()
-        let show = { (session: String?) in
+        let bind = { (session: String?) in
             store.handleIncoming(.threadSession(tabId: "t1", sessionId: session, agent: session == nil ? nil : .claude))
-            store.handleIncoming(.sessionHistory(tabId: "t1", items: [], context: nil, rows: nil))
         }
         let work = {
-            try apply(store, #"{"kind": "status", "busy": true}"#)
+            try apply(store, #"{"kind": "status", "busy": true, "canStop": true}"#)
             try apply(store, running)
             try apply(store, #"{"kind": "background", "tasks": [{"id": "b1", "label": "mise run dev", "startedAt": 5}]}"#)
             try apply(store, #"{"kind": "stopping", "since": 5, "unresponsive": false}"#)
         }
-        for other in ["B", nil] {
-            show("A")
-            try work()
-            store.handleIncoming(.sessionHistory(tabId: "t1", items: [], context: nil, rows: nil))
-            #expect(store.session(for: "t1").runningWork == 2, "a history of the same thread keeps its work")
+        if before != nil { bind(before) }
+        try work()
+        if after != nil || before != nil { bind(after) }
+        #expect(store.session(for: "t1").runningWork == 2, "the session alone drops nothing")
+        store.handleIncoming(.sessionHistory(tabId: "t1", items: [], context: nil, rows: nil))
+        var session = store.session(for: "t1")
+        #expect(session.subagents.isEmpty && session.background.isEmpty)
+        #expect(!session.busy && !session.stopping && !session.canStop)
 
-            show(other)
-            let session = store.session(for: "t1")
-            #expect(session.subagents.isEmpty && session.background.isEmpty)
-            #expect(!session.busy && !session.stopping && !session.canStop)
-
-            show("A")
-            try work()
-            #expect(store.session(for: "t1").subagents.map(\.id) == ["s1"])
-            #expect(store.session(for: "t1").canStop)
-        }
+        try work()
+        session = store.session(for: "t1")
+        #expect(session.subagents.map(\.id) == ["s1"])
+        #expect(session.runningWork == 2 && session.busy && session.stopping && session.canStop)
     }
 
-    @Test func `a session that starts in the thread on show keeps the thread's work`() throws {
+    @Test func `what the core says can be stopped outweighs the subagents, and a history forgets it`() throws {
         let store = store()
-        try apply(store, running)
-        store.handleIncoming(.threadSession(tabId: "t1", sessionId: "A", agent: .claude))
+        try apply(store, #"{"kind": "status", "busy": false, "canStop": true}"#)
+        var session = store.session(for: "t1")
+        #expect(session.canStop, "with no subagent the phone knows")
+        #expect(!session.busy && !session.unread)
+
+        let task = #"{"kind": "subagent", "subagent": {"id": "s1", "description": "Review", "agent": "codex", "status": "running", "startedAt": 1, "toolUses": 0, "items": []}}"#
+        try apply(store, task)
+        try apply(store, #"{"kind": "status", "busy": false, "canStop": false}"#)
+        #expect(!store.session(for: "t1").canStop)
         store.handleIncoming(.sessionHistory(tabId: "t1", items: [], context: nil, rows: nil))
-        #expect(store.session(for: "t1").subagents.map(\.id) == ["s1"])
+        try apply(store, task)
+        #expect(store.session(for: "t1").canStop, "an older core leaves it to the subagents")
+
+        try apply(store, task.replacingOccurrences(of: "codex", with: "newcomer"))
+        try apply(store, #"{"kind": "status", "busy": false, "canStop": true}"#)
+        session = store.session(for: "t1")
+        #expect(session.canStop, "also for an agent the phone does not know")
+        #expect(!session.unread)
     }
 
     @Test func `stopping a background command sends its id with the tab`() throws {

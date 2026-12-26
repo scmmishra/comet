@@ -213,7 +213,8 @@ export type ThreadEvent =
   | { readonly kind: "text.delta"; readonly id: string; readonly delta: string }
   | { readonly kind: "thought.delta"; readonly id: string; readonly delta: string; readonly label?: string }
   | { readonly kind: "items.remove"; readonly ids: readonly string[] }
-  | { readonly kind: "status"; readonly busy: boolean }
+  /** `canStop` says whether a turn or a delegated task runs. An older core leaves it out. */
+  | { readonly kind: "status"; readonly busy: boolean; readonly canStop?: boolean }
   | { readonly kind: "init"; readonly model: string }
   | { readonly kind: "context"; readonly reading: ContextReading | null }
   | { readonly kind: "subagent"; readonly subagent: Subagent }

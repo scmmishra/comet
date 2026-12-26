@@ -61,6 +61,7 @@ pub struct Thread {
     latest_changes_idx: Option<usize>,
     has_working_row: bool,
     pub busy: bool,
+    can_stop: Option<bool>,
     requests: HashSet<String>,
     unseen: bool,
     pub model: Option<String>,
@@ -70,7 +71,6 @@ pub struct Thread {
     pub subagents: Vec<Subagent>,
     pub background: Vec<crate::protocol::BackgroundTask>,
     pub session_id: Option<String>,
-    replaced: bool,
     pub forked_from: Option<String>,
     pub branch: Option<String>,
     pub stopping: Option<Stopping>,
@@ -161,8 +161,9 @@ impl Thread {
 
     // Stop ends the turn and the delegated tasks. An agent's own background subagent outlives a Stop between turns.
     // While there is something to stop, the core refuses to rewind the thread, hand it to another agent or switch its branch.
+    // An older core does not say, so its thread goes by the turn and the delegated tasks.
     pub fn can_stop(&self) -> bool {
-        self.busy || self.subagents.iter().any(|subagent| subagent.agent.is_some() && subagent.status == "running")
+        self.can_stop.unwrap_or_else(|| self.busy || self.subagents.iter().any(|subagent| subagent.agent.is_some() && subagent.status == "running"))
     }
 
     fn put(&mut self, item: ThreadItem, revision: u64) {
@@ -237,27 +238,22 @@ impl Thread {
         self.index.clear();
         self.messages.clear();
         self.revisions.clear();
-        self.requests.clear();
         self.last_handoff = None;
         self.latest_changes_idx = None;
         self.version = revision;
-        if std::mem::take(&mut self.replaced) {
-            self.reset_live();
-        }
+        self.reset_live();
         for item in items {
             self.put(item, revision);
         }
         let Thread { pictures, index, queue, .. } = self;
         pictures.keep(|id| index.contains_key(id) || queue.iter().any(|m| m.id == id));
-        self.busy = false;
-        self.stopping = None;
-        self.retry = None;
         self.context = context;
     }
 
-    // The core sends back what is still live, after it reconnects and after the history of another thread.
+    // The core sends back what is still live, after it reconnects and after every history.
     fn reset_live(&mut self) {
         self.busy = false;
+        self.can_stop = None;
         self.stopping = None;
         self.retry = None;
         self.background.clear();
@@ -357,15 +353,8 @@ impl Threads {
         self.by_tab.values_mut().for_each(Thread::reset_live);
     }
 
-    // A history does not name its thread. If the session changed since the last one, it is another thread's. A session
-    // that starts in the thread on show is the first one there. A history of the same thread must keep what is live,
-    // since the core sends no catch-up after a rewind, and Codex's background work goes on through one.
     pub fn session(&mut self, tab: &str, id: Option<String>) {
-        let thread = self.get_mut(tab);
-        if thread.session_id != id {
-            thread.replaced = thread.session_id.is_some();
-            thread.session_id = id;
-        }
+        self.get_mut(tab).session_id = id;
     }
 
     pub fn history(&mut self, tab: &str, items: Vec<ThreadItem>, context: Option<ContextReading>) {
@@ -400,9 +389,10 @@ impl Threads {
             }
             ThreadEvent::TextDelta { id, delta } => thread.append_text(&id, &delta, revision),
             ThreadEvent::ThoughtDelta { id, delta, label } => thread.append_thought(&id, &delta, label, revision),
-            ThreadEvent::Status { busy } => {
+            ThreadEvent::Status { busy, can_stop } => {
                 thread.unseen |= thread.busy && !busy;
                 thread.busy = busy;
+                thread.can_stop = can_stop;
                 thread.retry = None;
                 if !busy {
                     thread.stopping = None;
@@ -601,7 +591,7 @@ mod tests {
     #[test]
     fn a_stop_lasts_until_the_turn_ends() {
         let mut threads = Threads::default();
-        threads.apply("t", ThreadEvent::Status { busy: true });
+        threads.apply("t", ThreadEvent::Status { busy: true, can_stop: None });
         threads.apply("t", ThreadEvent::Stopping { since: 5.0, unresponsive: false });
         assert!(!threads.force_stopping("t"), "Force stop waits for the agent to be unresponsive");
         threads.apply("t", ThreadEvent::Stopping { since: 5.0, unresponsive: true });
@@ -609,7 +599,7 @@ mod tests {
         assert!(!threads.force_stopping("t"), "a second press sends nothing more");
         threads.apply("t", ThreadEvent::Item { item: text("a", "x", true) });
         assert_eq!(threads.get("t").unwrap().stopping, Some(Stopping { since: 5.0, unresponsive: true, forcing: true }), "output does not end the stop");
-        threads.apply("t", ThreadEvent::Status { busy: false });
+        threads.apply("t", ThreadEvent::Status { busy: false, can_stop: None });
         assert!(threads.get("t").unwrap().stopping.is_none());
         threads.apply("t", ThreadEvent::Stopping { since: 9.0, unresponsive: false });
         threads.apply("t", ThreadEvent::Item { item: ThreadItem::Result { id: "r".into(), duration_ms: 1.0, is_error: false, stopped: true } });
@@ -629,10 +619,10 @@ mod tests {
         threads.apply("t", ThreadEvent::Item { item: text("b", "x", true) });
         assert!(threads.get("t").unwrap().retry.is_none());
         threads.apply("t", retry(4));
-        threads.apply("t", ThreadEvent::Status { busy: true });
+        threads.apply("t", ThreadEvent::Status { busy: true, can_stop: None });
         assert!(threads.get("t").unwrap().retry.is_none(), "a status in the turn clears it");
         threads.apply("t", retry(5));
-        threads.apply("t", ThreadEvent::Status { busy: false });
+        threads.apply("t", ThreadEvent::Status { busy: false, can_stop: None });
         assert!(threads.get("t").unwrap().retry.is_none(), "the turn's end clears it");
     }
 
@@ -673,13 +663,13 @@ mod tests {
     #[test]
     fn a_turn_ends_unseen_only_if_the_agent_was_working() {
         let mut threads = Threads::default();
-        threads.apply("t", ThreadEvent::Status { busy: false });
+        threads.apply("t", ThreadEvent::Status { busy: false, can_stop: None });
         assert_eq!(threads.get("t").unwrap().state(), None, "an idle thread did not finish anything");
-        threads.apply("t", ThreadEvent::Status { busy: true });
-        threads.apply("t", ThreadEvent::Status { busy: false });
+        threads.apply("t", ThreadEvent::Status { busy: true, can_stop: None });
+        threads.apply("t", ThreadEvent::Status { busy: false, can_stop: None });
         assert_eq!(threads.get("t").unwrap().state(), Some(ThreadState::Finished));
         threads.seen("t");
-        threads.apply("t", ThreadEvent::Status { busy: false });
+        threads.apply("t", ThreadEvent::Status { busy: false, can_stop: None });
         assert_eq!(threads.get("t").unwrap().state(), None, "a second idle status after the user saw it");
     }
 
@@ -713,7 +703,7 @@ mod tests {
             (true, None, "completed", true),
         ] {
             let mut threads = Threads::default();
-            threads.apply("t", ThreadEvent::Status { busy });
+            threads.apply("t", ThreadEvent::Status { busy, can_stop: None });
             let subagent = serde_json::from_value(serde_json::json!({ "id": "a", "description": "a", "agent": agent, "status": status, "startedAt": 1.0, "items": [] })).unwrap();
             threads.apply("t", ThreadEvent::Subagent { subagent });
             let thread = threads.get("t").unwrap();
@@ -764,7 +754,7 @@ mod tests {
     fn history_keeps_the_rows_until_new_ones_arrive() {
         let mut threads = Threads::default();
         threads.rows("t", vec![ThreadRow::Item { id: "a".into() }]);
-        threads.apply("t", ThreadEvent::Status { busy: true });
+        threads.apply("t", ThreadEvent::Status { busy: true, can_stop: None });
         threads.history("t", vec![text("a", "x", true)], None);
         let thread = threads.get("t").unwrap();
         assert_eq!(thread.rows.len(), 1);
@@ -783,41 +773,56 @@ mod tests {
     }
 
     #[test]
-    fn another_thread_in_the_tab_replaces_the_work_of_the_last_one() {
-        for other in [Some("b"), None] {
+    fn a_history_drops_the_live_state_until_the_core_sends_it_again() {
+        for (before, after) in [(None, None), (None, Some("b")), (Some("a"), Some("a")), (Some("a"), Some("b")), (Some("a"), None)] {
             let mut threads = Threads::default();
-            threads.session("t", Some("a".into()));
-            work(&mut threads);
-            threads.session("t", other.map(str::to_owned));
+            threads.session("t", before.map(str::to_owned));
+            let live = |threads: &mut Threads| {
+                threads.apply("t", ThreadEvent::Status { busy: true, can_stop: Some(true) });
+                work(threads);
+                threads.apply("t", ThreadEvent::Stopping { since: 5.0, unresponsive: false });
+                threads.apply("t", retry(1));
+            };
+            live(&mut threads);
+            threads.session("t", after.map(str::to_owned));
+            assert_eq!(works(&threads), [true; 3], "the session alone drops nothing");
             threads.history("t", vec![], None);
-            assert_eq!(works(&threads), [false; 3], "{other:?}");
-            threads.session("t", Some("a".into()));
-            threads.history("t", vec![], None);
-            work(&mut threads);
+            let thread = threads.get("t").unwrap();
+            assert_eq!(works(&threads), [false; 3], "{before:?} to {after:?}");
+            assert!(!thread.busy && thread.stopping.is_none() && thread.retry.is_none() && thread.state().is_none(), "{before:?} to {after:?}");
+            live(&mut threads);
+            let thread = threads.get("t").unwrap();
             assert_eq!(works(&threads), [true; 3], "the core's catch-up brings it back");
+            assert!(thread.busy && thread.stopping.is_some() && thread.retry.is_some());
         }
     }
 
     #[test]
-    fn a_history_of_the_same_thread_keeps_its_work() {
+    fn the_core_s_catch_up_after_a_history_brings_back_the_work_of_an_idle_thread() {
         let mut threads = Threads::default();
+        threads.history("t", vec![text("a", "x", true)], None);
+        threads.apply("t", ThreadEvent::Status { busy: false, can_stop: Some(true) });
         work(&mut threads);
-        for id in ["a", "a"] {
-            threads.session("t", Some(id.into()));
-            threads.history("t", vec![], None);
-            assert_eq!(works(&threads), [true; 3], "a session that starts in the thread on show is still its own");
-        }
-    }
-
-    #[test]
-    fn a_session_the_agent_lost_does_not_make_the_next_one_another_thread_s() {
-        let mut threads = Threads::default();
-        for id in [Some("a"), None, Some("b")] {
-            threads.session("t", id.map(str::to_owned));
-        }
-        work(&mut threads);
-        threads.history("t", vec![], None);
         assert_eq!(works(&threads), [true; 3]);
+        assert_eq!(threads.get("t").unwrap().state(), None);
+    }
+
+    #[test]
+    fn what_the_core_says_can_be_stopped_outweighs_the_subagents() {
+        let mut threads = Threads::default();
+        threads.apply("t", ThreadEvent::Status { busy: false, can_stop: Some(true) });
+        let thread = threads.get("t").unwrap();
+        assert!(thread.can_stop() && !thread.busy, "with no subagent this app knows");
+        assert_eq!(thread.state(), None, "neither working nor finished");
+        work(&mut threads);
+        threads.apply("t", ThreadEvent::Status { busy: false, can_stop: Some(false) });
+        assert!(!threads.get("t").unwrap().can_stop());
+        threads.apply("t", ThreadEvent::Status { busy: false, can_stop: None });
+        assert!(threads.get("t").unwrap().can_stop(), "an older core leaves it to the subagents");
+        threads.apply("t", ThreadEvent::Status { busy: false, can_stop: Some(false) });
+        threads.history("t", vec![], None);
+        work(&mut threads);
+        assert!(threads.get("t").unwrap().can_stop(), "a history forgets what the core said before it");
     }
 
     #[test]
