@@ -312,7 +312,7 @@ impl Comet {
             self.threads.new_turn(tab);
         }
         let new_worktree = self.worktrees.take_new(tab);
-        self.tell(ClientMessage::SessionSend { tab_id: tab.to_owned(), text, images, follow_up, new_worktree });
+        self.tell(ClientMessage::SessionSend { tab_id: tab.to_owned(), text, images, follow_up, new_worktree, client_id: None });
     }
 
     pub fn add_files(&mut self, paths: &[std::path::PathBuf]) {

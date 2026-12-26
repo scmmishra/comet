@@ -40,7 +40,7 @@ interface Live {
 }
 /** `newsId` is set on news of a task, so it goes back to the queue under its own id. */
 interface Sent extends Receipted { readonly newsId?: string | undefined }
-interface Message { readonly text: string; readonly images?: readonly ImageAttachment[]; readonly id?: string; readonly newWorktree?: boolean }
+interface Message { readonly text: string; readonly images?: readonly ImageAttachment[]; readonly id?: string; readonly newWorktree?: boolean; readonly clientId?: string }
 interface Starting extends Message { newWorktree?: boolean; settled?: "removed" | "returned"; readonly pause?: true }
 class Unsent extends Error { constructor(override readonly cause: unknown, readonly settled?: "waits" | Starting["settled"]) { super(errorMessage(cause)) } }
 export interface SessionHooks {
@@ -69,7 +69,10 @@ export class Sessions {
     "tab.move" | "session.send" | "session.interrupt" | "session.forceStop" | "queue.send" | "queue.remove" | "queue.resume" | "tasks.stop" | "permission.answer" | "question.answer"
   > = {
     "tab.move": ({ tabId, project }) => { this.requireUnstarted(tabId); this.endSession(tabId); this.store.moveTab(tabId, project) },
-    "session.send": ({ tabId, text, images = [], followUp, newWorktree = false }, reply) => this.sendTyped(tabId, { text, images }, { followUp, newWorktree }, reply),
+    "session.send": ({ tabId, text, images = [], followUp, newWorktree = false, clientId }, reply) => {
+      const normalized = typeof clientId === "string" && clientId.length > 0 ? clientId : undefined
+      return this.sendTyped(tabId, { text, images, ...(normalized ? { clientId: normalized } : {}) }, { followUp, newWorktree }, reply)
+    },
     "session.interrupt": ({ tabId }) => { const l = this.liveOf(tabId); if (!l) return; l.handoffs.stop(l.session.busy); this.syncCanStop(l); return l.session.interrupt() },
     "session.forceStop": ({ tabId }) => { const l = this.liveOf(tabId); if (l?.session.forceStop()) this.close(...this.store.tabsShowing(l.threadId).map((t) => t.id)) },
     "queue.send": ({ tabId, id }) => this.sendQueued(tabId, id),
@@ -195,7 +198,7 @@ export class Sessions {
     const images = message.images ?? [], before = this.store.findTab(tabId)?.project
     const giveBack = (why: unknown, settled?: Unsent["settled"]) => {
       if (settled === "removed" || settled === "returned") throw why
-      if (!settled) reply({ type: "session.unsent", tabId, text: message.text, images, newWorktree: newWorktree && this.store.findTab(tabId)?.project === before })
+      if (!settled) reply({ type: "session.unsent", tabId, text: message.text, images, newWorktree: newWorktree && this.store.findTab(tabId)?.project === before, ...(message.clientId ? { clientId: message.clientId } : {}) })
       else if (newWorktree) reply({ type: "worktree.waitEnded", tabId, again: false })
       throw why
     }
@@ -205,10 +208,10 @@ export class Sessions {
 
   private async send(tabId: string, message: Message, followUp: FollowUp = "steer", newWorktree = false) {
     const running = this.liveOf(tabId)?.session, starting = this.startingOf(tabId)
-    if (running?.busy && followUpFor(message.text, followUp) === "steer" && canSteer(this.agent(tabId), running)) return running.steer!(message.text, message.images)
-    if (running?.busy || starting) return void this.store.addQueue(tabId, message.text, message.images ?? [], !!starting?.newWorktree)
+    if (running?.busy && followUpFor(message.text, followUp) === "steer" && canSteer(this.agent(tabId), running)) return running.steer!(message.text, message.images, message.clientId)
+    if (running?.busy || starting) return void this.store.addQueue(tabId, message.text, message.images ?? [], !!starting?.newWorktree, false, message.clientId)
     if (!newWorktree) return this.start(tabId, message)
-    const queued = this.store.addQueue(tabId, message.text, message.images ?? [], true, true)
+    const queued = this.store.addQueue(tabId, message.text, message.images ?? [], true, true, message.clientId)
     await this.start(tabId, queued).catch((e) => { if (e instanceof Unsent && !e.settled) this.store.removeQueue(tabId, queued.id); throw e })
   }
 
@@ -231,9 +234,9 @@ export class Sessions {
       if (current()) await this.turns.begin(tabId)
       const inContext = current() ? await this.withContext(tabId, starting.text) : starting.text
       if (!current()) throw THREAD_GONE
-      const { id, text, images = [] } = starting
+      const { id, text, images = [], clientId } = starting
       if (id && !this.store.keepsQueued(tabId, id)) { this.starting.delete(tabId); this.notifyActiveTurns(); return this.sendNextQueued(tabId) }
-      if (this.liveOf(tabId)?.session.busy) return void (id || this.store.addQueue(tabId, text, images, false))
+      if (this.liveOf(tabId)?.session.busy) return void (id || this.store.addQueue(tabId, text, images, false, false, clientId))
       const tab = this.store.tab(tabId), live = this.live(tab)
       // A session another tab opened runs as that tab was set. A message typed here takes this tab's settings. A queued one may come from any
       // tab, so it changes none. A tab may name another agent than its running thread has.
@@ -241,7 +244,7 @@ export class Sessions {
       const note = live.handoffs.stopNote()
       handed = true
       if (id) this.store.removeQueue(tabId, id)
-      this.deliver(live, "send", { id, text, images }, inContext, note)
+      this.deliver(live, "send", { id, text, images, clientId }, inContext, note)
       void this.turns.recordBranch(live.threadId, live.project, () => this.sessions.get(live.threadId) === live)
     } catch (error) {
       if (still() && !starting.settled) this.store.setQueueHeld(tabId, true)
@@ -252,10 +255,10 @@ export class Sessions {
   }
 
   /** Gives the message to the agent as `inContext`, after the note. */
-  private deliver(live: Live, how: "send" | "steer", { id, text, images }: Message, inContext = text, note?: StopNote) {
+  private deliver(live: Live, how: "send" | "steer", { id, text, images, clientId }: Message, inContext = text, note?: StopNote) {
     const newsId = isTaskMessage(text) ? id : undefined
     const { text: prompt, told } = withStopNote({ text: inContext, told: newsId ? (reached) => live.handoffs.told(newsId, reached) : undefined }, note)
-    live.receipts.deliver(prompt, { newsId, told }, () => live.session[how]!(prompt, images))
+    live.receipts.deliver(prompt, { newsId, told }, () => live.session[how]!(prompt, images, clientId))
   }
 
   private async withContext(tabId: string, text: string) {
@@ -361,7 +364,7 @@ export class Sessions {
   private returnToComposer(tabId: string, left: MirroredThreadMeta, waited: readonly WaitingMessage[], starting: Starting | undefined) {
     const own = waited.filter((m) => !isTaskMessage(m.text))
     if (starting && own.some((m) => m.id === starting.id)) starting.settled = "returned"
-    for (const { text, images = [] } of own.toReversed()) this.hooks.broadcast({ type: "session.unsent", tabId, text, images, newWorktree: false })
+    for (const { text, images = [], clientId } of own.toReversed()) this.hooks.broadcast({ type: "session.unsent", tabId, text, images, newWorktree: false, ...(clientId ? { clientId } : {}) })
     this.store.setQueueFor(left.id, waited.filter((m) => !own.includes(m)), true)
   }
 

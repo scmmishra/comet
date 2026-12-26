@@ -383,7 +383,7 @@ test("migrates a v1 comet.db schema to the current one preserving threads, items
   v1.close()
 
   const store = openStore(dbPath)
-  expect(store.db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value).toBe("5")
+  expect(store.db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value).toBe("6")
   expect(store.db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'blob_refs'").get()).toBeNull()
   const meta = store.getThreadById(v1Id)
   expect(meta).toMatchObject({
@@ -462,11 +462,11 @@ test("supports first-class immutable threadId lifecycle, bindNativeSession, crea
   expect(store.getKeyedThread("/repo", "conv-1")).toBeUndefined()
 
   const [from, to] = [store.createThread({ project: "/repo" }), store.createThread({ project: "/repo" })]
-  store.setQueue(from, [{ id: "q1", text: "Wait", images: [PNG] }], true)
+  store.setQueue(from, [{ id: "q1", text: "Wait", images: [PNG], clientId: "cid-1" }], true)
   store.setQueue(to, [{ id: "q0", text: "First" }], false)
   store.moveQueue(from, to)
   expect(store.getQueue(from)).toEqual({ messages: [], held: false })
-  expect(store.getQueue(to)).toEqual({ messages: [{ id: "q0", text: "First" }, { id: "q1", text: "Wait", images: [PNG] }], held: true })
+  expect(store.getQueue(to)).toEqual({ messages: [{ id: "q0", text: "First" }, { id: "q1", text: "Wait", images: [PNG], clientId: "cid-1" }], held: true })
   store.moveQueue(from, to)
   store.moveQueue(to, to)
   expect(store.getQueue(to).messages).toHaveLength(2)
@@ -697,4 +697,22 @@ test("finds the threads of many native sessions at once, and the sessions of eve
   expect(store.findByNatives([])).toEqual(new Map())
   store.close()
   expect([store.taskNativeRefs(), store.findByNatives([{ agent: "claude", nativeSessionId: "s1" }])]).toEqual([new Set(), new Map()] as never)
+})
+
+test("a version 5 database gains queue.client_id, and survives an older Comet resetting schema_version to 5", () => {
+  const dbPath = join(tempFolder("v5-db"), "comet.db")
+  const fresh = new LoopStore(dbPath)
+  fresh.db.exec("ALTER TABLE queue DROP COLUMN client_id; UPDATE meta SET value = '5' WHERE key = 'schema_version'")
+  fresh.close()
+
+  const upgraded = new LoopStore(dbPath)
+  upgraded.setQueue("thr-1", [{ id: "q1", text: "Tracked", clientId: "cid-1" }, { id: "q2", text: "Plain" }], false)
+  upgraded.close()
+
+  const downgraded = new LoopStore(dbPath)
+  expect(downgraded.getQueue("thr-1").messages).toEqual([{ id: "q1", text: "Tracked", clientId: "cid-1" }, { id: "q2", text: "Plain" }])
+  downgraded.db.exec("UPDATE meta SET value = '5' WHERE key = 'schema_version'")
+  downgraded.close()
+
+  expect(openStore(dbPath).getQueue("thr-1").messages).toEqual([{ id: "q1", text: "Tracked", clientId: "cid-1" }, { id: "q2", text: "Plain" }])
 })

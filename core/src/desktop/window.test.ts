@@ -5035,3 +5035,50 @@ test("removing the worktree a session is to move to ends the session, since its 
   expect(agent.calls).toEqual(["send Go", "close"])
   expect(tabQueue(window, "b")).toMatchObject({ messages: [{ text: "Later" }], held: true })
 })
+
+test("echoes clientId on sent, steered, queued, returned, and history user messages, and omits empty clientId", async () => {
+  const project = tempFolder("client-id")
+  const { window, sent, claude } = openWithAgents({ tabs: [tab("a", project)], threads: {}, recent: [] })
+
+  await ask(window, { type: "session.send", tabId: "a", text: "First", clientId: "cid-1" })
+  const firstUser = sent.findLast((m) => m.type === "session.event" && m.tabId === "a" && m.event.kind === "item" && m.event.item.type === "user")
+  expect(firstUser).toMatchObject({ type: "session.event", tabId: "a", event: { kind: "item", item: { type: "user", text: "First", clientId: "cid-1" } } })
+  const history = await shown(window, "a")
+  expect(history[0]).toMatchObject({ type: "session.history", items: [{ type: "user", text: "First", clientId: "cid-1" }] })
+
+  await ask(window, { type: "session.send", tabId: "a", text: "Steered", followUp: "steer", clientId: "cid-steer" })
+  const steeredEvent = sent.findLast((m) => m.type === "session.event" && m.tabId === "a" && m.event.kind === "item" && m.event.item.type === "user")
+  expect(steeredEvent).toMatchObject({ event: { kind: "item", item: { type: "user", text: "Steered", clientId: "cid-steer" } } })
+  const steeredId = steeredEvent?.type === "session.event" && steeredEvent.event.kind === "item" ? steeredEvent.event.item.id : ""
+  claude.sessions[0]!.options.onUnsent!([{ id: steeredId, text: "Steered" }])
+  expect(tabQueue(window, "a").messages).toMatchObject([{ id: steeredId, text: "Steered", clientId: "cid-steer" }])
+
+  await ask(window, { type: "session.send", tabId: "a", text: "Queued", followUp: "queue", clientId: "cid-queue" })
+  expect(tabQueue(window, "a").messages).toMatchObject([{ text: "Steered", clientId: "cid-steer" }, { text: "Queued", clientId: "cid-queue" }])
+  await ask(window, { type: "queue.remove", tabId: "a", id: steeredId })
+  claude.sessions[0]!.finish()
+  await until(() => claude.calls.includes("send Queued"))
+  const dequeuedEvent = sent.findLast((m) => m.type === "session.event" && m.tabId === "a" && m.event.kind === "item" && m.event.item.type === "user")
+  expect(dequeuedEvent).toMatchObject({ event: { kind: "item", item: { type: "user", text: "Queued", clientId: "cid-queue" } } })
+
+  await ask(window, { type: "session.send", tabId: "a", text: "Returned on key switch", followUp: "queue", clientId: "cid-return" })
+  await window.sessions.openKey("a", { key: "k1" })
+  expect(sent.findLast((m) => m.type === "session.unsent")).toEqual({
+    type: "session.unsent",
+    tabId: "a",
+    text: "Returned on key switch",
+    images: [],
+    newWorktree: false,
+    clientId: "cid-return",
+  })
+
+  const badImage = [{ mediaType: "image/gif" as const, data: "x".repeat(8_000_000) }]
+  const rejected: CoreMessage[] = []
+  await expect(dispatch(window.handlers, { type: "session.send", tabId: "a", text: "Bad image", images: badImage, clientId: "cid-bad" }, (m) => rejected.push(m))).rejects.toThrow()
+  expect(rejected).toEqual([{ type: "session.unsent", tabId: "a", text: "Bad image", images: badImage, newWorktree: false, clientId: "cid-bad" }])
+
+  claude.sessions[0]?.finish()
+  await ask(window, { type: "session.send", tabId: "a", text: "Empty id", clientId: "" })
+  const emptyEvent = sent.findLast((m) => m.type === "session.event" && m.tabId === "a" && m.event.kind === "item" && m.event.item.type === "user")
+  expect(emptyEvent?.type === "session.event" && emptyEvent.event.kind === "item" && emptyEvent.event.item).not.toHaveProperty("clientId")
+})

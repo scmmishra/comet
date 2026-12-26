@@ -23,7 +23,8 @@ export const TERMINAL_SNAPSHOT = "terminal-snapshot"
 // tab came to the front. It is not in PROTOCOL_FEATURES, since the Mac app, which says every feature, reads the front tab.
 export const HISTORY_ON_REQUEST = "history-on-request"
 // A core that lists `thread-load` answers `thread.load`. A core that lists `thread-pages` sends a thread in pages.
-export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages"] as const
+// A core that lists `send-client-id` echoes a client's `clientId` on `session.send` user items, queue entries, and `session.unsent`.
+export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id"] as const
 
 export interface ProtocolRange {
   readonly min: number
@@ -104,6 +105,7 @@ export interface QueuedMessage {
   readonly images?: readonly ImageAttachment[]
   /** Comet sends the message: a delegated task's report, or the notice that it asked a question. `text` is its short line, and it cannot be edited. */
   readonly task?: true
+  readonly clientId?: string
 }
 
 export interface ImageAttachment {
@@ -123,6 +125,7 @@ export type ThreadItem =
       readonly selfStarted?: boolean
       /** As on a queued message. The user did not write it, but it starts a turn as theirs do. */
       readonly task?: true
+      readonly clientId?: string
     }
   | { readonly type: "text"; readonly id: string; readonly text: string; readonly done: boolean; readonly at?: number; readonly interrupted?: boolean }
   | { readonly type: "thinking"; readonly id: string; readonly text?: string; readonly kind: StepKind; readonly label: string }
@@ -787,7 +790,7 @@ export type ClientMessage =
   | { readonly type: "core.status" }
   /** With `whenIdle`, the core waits for running turns to end before it stops. With `restart`, clients reconnect instead of staying stopped. */
   | { readonly type: "core.stop"; readonly whenIdle?: boolean; readonly restart?: boolean }
-  | { readonly type: "session.send"; readonly tabId: string; readonly text: string; readonly images?: readonly ImageAttachment[]; readonly followUp?: FollowUp; readonly newWorktree?: boolean }
+  | { readonly type: "session.send"; readonly tabId: string; readonly text: string; readonly images?: readonly ImageAttachment[]; readonly followUp?: FollowUp; readonly newWorktree?: boolean; readonly clientId?: string }
   | { readonly type: "queue.send"; readonly tabId: string; readonly id: string }
   | { readonly type: "queue.remove"; readonly tabId: string; readonly id: string }
   | { readonly type: "queue.resume"; readonly tabId: string }
@@ -991,7 +994,7 @@ export type CoreMessage =
   | { readonly type: "launch.consumed"; readonly dir: string; readonly prompt?: string; readonly error?: string; readonly reqId?: string }
   | { readonly type: "file.found"; readonly project: string; readonly path: string; readonly file: string; readonly reqId?: string }
   | { readonly type: "thread.branch"; readonly tabId: string; readonly branch?: string }
-  | { readonly type: "session.unsent"; readonly tabId: string; readonly text: string; readonly images: readonly ImageAttachment[]; readonly newWorktree: boolean }
+  | { readonly type: "session.unsent"; readonly tabId: string; readonly text: string; readonly images: readonly ImageAttachment[]; readonly newWorktree: boolean; readonly clientId?: string }
   | { readonly type: "worktree.waitEnded"; readonly tabId: string; readonly again: boolean }
   | ({ readonly type: "worktree.losses"; readonly tabId: string; readonly reqId?: string } & WorktreeLosses)
   | { readonly type: "worktree.removed"; readonly tabId: string }

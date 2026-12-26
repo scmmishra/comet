@@ -111,8 +111,8 @@ export interface DriverSessionConfig {
 
 export interface DriverSession {
   readonly busy: boolean
-  send(text: string, images?: readonly ImageAttachment[]): void
-  steer?(text: string, images?: readonly ImageAttachment[]): void
+  send(text: string, images?: readonly ImageAttachment[], clientId?: string): void
+  steer?(text: string, images?: readonly ImageAttachment[], clientId?: string): void
   readonly refusesSteers?: boolean
   owedTurn?(): Promise<void> | undefined
   interrupt(): Promise<void>
