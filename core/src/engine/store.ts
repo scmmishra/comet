@@ -176,8 +176,9 @@ export class LoopStore implements ThreadMirror {
     const handoffExpr = col("handoff_json", "CASE WHEN handoff_from IS NOT NULL AND handoff_from != '' THEN json_object('from', handoff_from) ELSE NULL END")
     this.db.exec("PRAGMA foreign_keys = OFF;")
     try {
+      // Renaming the table instead would point the other tables' foreign keys at the old one, except in Apple's build of SQLite.
       this.tx(() => this.db.exec(`
-        ALTER TABLE threads RENAME TO threads_v1; ${THREADS_DDL}
+        CREATE TEMP TABLE threads_v1 AS SELECT * FROM threads; DROP TABLE threads; ${THREADS_DDL}
         INSERT INTO threads (${THREAD_COLS})
         SELECT id, project, origin_project, driver, native_session_id, title, branch, ${col("plugin_key")}, forked_from, handoff_from, ${handoffExpr}, ${col("rewind_json")}, moved_at_msg_id, thread_start_sha, turn_from_sha, turn_to_sha, context_json, ${col("replay_reason")}, ${col("parent_thread_id")}, ${col("task_json")}, updated_at, deleted FROM threads_v1;
         DROP TABLE threads_v1;
