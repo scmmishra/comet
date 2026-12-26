@@ -132,6 +132,44 @@ struct ComposerTests {
         #expect(draft.advance(questions) == .answers(["Which branch?": "new", "q2": "Lint, Unit"]))
     }
 
+    @Test func `typed question text overrides picks, clears on pick, handles empty options, and survives navigation`() {
+        let q = Question(header: "H", question: "Which?", options: [QuestionOption(label: "A"), QuestionOption(label: "B")], multiSelect: false)
+        var draft = QuestionDraft()
+        draft.pick(q, "A")
+        #expect(draft.answer(of: q) == "A")
+        #expect(draft.isPicked(q, "A") && !draft.isPicked(q, "B"))
+
+        draft.setCustomText("   ", for: q)
+        #expect(draft.answer(of: q) == "A")
+        #expect(draft.isPicked(q, "A"))
+
+        draft.setCustomText("  my own  ", for: q)
+        #expect(draft.answer(of: q) == "my own")
+        #expect(!draft.isPicked(q, "A"))
+
+        draft.pick(q, "B")
+        #expect(draft.customText(for: q).isEmpty)
+        #expect(draft.answer(of: q) == "B")
+        #expect(draft.isPicked(q, "B"))
+
+        let open = [
+            Question(id: "a", header: "One", question: "Why?", options: [], multiSelect: false),
+            Question(id: "b", header: "Two", question: "Why?", options: [QuestionOption(label: "Yes")], multiSelect: false),
+        ]
+        var multi = QuestionDraft()
+        multi.setCustomText("  ", for: open[0])
+        #expect(multi.advance(open) == nil)
+        multi.setCustomText("first custom", for: open[0])
+        #expect(multi.advance(open) == .next)
+        #expect(multi.customText(for: open[1]).isEmpty)
+        multi.setCustomText("second custom", for: open[1])
+        multi.back()
+        #expect(multi.customText(for: open[0]) == "first custom")
+        #expect(multi.advance(open) == .next)
+        #expect(multi.customText(for: open[1]) == "second custom")
+        #expect(multi.advance(open) == .answers(["a": "first custom", "b": "second custom"]))
+    }
+
     @Test(arguments: [
         ("ios/CometApp/Views/TabsHomeView.swift", "swift"),
         ("core/src/desktop/tabs.test.ts", "test-ts"),

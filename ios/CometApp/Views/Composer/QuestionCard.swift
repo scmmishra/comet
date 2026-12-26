@@ -7,10 +7,16 @@ struct QuestionCard: View {
     let onAnswer: ([String: String]?) -> Void
 
     @State private var draft = QuestionDraft()
+    @FocusState private var customFocused: Bool
 
     var body: some View {
         if questions.indices.contains(draft.index) {
             let question = questions[draft.index]
+            let customText = Binding(
+                get: { draft.customText(for: question) },
+                set: { draft.setCustomText($0, for: question) }
+            )
+            let hasCustom = !draft.customText(for: question).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             DockCard(agent: agent, title: "\(agent.displayName) asks", counter: questions.count > 1 ? "\(draft.index + 1) of \(questions.count)" : nil) {
                 Text(question.question)
                     .cometFont(17, weight: .semibold)
@@ -23,9 +29,33 @@ struct QuestionCard: View {
                     VStack(spacing: 8) {
                         ForEach(question.options, id: \.label) { option in
                             OptionRow(option: option, multiSelect: question.multiSelect, picked: draft.isPicked(question, option.label)) {
+                                customFocused = false
                                 draft.pick(question, option.label)
                             }
                         }
+                        HStack(alignment: .center, spacing: 12) {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 16))
+                                .foregroundStyle(hasCustom ? CometTheme.accent : CometTheme.fg3)
+                                .frame(width: 20)
+                                .accessibilityHidden(true)
+                            TextField("Type your own answer", text: customText, axis: .vertical)
+                                .cometFont(15.5)
+                                .foregroundStyle(CometTheme.fg)
+                                .tint(CometTheme.accent)
+                                .lineLimit(1...4)
+                                .focused($customFocused)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .background(hasCustom ? CometTheme.accent.opacity(0.15) : CometTheme.fill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay {
+                            if hasCustom {
+                                RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(CometTheme.accent, lineWidth: 1.5)
+                            }
+                        }
+                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .onTapGesture { customFocused = true }
                     }
                     .padding(.vertical, 4)
                 }
@@ -34,17 +64,24 @@ struct QuestionCard: View {
                 .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
                     if draft.index > 0 {
-                        Button("Back") { draft.back() }
-                            .buttonStyle(CapsuleButtonStyle(kind: .secondary, height: 46, fill: true))
+                        Button("Back") {
+                            customFocused = false
+                            draft.back()
+                        }
+                        .buttonStyle(CapsuleButtonStyle(kind: .secondary, height: 46, fill: true))
                     }
                     Button(draft.index + 1 < questions.count ? "Continue" : "Answer") {
+                        customFocused = false
                         if case .answers(let answers) = draft.advance(questions) { onAnswer(answers) }
                     }
                     .buttonStyle(CapsuleButtonStyle(height: 46, fill: true))
                     .disabled(draft.answer(of: question) == nil)
                 }
                 .padding(.top, 10)
-                Button("Skip") { onAnswer(nil) }
+                Button("Skip") {
+                    customFocused = false
+                    onAnswer(nil)
+                }
                     .cometFont(15, weight: .medium)
                     .foregroundStyle(CometTheme.fg2)
                     .buttonStyle(.plain)
