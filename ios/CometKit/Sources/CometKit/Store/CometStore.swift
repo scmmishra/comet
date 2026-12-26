@@ -889,15 +889,21 @@ public final class CometStore {
             }
         }
         if demoMode {
+            if answer == .cancel { sessions[tabId]?.busy = false }
+            let label = switch answer {
+            case .cancel: "Stopped command"
+            case .decline: "Declined command"
+            case .allow, .allowSession: "Ran bun test · 120 pass"
+            }
             sessions[tabId]?.items.append(.tool(
                 id: UUID().uuidString,
                 name: "Bash",
                 summary: "Ran approved command",
                 file: nil,
                 edits: nil,
-                result: ToolResult(output: "120 pass, 0 fail (184ms)", isError: false, stopped: nil),
+                result: ToolResult(output: "120 pass, 0 fail (184ms)", isError: false, stopped: answer == .cancel ? true : nil),
                 kind: "command",
-                label: answer == .decline ? "Declined command" : "Ran bun test · 120 pass"
+                label: label
             ))
             return
         }

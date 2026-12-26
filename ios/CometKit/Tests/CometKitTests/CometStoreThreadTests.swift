@@ -215,4 +215,18 @@ struct CometStoreThreadTests {
         #expect(followUps() == ["steer", "queue", "queue"])
         #expect(store.followUpChoice(tabId: "t2") == nil, "an idle thread has no follow-up")
     }
+
+    @Test func `answering a permission with cancel sends cancel and marks it answered`() throws {
+        let store = try store()
+        store.handleConnectionEvent(.connected(mac: PairedMac(deviceId: "d", deviceName: "iPhone", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s"), coreVersion: "1", home: "/Users/me"))
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .item(.permission(id: "p1", requestId: "req-1", tool: "Bash", kind: "command", detail: "rm -rf build", reason: nil, allowSession: true, answered: false))))
+        store.sentForTesting = []
+        store.answerPermission(tabId: "t1", requestId: "req-1", answer: .cancel)
+        #expect(store.session(for: "t1").pendingPermission == nil)
+        let payload = try #require(store.sentForTesting?.first.flatMap { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] })
+        #expect(payload["type"] as? String == "permission.answer")
+        #expect(payload["tabId"] as? String == "t1")
+        #expect(payload["requestId"] as? String == "req-1")
+        #expect(payload["answer"] as? String == "cancel")
+    }
 }
