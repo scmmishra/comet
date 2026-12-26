@@ -17,6 +17,7 @@ import { McpGateway } from "../engine/mcp/gateway"
 import { ToolSessions } from "../engine/mcp/sessions"
 import { dispatch } from "../platform/handlers"
 import { openDesktop, type Desktop } from "."
+import { Transcripts } from "./transcripts"
 import * as checkpoints from "../engine/git/checkpoints"
 import * as space from "../engine/git/space"
 import { samePath } from "../engine/git/worktrees"
@@ -4888,4 +4889,81 @@ test("removing a worktree ends the session there, though a tab in another folder
   await ask(window, { type: "thread.resume", tabId: "b", agent: "claude", threadId: "claude-session" })
   await ask(window, { type: "worktree.remove", tabId: "a" })
   expect(claude.calls).toEqual(["send Go", "close"])
+})
+
+test("a message queued behind a turn that a removed worktree stops waits for the user in the other tab", async () => {
+  const repo = gitRepo({ "a.txt": "one\n" }), side = join(tempFolder("shared-gone"), "side")
+  repo.git("worktree", "add", "-q", "-b", "side", side)
+  const { window, claude } = openWithAgents({ tabs: [tab("a", side), tab("b", repo.dir)], threads: {}, recent: [] })
+  await send(window, "a", "Go")
+  await ask(window, { type: "thread.resume", tabId: "b", agent: "claude", threadId: "claude-session" })
+  await send(window, "b", "Later", "queue")
+  await ask(window, { type: "worktree.remove", tabId: "a" })
+  await Bun.sleep(50)
+  expect(claude.calls).toEqual(["send Go", "close"])
+  expect(tabQueue(window, "b")).toMatchObject({ messages: [{ text: "Later" }], held: true })
+})
+
+test("a turn's changes and branch come from the folder its session runs in, whichever tab is in front", async () => {
+  const repo = gitRepo({ "a.txt": "one\n" }), side = join(tempFolder("shared-folder"), "side")
+  repo.git("worktree", "add", "-q", "-b", "side", side)
+  const tabs = [tab("a", side), tab("b", repo.dir)]
+  const { window, claude } = openWithAgents({ tabs, active: "a", threads: {}, recent: [] })
+  await send(window, "a", "Go")
+  await ask(window, { type: "thread.resume", tabId: "b", agent: "claude", threadId: "claude-session" })
+  await saveTabs(window, tabs, "b")
+  writeFileSync(join(side, "a.txt"), "two\n")
+  repo.write("other.txt", "not the turn's\n")
+  claude.sessions[0]!.finish()
+  expect((await review(window, "a", "turn")).map((file) => file.path)).toEqual(["a.txt"])
+  expect(window.store.thread("a").branch).toBe("side")
+})
+
+test("what waits behind a message goes out from the other tab when the tab that was sending opens another key", async () => {
+  const project = tempFolder("shared-start")
+  const { window, claude } = openWithAgents({ tabs: [tab("a", project), tab("b", project)], threads: { a: { key: "x.one" } }, recent: [] })
+  await window.sessions.openKey("b", { key: "x.one" })
+  const letGo = holdBaseline(), first = failure(send(window, "a", "one"))
+  await send(window, "b", "two")
+  await window.sessions.openKey("a", { key: "x.two" })
+  await letGo()
+  expect(await first).toContain("left the tab first")
+  await until(() => claude.calls.length > 0)
+  expect(claude.calls).toEqual(["send two"])
+})
+
+test("a queued message goes out as its thread's session runs, not as the tab in front is set", async () => {
+  const project = tempFolder("shared-mode"), a = tab("a", project), b = { ...tab("b", project), permissionMode: "bypassPermissions" as const }
+  const { window, claude } = openWithAgents({ tabs: [a, b], active: "a", threads: {}, recent: [] })
+  await send(window, "a", "Go")
+  await ask(window, { type: "thread.resume", tabId: "b", agent: "claude", threadId: "claude-session" })
+  await send(window, "a", "Later", "queue")
+  await saveTabs(window, [a, b], "b")
+  claude.sessions[0]!.finish()
+  await until(() => claude.calls.includes("send Later"))
+  expect(claude.calls).toEqual(["send Go", "send Later"])
+})
+
+test("files go back in a rewind of a thread two tabs show, since its other tab is no other thread", async () => {
+  const repo = gitRepo({ "a.txt": "v0\n" })
+  const { window, antigravity } = openWithMirrorAgents({ tabs: [agyTab("a", repo.dir), agyTab("b", repo.dir)], threads: { a: { key: "x.one" } }, recent: [] })
+  await window.sessions.openKey("b", { key: "x.one" })
+  await send(window, "a", "Edit")
+  repo.write("a.txt", "v1\n")
+  antigravity.sessions[0]!.finish()
+  await settled(window, "a")
+  await ask(window, { type: "thread.rewind", tabId: "a", messageId: "u1", restoreFiles: true })
+  expect(readFileSync(join(repo.dir, "a.txt"), "utf8")).toBe("v0\n")
+})
+
+test("a thread whose first turn has saved nothing yet opens in a second tab", async () => {
+  const project = tempFolder("shared-first")
+  const { window, claude, sent } = openWithAgents({ tabs: [tab("a", project), tab("b", project)], threads: {}, recent: [] })
+  await window.tabs.greet((message) => sent.push(message))
+  await send(window, "a", "Go")
+  claude.sessions[0]!.emit({ kind: "item", item: { type: "text", id: "t1", text: "Hello", done: true } })
+  spyOn(Transcripts.prototype, "readOrThrow").mockResolvedValue([])
+  sent.length = 0
+  expect(await ask(window, { type: "thread.resume", tabId: "b", agent: "claude", threadId: "claude-session" })).toEqual([])
+  expect(sent.flatMap((m) => (m.type === "session.history" && m.tabId === "b" ? [m.items.at(-1)] : []))).toMatchObject([{ text: "Hello" }])
 })

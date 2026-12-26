@@ -12,7 +12,7 @@ const reviewAborted = () => Object.assign(new Error("Review was aborted."), { na
 const changesItem = (message: string, files: readonly ChangedFile[]): ThreadItem => ({ type: "changes", id: `changes:${message}`, files })
 
 export class Turns {
-  // Each by thread id.
+  // Each by thread id. A turn is recorded in its session's folder, since a tab in another folder may show the thread.
   private readonly ends = new Map<string, Promise<void>>()
   private readonly moves = new Map<string, Promise<void>>()
   private readonly failures = new Map<string, { readonly why: string; readonly current: () => boolean }>()
@@ -31,9 +31,9 @@ export class Turns {
 
   stop() { clearTimeout(this.releaseTimer); this.releaseTimer = undefined }
   checkpointBefore(tabId: string, messageId: string) { const id = this.store.threadIdOf(tabId); return id ? this.store.loopStore.getTurnCheckpointById(id, messageId) : undefined }
-  end(threadId: string, message: string, current: () => boolean, resultId?: string) {
+  end(threadId: string, project: string, message: string, current: () => boolean, resultId?: string) {
     const moved = Promise.withResolvers<void>(), last = this.moves.get(threadId)
-    const p = this.finish(threadId, message, current, { last, moved: moved.resolve }, resultId)
+    const p = this.finish(threadId, project, message, current, { last, moved: moved.resolve }, resultId)
     this.ends.set(threadId, p); this.moves.set(threadId, moved.promise)
     void p.finally(() => {
       moved.resolve()
@@ -70,8 +70,7 @@ export class Turns {
     return captureWithin(this.store.projectOf(tabId), 5_000).then((threadStart) => { if (threadStart && still()) this.store.updateThread(tabId, { threadStart }) })
   }
   // A turn can start before the last one's capture moves `turnTo`, and the store keeps the first checkpoint it gets.
-  noteTurnStart(threadId: string, messageId: string) {
-    const { project } = this.store.primaryTab(threadId)!
+  noteTurnStart(threadId: string, project: string, messageId: string) {
     const save = () => {
       const row = this.store.loopStore.getThreadById(threadId), pre = row?.turnTo ?? row?.threadStart
       if (pre) this.store.loopStore.saveTurnCheckpointById(threadId, project, messageId, pre)
@@ -80,9 +79,9 @@ export class Turns {
     if (moving) void moving.then(save)
     else save()
   }
-  async recordBranch(threadId: string) {
-    const project = this.store.primaryTab(threadId)?.project, branch = project && (await currentBranch(project))
-    if (branch && this.store.primaryTab(threadId)?.project === project && branch !== this.store.loopStore.getThreadById(threadId)?.branch) this.store.updateThreadFor(threadId, { branch })
+  async recordBranch(threadId: string, project: string, current: () => boolean) {
+    const branch = await currentBranch(project)
+    if (branch && current() && branch !== this.store.loopStore.getThreadById(threadId)?.branch) this.store.updateThreadFor(threadId, { branch })
   }
   async startIn(project: string): Promise<Pick<TabThread, "threadStart" | "turnFrom" | "turnTo" | "branch">> {
     const [threadStart, branch] = await Promise.all([capture(project).catch(() => undefined), currentBranch(project).catch(() => undefined)])
@@ -90,13 +89,12 @@ export class Turns {
   }
 
   // Turn ends can overlap, so each moves `turnTo` only after the one before it has.
-  private async finish(threadId: string, message: string, current: () => boolean, move: { readonly last?: Promise<void>; readonly moved: () => void }, resultId?: string) {
-    const tab = this.store.primaryTab(threadId); if (!tab) return
-    const ls = this.store.loopStore, row = () => ls.getThreadById(threadId)
-    const to = await capture(tab.project).catch((error) => {
+  private async finish(threadId: string, project: string, message: string, current: () => boolean, move: { readonly last?: Promise<void>; readonly moved: () => void }, resultId?: string) {
+    const title = this.store.primaryTab(threadId)?.title, ls = this.store.loopStore, row = () => ls.getThreadById(threadId)
+    const to = await capture(project).catch((error) => {
       if (!current()) return undefined
       const detail = errorMessage(error), turnTo = row()?.turnTo
-      this.broadcast({ type: "error", message: `Comet could not record what the turn in “${tab.title}” changed`, detail })
+      this.broadcast({ type: "error", message: `Comet could not record what the turn in “${title}” changed`, detail })
       this.failures.set(threadId, { why: detail, current: () => row()?.turnTo === turnTo })
       return undefined
     })
@@ -106,12 +104,12 @@ export class Turns {
     const from = row()?.turnTo ?? row()?.threadStart
     this.store.updateThreadFor(threadId, { turnTo: to, ...(from ? { turnFrom: from } : { threadStart: to }) })
     move.moved()
-    await this.recordBranch(threadId)
+    await this.recordBranch(threadId, project, current)
     if (!from) return
-    ls.saveTurnCheckpointById(threadId, tab.project, message, from, to)
-    const files = await checkpointSummary(tab.project, from, to).catch(() => [])
+    ls.saveTurnCheckpointById(threadId, project, message, from, to)
+    const files = await checkpointSummary(project, from, to).catch(() => [])
     if (!files.length || !current()) return
-    ls.saveTurnChangesById(threadId, tab.project, message, files, Date.now(), resultId)
+    ls.saveTurnChangesById(threadId, project, message, files, Date.now(), resultId)
     for (const { id } of this.store.tabsShowing(threadId)) this.broadcast({ type: "session.event", tabId: id, event: { kind: "item", item: changesItem(message, files) } })
   }
 

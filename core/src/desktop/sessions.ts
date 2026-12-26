@@ -228,19 +228,20 @@ export class Sessions {
       if (id && !this.store.keepsQueued(tabId, id)) { this.starting.delete(tabId); this.notifyActiveTurns(); return this.sendNextQueued(tabId) }
       if (this.liveOf(tabId)?.session.busy) return void (id || this.store.addQueue(tabId, text, images, false))
       const tab = this.store.tab(tabId), live = this.live(tab)
-      // A session another tab opened runs as that tab was set. A tab may name another agent than its running thread has.
-      if (tab.agent === live.agent && !sameRunSettings(tab, live.settings)) this.configure(tab)
+      // A session another tab opened runs as that tab was set. A message typed here takes this tab's settings. A queued one may come from any
+      // tab, so it changes none. A tab may name another agent than its running thread has.
+      if (!id && tab.agent === live.agent && !sameRunSettings(tab, live.settings)) this.configure(tab)
       const note = live.handoffs.stopNote()
       handed = true
       if (id) this.store.removeQueue(tabId, id)
       this.deliver(live, "send", { id, text, images }, inContext, note)
+      void this.turns.recordBranch(live.threadId, live.project, () => this.sessions.get(live.threadId) === live)
     } catch (error) {
       if (still() && !starting.settled) this.store.setQueueHeld(tabId, true)
       // A cleared plugin thread passes its messages on to the tab's next thread. Else they stay in the thread the tab left.
       const waits = !current() && !!starting.id && (this.store.keepsQueued(tabId, starting.id) || (!!from && this.store.loopStore.hasQueueItem(from, starting.id)))
       throw handed ? error : new Unsent(error, starting.settled ?? (waits ? "waits" : undefined))
     } finally { if (this.starting.get(tabId) === starting) { this.starting.delete(tabId); this.notifyActiveTurns() } }
-    void this.turns.recordBranch(this.store.ensureThreadId(tabId))
   }
 
   /** Gives the message to the agent as `inContext`, after the note. */
@@ -335,6 +336,8 @@ export class Sessions {
     const shownIn = this.store.findTabShowingKey(project, key)
     this.store.bindThread(tabId, ls.takeKeyedThread(project, key)?.id ?? (shownIn ? this.store.threadIdOf(shownIn.id) : undefined) ?? ls.createThread({ project, pluginKey: key }))
     if (leaving && waited.length) this.returnToComposer(tabId, leaving, waited, starting)
+    // What waited for a message this tab was sending goes out from another tab.
+    if (leaving) this.sendNextFor(leaving.id)
     const still = this.store.watch(tabId)
     if (title) this.hooks.broadcast({ type: "tab.title", tabId, title })
     const items = await this.transcripts.read(tabId)
@@ -464,9 +467,9 @@ export class Sessions {
       if (!current()) return
       if (event.kind === "context") this.store.updateThreadFor(threadId, { context: event.reading ?? undefined })
       if (!this.store.primaryTab(threadId)) { if (ended) this.closeIfUnshown(session); return }
-      if (event.kind === "item" && event.item.type === "user" && !event.item.steered && !event.item.selfStarted) this.turns.noteTurnStart(threadId, event.item.id)
+      if (event.kind === "item" && event.item.type === "user" && !event.item.steered && !event.item.selfStarted) this.turns.noteTurnStart(threadId, project, event.item.id)
       this.push(threadId, shown)
-      if (event.kind === "item" && event.item.type === "result" && turn.message) summary = this.turns.end(threadId, turn.message, current, event.item.id)
+      if (event.kind === "item" && event.item.type === "result" && turn.message) summary = this.turns.end(threadId, project, turn.message, current, event.item.id)
       if (!ended) return
       if (ended.held) this.store.setQueueHeldFor(threadId, true)
       void summary.then(async () => {

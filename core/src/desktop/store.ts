@@ -199,8 +199,6 @@ export class Store {
   }
 
   setQueueFor(threadId: string, messages: readonly WaitingMessage[], held = this.loopStore.isQueueHeld(threadId)) {
-    // An agent may hand back a message after its thread is deleted.
-    if (!this.loopStore.getThreadById(threadId)) return
     this.loopStore.setQueue(threadId, messages, held)
     this.broadcastQueueFor(threadId)
   }
