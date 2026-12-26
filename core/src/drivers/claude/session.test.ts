@@ -5,6 +5,7 @@ import type { DriverSessionConfig } from "../../engine/driver"
 import { until } from "../../test-support"
 import { mcpOptions } from "./runtime"
 import { SessionRuns, startRun } from "../../engine/run"
+import { SessionRunner } from "../../engine/session"
 import { WAKE_LIMIT_MS } from "./subagents"
 import { ClaudeSession } from "./session"
 
@@ -329,7 +330,7 @@ test("after an update, a new model goes to a busy process, whose turn would end 
   expect(running.calls[0]).toEqual(["setModel", "opus"])
 })
 
-test("resumes at a rewound message for the next turn only, and says when that turn has ended", async () => {
+test("resumes at a rewound message for the next turn only, and says so once", async () => {
   const s = setup("s1", undefined, { resumeAt: "m1", idleMs: IDLE_MS })
   const first = await started(s)
   expect(first.options).toMatchObject({ resume: "s1", resumeSessionAt: "m1" })
@@ -349,6 +350,57 @@ test("resumes at a rewound message for the next turn only, and says when that tu
 
   const fresh = await started(setup(undefined, undefined, { resumeAt: "m1" }))
   expect(fresh.options.resumeSessionAt).toBeUndefined()
+})
+
+test("a rewound thread keeps its new turn when the session closes as that turn ends", async () => {
+  let resumedAt = 0
+  const running = Promise.withResolvers<FakeQuery>()
+  const runQuery = ({ prompt, options }: { prompt?: AsyncIterable<SDKUserMessage>; options?: Options }) => {
+    const query = new FakeQuery(options ?? {}, prompt)
+    running.resolve(query)
+    return query as unknown as Query
+  }
+  const session: SessionRunner = new SessionRunner(
+    (emit, config) => new ClaudeSession(DIR, emit, { ...config, onRateLimit: () => {}, compactIdle: () => false }, { runQuery: runQuery as never }),
+    (event) => { if (event.kind === "status" && !event.busy) session.close() },
+    { settings: SETTINGS, resume: "s1", resumeAt: "m1", onResumedAt: () => void resumedAt++, onSessionId: () => {} },
+  )
+  session.send("Hello")
+  const query = await running.promise
+  query.push(result("r1"))
+  await until(() => query.closed)
+  expect(resumedAt).toBe(1)
+})
+
+test("a rewound thread goes on from its new turn once the agent replies in it, even if Claude Code then exits", async () => {
+  const reply = (parent: string | null) => ({ type: "assistant", uuid: crypto.randomUUID(), session_id: "s1", parent_tool_use_id: parent, message: { id: crypto.randomUUID(), content: [{ type: "text", text: "On it" }] } })
+  const s = setup("s1", undefined, { resumeAt: "m1" })
+  const first = await started(s)
+  first.push(reply("t1"))
+  first.push({ type: "rate_limit_event", rate_limit_info: {} })
+  await until(() => s.rateLimits.length === 1)
+  expect(s.resumedAt()).toBe(0)
+  first.push(reply(null))
+  await until(() => s.resumedAt() === 1)
+  expect(s.session.busy).toBe(true)
+
+  first.fail(new Error("Claude Code exited"))
+  await until(() => !s.session.busy)
+  s.session.send("Again")
+  await until(() => s.queries.length === 2)
+  expect(s.queries[1]!.options).toMatchObject({ resume: "s1" })
+  expect(s.queries[1]!.options.resumeSessionAt).toBeUndefined()
+})
+
+test("a rewound thread still resumes at the rewind when Claude Code exits before it replies", async () => {
+  const s = setup("s1", undefined, { resumeAt: "m1" })
+  const first = await started(s)
+  first.fail(new Error("Claude Code exited"))
+  await until(() => !s.session.busy)
+  expect(s.resumedAt()).toBe(0)
+  s.session.send("Again")
+  await until(() => s.queries.length === 2)
+  expect(s.queries[1]!.options.resumeSessionAt).toBe("m1")
 })
 
 test("Claude Code's question about compacting an idle thread is answered by the setting, and no other dialog shows", async () => {

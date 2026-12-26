@@ -187,6 +187,7 @@ export class ClaudeSession implements DriverSession {
         if (message.type === "rate_limit_event") this.options.onRateLimit(message.rate_limit_info)
         if (signsOut(message)) this.options.onSignedOut?.()
         if (!this.rt.steers.empty) for (const uuid of echoedUuids(message)) this.rt.steers.take(uuid)
+        if (message.type === "result" || (message.type === "assistant" && !message.parent_tool_use_id)) this.leaveRewind()
         this.followMeta(message); this.rt.owed.handle(message); this.rt.subagents.handle(message); this.rt.bg.handle(message)
         if (message.type === "result") {
           if (message.subtype !== "success" && message.errors.some((e) => e.startsWith(CONVERSATION_NOT_FOUND))) this.forget()
@@ -198,7 +199,6 @@ export class ClaudeSession implements DriverSession {
           if (steer === "missed") { this.rt.stop.clear(); this.moveMissedSteers(); continue }
           if (!echoedUuids(message).length) this.rt.steers.clear()
           this.endTurn(); void this.reportContext(running)
-          if (this.meta.resumeAt) { this.meta.resumeAt = undefined; this.options.onResumedAt?.() }
         } else {
           this.emitMapped(message)
           if ((message.type === "system" && message.subtype === "compact_boundary") || (message.type === "stream_event" && !message.parent_tool_use_id && message.event.type === "message_delta")) void this.reportContext(running)
@@ -258,6 +258,8 @@ export class ClaudeSession implements DriverSession {
     else if (!this.state.lost) this.emit({ kind: "item", item: errorItem(error) })
     this.finishFailure()
   }
+  // Once the agent replies, a plain resume finds the new branch, and one at the rewind would drop it. This runs before the turn ends, since that can close the session, which then takes no callbacks.
+  private leaveRewind() { if (this.meta.resumeAt) { this.meta.resumeAt = undefined; this.options.onResumedAt?.() } }
   // Resuming a session Claude Code cannot find fails every message, so drop it and start a new one.
   private forget() {
     if (this.state.lost) return
