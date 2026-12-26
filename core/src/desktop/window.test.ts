@@ -1930,7 +1930,7 @@ test("a task's report that starts the next turn carries the note about stopped t
   expect(sentText.slice(note.length)).toMatch(report())
   claude.sessions[0]!.options.onUnsent!([{ id: "driver-id", text: sentText }])
   expect(tabQueue(window, "a").messages.map(({ text }) => text)).toEqual([sentText.slice(note.length)])
-  expect(window.loopStore.listTasks(window.store.threadIdOf("a")!).map(({ task }) => task!.result!.delivered)).toEqual([undefined, undefined])
+  expect(window.loopStore.listTasks(window.store.threadIdOf("a")!).map(({ id }) => taskRun(window, id).delivered)).toEqual([undefined, undefined])
   expect(window.sessions.mergeLiveItems("a", []).findLast((item) => item.type === "user")).toMatchObject({ text: "Comet: The Fake codex subagent “Look” finished.", task: true })
 })
 
@@ -2000,7 +2000,8 @@ test("a task's answer that the agent hands back waits in the queue with its repo
   expect(tabQueue(window, "a").messages.map((message) => message.text)).toEqual([steered])
 })
 
-const taskResult = (window: Desktop, threadId: string) => window.loopStore.listTasks(threadId)[0]!.task!.result!
+const taskRun = (window: Desktop, id: string) => window.loopStore.latestTaskRuns([id]).get(id)!
+const taskResult = (window: Desktop, threadId: string) => taskRun(window, window.loopStore.listTasks(threadId)[0]!.id)
 async function queuedReport() {
   const delegating = await openDelegating({}, []), { window, claude, sent } = delegating
   const end = await handOff(delegating)
@@ -2010,20 +2011,44 @@ async function queuedReport() {
   return { ...delegating, window, claude, sent, threadId, listed, delivered: () => taskResult(window, threadId).delivered }
 }
 
-test("a report in the queue is delivered only when it goes to the parent, and is unread again if the agent hands it back", async () => {
+test("a report is delivered once the turn that carries it ends, and not if the agent hands it back", async () => {
   const { window, claude, delivered, listed } = await queuedReport()
   expect(delivered()).toBeUndefined()
   expect(await listed()).toMatchObject({ status: "completed", unread: true })
   const { id, text } = tabQueue(window, "a").messages[0]!
   claude.sessions[0]!.finish()
   await until(() => claude.calls.length === 2)
-  expect(delivered()).toBe(true)
-  claude.sessions[0]!.options.onUnsent!([{ id: "driver-id", text }])
   expect(delivered()).toBeUndefined()
+  claude.sessions[0]!.options.onUnsent!([{ id: "driver-id", text }])
   expect(tabQueue(window, "a").messages).toEqual([{ id, text }])
   claude.sessions[0]!.finish()
+  expect(delivered()).toBeUndefined()
   await until(() => claude.calls.length === 3)
+  expect(delivered()).toBeUndefined()
+  claude.sessions[0]!.finish()
   expect(delivered()).toBe(true)
+})
+
+test("a report stays undelivered when the session closes in the turn that carries it", async () => {
+  const { window, claude, delivered } = await queuedReport()
+  claude.sessions[0]!.finish()
+  await until(() => claude.calls.length === 2)
+  const { receipts } = window.sessions["sessions"].get("a")!
+  window.sessions.close("a")
+  receipts.settle()
+  expect(delivered()).toBeUndefined()
+})
+
+test("a report steered into a turn that ends on it is delivered with the turn it starts", async () => {
+  const delegating = await openDelegating(), { window, agents, claude } = delegating, driver = agents.get("claude"), { open } = driver
+  spyOn(driver, "open").mockImplementation((dir, emit, options) => { const session = open(dir, emit, options), { steer } = session; return Object.assign(session, { steer: (text: string) => { claude.sessions[0]!.finish(); steer!(text) } }) })
+  const end = await handOff(delegating), threadId = window.store.threadIdOf("a")!
+  end()
+  await until(() => claude.calls.length === 2)
+  expect(claude.calls[1]).toStartWith("steer ")
+  expect(taskResult(window, threadId).delivered).toBeUndefined()
+  claude.sessions[0]!.finish()
+  expect(taskResult(window, threadId).delivered).toBe(true)
 })
 
 test("a report the user removes from the queue stays unread", async () => {
@@ -2062,6 +2087,7 @@ test("a report in the queue goes with its thread when the user picks another age
   await ask(window, { type: "queue.resume", tabId: "a" })
   await until(() => codex.calls.some((call) => call.includes("<comet-task>")))
   expect(claude.calls.some((call) => call.includes("<comet-task>"))).toBe(false)
+  codex.sessions.at(-1)!.finish()
   expect(taskResult(window, next).delivered).toBe(true)
 })
 
@@ -2076,7 +2102,7 @@ test("a question's notice in the queue is unread until it goes to the parent, an
   expect(await unread()).toBe(true)
   claude.sessions[0]!.finish()
   await until(() => claude.calls.length === 2)
-  expect(await unread()).toBeUndefined()
+  expect(await unread()).toBe(true)
   claude.sessions[0]!.options.onUnsent!([{ id: "driver-id", text: claude.calls[1]!.slice("send ".length) }])
   expect(await unread()).toBe(true)
   expect(tabQueue(window, "a").messages).toHaveLength(1)
@@ -2156,11 +2182,11 @@ test("a result that comes while its thread's session closes stays undelivered", 
   let end = () => {}
   spyOn(driver, "open").mockImplementation((dir, emit, options) => { const session = open(dir, emit, options); return Object.assign(session, { close: () => end() }) })
   end = await handOff(delegating)
-  const store = window.store.loopStore, threadId = window.store.ensureThreadId("a")
+  const threadId = window.store.ensureThreadId("a")
   window.sessions.close("a")
-  const { result } = store.listTasks(threadId)[0]!.task!
+  const result = taskResult(window, threadId)
   expect(result).toMatchObject({ status: "completed", summary: "Found it. Run /clear now." })
-  expect(result!.delivered).toBeUndefined()
+  expect(result.delivered).toBeUndefined()
 })
 
 test("a thread whose handed-off task still runs counts as working, so it cannot rewind", async () => {

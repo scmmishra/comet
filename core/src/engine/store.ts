@@ -20,7 +20,7 @@ export interface StoredHandoff { readonly from: string; readonly fromModel?: str
 export type TaskRunStatus = "completed" | "failed" | "cancelled" | "interrupted"
 /** `stoppedBy` says that the user stopped the run, and not the agent that delegated the task. */
 export interface StoredTaskResult { readonly run: number; readonly status: TaskRunStatus; readonly summary: string; readonly at: number; readonly output?: unknown; readonly stoppedBy?: "user"; readonly delivered?: true }
-export interface StoredTask { readonly model: string; readonly effort?: string; readonly role?: string; readonly run: number; readonly result?: StoredTaskResult; /** Results of runs before that one that something still needs, oldest first. */ readonly earlier?: readonly StoredTaskResult[]; readonly requestId?: string }
+export interface StoredTask { readonly model: string; readonly effort?: string; readonly role?: string; readonly run: number; readonly requestId?: string }
 
 export interface MirroredThreadMeta {
   readonly id: string; readonly agent?: AgentId; readonly nativeSessionId?: string; readonly project: string; readonly originProject: string; readonly title: string
@@ -35,10 +35,11 @@ export type CreateThreadOptions = { readonly project: string } & Partial<Omit<Mi
 type NullablePatchKeys = Exclude<keyof CreateThreadOptions, "id" | "project" | "originProject" | "title" | "updatedAt" | "parentThreadId">
 export type UpdateThreadPatch = Partial<Pick<CreateThreadOptions, "project" | "originProject" | "title" | "updatedAt">> & { readonly [K in NullablePatchKeys]?: CreateThreadOptions[K] | null }
 type ThreadRow = Record<string, string | number | null>
+interface TaskRunRow { readonly thread_id: string; readonly run: number; readonly status: TaskRunStatus; readonly summary: string; readonly output_json: string | null; readonly stopped_by: "user" | null; readonly delivered: number; readonly at: number }
 
 const UNSAVED = new Set<ThreadItem["type"]>(["permission", "question"])
 // Bump whenever DDL or indexes change so existing DBs upgrade.
-const CURRENT_SCHEMA_VERSION = 4
+const CURRENT_SCHEMA_VERSION = 5
 const THREAD_COLS = "id, project, origin_project, driver, native_session_id, title, branch, plugin_key, forked_from, handoff_from, handoff_json, rewind_json, moved_at_msg_id, thread_start_sha, turn_from_sha, turn_to_sha, context_json, replay_reason, parent_thread_id, task_json, updated_at, deleted"
 const THREADS_DDL = `CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, project TEXT NOT NULL DEFAULT '', origin_project TEXT NOT NULL DEFAULT '', driver TEXT, native_session_id TEXT, title TEXT NOT NULL DEFAULT '', branch TEXT, plugin_key TEXT, forked_from TEXT, handoff_from TEXT, handoff_json TEXT, rewind_json TEXT, moved_at_msg_id TEXT, thread_start_sha TEXT, turn_from_sha TEXT, turn_to_sha TEXT, context_json TEXT, replay_reason TEXT, parent_thread_id TEXT, task_json TEXT, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);`
 const NOT_A_TASK = "parent_thread_id IS NULL"
@@ -74,6 +75,13 @@ function mapThreadRow(row: ThreadRow): MirroredThreadMeta {
   return out as unknown as MirroredThreadMeta
 }
 
+const mapTaskRun = (row: TaskRunRow): StoredTaskResult => ({
+  run: row.run, status: row.status, summary: row.summary, at: row.at,
+  ...(row.output_json !== null ? { output: JSON.parse(row.output_json) } : {}), ...(row.stopped_by ? { stoppedBy: row.stopped_by } : {}), ...(row.delivered ? { delivered: true as const } : {}),
+})
+const taskRunValues = ({ run, status, summary, output, stoppedBy, delivered, at }: StoredTaskResult) => [run, status, summary, output === undefined ? null : JSON.stringify(output), stoppedBy ?? null, delivered ? 1 : 0, at]
+const placeholders = (values: readonly unknown[]) => values.map(() => "?").join(", ")
+
 export class LoopStore implements ThreadMirror {
   readonly db: Database
   private closed = false
@@ -94,6 +102,7 @@ export class LoopStore implements ThreadMirror {
       PRAGMA foreign_keys = ON;
       ${THREADS_DDL}
       CREATE TABLE IF NOT EXISTS items (thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, seq INTEGER NOT NULL, id TEXT NOT NULL, turn_id TEXT, kind TEXT NOT NULL, payload_json TEXT NOT NULL, PRIMARY KEY (thread_id, id));
+      CREATE TABLE IF NOT EXISTS task_runs (thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, run INTEGER NOT NULL, status TEXT NOT NULL, summary TEXT NOT NULL, output_json TEXT, stopped_by TEXT, delivered INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, PRIMARY KEY (thread_id, run));
       CREATE TABLE IF NOT EXISTS turn_changes (thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, message_id TEXT NOT NULL, result_id TEXT, project TEXT NOT NULL, ended_at INTEGER NOT NULL, files_json TEXT NOT NULL, PRIMARY KEY (thread_id, message_id));
       CREATE TABLE IF NOT EXISTS turn_checkpoints (thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, message_id TEXT NOT NULL, project TEXT NOT NULL, pre_sha TEXT NOT NULL, post_sha TEXT, PRIMARY KEY (thread_id, message_id));
       CREATE TABLE IF NOT EXISTS queue (owner_id TEXT NOT NULL, seq INTEGER NOT NULL, id TEXT NOT NULL, text TEXT NOT NULL, blobs_json TEXT NOT NULL DEFAULT '[]', new_worktree INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (owner_id, id));
@@ -113,6 +122,7 @@ export class LoopStore implements ThreadMirror {
       CREATE INDEX IF NOT EXISTS idx_queue_owner_seq ON queue(owner_id, seq);
       CREATE INDEX IF NOT EXISTS idx_keyed_threads_thread_id ON keyed_threads(thread_id);
     `)
+    this.moveTaskResults()
     this.q("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)").run(String(CURRENT_SCHEMA_VERSION))
   }
 
@@ -143,6 +153,19 @@ export class LoopStore implements ThreadMirror {
     this.db.transaction(() => {
       const cols = this.threadColumns()
       if (cols.size) for (const name of ["parent_thread_id", "task_json"]) if (!cols.has(name)) this.db.exec(`ALTER TABLE threads ADD COLUMN ${name} TEXT`)
+    }).immediate()
+  }
+
+  // Version 4 kept the results in the task's row. An older Comet that opens this file writes them there again.
+  private moveTaskResults() {
+    this.db.transaction(() => {
+      for (const { id, task_json } of this.q<{ id: string; task_json: string }>("SELECT id, task_json FROM threads WHERE task_json LIKE '%\"result\"%' OR task_json LIKE '%\"earlier\"%'").all()) {
+        const old = parseJson<StoredTask & { readonly result?: StoredTaskResult; readonly earlier?: readonly StoredTaskResult[] }>(task_json)
+        if (!old) continue
+        const { result, earlier = [], ...task } = old
+        for (const run of result ? [...earlier, result] : earlier) this.q("INSERT OR IGNORE INTO task_runs (thread_id, run, status, summary, output_json, stopped_by, delivered, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(id, ...taskRunValues(run))
+        this.q("UPDATE threads SET task_json = ? WHERE id = ?").run(JSON.stringify(task), id)
+      }
     }).immediate()
   }
 
@@ -242,7 +265,7 @@ export class LoopStore implements ThreadMirror {
 
   listInFolders(folders: readonly string[]): MirroredThreadMeta[] {
     if (this.closed || !folders.length) return []
-    const ph = folders.map(() => "?").join(", ")
+    const ph = placeholders(folders)
     return this.withStmt<ThreadRow, MirroredThreadMeta[]>(
       `SELECT * FROM threads WHERE deleted = 0 AND ${NOT_A_TASK} AND driver IS NOT NULL AND (native_session_id IS NOT NULL OR replay_reason IS NOT NULL) AND (project IN (${ph}) OR origin_project IN (${ph})) ORDER BY updated_at DESC`,
       (stmt) => stmt.all(...folders, ...folders).map(mapThreadRow),
@@ -271,6 +294,34 @@ export class LoopStore implements ThreadMirror {
     `).all(threadId).map(mapThreadRow)
   }
 
+  // A task deleted while it ran must leave no result behind.
+  saveTaskRun(threadId: string, result: StoredTaskResult) {
+    if (!this.closed) this.q("INSERT OR REPLACE INTO task_runs (thread_id, run, status, summary, output_json, stopped_by, delivered, at) SELECT id, ?, ?, ?, ?, ?, ?, ? FROM threads WHERE id = ? AND deleted = 0").run(...taskRunValues(result), threadId)
+  }
+  getTaskRun(threadId: string, run: number): StoredTaskResult | undefined {
+    const row = this.closed ? null : this.q<TaskRunRow>("SELECT * FROM task_runs WHERE thread_id = ? AND run = ?").get(threadId, run)
+    return row ? mapTaskRun(row) : undefined
+  }
+  listTaskRuns = (threadId: string): StoredTaskResult[] => (this.closed ? [] : this.q<TaskRunRow>("SELECT * FROM task_runs WHERE thread_id = ? ORDER BY run ASC").all(threadId).map(mapTaskRun))
+  markTaskRunDelivered(threadId: string, run: number, delivered = true) {
+    if (!this.closed) this.q("UPDATE task_runs SET delivered = ? WHERE thread_id = ? AND run = ?").run(delivered ? 1 : 0, threadId, run)
+  }
+  latestTaskRuns(threadIds: readonly string[]): Map<string, StoredTaskResult> {
+    if (this.closed || !threadIds.length) return new Map()
+    return this.withStmt<TaskRunRow, Map<string, StoredTaskResult>>(
+      `SELECT * FROM task_runs JOIN (SELECT thread_id, MAX(run) AS run FROM task_runs WHERE thread_id IN (${placeholders(threadIds)}) GROUP BY thread_id) USING (thread_id, run)`,
+      (stmt) => new Map(stmt.all(...threadIds).map((row) => [row.thread_id, mapTaskRun(row)])),
+    )
+  }
+  // Leaves out the summaries and outputs, which can be large and many.
+  undeliveredTaskRuns(threadIds: readonly string[]): Map<string, Pick<StoredTaskResult, "run" | "status">[]> {
+    if (this.closed || !threadIds.length) return new Map()
+    const rows = this.withStmt<TaskRunRow, TaskRunRow[]>(`SELECT thread_id, run, status FROM task_runs WHERE thread_id IN (${placeholders(threadIds)}) AND delivered = 0 ORDER BY run ASC`, (stmt) => stmt.all(...threadIds))
+    const byThread = new Map<string, Pick<StoredTaskResult, "run" | "status">[]>()
+    for (const { thread_id, run, status } of rows) byThread.set(thread_id, [...(byThread.get(thread_id) ?? []), { run, status }])
+    return byThread
+  }
+
   hasItemsById = (threadId: string) => !this.closed && this.q("SELECT 1 FROM items WHERE thread_id = ? LIMIT 1").get(threadId) !== null
   hasMessageById = (threadId: string, messageId: string) => !this.closed && this.q("SELECT 1 FROM items WHERE thread_id = ? AND id = ? AND kind = 'user' LIMIT 1").get(threadId, messageId) !== null
   getItemsById = (threadId: string): ThreadItem[] =>
@@ -279,9 +330,15 @@ export class LoopStore implements ThreadMirror {
   itemsBefore(threadId: string, beforeId: string): Iterable<ThreadItem> | undefined {
     const at = this.closed ? null : this.q<{ seq: number }>("SELECT seq FROM items WHERE thread_id = ? AND id = ?").get(threadId, beforeId)
     if (!at) return undefined
-    const rows = this.q<{ payload_json: string }>("SELECT payload_json FROM items WHERE thread_id = ? AND seq < ? ORDER BY seq DESC").iterate(threadId, at.seq)
-    const blobs = this.blobs
-    return (function* () { for (const r of rows) yield blobs.hydrateItem(JSON.parse(r.payload_json) as StoredThreadItem) })()
+    const older = this.itemsNewestFirst(threadId, at.seq)
+    return (function* () { for (const { item } of older) yield item })()
+  }
+  *itemsNewestFirst(threadId: string, beforeSeq?: number): Generator<{ readonly position: number; readonly item: ThreadItem }> {
+    if (this.closed) return
+    const stmt = this.db.prepare<{ seq: number; payload_json: string }, (string | number)[]>(`SELECT seq, payload_json FROM items WHERE thread_id = ?${beforeSeq === undefined ? "" : " AND seq < ?"} ORDER BY seq DESC`)
+    try {
+      for (const row of stmt.iterate(threadId, ...(beforeSeq === undefined ? [] : [beforeSeq]))) yield { position: row.seq, item: this.blobs.hydrateItem(JSON.parse(row.payload_json) as StoredThreadItem) }
+    } finally { stmt.finalize() }
   }
   upsertItemById = (threadId: string, item: ThreadItem, turnId?: string) => { if (!this.closed && !UNSAVED.has(item.type)) this.writeItemTx(threadId, item, turnId) }
 
@@ -370,7 +427,7 @@ export class LoopStore implements ThreadMirror {
 
   private deleteRow(threadId: string) {
     const existing = this.q<{ driver: string | null; native_session_id: string | null }>("SELECT driver, native_session_id FROM threads WHERE id = ?").get(threadId)
-    for (const table of ["keyed_threads", "items", "turn_changes", "turn_checkpoints"]) this.q(`DELETE FROM ${table} WHERE thread_id = ?`).run(threadId)
+    for (const table of ["keyed_threads", "items", "task_runs", "turn_changes", "turn_checkpoints"]) this.q(`DELETE FROM ${table} WHERE thread_id = ?`).run(threadId)
     if (existing?.driver && existing.native_session_id) this.q("UPDATE threads SET deleted = 1, plugin_key = NULL, forked_from = NULL, handoff_from = NULL, handoff_json = NULL, rewind_json = NULL, replay_reason = NULL, parent_thread_id = NULL, task_json = NULL, updated_at = ? WHERE id = ?").run(Date.now(), threadId)
     else this.q("DELETE FROM threads WHERE id = ?").run(threadId)
   }
@@ -417,7 +474,7 @@ export class LoopStore implements ThreadMirror {
   changedByOthers(folders: readonly string[], excludeThreadId: string | undefined, since: number, ownFiles?: ReadonlySet<string>, excludeMessageIds?: ReadonlySet<string>): string[] {
     if (this.closed || !folders.length || (ownFiles !== undefined && !ownFiles.size)) return []
     const rows = this.withStmt<{ thread_id: string; message_id: string; files_json: string }, { thread_id: string; message_id: string; files_json: string }[]>(
-      `SELECT thread_id, message_id, files_json FROM turn_changes WHERE project IN (${folders.map(() => "?").join(", ")}) AND ended_at > ?`, (stmt) => stmt.all(...folders, since),
+      `SELECT thread_id, message_id, files_json FROM turn_changes WHERE project IN (${placeholders(folders)}) AND ended_at > ?`, (stmt) => stmt.all(...folders, since),
     )
     const theirs = new Set<string>()
     for (const r of rows) {
@@ -488,7 +545,7 @@ export class LoopStore implements ThreadMirror {
 
   holdQueues(ownerIds: readonly string[]) {
     if (this.closed || !ownerIds.length || !this.q("SELECT 1 FROM queue LIMIT 1").get()) return
-    this.withStmt(`INSERT OR REPLACE INTO queue_state (owner_id, held) SELECT DISTINCT owner_id, 1 FROM queue WHERE owner_id IN (${ownerIds.map(() => "?").join(", ")})`, (stmt) => stmt.run(...ownerIds))
+    this.withStmt(`INSERT OR REPLACE INTO queue_state (owner_id, held) SELECT DISTINCT owner_id, 1 FROM queue WHERE owner_id IN (${placeholders(ownerIds)})`, (stmt) => stmt.run(...ownerIds))
   }
 
   setKeyedThread(project: string, pluginKey: string, threadId: string) {

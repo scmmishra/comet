@@ -46,7 +46,7 @@ const THREAD_GONE = new Error("The message was not sent, since its thread left t
 const movable = (agent: Driver, key: string | undefined) => !!agent.movesThreads && !key
 // A task handed off from the session runs on after its call returns, and closing the session stops it.
 const busy = (live: Live) => live.session.busy || live.handoffs.running()
-const end = (live: Live) => { live.closing = true; live.session.close(); live.handoffs.close(); live.tools.close() }
+const end = (live: Live) => { live.closing = true; live.session.close(); live.receipts.clear(); live.handoffs.close(); live.tools.close() }
 
 export class Sessions {
   private readonly sessions = new Map<string, Live>()
@@ -393,6 +393,7 @@ export class Sessions {
       // An agent may go on from a stopped turn with a message it did not read, with a result between the two and no idle status.
       if (ended || (event.kind === "item" && event.item.type === "result")) live().handoffs.stopOver()
       if (ended) {
+        live().receipts.settle()
         if (key) this.hooks.turnEnded(tab.id, key, ended.outcome)
         if (this.store.frontTab()?.project === tab.project) { this.store.clearSpaceStale(tab.project); this.hooks.stale(tab.project, "space") } else this.store.markSpaceStale(tab.project)
       }

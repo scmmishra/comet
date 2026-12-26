@@ -1,4 +1,4 @@
-import { expect, test, afterEach } from "bun:test"
+import { expect, spyOn, test, afterEach } from "bun:test"
 import type { ImageAttachment, ThreadItem } from "@comet/protocol"
 import { Database } from "bun:sqlite"
 import { existsSync, mkdirSync, utimesSync, writeFileSync } from "node:fs"
@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { tempFolder, useTempHome } from "../test-support"
 import { blobsDir } from "./blobs"
 import { handoffPrompt } from "./handoff"
-import { LoopStore, threadKey, type StoredTask } from "./store"
+import { LoopStore, threadKey, type StoredTask, type StoredTaskResult } from "./store"
 
 useTempHome()
 
@@ -383,7 +383,7 @@ test("migrates a v1 comet.db schema to the current one preserving threads, items
   v1.close()
 
   const store = openStore(dbPath)
-  expect(store.db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value).toBe("4")
+  expect(store.db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value).toBe("5")
   expect(store.db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'blob_refs'").get()).toBeNull()
   const meta = store.getThreadById(v1Id)
   expect(meta).toMatchObject({
@@ -512,7 +512,7 @@ test("creates, reads and patches a task row", () => {
   const parent = store.createThread({ project: "/repo", agent: "claude" })
   const id = store.createThread({ project: "/repo", agent: "codex", title: "Review", parentThreadId: parent, task: TASK, updatedAt: 5 })
   expect(store.getThreadById(id)).toEqual({ id, project: "/repo", originProject: "/repo", agent: "codex", title: "Review", parentThreadId: parent, task: TASK, updatedAt: 5 })
-  const done: StoredTask = { ...TASK, run: 2, result: { run: 2, status: "completed", summary: "Fine", at: 9, delivered: true } }
+  const done: StoredTask = { ...TASK, run: 2 }
   store.updateThreadById(id, { task: done })
   expect(store.getThreadById(id)).toMatchObject({ parentThreadId: parent, task: done, updatedAt: 5 })
   expect(store.getThreadById(parent)).not.toContainAnyKeys(["parentThreadId", "task"])
@@ -585,4 +585,90 @@ test("deleting a thread deletes its tasks and theirs, and leaves a tombstone for
   expect(store.hasItemsById(grandchild)).toBe(false)
   expect(store.isDeleted("codex", "c")).toBe(true)
   expect(store.db.query<{ id: string }, []>("SELECT id FROM threads ORDER BY rowid").all().map((r) => r.id)).toEqual([parent, child, other])
+})
+
+const savedRun = (run: number, more: Partial<StoredTaskResult> = {}): StoredTaskResult => ({ run, status: "completed", summary: `Run ${run}.`, at: run, ...more })
+const runCount = (store: LoopStore) => store.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM task_runs").get()!.n
+
+test("keeps every run of a task as it was saved, and marks one as delivered", () => {
+  const store = openStore(":memory:"), id = store.createThread({ project: "/repo", task: TASK }), other = store.createThread({ project: "/repo", task: TASK })
+  const runs = Array.from({ length: 15 }, (_, at) => savedRun(at + 1))
+  runs[2] = savedRun(3, { output: null })
+  runs[3] = savedRun(4, { output: { count: 0 }, status: "cancelled", stoppedBy: "user" })
+  for (const run of runs.toReversed()) store.saveTaskRun(id, run)
+  store.saveTaskRun(other, savedRun(1))
+  expect(store.listTaskRuns(id)).toEqual(runs)
+  for (const run of runs) expect(store.getTaskRun(id, run.run)).toEqual(run)
+  expect(store.getTaskRun(id, 16)).toBeUndefined()
+
+  store.markTaskRunDelivered(id, 1)
+  expect(store.getTaskRun(id, 1)).toEqual({ ...runs[0]!, delivered: true })
+  expect([store.getTaskRun(id, 2), store.getTaskRun(other, 1)]).toEqual([runs[1]!, savedRun(1)])
+  store.markTaskRunDelivered(id, 1, false)
+  expect(store.getTaskRun(id, 1)).toEqual(runs[0]!)
+  store.saveTaskRun(id, savedRun(1, { summary: "Again.", delivered: true }))
+  expect(store.getTaskRun(id, 1)).toEqual(savedRun(1, { summary: "Again.", delivered: true }))
+})
+
+test("reads the latest run and the undelivered runs of several tasks at once", () => {
+  const store = openStore(":memory:"), [a, b, none, left] = ["a", "b", "none", "left"].map((id) => store.createThread({ id, project: "/repo", task: TASK })) as [string, string, string, string]
+  for (const run of [savedRun(1), savedRun(2, { status: "failed" }), savedRun(10, { delivered: true, output: [1] })]) store.saveTaskRun(a, run)
+  store.saveTaskRun(b, savedRun(1, { delivered: true }))
+  store.saveTaskRun(left, savedRun(1))
+  expect(store.latestTaskRuns([a, b, none])).toEqual(new Map([[a, savedRun(10, { delivered: true, output: [1] })], [b, savedRun(1, { delivered: true })]]))
+  expect(store.undeliveredTaskRuns([a, b, none])).toEqual(new Map([[a, [{ run: 1, status: "completed" }, { run: 2, status: "failed" }]]]))
+  expect([store.latestTaskRuns([]), store.undeliveredTaskRuns([])]).toEqual([new Map(), new Map()])
+})
+
+test("a deleted task leaves no runs, whether its row goes or stays as a tombstone, and takes no new one", () => {
+  const store = openStore(":memory:")
+  const soft = store.createThread({ project: "/repo", agent: "codex", nativeSessionId: "c", task: TASK }), hard = store.createThread({ project: "/repo", agent: "codex", task: TASK })
+  for (const id of [soft, hard]) store.saveTaskRun(id, savedRun(1))
+  for (const id of [soft, hard]) store.deleteById(id)
+  expect(store.isDeleted("codex", "c")).toBe(true)
+  expect(runCount(store)).toBe(0)
+  for (const id of [soft, hard]) store.saveTaskRun(id, savedRun(2))
+  expect(runCount(store)).toBe(0)
+})
+
+test("a version 4 database moves the results out of the task's row, also after an older Comet wrote to it again", () => {
+  const dbPath = join(tempFolder("v4-db"), "comet.db"), first = new LoopStore(dbPath)
+  const id = first.createThread({ id: "t", project: "/repo", task: TASK, updatedAt: 5 }), plain = first.createThread({ id: "p", project: "/repo", task: TASK })
+  const asOlder = (store: LoopStore, task: object) => {
+    store.db.query("UPDATE threads SET task_json = ? WHERE id = ?").run(JSON.stringify(task), id)
+    store.db.exec("UPDATE meta SET value = '4' WHERE key = 'schema_version'")
+  }
+  first.db.exec("DROP TABLE task_runs; UPDATE threads SET task_json = '{\"result\":' WHERE id = 'p'")
+  asOlder(first, { ...TASK, run: 3, earlier: [savedRun(1, { output: null }), savedRun(2, { delivered: true })], result: savedRun(3, { status: "cancelled", stoppedBy: "user" }) })
+  first.close()
+
+  const upgraded = new LoopStore(dbPath)
+  expect(upgraded.getThreadById(id)).toMatchObject({ task: { ...TASK, run: 3 }, updatedAt: 5 })
+  expect(upgraded.getThreadById(id)!.task).toEqual({ ...TASK, run: 3 })
+  expect(upgraded.getThreadById(plain)).toBeDefined()
+  const moved = [savedRun(1, { output: null }), savedRun(2, { delivered: true }), savedRun(3, { status: "cancelled", stoppedBy: "user" })]
+  expect(upgraded.listTaskRuns(id)).toEqual(moved)
+  upgraded.markTaskRunDelivered(id, 3)
+  asOlder(upgraded, { ...TASK, run: 4, earlier: [savedRun(3, { summary: "Stale." })], result: savedRun(4) })
+  upgraded.close()
+
+  const again = openStore(dbPath)
+  expect(again.listTaskRuns(id)).toEqual([...moved.slice(0, 2), { ...moved[2]!, delivered: true }, savedRun(4)])
+  expect(again.getThreadById(id)!.task).toEqual({ ...TASK, run: 4 })
+})
+
+test("itemsNewestFirst reads a thread backwards, and hydrates only what its reader takes", () => {
+  const store = openStore(":memory:"), id = store.createThread({ project: "/repo" })
+  for (let at = 1; at <= 5; at++) store.upsertItemById(id, { type: "user", id: `u${at}`, text: `${at}` })
+  store.removeItemsById(id, ["u4"])
+  const read = (before?: number) => [...store.itemsNewestFirst(id, before)].map(({ position, item }) => [position, item.id])
+  expect(read()).toEqual([[5, "u5"], [3, "u3"], [2, "u2"], [1, "u1"]])
+  expect(read(3)).toEqual([[2, "u2"], [1, "u1"]])
+  expect(read(1)).toEqual([])
+  const hydrate = spyOn(store.blobs, "hydrateItem")
+  for (const { item } of store.itemsNewestFirst(id)) if (item.id === "u3") break
+  expect(hydrate).toHaveBeenCalledTimes(2)
+  hydrate.mockRestore()
+  store.close()
+  expect(read()).toEqual([])
 })

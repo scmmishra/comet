@@ -9,25 +9,23 @@ const PAGE_BYTES = 30_000
 interface PageItem { readonly position: number; readonly kind: ThreadItem["type"]; readonly text: string; readonly cut?: true }
 
 export const resultText = (result: unknown) => JSON.stringify(result, null, 2)
-const bytes = (result: unknown) => Buffer.byteLength(resultText(result))
 
-export function threadPage(about: Pick<TaskStatus, "task" | "status">, thread: readonly ThreadItem[], { view, limit, chars, before }: Omit<ReadInput, "task">) {
-  const shown = thread.flatMap((item, index): PageItem[] => {
-    const position = index + 1, entry = before === undefined || position < before ? transcriptEntry(item) : undefined
-    return entry && (view === "activity" || entry.conversation) ? [{ position, kind: item.type, ...start(entry.text, chars) }] : []
-  }).reverse()
-  const page = (items: readonly PageItem[]) => ({ ...about, items, ...(items.length < shown.length ? { earlierPosition: items.at(-1)!.position } : {}) })
-  if (!shown.length) return page([])
-
-  let newest = shown[0]!, size: number
-  // JSON escapes and long characters can put one item over the page's size.
-  while ((size = bytes(page([newest]))) >= PAGE_BYTES) newest = { ...newest, ...start(newest.text, Math.floor((newest.text.length * PAGE_BYTES) / (size + 1))) }
-  const items = [newest]
-  for (const item of shown.slice(1, limit)) {
-    if (bytes(page([...items, item])) >= PAGE_BYTES) break
-    items.push(item)
+/** Reads no further into the thread than the first item that is not on the page. */
+export function threadPage(about: Pick<TaskStatus, "task" | "status">, newestFirst: Iterable<{ readonly position: number; readonly item: ThreadItem }>, { view, limit, chars }: Pick<ReadInput, "view" | "limit" | "chars">) {
+  const items: PageItem[] = []
+  const page = (shown: readonly PageItem[], more: boolean) => ({ ...about, items: shown, ...(more ? { earlierPosition: shown.at(-1)!.position } : {}) })
+  // Older items may follow, so a page always leaves room to say so.
+  const bytes = (shown: readonly PageItem[]) => Buffer.byteLength(resultText(page(shown, true)))
+  for (const { position, item } of newestFirst) {
+    const entry = transcriptEntry(item)
+    if (!entry || !(view === "activity" || entry.conversation)) continue
+    let next: PageItem = { position, kind: item.type, ...start(entry.text, chars) }
+    if (items.length && (items.length >= limit || bytes([...items, next]) >= PAGE_BYTES)) return page(items, true)
+    // JSON escapes and long characters can put one item over the page's size.
+    if (!items.length) for (let size: number; (size = bytes([next])) >= PAGE_BYTES; ) next = { ...next, ...start(next.text, Math.floor((next.text.length * PAGE_BYTES) / (size + 1))) }
+    items.push(next)
   }
-  return page(items)
+  return page(items, false)
 }
 
 const start = (text: string, chars: number) => (text.length > chars ? { text: textStart(text, chars), cut: true as const } : { text })

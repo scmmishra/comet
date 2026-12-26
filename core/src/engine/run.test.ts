@@ -375,3 +375,44 @@ test("a held run stays open until its owner settles it, and takes a message mean
   runs.settle()
   expect(ended).toEqual([[{ status: "completed", answer: "Done.", stopReasons: [] }, []]])
 })
+
+test("a message is told once its turn ends, and not if the agent hands it back, a stop cuts the turn or the session goes away", async () => {
+  for (const end of ["done", "failed", "back", "stopped", "closed", "exited"] as const) {
+    const { runs, session, stopTurn } = openRuns(), heard: boolean[] = []
+    runs.steer({ text: "News", told: (reached) => void heard.push(reached) })
+    expect(heard).toEqual([])
+    if (end === "failed") session.emit({ kind: "item", item: { type: "error", id: "e1", message: "Rate limited" } })
+    if (end === "back") session.options.onUnsent!([{ id: "s1", text: "News" }])
+    if (end === "stopped") runs.stop()
+    if (end === "closed") runs.close()
+    if (end === "exited") { session.options.onExit!("It exited."); session.emit({ kind: "item", item: { type: "error", id: "e1", message: "It exited." } }) }
+    if (end === "stopped") stopTurn()
+    else if (end !== "closed") session.finish()
+    expect({ end, heard }).toEqual({ end, heard: end === "done" || end === "failed" ? [true] : [] })
+    if (end !== "back") continue
+    await Bun.sleep(0)
+    expect(heard).toEqual([])
+    session.finish()
+    expect(heard).toEqual([true])
+  }
+})
+
+test("a message is told at the end of its own turn, while the run goes on with a queued one", async () => {
+  const { runs, session, fake } = openRuns(), heard: string[] = []
+  runs.steer({ text: "News", told: () => void heard.push("steered") })
+  runs.send({ text: "Then this", told: () => void heard.push("queued") })
+  session.finish()
+  await Bun.sleep(0)
+  expect(fake.calls).toEqual(["send Go", "steer News", "send Then this"])
+  expect(heard).toEqual(["steered"])
+  session.finish()
+  expect(heard).toEqual(["steered", "queued"])
+})
+
+test("a failure after the session went idle settles the turn, so nothing is told in the next one", () => {
+  const { runs, session } = openRuns(), heard: boolean[] = []
+  runs.steer({ text: "News", told: (reached) => void heard.push(reached) })
+  Object.defineProperty(runs.session, "busy", { get: () => false })
+  session.emit({ kind: "item", item: { type: "error", id: "e1", message: "Rate limited" } })
+  expect(heard).toEqual([true])
+})

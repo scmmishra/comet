@@ -13,11 +13,11 @@ import type { MirroredThreadMeta } from "../engine/store"
 import { SubagentTracker } from "../engine/subagents"
 import { errorMessage } from "../platform/errors"
 import { readAnswer, readBackgroundWait, readCancel, readDelegate, readRead, readSend, readStatus, readSubmit, readWait, type DelegateInput, type ReadInput } from "./input"
-import { newsAbout, questionNews, reportNews, stopNews, type TaskNews } from "./news"
+import { newsAbout, pointerNews, questionNews, reportNews, stopNews, type TaskNews } from "./news"
 import { withOutputAsk, type OutputAsk } from "./output"
 import { resultText, threadPage } from "./page"
-import { latestResult, reports, resultOf, taskEntry, taskStatus, type TaskStatus } from "./status"
-import { DelegatedTask, markDelivered, type RunReport, type StopCause, type TaskSpec, type TasksUnder } from "./task"
+import { reports, taskEntry, taskResults, taskStatus, type LiveTask, type TaskStatus } from "./status"
+import { DelegatedTask, type RunReport, type StopCause, type TaskSpec, type TasksUnder, type WaitEnd } from "./task"
 import { BACKGROUND_WAIT, CHILD_INSTRUCTION, DELEGATE, DELEGATE_TOOLS, INSTRUCTIONS, LIST_AGENTS, NO_COMMAND_MATCHED, SUBMIT_INSTRUCTIONS, SUBMIT_OUTPUT, TASK_ANSWER, TASK_CANCEL, TASK_READ, TASK_SEND, TASK_STATUS, TASK_WAIT, WAIT_INSTRUCTIONS } from "./tools"
 
 const WAKE_BYTES = 16_000
@@ -33,7 +33,7 @@ export interface DelegationHost {
   settings(): RunSettings; emit(event: ThreadEvent): void
   /** A task at any depth under the thread ended a run. */
   taskEnded(): void
-  /** Passes the news to the thread's agent. The host calls `told` when the agent gets it, and again if it comes back unread. */
+  /** Passes the news to the thread's agent. The host calls `told` once the turn that took it is over. */
   wake(news: TaskNews): void
 }
 export interface Handoffs extends TasksUnder {
@@ -43,7 +43,7 @@ export interface Handoffs extends TasksUnder {
   /** What the thread's agent must know of the tasks the user stopped. */
   stopNote(): StopNote | undefined
 }
-/** The note is owed until it is `told`, and again if its message comes back unread. */
+/** The note is owed until it is `told`. */
 export interface StopNote { readonly text: string; told(reached: boolean): void }
 export interface DelegationOptions {
   /** Without it, a task's session opens with no Comet tools. */
@@ -117,16 +117,18 @@ export class Delegations {
   }
 
   private stopNote(thread: ThreadTasks): StopNote | undefined {
-    const stopped = this.tasks(thread).filter((row) => { const result = latestResult(row); return result?.stoppedBy === "user" && !result.delivered })
+    const { store } = this.agents, tasks = this.tasks(thread), results = taskResults(store, tasks)
+    const stopped = tasks.filter((row) => { const { result } = results(row); return result?.stoppedBy === "user" && !result.delivered })
     if (!stopped.length) return undefined
-    return { text: writtenFor(thread.host, stoppedNote(stopped)), told: (reached) => { for (const { id, task } of stopped) markDelivered(this.agents.store, id, task!.run, reached) } }
+    return { text: writtenFor(thread.host, stoppedNote(stopped)), told: (reached) => { for (const { id, task } of stopped) store.markTaskRunDelivered(id, task!.run, reached) } }
   }
 
   private told(newsId: string, reached: boolean) {
     const about = newsAbout(newsId)
     if (!about) return
-    if ("run" in about) markDelivered(this.agents.store, about.task, about.run, reached)
-    else this.live.get(about.task)?.hear(about.question, reached)
+    const { task, run, question } = about
+    if (run !== undefined) this.agents.store.markTaskRunDelivered(task, run, reached)
+    if (question !== undefined) this.live.get(task)?.hear(question, reached)
   }
 
   private delegate(thread: ThreadTasks, asked: DelegateInput, signal: AbortSignal): TaskStatus | Promise<TaskStatus> {
@@ -179,7 +181,7 @@ export class Delegations {
     refuseIfStopping(thread)
     const { live } = this, { halts } = thread, row = this.find(thread, id), found = live.get(id)
     if (this.elsewhere(thread, id)) throw new Error(`Nothing was sent: task ${id} is open in another thread. Message it from there, or after that thread closes.`)
-    const state = () => { const { run, status } = taskStatus(this.find(thread, id), live.get(id)); return { run, status } }
+    const state = () => { const { run, status } = this.statusOf(this.find(thread, id), live.get(id)); return { run, status } }
     if (requestId && found?.taken.has(requestId)) return { task: id, ...state() }
     const task = found ?? this.reopen(thread, row, message)
     if (requestId) task.taken.add(requestId)
@@ -212,7 +214,7 @@ export class Delegations {
     })
     const endNews = (report: RunReport) => {
       const { run, status, cause } = report
-      if (reports(status)) return reportNews(id, run, wakeReport(id, title, report), shownLine(status === "completed" ? "finished" : "failed"))
+      if (reports(status)) return (pointsToResult(report) ? pointerNews : reportNews)(id, run, wakeReport(id, title, report), shownLine(status === "completed" ? "finished" : "failed"))
       return host.isTask && cause?.by === "user" && cause.alone ? stopNews(id, run, stopNotice(id, title), shownLine("was stopped")) : undefined
     }
     // A task gets none of the tools that need a tab.
@@ -244,18 +246,20 @@ export class Delegations {
   }
 
   private status(thread: ThreadTasks, { task: id, run }: ReturnType<typeof readStatus>) {
-    return id ? (run ? this.readRun(thread, id, run) : this.read(thread, id)) : { tasks: this.tasks(thread).map((row) => taskEntry(row, this.live.get(row.id))) }
+    if (id) return run ? this.readRun(thread, id, run) : this.read(thread, id)
+    const tasks = this.tasks(thread), results = taskResults(this.agents.store, tasks)
+    return { tasks: tasks.map((row) => taskEntry(row, results(row), this.live.get(row.id))) }
   }
 
   private wait(thread: ThreadTasks, { task: id, timeoutMs }: ReturnType<typeof readWait>, signal: AbortSignal): TaskStatus | Promise<TaskStatus> {
     this.find(thread, id)
     const task = this.live.get(id)
-    return task?.running && !task.pending.length ? this.nextResult(thread, task, id, timeoutMs, signal) : this.read(thread, id)
+    return task?.running && !task.pending.length ? this.nextResult(thread, task, id, timeoutMs, signal) : this.read(thread, id, { timedOut: false, gaveUp: signal.aborted })
   }
 
-  private page(thread: ThreadTasks, { task: id, ...asked }: ReadInput) {
-    const { status } = taskStatus(this.find(thread, id), this.live.get(id))
-    return threadPage({ task: id, status }, this.agents.store.getItemsById(id), asked)
+  private page(thread: ThreadTasks, { task: id, before, ...asked }: ReadInput) {
+    const { status } = this.statusOf(this.find(thread, id), this.live.get(id))
+    return threadPage({ task: id, status }, this.agents.store.itemsNewestFirst(id, before), asked)
   }
 
   private answerTask(thread: ThreadTasks, { task: id, requestId, answers }: ReturnType<typeof readAnswer>) {
@@ -270,7 +274,7 @@ export class Delegations {
 
   private cancel(thread: ThreadTasks, { task: id, reason }: ReturnType<typeof readCancel>) {
     const row = this.find(thread, id)
-    return { task: id, status: this.stopLive(id, reason ? { by: "agent", reason } : undefined) ? "cancel_requested" : taskStatus(row, undefined).status }
+    return { task: id, status: this.stopLive(id, reason ? { by: "agent", reason } : undefined) ? "cancel_requested" : this.statusOf(row, undefined).status }
   }
 
   private stopLive(id: string, cause: StopCause | undefined): boolean {
@@ -289,25 +293,26 @@ export class Delegations {
     const known = namedTasks(tasks)
     throw new Error(`Task ${id} is not a task of this thread. Only the thread that delegated a task can use the task tools on it.${known ? `\n\nThis thread's tasks:${known}` : " This thread has no tasks."}`)
   }
-  /** The status a tool returns. The agent has then seen the result in it. */
-  private read(thread: ThreadTasks, id: string, waitTimedOut = false): TaskStatus {
+  private statusOf(row: MirroredThreadMeta, live: LiveTask | undefined, options?: Parameters<typeof taskStatus>[3]) { return taskStatus(row, taskResults(this.agents.store, [row])(row), live, options) }
+  /** The status a tool returns. The agent has then seen the result in it, unless it gave up on the call. */
+  private read(thread: ThreadTasks, id: string, { timedOut: waitTimedOut, gaveUp }: WaitEnd = { timedOut: false, gaveUp: false }): TaskStatus {
     const row = this.find(thread, id), task = this.live.get(id), elsewhere = this.elsewhere(thread, id)
-    if (!elsewhere) {
-      if (!task?.running) markDelivered(this.agents.store, id, row.task!.run)
+    if (!elsewhere && !gaveUp) {
+      if (!task?.running) this.agents.store.markTaskRunDelivered(id, row.task!.run)
       else for (const { type, requestId } of task.pending) if (type === "question") task.hear(requestId, true)
     }
-    return taskStatus(row, task, { waitTimedOut, elsewhere })
+    return this.statusOf(row, task, { waitTimedOut, elsewhere })
   }
   private readRun(thread: ThreadTasks, id: string, run: number): TaskStatus {
-    const row = this.find(thread, id), task = row.task!
+    const { store } = this.agents, row = this.find(thread, id), task = row.task!
     if (run === task.run) return this.read(thread, id)
-    const result = resultOf(task, run)
     if (run > task.run) throw new Error(`Run ${run} of task ${id} has not started. Its latest run is ${task.run}.`)
-    if (!result) throw new Error(`Comet keeps no result of run ${run} of task ${id}. Read what the task said in it with task_read.`)
-    if (!this.elsewhere(thread, id)) markDelivered(this.agents.store, id, run)
-    return taskStatus({ ...row, task: { ...task, run, result, earlier: [] } }, undefined)
+    const result = store.getTaskRun(id, run)
+    if (!result) throw new Error(`Comet has no result of run ${run} of task ${id}. Read what the task said in it with task_read.`)
+    if (!this.elsewhere(thread, id)) store.markTaskRunDelivered(id, run)
+    return taskStatus({ ...row, task: { ...task, run } }, { result, unread: [] }, undefined)
   }
-  private nextResult(thread: ThreadTasks, task: DelegatedTask, id: string, ms: number, signal: AbortSignal) { return task.wait(ms, signal, (timedOut) => this.read(thread, id, timedOut), !this.elsewhere(thread, id)) }
+  private nextResult(thread: ThreadTasks, task: DelegatedTask, id: string, ms: number, signal: AbortSignal) { return task.wait(ms, signal, (end) => this.read(thread, id, end), !this.elsewhere(thread, id)) }
 }
 
 function refuseIfStopping({ refusal }: ThreadTasks) { if (refusal) throw new Error(refusal) }
@@ -334,8 +339,12 @@ function stoppedNote(stopped: readonly MirroredThreadMeta[]): string {
   return `Note: Stop on this thread also stopped these delegated tasks before they finished. They will not report back on their own, so check them with task_status and start again what you still need:${namedTasks(stopped)}${more > 0 ? `\nAnd ${more} more.` : ""}`
 }
 
+const tooLong = (text: string) => Buffer.byteLength(text) > WAKE_BYTES
+/** Whether the report of a run leaves out a part of its result, which the agent must read with task_status. */
+const pointsToResult = ({ text, hasOutput }: RunReport) => hasOutput || tooLong(text)
+
 function wakeReport(id: string, title: string, { run, status, text, hasOutput, leftRunning }: RunReport): string {
-  const body = Buffer.byteLength(text) > WAKE_BYTES ? `The result is too long to send here. Read it with task_status, task ${id}, run ${run}.` : text
+  const body = tooLong(text) ? `The result is too long to send here. Read it with task_status, task ${id}, run ${run}.` : text
   return `Task ${id} (${title}) ended${run > 1 ? ` run ${run}` : ""} [${status}].${hasOutput ? `\n\nThe run returned an output. Read it with task_status, task ${id}, run ${run}.` : ""}\n\n${body}${leftRunning.length ? `\n\nStill running in the task: ${leftRunning.join(", ")}.` : ""}`
 }
 

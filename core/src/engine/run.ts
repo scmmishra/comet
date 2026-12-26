@@ -88,6 +88,7 @@ export class SessionRuns {
     this.closed = true
     this.dropNextRun()
     this.session.close()
+    this.receipts.clear()
     this.end(true)
   }
 
@@ -99,6 +100,7 @@ export class SessionRuns {
     if (this.run) this.queue.unshift(...back.filter(({ id }) => !this.queue.some((queued) => queued.id === id)))
   }
   private exited(why: string) {
+    this.receipts.clear()
     const lost = this.work.lose(), { run } = this
     if (!run || !(lost.length || run.owed)) return
     run.failed = true
@@ -113,6 +115,7 @@ export class SessionRuns {
   }
   private end(stopped = false) {
     if (!this.run) return
+    if (stopped) this.receipts.clear(); else this.receipts.settle()
     const { restart, lost } = this.run, unread = [...(restart !== undefined ? [restart] : []), ...this.queue.splice(0).map(({ text }) => text)]
     this.run = undefined
     this.work.clearAwaited()
@@ -139,6 +142,7 @@ export class SessionRuns {
     const run = this.run
     if (!run || this.steering) return
     if (run.stopping) return this.end(true)
+    this.receipts.settle()
     if (run.restart !== undefined) return this.nextTurn()
     if (run.failed) return this.end()
     if (!this.work.sessionSettled) return

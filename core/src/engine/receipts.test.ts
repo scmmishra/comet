@@ -1,17 +1,74 @@
 import { expect, test } from "bun:test"
 import { Receipts } from "./receipts"
 
-test("a message is told once it goes out, and untold if it comes back or cannot be sent", () => {
-  const receipts = new Receipts<{ told: (reached: boolean) => void }>(), heard: boolean[] = []
-  const message = { told: (reached: boolean) => void heard.push(reached) }
-  receipts.deliver("Hi", message, () => {})
-  expect(receipts.returned("Other")).toBeUndefined()
-  expect(heard).toEqual([true])
-  expect(receipts.returned("Hi")).toBe(message)
+function setup() {
+  const receipts = new Receipts<{ readonly name: string; readonly told?: (reached: boolean) => void }>(), heard: string[] = []
+  return { receipts, heard, message: (name: string) => ({ name, told: (reached: boolean) => void heard.push(`${name} ${reached}`) }) }
+}
+const sent = () => {}
+
+test("a message is told once its turn settles, and only once", () => {
+  const { receipts, heard, message } = setup()
+  receipts.deliver("Hi", message("a"), sent)
+  receipts.deliver("Ho", message("b"), sent)
+  expect(heard).toEqual([])
+  receipts.settle()
+  expect(heard).toEqual(["a true", "b true"])
+  receipts.settle()
+  expect(heard).toHaveLength(2)
   expect(receipts.returned("Hi")).toBeUndefined()
-  expect(heard).toEqual([true, false])
-  receipts.deliver("Hi", message, () => void receipts.returned("Hi"))
-  expect(heard).toEqual([true, false, true, false])
-  expect(() => receipts.deliver("Hi", message, () => { throw new Error("broke") })).toThrow("broke")
-  expect(heard).toEqual([true, false, true, false, true, false])
+})
+
+test("a message that comes back is never told, and is given to its owner once", () => {
+  const { receipts, heard, message } = setup(), a = message("a")
+  receipts.deliver("Hi", a, sent)
+  expect(receipts.returned("Other")).toBeUndefined()
+  expect(receipts.returned("Hi")).toBe(a)
+  expect(receipts.returned("Hi")).toBeUndefined()
+  receipts.deliver("Hi", a, () => void expect(receipts.returned("Hi")).toBe(a))
+  receipts.settle()
+  expect(heard).toEqual([])
+})
+
+test("messages with the same prompt come back oldest first, and the rest are told", () => {
+  const { receipts, heard, message } = setup(), [a, b, c] = [message("a"), message("b"), message("c")]
+  for (const each of [a, b, c]) receipts.deliver("Hi", each, sent)
+  expect(receipts.returned("Hi")).toBe(a)
+  expect(receipts.returned("Hi")).toBe(b)
+  receipts.settle()
+  expect(heard).toEqual(["c true"])
+})
+
+test("clear forgets the messages without telling any", () => {
+  const { receipts, heard, message } = setup()
+  receipts.deliver("Hi", message("a"), sent)
+  receipts.clear()
+  receipts.settle()
+  expect(receipts.returned("Hi")).toBeUndefined()
+  expect(heard).toEqual([])
+})
+
+test("a message that cannot be sent is forgotten, and an earlier one with its prompt is not", () => {
+  const { receipts, heard, message } = setup()
+  receipts.deliver("Hi", message("a"), sent)
+  expect(() => receipts.deliver("Hi", message("b"), () => { throw new Error("broke") })).toThrow("broke")
+  receipts.settle()
+  expect(heard).toEqual(["a true"])
+})
+
+test("a turn that ends while a message goes out does not settle that message", () => {
+  const { receipts, heard, message } = setup(), next = message("next")
+  receipts.deliver("Hi", message("a"), sent)
+  receipts.deliver("Go on", next, () => receipts.settle())
+  expect(heard).toEqual(["a true"])
+  receipts.settle()
+  expect(heard).toEqual(["a true", "next true"])
+})
+
+test("a message nobody is told of goes out and is not kept", () => {
+  const { receipts } = setup()
+  let count = 0
+  receipts.deliver("Hi", { name: "a" }, () => void count++)
+  expect(count).toBe(1)
+  expect(receipts.returned("Hi")).toBeUndefined()
 })
