@@ -463,7 +463,7 @@ impl Comet {
                 if session_id.is_some() {
                     self.worktrees.settled(&tab_id);
                 }
-                self.threads.get_mut(&tab_id).session_id = session_id;
+                self.threads.session(&tab_id, session_id);
                 if let Some(agent) = agent.filter(|a| self.workspace.tab(&tab_id).is_some_and(|t| t.agent != *a)) {
                     self.set_agent(&tab_id, &agent);
                 }

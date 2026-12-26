@@ -70,6 +70,7 @@ pub struct Thread {
     pub subagents: Vec<Subagent>,
     pub background: Vec<crate::protocol::BackgroundTask>,
     pub session_id: Option<String>,
+    replaced: bool,
     pub forked_from: Option<String>,
     pub branch: Option<String>,
     pub stopping: Option<Stopping>,
@@ -240,6 +241,9 @@ impl Thread {
         self.last_handoff = None;
         self.latest_changes_idx = None;
         self.version = revision;
+        if std::mem::take(&mut self.replaced) {
+            self.reset_live();
+        }
         for item in items {
             self.put(item, revision);
         }
@@ -251,7 +255,7 @@ impl Thread {
         self.context = context;
     }
 
-    // The core sends back what is still live once it reconnects.
+    // The core sends back what is still live, after it reconnects and after the history of another thread.
     fn reset_live(&mut self) {
         self.busy = false;
         self.stopping = None;
@@ -351,6 +355,17 @@ impl Threads {
 
     pub fn reset_live(&mut self) {
         self.by_tab.values_mut().for_each(Thread::reset_live);
+    }
+
+    // A history does not name its thread. If the session changed since the last one, it is another thread's. A session
+    // that starts in the thread on show is the first one there. A history of the same thread must keep what is live,
+    // since the core sends no catch-up after a rewind, and Codex's background work goes on through one.
+    pub fn session(&mut self, tab: &str, id: Option<String>) {
+        let thread = self.get_mut(tab);
+        if thread.session_id != id {
+            thread.replaced = thread.session_id.is_some();
+            thread.session_id = id;
+        }
     }
 
     pub fn history(&mut self, tab: &str, items: Vec<ThreadItem>, context: Option<ContextReading>) {
@@ -754,6 +769,55 @@ mod tests {
         let thread = threads.get("t").unwrap();
         assert_eq!(thread.rows.len(), 1);
         assert!(!thread.busy);
+    }
+
+    fn work(threads: &mut Threads) {
+        let subagent = serde_json::from_value(serde_json::json!({ "id": "s", "description": "s", "agent": "codex", "status": "running", "startedAt": 1.0, "items": [] })).unwrap();
+        threads.apply("t", ThreadEvent::Subagent { subagent });
+        threads.apply("t", ThreadEvent::Background { tasks: vec![crate::protocol::BackgroundTask { id: "b".into(), label: "npm test".into(), started_at: 1.0 }] });
+    }
+
+    fn works(threads: &Threads) -> [bool; 3] {
+        let thread = threads.get("t").unwrap();
+        [!thread.subagents.is_empty(), !thread.background.is_empty(), thread.can_stop()]
+    }
+
+    #[test]
+    fn another_thread_in_the_tab_replaces_the_work_of_the_last_one() {
+        for other in [Some("b"), None] {
+            let mut threads = Threads::default();
+            threads.session("t", Some("a".into()));
+            work(&mut threads);
+            threads.session("t", other.map(str::to_owned));
+            threads.history("t", vec![], None);
+            assert_eq!(works(&threads), [false; 3], "{other:?}");
+            threads.session("t", Some("a".into()));
+            threads.history("t", vec![], None);
+            work(&mut threads);
+            assert_eq!(works(&threads), [true; 3], "the core's catch-up brings it back");
+        }
+    }
+
+    #[test]
+    fn a_history_of_the_same_thread_keeps_its_work() {
+        let mut threads = Threads::default();
+        work(&mut threads);
+        for id in ["a", "a"] {
+            threads.session("t", Some(id.into()));
+            threads.history("t", vec![], None);
+            assert_eq!(works(&threads), [true; 3], "a session that starts in the thread on show is still its own");
+        }
+    }
+
+    #[test]
+    fn a_session_the_agent_lost_does_not_make_the_next_one_another_thread_s() {
+        let mut threads = Threads::default();
+        for id in [Some("a"), None, Some("b")] {
+            threads.session("t", id.map(str::to_owned));
+        }
+        work(&mut threads);
+        threads.history("t", vec![], None);
+        assert_eq!(works(&threads), [true; 3]);
     }
 
     #[test]

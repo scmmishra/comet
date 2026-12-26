@@ -1863,6 +1863,23 @@ mod tests {
         }
 
         #[test]
+        fn another_thread_in_the_tab_offers_send_until_the_first_comes_back() {
+            let mut rt = idle_with(Some("codex"), "running");
+            let subagent = json!({ "id": "s", "description": "Write tests", "agent": "codex", "status": "running", "startedAt": 0.0, "items": [] });
+            let show = |rt: &mut Runtime<Comet>, session: &str| {
+                get(rt, message(json!({ "type": "thread.session", "tabId": "t", "sessionId": session, "agent": "claude" })));
+                get(rt, message(json!({ "type": "session.history", "tabId": "t", "items": [], "rows": [] })));
+            };
+            show(&mut rt, "other");
+            assert!(rt.find("send").is_some() && rt.find("stop").is_none());
+            assert!(rt.find("subagents-card").is_none());
+            show(&mut rt, "s");
+            get(&mut rt, message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "subagent", "subagent": subagent } })));
+            assert!(rt.find("stop").is_some() && rt.find("send").is_none());
+            assert!(rt.find("subagents-card").is_some());
+        }
+
+        #[test]
         fn escape_twice_stops_the_tasks_of_an_idle_thread() {
             let mut rt = idle_with(Some("codex"), "running");
             press(&mut rt, Key::Escape);
