@@ -78,7 +78,8 @@ export class Sessions {
   flush(tabId: string) { this.coalescer.flush(tabId) }
   hasLive(tabId: string) { return !!this.sessions.get(tabId)?.liveState.active }
   liveItemIds(tabId: string): ReadonlySet<string> { return this.sessions.get(tabId)?.liveState.itemIds() ?? new Set() }
-  mergeLiveItems(tabId: string, persisted: readonly ThreadItem[]): ThreadItem[] { const l = this.sessions.get(tabId); return l ? l.liveState.mergeItems(persisted) : [...persisted] }
+  // Deltas still in the coalescer would reach a client twice: once in the merged items and again when they flush.
+  mergeLiveItems(tabId: string, persisted: readonly ThreadItem[]): ThreadItem[] { this.flush(tabId); const l = this.sessions.get(tabId); return l ? l.liveState.mergeItems(persisted) : [...persisted] }
   // Sends the session's state that no item carries. A client drops that state with every `session.history`, so each one
   // sent for a tab that may have a live session is followed by this.
   catchUp(tabId: string, send: Send, includeRequests = false) {
@@ -87,11 +88,12 @@ export class Sessions {
     for (const event of l.liveState.catchUpEvents(l.handoffs.pending(), includeRequests)) send({ type: "session.event", tabId, event })
     if (l.move) send({ type: "tab.moving", tabId, project: l.move })
   }
-  // The session reports only its own turn, so a task that starts or ends between turns is told here.
+  // Tells when a task starts or ends between turns. A turn's own status carries the rest. A session that closes in a
+  // turn may no longer be busy, and must not read as a turn that ended.
   private syncCanStop(tabId: string, live: Live) {
     const canStop = busy(live)
-    if (live.liveState.canStop === canStop) return
-    const event: ThreadEvent = { kind: "status", busy: live.session.busy, canStop }
+    if (live.liveState.busy || live.liveState.canStop === canStop) return
+    const event: ThreadEvent = { kind: "status", busy: false, canStop }
     live.liveState.take(event)
     if (this.sessions.get(tabId) === live) this.coalescer.push(tabId, event)
   }
@@ -282,7 +284,7 @@ export class Sessions {
     const row = this.store.threadRow(tab.id)
     if (row?.handoff && !publicSessionId(row)) void this.showAgain(tab.id)
   }
-  private async showAgain(tabId: string) { await this.transcripts.show(tabId, this.hooks.broadcast); this.catchUp(tabId, this.hooks.broadcast) }
+  private async showAgain(tabId: string) { await this.transcripts.show(tabId, this.hooks.broadcast, (items) => this.mergeLiveItems(tabId, items)); this.catchUp(tabId, this.hooks.broadcast) }
 
   async openKey(tabId: string, { key, title, prompt }: KeyedThread) {
     const leaving = this.store.threadRow(tabId)
@@ -305,7 +307,6 @@ export class Sessions {
     if (title) this.hooks.broadcast({ type: "tab.title", tabId, title })
     const items = await this.transcripts.read(tabId)
     if (!still()) return
-    this.coalescer.flush(tabId)
     const merged = this.mergeLiveItems(tabId, items), running = live?.session.busy ?? false
     this.hooks.broadcast(this.transcripts.message(tabId, running && merged.at(-1)?.type === "result" ? merged.slice(0, -1) : merged))
     this.catchUp(tabId, this.hooks.broadcast)

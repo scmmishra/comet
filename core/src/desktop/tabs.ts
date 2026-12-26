@@ -80,8 +80,7 @@ export class Tabs {
     const existing = state.inFlight.get(tabId); if (existing) return existing
     if (!this.store.findTab(tabId) || state.hydrated.has(tabId)) return Promise.resolve()
     state.hydrated.set(tabId, turns); state.pending.delete(tabId)
-    // Deltas still in the coalescer would reach this client twice: once in the merged items and again when they flush.
-    const merge = (items: readonly ThreadItem[]) => { this.sessions.flush(tabId); return this.sessions.mergeLiveItems(tabId, items) }
+    const merge = (items: readonly ThreadItem[]) => this.sessions.mergeLiveItems(tabId, items)
     const seed = this.hooks.seedRows
     const page = turns === undefined ? undefined : { turns, live: () => this.sessions.liveItemIds(tabId), ...(seed ? { rows: (items: readonly ThreadItem[]) => seed(reply, tabId, items) } : {}) }
     // A client that asks waits for an answer, so it gets one for an empty thread too.
@@ -107,7 +106,7 @@ export class Tabs {
       holders.push({ client, state, turns: state.hydrated.get(tabId) }); state.hydrated.delete(tabId); state.inFlight.delete(tabId)
     }
     // A message sent while the thread was read may have started its session.
-    const show = (client: Send, items: readonly ThreadItem[]) => { client(this.transcripts.message(tabId, items)); this.sessions.catchUp(tabId, client) }
+    const show = (client: Send, items: readonly ThreadItem[]) => { client(this.transcripts.message(tabId, this.sessions.mergeLiveItems(tabId, items))); this.sessions.catchUp(tabId, client) }
     const whole = (items: readonly ThreadItem[]) => { for (const [client, state] of this.clients) if (!state.asks) show(client, items) }
     const current = () => { if (this.resuming.get(tabId) === read) this.resuming.delete(tabId); return still() }
     let items: readonly ThreadItem[]
@@ -168,7 +167,7 @@ export class Tabs {
     this.retainTerminals()
     for (const { tab } of back) {
       for (const fact of this.store.threadFacts(tab.id)) reply(fact)
-      this.clients.get(reply)?.hydrated.set(tab.id, undefined); void this.transcripts.show(tab.id, reply).then(() => this.sessions.catchUp(tab.id, reply))
+      this.clients.get(reply)?.hydrated.set(tab.id, undefined); void this.transcripts.show(tab.id, reply, (items) => this.sessions.mergeLiveItems(tab.id, items)).then(() => this.sessions.catchUp(tab.id, reply))
     }
     if (active !== saved.active || !sameTabs(tabs, saved.tabs)) this.mirror(reply, [...tabs.filter((t) => !before.has(t.id)), ...back.map(({ tab }) => tab)])
     if (active) { this.sessions.flush(active); for (const [c, s] of this.clients) if (s.pending.has(active)) void this.hydrateOne(c, s, active) }

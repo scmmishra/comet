@@ -2308,6 +2308,38 @@ test("a task that starts and is stopped in an idle thread says when there is som
   expect(statuses(sent)).toEqual([onlyTasks, nothing])
 })
 
+test.each([true, false])("closing a session whose task runs reports no turn's end, only that nothing is left to stop (turn runs: %p)", async (turnRuns) => {
+  const delegating = await openDelegating(), { window, agents, claude, sent } = delegating
+  const driver = agents.get("claude"), { open } = driver
+  let closed = false
+  // Antigravity's session is no longer busy once it closes, and says nothing.
+  spyOn(driver, "open").mockImplementation((dir, emit, options) => {
+    const session = open.call(driver, dir, emit, options)
+    return { get busy() { return !closed && session.busy }, send: session.send.bind(session), close: () => { closed = true; session.close() } } as typeof session
+  })
+  await handOff(delegating)
+  if (!turnRuns) { claude.sessions[0]!.finish(); await settled(window, "a") }
+  sent.length = 0
+  window.sessions.close("a")
+  expect(statuses(sent)).toEqual(turnRuns ? [] : [nothing])
+})
+
+test("a message sent while a resumed thread is read keeps its turn in the history", async () => {
+  const { window, sent, codex } = openWithAgents({ tabs: [codexTab("a", tempFolder("resume"))], threads: {}, recent: [] })
+  codex.history = [{ type: "user", id: "old", text: "Earlier" }]
+  await window.tabs.greet((message) => sent.push(message))
+  const read = Promise.withResolvers<void>()
+  codex.holdHistory = read.promise
+  const resumed = ask(window, { type: "thread.resume", tabId: "a", agent: "codex", threadId: "x1" })
+  await send(window, "a", "Go on")
+  sent.length = 0
+  read.resolve()
+  await resumed
+  const at = sent.findIndex((message) => message.type === "session.history")
+  expect(sent[at]).toMatchObject({ items: [{ id: "old" }, { type: "user", text: "Go on" }] })
+  expect(statuses(sent.slice(at))).toEqual([working])
+})
+
 test("a thread away from its tab keeps whether it can be stopped, and says so when it comes back", async () => {
   const delegating = await openDelegating({ a: { key: "x.one" } })
   const { window, claude, sent } = delegating
@@ -2331,11 +2363,17 @@ test("a setting changed in a handed-over thread's first turn sends the turn agai
   const row = window.store.threadIdOf("a")!
   window.loopStore.updateThreadById(row, { nativeSessionId: null })
   sent.length = 0
+  codex.sessions[0]!.emit({ kind: "item", item: { type: "text", id: "t1", text: "", done: false } })
+  for (const delta of ["Loo", "king"]) codex.sessions[0]!.emit({ kind: "text.delta", id: "t1", delta })
   await saveTabs(window, [{ ...codexTab("a", window.store.projectOf("a")), model: "other" }], "a")
   await until(() => sent.some((message) => message.type === "session.history"))
   await Bun.sleep(0)
   expect(codex.sessions).toHaveLength(1)
   expect(statuses(sent)).toEqual([working])
+  const at = sent.findIndex((message) => message.type === "session.history")
+  expect(sent[at]).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ type: "user", text: "Go on" }), { type: "text", id: "t1", text: "Looking", done: false }]) })
+  await Bun.sleep(20)
+  expect(sent.slice(at).filter((message) => message.type === "session.event" && message.event.kind === "text.delta")).toEqual([])
 })
 
 test("a task that ends while its thread is away from the tab sends nothing", async () => {
