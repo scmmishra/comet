@@ -1,3 +1,4 @@
+import CometKit
 import SwiftUI
 
 struct ErrorBlock: View {
@@ -12,10 +13,11 @@ struct ErrorBlock: View {
                 Text("The turn failed")
                     .cometFont(14.5, weight: .semibold)
                     .foregroundStyle(CometTheme.fg)
-                Text(message)
+                Text(BareLinks.attributed(message))
                     .cometFont(14.5)
                     .foregroundStyle(CometTheme.fg2)
-                    .lineLimit(3)
+                    .tint(CometTheme.accent)
+                    .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
         }

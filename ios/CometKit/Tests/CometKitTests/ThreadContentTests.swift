@@ -67,4 +67,36 @@ struct ThreadContentTests {
         #expect(diffs.diff(id: "e1", edits: first) == diffs.diff(id: "e1", edits: first))
         #expect(diffs.diff(id: "e1", edits: [TextEditItem(before: "a", after: "a")]).lines == [DiffLine(.same, "a")], "a tool that edits on runs again")
     }
+
+    @Test func `an error links bare http urls and keeps surrounding punctuation and markdown literal`() {
+        let check = "https://accounts.google.com/v3/signin/continue?plt=fixture&flowName=GlifWebSignIn"
+        let message = "Google asks you to verify your Google account. Verify it, then send again.\n\(check)"
+        let linked = BareLinks.attributed(message)
+        #expect(String(linked.characters) == message)
+        let urls = linked.runs.compactMap { run in
+            run.link.map { (String(linked[run.range].characters), $0.absoluteString) }
+        }
+        #expect(urls.map(\.0) == [check])
+        #expect(urls.map(\.1) == [check])
+
+        let punctuated = "See https://example.com/a. Or (http://example.com/b), <https://example.com/c>, or https://en.wikipedia.org/wiki/Rust_(language)."
+        let punctLinked = BareLinks.attributed(punctuated)
+        let punctUrls = punctLinked.runs.compactMap { run in
+            run.link.map { String(punctLinked[run.range].characters) }
+        }
+        #expect(punctUrls == [
+            "https://example.com/a",
+            "http://example.com/b",
+            "https://example.com/c",
+            "https://en.wikipedia.org/wiki/Rust_(language)",
+        ])
+
+        let literal = "Error 429 in main.rs: *bold* `code` [text](https://example.com)"
+        let literalLinked = BareLinks.attributed(literal)
+        #expect(String(literalLinked.characters) == literal)
+        let literalUrls = literalLinked.runs.compactMap { run in
+            run.link.map { String(literalLinked[run.range].characters) }
+        }
+        #expect(literalUrls == ["https://example.com"])
+    }
 }
