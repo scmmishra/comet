@@ -121,6 +121,49 @@ struct CometStoreNewThreadTests {
         #expect(store.newThread?.message.text == "Go", "the draft survives")
     }
 
+    @Test func `a new thread dropped before its echo returns to the draft and removes the tab`() throws {
+        let store = try store()
+        let image = ImageAttachment(mediaType: "image/png", data: "YQ==")
+        store.startNewThread()
+        store.pickNewThreadModel(agent: .codex, model: "gpt-5-codex")
+        store.editNewThread(ComposerDraft(text: "Ship it", images: [DraftImage(attachment: image)]))
+        let id = try #require(store.sendNewThread())
+        #expect(store.tabs.contains { $0.id == id })
+        #expect(store.newThread == nil)
+
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        #expect(!store.tabs.contains { $0.id == id })
+        #expect(store.newThread?.project == desk)
+        #expect(store.newThread?.choice == ModelChoice(agent: .codex, model: "gpt-5-codex", effort: "medium", permissionMode: .default))
+        #expect(store.newThread?.message.text == "Ship it")
+        #expect(store.newThread?.message.images.map(\.attachment) == [image])
+    }
+
+    @Test func `a new thread echoed before a reconnect stays open and does not restore the draft`() throws {
+        let store = try store()
+        store.startNewThread()
+        store.editNewThread(ComposerDraft(text: "Ship it"))
+        let id = try #require(store.sendNewThread())
+
+        store.handleIncoming(.sessionEvent(tabId: id, event: .item(.user(id: "u1", text: "Ship it", images: [], at: 1, steered: nil, waiting: nil))))
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        #expect(store.tabs.contains { $0.id == id })
+        #expect(store.newThread == nil)
+    }
+
+    @Test func `a new thread whose write fails returns to the draft and removes the tab`() throws {
+        let store = try store()
+        store.startNewThread()
+        store.sentForTesting = []
+        store.editNewThread(ComposerDraft(text: "Retry me"))
+        store.failNextSendForTesting = true
+        let id = try #require(store.sendNewThread())
+
+        #expect(!store.tabs.contains { $0.id == id })
+        #expect(store.newThread?.message.text == "Retry me")
+        #expect(store.sentForTesting?.isEmpty == true)
+    }
+
     @Test func `paths under the Mac's home read from ~`() throws {
         let store = try store()
         #expect(store.displayPath(desk) == "~/code/desk")

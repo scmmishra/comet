@@ -497,9 +497,10 @@ struct PluginDemoTests {
         let store = AssetStore()
         let t0 = Date(timeIntervalSince1970: 100)
         #expect(store.needsFetch(key: "a", now: t0))
-        store.markPending(key: "a")
+        #expect(store.retain(request: request("a"), now: t0) == [request("a")])
         #expect(!store.needsFetch(key: "a", now: t0))
-        store.resetPending()
+        store.release(key: "a")
+        store.resetPending(now: t0)
         #expect(store.needsFetch(key: "a", now: t0))
 
         store.receive(key: "a", mediaType: "image/png", data: "YQ==", missing: false, now: t0)
@@ -551,8 +552,9 @@ struct PluginDemoTests {
     @Test func `an asset's generation grows with each image received`() throws {
         let store = AssetStore()
         #expect(store.generation(forKey: "a") == nil)
-        store.markPending(key: "a")
+        _ = store.retain(request: request("a"))
         #expect(store.generation(forKey: "a") == nil)
+        store.release(key: "a")
         fill(store, "a")
         let first = try #require(store.generation(forKey: "a"))
         fill(store, "a")

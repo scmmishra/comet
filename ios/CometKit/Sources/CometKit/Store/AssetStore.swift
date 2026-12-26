@@ -74,10 +74,6 @@ public final class AssetStore {
         }
     }
 
-    func markPending(key: String) {
-        entries[key] = .pending
-    }
-
     func retain(request: AssetRequest, now: Date = Date()) -> [AssetRequest] {
         wantedCounts[request.key, default: 0] += 1
         wantedRequests[request.key] = request

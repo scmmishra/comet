@@ -424,6 +424,7 @@ public final class CometStore {
         let tabId: String
         let text: String
         let images: [ImageAttachment]
+        var newThread: NewThreadDraft? = nil
     }
 
     // A saved new-thread draft, until the new-thread card first opens.
@@ -791,15 +792,23 @@ public final class CometStore {
         }
         if sentForTesting != nil {
             showNewThread(tab)
-            sentForTesting?.append(contentsOf: [save, send])
+            let pending = PendingSend(id: UUID(), tabId: tab.id, text: text, images: images, newThread: draft)
+            pendingSends.append(pending)
+            if failNextSendForTesting {
+                failNextSendForTesting = false
+                failPendingSend(pending.id)
+            } else {
+                sentForTesting?.append(contentsOf: [save, send])
+            }
         } else if let transport {
             showNewThread(tab)
+            let pending = PendingSend(id: UUID(), tabId: tab.id, text: text, images: images, newThread: draft)
+            pendingSends.append(pending)
             Task { [weak self] in
-                guard await transport.send(save) else {
-                    self?.takeBackNewThread(draft, unsaved: tab.id)
+                guard await transport.send(save), await transport.send(send) else {
+                    self?.failPendingSend(pending.id)
                     return
                 }
-                if await !transport.send(send) { self?.takeBackNewThread(draft) }
             }
         } else {
             report(Self.unreachable)
@@ -971,8 +980,7 @@ public final class CometStore {
 
     private func failPendingSend(_ id: UUID) {
         guard let index = pendingSends.firstIndex(where: { $0.id == id }) else { return }
-        let failed = pendingSends.remove(at: index)
-        restoreUnsent(tabId: failed.tabId, text: failed.text, images: failed.images)
+        restore(pendingSends.remove(at: index))
     }
 
     // Only the same message counts, so an older one does not settle a newer send.
@@ -986,7 +994,15 @@ public final class CometStore {
     private func restorePendingSends() {
         let lost = pendingSends
         pendingSends = []
-        for send in lost.reversed() { restoreUnsent(tabId: send.tabId, text: send.text, images: send.images) }
+        for send in lost.reversed() { restore(send) }
+    }
+
+    private func restore(_ send: PendingSend) {
+        if let draft = send.newThread {
+            takeBackNewThread(draft, unsaved: send.tabId)
+        } else {
+            restoreUnsent(tabId: send.tabId, text: send.text, images: send.images)
+        }
     }
 
     private func restoreUnsent(tabId: String, text: String, images: [ImageAttachment]) {
