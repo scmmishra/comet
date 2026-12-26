@@ -46,6 +46,15 @@ pub fn on_click(handle: rune::AppHandle<Comet>) {
 }
 
 impl Comet {
+    /// The core sends a thread's events to every tab that shows it. The active tab notifies of them if it is one, else the first.
+    pub fn notifies_for(&self, tab: &str) -> bool {
+        let session = |id: &str| self.threads.get(id).and_then(|thread| thread.session_id.as_deref());
+        let Some(shared) = session(tab) else { return true };
+        let shows = |id: &&str| session(id) == Some(shared);
+        let first = || self.workspace.tabs.iter().map(|t| t.id.as_str()).find(shows);
+        self.workspace.active.as_deref().filter(shows).or_else(first) == Some(tab)
+    }
+
     fn notification_clicked(&mut self, tab: &str) {
         if self.workspace.tab(tab).is_some() {
             self.edit(|w| w.show_tab(tab));
@@ -216,6 +225,27 @@ mod tests {
         run_turns(&mut rt);
         let posted = rt.state.notifier.take_posted();
         assert_eq!(posted, [("a".to_owned(), "Thread completed", "Fix the build".to_owned()), ("b".to_owned(), "Approval needed", "Add a test".to_owned())]);
+    }
+
+    #[test]
+    fn a_thread_two_tabs_show_notifies_once_for_the_active_tab_or_else_the_first() {
+        for (active, expected) in [("a", "a"), ("b", "b"), ("c", "a")] {
+            let mut rt = window();
+            let tabs = ["a", "b", "c"].map(|id| TabInfo::test(id, "/code/a")).to_vec();
+            rt.update(move |s, _| s.take_tabs(tabs, Some(active.into())));
+            for (tab, session) in [("a", "s1"), ("b", "s1"), ("c", "s2")] {
+                let message = crate::protocol::CoreMessage::ThreadSession { tab_id: tab.into(), session_id: Some(session.into()), agent: None };
+                rt.update(move |s, tx| s.receive_in(crate::core::Event::Message(message), tx));
+            }
+            let events = [|| ThreadEvent::Status { busy: true, can_stop: None }, || item(permission("p", false)), || item(result("r1", false, false)), idle];
+            for event in events {
+                for tab in ["a", "b"] {
+                    send(&mut rt, tab, event());
+                }
+            }
+            let posted: Vec<_> = rt.state.notifier.take_posted().into_iter().map(|(tab, title, _)| (tab, title)).collect();
+            assert_eq!(posted, [(expected.to_owned(), "Approval needed"), (expected.to_owned(), "Thread completed")], "with {active} active");
+        }
     }
 
     #[test]

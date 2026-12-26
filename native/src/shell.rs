@@ -514,7 +514,9 @@ impl Comet {
                     self.images.clear_missing();
                     self.terminals.pointed.clear_checks();
                 }
-                if let Some(tab) = self.workspace.tab(&tab_id) {
+                if self.notifies_for(&tab_id)
+                    && let Some(tab) = self.workspace.tab(&tab_id)
+                {
                     self.notifier.event(tab, self.threads.get(&tab_id), &event);
                 }
                 let may_change_question = matches!(
