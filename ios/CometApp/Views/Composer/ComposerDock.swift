@@ -26,13 +26,25 @@ struct ComposerDock: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            // Outside the glass container, which would melt the slide's glass knob into the composer's glass.
+            PermissionDock(agent: tab.agent, requests: session.pendingPermissions, canSend: store.canSend) { request, answer in
+                store.answerPermission(tabId: tab.id, requestId: request.requestId, answer: answer)
+                return store.session(for: tab.id).pendingPermission?.requestId != request.requestId
+            }
+            .id(tab.id)
+            glass
+        }
+        .composerColumn()
+        .padding(.top, 8)
+        .padding(.bottom, 4)
+        .task(id: draft.wrappedValue.trigger) { triggers.fetch() }
+    }
+
+    private var glass: some View {
         GlassEffectContainer(spacing: 8) {
             VStack(spacing: 8) {
-                if let permission = session.pendingPermission {
-                    PermissionCard(agent: tab.agent, kind: permission.kind, tool: permission.tool, detail: permission.detail, reason: permission.reason, allowSession: permission.allowSession, canSend: store.canSend) { answer in
-                        store.answerPermission(tabId: tab.id, requestId: permission.requestId, answer: answer)
-                    }
-                } else if let question = session.pendingQuestion {
+                if session.pendingPermission == nil, let question = session.pendingQuestion {
                     let questionDraft = Binding(
                         get: { store.questionDraft(for: question.requestId) },
                         set: { store.setQuestionDraft($0, for: question.requestId) }
@@ -141,9 +153,5 @@ struct ComposerDock: View {
             }
             .animation(Self.rowIn, value: session.queued.map(\.id))
         }
-        .composerColumn()
-        .padding(.top, 8)
-        .padding(.bottom, 4)
-        .task(id: draft.wrappedValue.trigger) { triggers.fetch() }
     }
 }

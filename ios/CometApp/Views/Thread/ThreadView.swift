@@ -195,8 +195,10 @@ struct ThreadView: View {
                     .id(Self.endId)
             }
             .scrollTargetLayout()
-            .padding(.top, 12)
         }
+        // Not padding on the lines. When the space for the thread changes, the scroll view lines up its first line with
+        // the top, and would scroll the padding away.
+        .contentMargins(.top, 12, for: .scrollContent)
         .environment(\.lineDiffs, lineDiffs)
         .environment(\.parsedMarkdown, parsedMarkdown)
         .environment(\.agents, store.agents)

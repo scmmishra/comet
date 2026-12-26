@@ -83,12 +83,15 @@ public enum DemoThread: String, Sendable, CaseIterable {
                 .user(id: "u1", text: "Fix the double Close on swipe", images: [], at: at, steered: nil, waiting: nil),
                 .thinking(id: "th1", text: "The swipe container wraps the whole card.", kind: "thought", label: "Thought for 5s"),
                 Self.swipeEdit(id: "e1", worstCase: false),
-                .text(id: "a1", text: "The swipe is on the row now. I want to run the native tests.", done: true, at: at, interrupted: nil),
+                .text(id: "a1", text: pick("The swipe is on the row now. I want to run the native tests.", Array(repeating: "The swipe is on the row now, so a short pull shows Close and a long one closes the thread. The gesture used to sit on the card, which moved every row in it and drew Close twice.", count: 6).joined(separator: "\n\n")), done: true, at: at, interrupted: nil),
                 .permission(id: "p1", requestId: "req-swipe", tool: "Bash", kind: "command", detail: pick("cargo test -p native", "rm -rf ios/.derived/Build/Intermediates.noindex/Comet.build && cargo test -p native --all-features -- --test-threads=1"), reason: "It checks the swipe fix against the native tests.", allowSession: true, answered: false),
             ]
+            if worstCase {
+                s.items.append(.permission(id: "p2", requestId: "req-push", tool: "Bash", kind: "command", detail: "git push", reason: nil, allowSession: false, answered: false))
+            }
             s.rows = [
                 .item(id: "u1"), .working(id: "working:u1", since: at - 14_000),
-                .group(id: "group:th1", steps: ["th1", "e1"], live: false, summary: "Changed a file"), .item(id: "a1"), .item(id: "p1"),
+                .group(id: "group:th1", steps: ["th1", "e1"], live: false, summary: "Changed a file"), .item(id: "a1"),
             ]
         case .question:
             s.busy = true

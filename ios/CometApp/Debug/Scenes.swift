@@ -40,6 +40,8 @@ enum DebugScene: String, CaseIterable {
     case threadSendSwipe = "thread-send-swipe"
     case threadSendArmed = "thread-send-armed"
     case threadPermission = "thread-permission"
+    case threadApproveSlide = "thread-approve-slide"
+    case threadApproveArmed = "thread-approve-armed"
     case threadQuestion = "thread-question"
     case threadQueued = "thread-queued"
     case threadSystem = "thread-system"
@@ -143,7 +145,7 @@ enum DebugScene: String, CaseIterable {
         case .threadRich: .rich
         case .threadWorking, .threadSendSwipe, .threadSendArmed, .ipadThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSpace, .ipadSpaceSwipe,
              .ipadPastThreads, .ipadPastOpened, .ipadResizePast: .working
-        case .threadPermission: .permission
+        case .threadPermission, .threadApproveSlide, .threadApproveArmed: .permission
         case .threadQuestion: .question
         case .threadQueued: .queued
         case .threadSystem: .system
@@ -228,6 +230,15 @@ enum DebugScene: String, CaseIterable {
         switch self {
         case .threadSendSwipe: 26
         case .threadSendArmed: 62
+        default: nil
+        }
+    }
+
+    // How far along the slide that approves is held, as a finger would hold it.
+    var approveSlide: Double? {
+        switch self {
+        case .threadApproveSlide: 130
+        case .threadApproveArmed: 280
         default: nil
         }
     }
@@ -510,7 +521,7 @@ enum DebugScene: String, CaseIterable {
         case .threadRefreshError:
             store.sessions[tabId]?.history = .stale
             store.sessions[tabId]?.historyError = "Comet could not read this thread from your Mac."
-        case .home, .homeWorkspace, .homeWorkspaceSearch, .homeWorkspaceSearchEmpty, .ipadWorkspace, .ipadWorkspaceSearch, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .usage, .thread, .threadRich, .threadWorking, .threadPermission, .threadQuestion,
+        case .home, .homeWorkspace, .homeWorkspaceSearch, .homeWorkspaceSearchEmpty, .ipadWorkspace, .ipadWorkspaceSearch, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .usage, .thread, .threadRich, .threadWorking, .threadPermission, .threadApproveSlide, .threadApproveArmed, .threadQuestion,
              .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadRunning, .threadSelfStarted, .spaceRunning, .subagent, .subagentDone, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
              .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts, .spaceSheet, .spaceSheetEmpty,
              .review, .reviewLoading, .reviewEmpty, .reviewError, .ipadThread, .ipadNoThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSplit, .ipadResize, .ipadResizeSheet,

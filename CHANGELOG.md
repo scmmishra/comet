@@ -6,6 +6,8 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 ### New
 
+- A request from an agent for your approval now sits on top of the message box, with the whole command, the reason and the answers. It no longer scrolls away with the thread. Approve shows a tick and Decline strikes the command through before the request leaves. If several wait, they come one at a time, the oldest first. The arrow beside Approve holds “Always allow this session” and “Cancel and stop the turn”.
+- On iPhone and iPad, you slide to approve a request, so a stray tap approves nothing. Decline sits below the slide, and the ••• menu holds “Always Allow This Session” and “Cancel and Stop the Turn”. If several wait, they come one at a time, the oldest first.
 - Settings now has a Devices page to allow your approved devices to reach Comet core over Tailscale, with timed QR/confirmation-code pairing, immediate device removal, optional plugged-in awake mode, and per-terminal stream subscriptions.
 - Comet's core now runs as its own long-lived process over a private local socket. Quitting the app leaves running turns going, and reopening picks them up.
 - Settings has a Core page that shows the core's status, active turns and connected clients, with actions to stop it. `comet core` manages the core and its launchd service from the terminal.

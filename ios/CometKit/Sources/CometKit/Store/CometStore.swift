@@ -197,16 +197,12 @@ public struct TabSessionState: Sendable, Equatable {
         }
     }
 
-    public var pendingPermission: (id: String, requestId: String, tool: String, kind: String, detail: String, reason: String?, allowSession: Bool)? {
-        for item in items.reversed() {
-            if case .permission(let id, let reqId, let tool, let kind, let detail, let reason, let allowSession, let answered) = item,
-               answered != true
-            {
-                return (id, reqId, tool, kind, detail, reason, allowSession)
-            }
-        }
-        return nil
+    // The oldest first, so a new request waits its turn and never takes the place of the one being read.
+    public var pendingPermissions: [PermissionRequest] {
+        items.compactMap(PermissionRequest.init(waiting:))
     }
+
+    public var pendingPermission: PermissionRequest? { pendingPermissions.first }
 
     public var pendingQuestion: (id: String, requestId: String, questions: [Question])? {
         for item in items.reversed() {
@@ -640,7 +636,7 @@ public final class CometStore {
     public func status(for tab: TabInfo) -> TabStatus {
         let sess = session(for: tab.id)
         if let permission = sess.pendingPermission {
-            return .asking("Allow \(permission.detail.isEmpty ? permission.tool : permission.detail)?")
+            return .asking("Allow \(permission.detail)?")
         }
         if let question = sess.pendingQuestion {
             return .asking(question.questions.first?.question ?? "Answer a question")

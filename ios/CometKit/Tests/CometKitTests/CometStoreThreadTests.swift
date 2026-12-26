@@ -216,6 +216,23 @@ struct CometStoreThreadTests {
         #expect(store.followUpChoice(tabId: "t2") == nil, "an idle thread has no follow-up")
     }
 
+    @Test func `requests wait in the order they came, and an answer brings the next one`() throws {
+        let store = try store()
+        store.handleConnectionEvent(.connected(mac: PairedMac(deviceId: "d", deviceName: "iPhone", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s"), coreVersion: "1", home: "/Users/me"))
+        func ask(_ id: String, kind: String, tool: String, detail: String, reason: String?) {
+            store.handleIncoming(.sessionEvent(tabId: "t1", event: .item(.permission(id: id, requestId: id, tool: tool, kind: kind, detail: detail, reason: reason, allowSession: false, answered: false))))
+        }
+        store.sentForTesting = []
+        ask("a", kind: "command", tool: "Bash", detail: "bun test", reason: "")
+        ask("b", kind: "mcp", tool: "linear", detail: "", reason: "It reads an issue")
+        #expect(store.session(for: "t1").pendingPermissions.map(\.requestId) == ["a", "b"])
+        #expect(store.session(for: "t1").pendingPermission?.title == "Run a command?")
+        #expect(store.session(for: "t1").pendingPermission?.reason == nil, "an empty reason is none")
+        store.answerPermission(tabId: "t1", requestId: "a", answer: .allow)
+        let next = try #require(store.session(for: "t1").pendingPermission)
+        #expect((next.requestId, next.title, next.detail) == ("b", "Use linear?", "linear"), "a request with no detail shows its tool")
+    }
+
     @Test func `answering a permission with cancel sends cancel and marks it answered`() throws {
         let store = try store()
         store.handleConnectionEvent(.connected(mac: PairedMac(deviceId: "d", deviceName: "iPhone", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s"), coreVersion: "1", home: "/Users/me"))
