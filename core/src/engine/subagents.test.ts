@@ -49,7 +49,7 @@ test("goes on with a restored subagent once it is reopened, with its facts, item
   const tracker = new SubagentTracker((event) => events.push(event))
 
   const known = { id: "thr_1", description: "Review login", agent: "codex", model: "GPT-6", background: false, prompt: "Check login" } as const
-  tracker.restore({ ...known, status: "completed", startedAt: 100, endedAt: 150, toolUses: 1, items: [toolItem("t0")] })
+  tracker.restore({ ...known, status: "completed", startedAt: 100, endedAt: 150, summary: "Fine.", toolUses: 1, items: [toolItem("t0")] })
   expect([tracker.running, events]).toEqual([false, []])
   tracker.reopen("thr_1", { startedAt: 200 })
   expect(events).toEqual([{ kind: "subagent.meta", subagent: { ...known, status: "running", startedAt: 200, toolUses: 1 } }])
@@ -77,4 +77,16 @@ test("tells what a subagent asks only when it changes, and drops it once it is a
   events.length = 0
   for (const words of ["Which one?", "Which one?", undefined, undefined]) tracker.ask("a", words)
   expect(events.map((event) => event.kind === "subagent.meta" && ("asks" in event.subagent ? event.subagent.asks : "nothing"))).toEqual(["Which one?", "nothing"])
+})
+
+test("a reopened subagent drops how it ended, and one that still runs keeps the summary of its progress", () => {
+  const tracker = new SubagentTracker(() => {})
+  tracker.open("a", { description: "Look", background: false })
+  tracker.update("a", { summary: "Halfway." })
+  tracker.reopen("a")
+  expect(tracker.get("a")!.summary).toBe("Halfway.")
+  tracker.end("a", "completed", 5, { summary: "Done." })
+  expect(tracker.get("a")).toMatchObject({ endedAt: 5, summary: "Done." })
+  tracker.reopen("a")
+  for (const field of ["endedAt", "summary"]) expect(tracker.get("a")).not.toHaveProperty(field)
 })

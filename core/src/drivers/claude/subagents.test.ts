@@ -143,7 +143,7 @@ test("drops a subagent's step once a later message of its own replaces it", () =
   expect(last().items).toEqual([{ type: "text", id: "a2:0", text: "Found them", done: true, at: 3 }])
 })
 
-test("a resumed subagent keeps its steps and summary, and its new tool call reaches it", () => {
+test("a resumed subagent keeps its steps, drops how it ended, and its new tool call reaches it", () => {
   const events: ThreadEvent[] = []
   const subagents = new Subagents(DIR, (event) => events.push(event))
   const last = () => latestSubagent(events)
@@ -160,8 +160,8 @@ test("a resumed subagent keeps its steps and summary, and its new tool call reac
 
   subagents.handle(started("callB", "r2", "Say BETA"), 5000)
   const resumed = last()
-  expect(resumed).toMatchObject({ id: "t1", status: "running", startedAt: 1000, summary: "ALPHA", prompt: "Say ALPHA", background: true })
-  expect(resumed.endedAt).toBeUndefined()
+  expect(resumed).toMatchObject({ id: "t1", status: "running", startedAt: 1000, prompt: "Say ALPHA", background: true })
+  expect([resumed.endedAt, resumed.summary]).toEqual([undefined, undefined])
   expect(resumed.items.map((item) => item.id)).toEqual(["a1:0"])
 
   subagents.handle(reply("callB", "a2", "BETA"), 5100)

@@ -3,6 +3,8 @@ import type { Emit } from "./driver"
 
 const toMeta = ({ items: _, ...meta }: Subagent): SubagentMeta => meta
 
+const beforeEnd = ({ endedAt: _, summary: __, ...rest }: Subagent): Subagent => rest
+
 interface TrackedSubagent { subagent: Subagent; readonly items: Map<string, ThreadItem>; readonly tools: Set<string>; itemsDirty: boolean }
 
 export interface OpenSubagent {
@@ -53,7 +55,8 @@ export class SubagentTracker {
   reopen(id: string, change: Partial<Omit<Subagent, "id">> = {}): boolean {
     const entry = this.tracked.get(id)
     if (!entry) return false
-    const { endedAt: _, ...open } = entry.subagent
+    // The summary of one that still runs tells of its progress, not of how it ended.
+    const open = entry.subagent.status === "running" ? entry.subagent : beforeEnd(entry.subagent)
     this.patch(entry, { ...open, status: "running", ...change })
     return true
   }
