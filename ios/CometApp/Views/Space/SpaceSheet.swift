@@ -72,7 +72,7 @@ struct SpaceSheet: View {
                 .padding(.trailing, closes ? Self.closeSize + 12 : 0)
                 // In a panel, the name lines up with the Mac's name in the sidebar across the window.
                 .padding(.top, isPanel ? Self.panelTop : 22)
-                if let space {
+                if space != nil {
                     SheetGroup {
                         ChangesRow(changes: matched?.changes, showCount: matched != nil, onReview: onReview)
                         if let pr = matched?.pr {
