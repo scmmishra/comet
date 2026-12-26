@@ -109,7 +109,8 @@ public enum ThreadAge {
     }
 }
 
-// The open-thread search and the past-thread search match a thread alike.
+// The open-thread search and the past-thread search match a thread alike. As in the Mac's palette, each word of the
+// query must match, and each may match a different field.
 enum ThreadMatch {
     static func normalized(_ query: String) -> String {
         query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -124,18 +125,12 @@ enum ThreadMatch {
         prTitle: String? = nil,
         prURL: String? = nil
     ) -> Bool {
-        if title.localizedCaseInsensitiveContains(query) ||
-            projectName.localizedCaseInsensitiveContains(query) ||
-            (branch ?? "").localizedCaseInsensitiveContains(query)
-        {
-            return true
+        let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        let pr = prNumber.map { "#\($0) \(prTitle ?? "")" } ?? prTitle
+        let fields = [title, projectName, branch, pr].compactMap { $0 }
+        return !words.isEmpty && words.allSatisfy { word in
+            fields.contains { $0.localizedCaseInsensitiveContains(word) } || (prURL.map { namesLink(word, link: $0) } ?? false)
         }
-        if let prNumber {
-            if "#\(prNumber) \(prTitle ?? "")".localizedCaseInsensitiveContains(query) { return true }
-        } else if let prTitle, prTitle.localizedCaseInsensitiveContains(query) {
-            return true
-        }
-        return prURL.map { namesLink(query, link: $0) } ?? false
     }
 
     // `search::names_link` from the Mac app: the link itself or a page under it, not a part of the link.

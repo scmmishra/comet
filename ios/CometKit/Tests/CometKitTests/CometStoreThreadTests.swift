@@ -584,7 +584,7 @@ struct CometStoreThreadTests {
         let echoes: [IncomingMessage] = [
             .sessionEvent(tabId: "t1", event: user("Ship it", images: [image])),
             .queue(tabId: "t1", messages: [QueuedMessage(id: "q", text: "Ship it", images: [image])], held: false),
-            .sessionHistory(tabId: "t1", items: [], context: nil, rows: nil),
+            .sessionHistory(tabId: "t1", items: [item("u1", "Ship it", images: [image])], context: nil, rows: nil),
         ]
         for echo in echoes {
             let store = try connected()
@@ -688,6 +688,27 @@ struct CometStoreThreadTests {
         store.handleConnectionEvent(.reconnecting(reason: "Lost"))
         reconnect(store)
         load(store, [item("old", "Go")])
+        #expect(store.drafts["t1"]?.text == "Go")
+    }
+
+    @Test func `a history without a message in flight does not settle it`() throws {
+        for store in [try connected(), try loaded()] {
+            send(store, "Ship it", images: [image])
+            load(store, [item("old", "Earlier")])
+            #expect(store.drafts["t1"] == nil)
+            store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+            #expect(store.drafts["t1"]?.text == "Ship it")
+            #expect(store.drafts["t1"]?.images.map(\.attachment) == [image])
+        }
+    }
+
+    @Test func `an older queued message with the same words does not settle a send`() throws {
+        let store = try loaded()
+        let queue = IncomingMessage.queue(tabId: "t1", messages: [QueuedMessage(id: "q1", text: "Go")], held: false)
+        store.handleIncoming(queue)
+        send(store, "Go")
+        store.handleIncoming(queue)
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
         #expect(store.drafts["t1"]?.text == "Go")
     }
 

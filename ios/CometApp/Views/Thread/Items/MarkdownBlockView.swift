@@ -12,37 +12,24 @@ extension EnvironmentValues {
 }
 
 // Keeps an image wanted while its view shows, so the store fetches it, retries it and does not evict it.
-// Attach it to a view that always draws something, since SwiftUI may skip onAppear and onDisappear on an empty one.
+// Attach it to a view that always draws something, since SwiftUI may not start a task on an empty one.
 struct AssetDemand: ViewModifier {
     let store: CometStore
     let project: String?
     let path: String
-    // What was retained, since the project or path may have changed by the time it is released.
-    @State private var held: (project: String?, path: String, key: String)?
 
     private var key: String {
         AssetStore.imageKey(project: project, path: CometStore.normalizedAssetPath(path))
     }
 
     func body(content: Content) -> some View {
-        content
-            .onAppear { sync() }
-            .onChange(of: key) { sync() }
-            .onDisappear { release() }
-    }
-
-    private func sync() {
-        let current = key
-        guard held?.key != current else { return }
-        release()
-        store.retainImageAsset(project: project, path: path)
-        held = (project, path, current)
-    }
-
-    private func release() {
-        guard let held else { return }
-        store.releaseImageAsset(project: held.project, path: held.path)
-        self.held = nil
+        content.task(id: key) {
+            store.retainImageAsset(project: project, path: path)
+            defer { store.releaseImageAsset(project: project, path: path) }
+            // Holds the image until SwiftUI cancels the task, when the view disappears or the key changes.
+            let hold = AsyncStream<Void> { _ in }
+            for await _ in hold {}
+        }
     }
 }
 

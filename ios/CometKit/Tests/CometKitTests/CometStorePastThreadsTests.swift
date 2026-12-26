@@ -369,5 +369,9 @@ struct CometStorePastThreadsTests {
             #expect(store.searchPastThreads(query).threads.isEmpty, "\(query)")
             #expect(store.searchPastThreads(query, project: desk).isEmpty, "\(query)")
         }
+        for query in ["desk Safari", "Safari 42", "desk https://github.com/org/repo/pull/42"] {
+            #expect(store.searchPastThreads(query).threads.map(\.id) == ["s-pr"], "each word matches a field: \(query)")
+        }
+        #expect(store.searchPastThreads("desk nope").threads.isEmpty, "every word must match")
     }
 }

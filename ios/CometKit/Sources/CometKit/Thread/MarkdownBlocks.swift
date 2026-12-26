@@ -66,6 +66,7 @@ public enum MarkdownBlocks {
         switch kind {
         case .codeBlock(let language):
             let text = withoutSentinel(runs.map { String(document[$0.1].characters) }.joined())
+            let language = language.map(withoutSentinel)
             return [.code(language: language.flatMap { $0.isEmpty ? nil : $0 }, text: text.hasSuffix("\n") ? String(text.dropLast()) : text)]
         case .header(let level):
             return split(inline(runs, in: document), trimming: true) { .heading(level: level, $0) }
@@ -265,92 +266,28 @@ public enum MarkdownBlocks {
 }
 
 extension MarkdownBlocks {
-    private static let newline = UInt8(ascii: "\n")
-    private static let backtick = UInt8(ascii: "`")
-    private static let tilde = UInt8(ascii: "~")
-    private static let backslash = UInt8(ascii: "\\")
-    private static let blanks = Set(" \t\r".utf8)
     private static let emptyImage = "![]("
 
-    private struct Fence {
-        let mark: UInt8
-        let length: Int
-        let info: ArraySlice<UInt8>
-
-        var opens: Bool { mark == tilde || !info.contains(backtick) }
-
-        func closes(_ open: Fence) -> Bool {
-            mark == open.mark && length >= open.length && info.allSatisfy(blanks.contains)
-        }
-    }
-
+    // Marks code too, since only the parser knows what is code. Every output path takes the sentinel out again.
     private static func markingEmptyAlts(in markdown: String) -> String {
         guard markdown.contains(emptyImage) else { return markdown }
+        let bytes = Array(markdown.utf8)
         var out: [UInt8] = []
-        // Inline code can span lines, but not a blank line or a fence.
-        var prose: [UInt8] = []
-        var open: Fence?
-        func flushProse() {
-            out += markingEmptyAlts(inProse: prose)
-            prose = []
-        }
-        for line in Array(markdown.utf8).split(separator: newline, omittingEmptySubsequences: false) {
-            let fence = fence(at: line)
-            if let current = open {
-                out += line + [newline]
-                if let fence, fence.closes(current) { open = nil }
-            } else if let fence, fence.opens {
-                flushProse()
-                out += line + [newline]
-                open = fence
-            } else {
-                prose += line + [newline]
-                if line.allSatisfy(blanks.contains) { flushProse() }
-            }
-        }
-        flushProse()
-        return String(decoding: out.dropLast(), as: UTF8.self)
-    }
-
-    private static func fence(at line: ArraySlice<UInt8>) -> Fence? {
-        let indent = line.prefix { $0 == UInt8(ascii: " ") }.count
-        let rest = line.dropFirst(indent)
-        guard indent <= 3, let mark = rest.first, mark == backtick || mark == tilde else { return nil }
-        let length = rest.prefix { $0 == mark }.count
-        return length >= 3 ? Fence(mark: mark, length: length, info: rest.dropFirst(length)) : nil
-    }
-
-    private static func markingEmptyAlts(inProse bytes: [UInt8]) -> [UInt8] {
-        var out: [UInt8] = []
+        var backslashes = 0
         var index = 0
         while index < bytes.count {
             let byte = bytes[index]
-            var end = index + 1
-            if byte == backslash {
-                end = min(index + 2, bytes.count)
-            } else if byte == backtick {
-                end = endOfCode(in: bytes, from: index)
-            } else if bytes[index...].starts(with: emptyImage.utf8) {
-                out += "![\(emptyAltSentinel)]".utf8
-                index += "![]".utf8.count
+            if byte == UInt8(ascii: "!"), backslashes.isMultiple(of: 2), bytes[index...].starts(with: emptyImage.utf8) {
+                out += "![\(emptyAltSentinel)](".utf8
+                index += emptyImage.utf8.count
+                backslashes = 0
                 continue
             }
-            out += bytes[index..<end]
-            index = end
+            backslashes = byte == UInt8(ascii: "\\") ? backslashes + 1 : 0
+            out.append(byte)
+            index += 1
         }
-        return out
-    }
-
-    // The end of the code span that opens at `start`, or of its backticks alone if none close it.
-    private static func endOfCode(in bytes: [UInt8], from start: Int) -> Int {
-        let opening = bytes[start...].prefix { $0 == backtick }
-        var index = opening.endIndex
-        while let next = bytes[index...].firstIndex(of: backtick) {
-            let run = bytes[next...].prefix { $0 == backtick }
-            if run.count == opening.count { return run.endIndex }
-            index = run.endIndex
-        }
-        return opening.endIndex
+        return String(decoding: out, as: UTF8.self)
     }
 }
 

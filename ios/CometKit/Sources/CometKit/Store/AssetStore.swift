@@ -27,6 +27,8 @@ public final class AssetStore {
         case pending
         case ready(ImageAttachment, generation: Int)
         case missing(Date)
+        // The bytes arrived but are no image, so asking again would only download them again.
+        case undecodable
     }
 
     private var entries: [String: Entry] = [:]
@@ -57,19 +59,21 @@ public final class AssetStore {
     }
 
     public func isMissing(forKey key: String) -> Bool {
-        if case .missing = entries[key] { return true }
-        return false
+        switch entries[key] {
+        case .missing, .undecodable: true
+        case .none, .pending, .ready: false
+        }
     }
 
-    public func markUndecodable(key: String, now: Date = Date()) {
+    public func markUndecodable(key: String) {
         removeAccounting(forKey: key)
-        entries[key] = .missing(now)
+        entries[key] = .undecodable
     }
 
     func needsFetch(key: String, now: Date = Date()) -> Bool {
         switch entries[key] {
         case .none: true
-        case .pending, .ready: false
+        case .pending, .ready, .undecodable: false
         case .missing(let at): now.timeIntervalSince(at) >= Self.missingTTL
         }
     }
@@ -124,7 +128,10 @@ public final class AssetStore {
         inFlight = []
         queue = []
         entries = entries.filter { _, entry in
-            if case .ready = entry { true } else { false }
+            switch entry {
+            case .ready, .undecodable: true
+            case .pending, .missing: false
+            }
         }
         return enqueueWanted(now: now)
     }

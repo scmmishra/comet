@@ -14,7 +14,6 @@ struct ReviewView: View {
     let tabId: String
     let onBack: () -> Void
     private let initialScope: ReviewScope
-    @State private var watchToken = UUID()
     @State private var folds = ReviewFolds()
     @State private var picked: String?
     @State private var position = ScrollPosition(idType: String.self)
@@ -68,8 +67,14 @@ struct ReviewView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .background { EdgeSwipeBack().frame(width: 0, height: 0) }
-        .task(id: scope) { store.watchReview(token: watchToken, tabId: tabId, scope: scope) }
-        .onDisappear { store.unwatchReview(token: watchToken) }
+        .task(id: scope) {
+            let token = UUID()
+            store.watchReview(token: token, tabId: tabId, scope: scope)
+            defer { store.unwatchReview(token: token) }
+            // Watches until SwiftUI cancels the task, when the view disappears or the scope changes.
+            let hold = AsyncStream<Void> { _ in }
+            for await _ in hold {}
+        }
         .onChange(of: scope) {
             folds = ReviewFolds()
             picked = nil

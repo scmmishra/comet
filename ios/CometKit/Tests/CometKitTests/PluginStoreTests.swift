@@ -565,19 +565,49 @@ struct PluginDemoTests {
         #expect(store.generation(forKey: "a") == nil)
     }
 
-    @Test func `an image that does not decode turns missing and gives its bytes back`() {
+    @Test func `an image that does not decode gives its bytes back, and is not fetched again until a clear`() {
         let store = AssetStore()
-        let t0 = Date(timeIntervalSince1970: 100)
         let half = String(repeating: "A", count: AssetStore.maxBytes / 2)
+        _ = store.retain(request: request("bad"))
         fill(store, "bad", data: half)
-        store.markUndecodable(key: "bad", now: t0)
+        store.markUndecodable(key: "bad")
         #expect(store.isMissing(forKey: "bad"))
-        #expect(!store.needsFetch(key: "bad", now: t0.addingTimeInterval(1)))
-        #expect(store.needsFetch(key: "bad", now: t0.addingTimeInterval(AssetStore.missingTTL)))
+        #expect(!store.needsFetch(key: "bad", now: Date().addingTimeInterval(AssetStore.missingTTL * 2)))
+        #expect(store.retryMissing(force: true).isEmpty)
+        #expect(!store.needsFetch(key: "bad"))
+        #expect(store.resetPending().isEmpty)
+        #expect(!store.needsFetch(key: "bad"))
+        #expect(store.isMissing(forKey: "bad"))
         fill(store, "b", data: half)
         fill(store, "c", data: half)
         #expect(store.attachment(forKey: "b") != nil)
         #expect(store.attachment(forKey: "c") != nil)
+        store.clear()
+        #expect(store.needsFetch(key: "bad"))
+    }
+
+    // AssetDemand and ReviewView hold what they show this way.
+    @Test func `a task that waits on a silent stream holds until it is cancelled, then runs its defer`() async {
+        let store = AssetStore()
+        let (started, start) = AsyncStream<Void>.makeStream()
+        var held = false
+        let task = Task {
+            _ = store.retain(request: request("a"))
+            held = true
+            defer {
+                store.release(key: "a")
+                held = false
+            }
+            start.finish()
+            let hold = AsyncStream<Void> { _ in }
+            for await _ in hold {}
+        }
+        for await _ in started {}
+        for _ in 0..<10 { await Task.yield() }
+        #expect(held)
+        task.cancel()
+        await task.value
+        #expect(!held)
     }
 
     @Test func `a retained image outlives the count cap until its last release`() {

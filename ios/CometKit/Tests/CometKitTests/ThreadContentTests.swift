@@ -171,6 +171,7 @@ struct ThreadContentTests {
         ("`![](a.png)`", "![](a.png)"),
         ("`` `![](a.png)` ``", "`![](a.png)`"),
         ("`a\n![](a.png)`", "a ![](a.png)"),
+        ("[`![](a.png)`](https://example.com)", "![](a.png)"),
         ("\\![](a.png)", "!"),
         ("!\\[\\](a.png)", "![](a.png)"),
         ("![](a b.png)", "![](a b.png)"),
@@ -191,6 +192,28 @@ struct ThreadContentTests {
     ])
     func `a code block keeps an image's source`(markdown: String) {
         #expect(MarkdownBlocks.parse(markdown) == [.code(language: nil, text: "![](a.png)")])
+    }
+
+    @Test func `a stray backtick in one list item does not hide an image in the next`() {
+        guard case .list(let items) = MarkdownBlocks.parse("- Press the ` key\n- ![](shot.png) then `Enter`").first else { Issue.record("a list"); return }
+        #expect(items.map { String($0.text.characters) } == ["Press the ` key", "then Enter"])
+        #expect(items.map(\.images) == [[], [MarkdownImageRef(alt: "", source: "shot.png")]])
+    }
+
+    @Test func `a code block in a list item keeps an image's source`() {
+        let blocks = MarkdownBlocks.parse("- ```swift\n  ![](a.png)\n  ```")
+        guard blocks.count == 1, case .list(let items) = blocks[0] else { Issue.record("one list, got \(blocks)"); return }
+        #expect(items.flatMap(\.images).isEmpty)
+        #expect(items.map { String($0.text.characters).trimmingCharacters(in: .newlines) } == ["![](a.png)"])
+    }
+
+    @Test func `a code block's language keeps no sentinel`() {
+        #expect(MarkdownBlocks.parse("~~~![](a.png)\ncode\n~~~") == [.code(language: "![](a.png)", text: "code")])
+    }
+
+    @Test func `an escaped backslash does not escape the image after it`() {
+        #expect(MarkdownBlocks.parse(#"\\![](a.png)"#) == [.paragraph(AttributedString(#"\"#)), .image(alt: "", source: "a.png")])
+        #expect(!MarkdownBlocks.parse(#"\![](a.png)"#).contains(.image(alt: "", source: "a.png")))
     }
 
     @Test func `only a matching fence closes a code block`() {
