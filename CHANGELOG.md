@@ -50,6 +50,11 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - When you change a thread's permission mode, its running subagents follow, and so do the ones under them.
 - A Claude Code subagent can wait for a background command, such as a test run, before it reports. A command it does not wait for, such as a dev server, keeps running, and the result names it. If Claude Code exits during the wait, the subagent fails, and its result names the lost command.
 - Comet closes a subagent's session after 20 minutes with no work and no command running, which frees its process. A later message opens it again with its full context.
+- On the Mac, the Subagents card and the lineage menu show a subagent under the one that started it. The card shows nine rows, and the rest scroll inside it.
+- On the Mac, a subagent that waits for your answer or approval shows an amber dot and “Needs you”. The headings count those apart from the ones that run.
+- On the Mac, when you send your next message, a subagent stays in the Subagents card while it, or another in its tree, runs or waits for you. The lineage menu keeps the ones an agent started with `delegate` under “Earlier turns”, also after Comet restarts.
+- The title an agent gives a subagent is cut at 80 characters. A subagent that is continued counts its time from its new run.
+- On the Mac, a time over an hour reads in hours, such as “2 h 4 min”, and a count groups its digits, such as “1,284 tool uses”.
 
 ### Fixed
 
