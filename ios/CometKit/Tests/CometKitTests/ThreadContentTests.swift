@@ -82,7 +82,7 @@ struct ThreadContentTests {
         let punctuated = "See https://example.com/a. Or (http://example.com/b), <https://example.com/c>, or https://en.wikipedia.org/wiki/Rust_(language)."
         let punctLinked = BareLinks.attributed(punctuated)
         let punctUrls = punctLinked.runs.compactMap { run in
-            run.link.map { String(punctLinked[run.range].characters) }
+            run.link == nil ? nil : String(punctLinked[run.range].characters)
         }
         #expect(punctUrls == [
             "https://example.com/a",
@@ -95,7 +95,7 @@ struct ThreadContentTests {
         let literalLinked = BareLinks.attributed(literal)
         #expect(String(literalLinked.characters) == literal)
         let literalUrls = literalLinked.runs.compactMap { run in
-            run.link.map { String(literalLinked[run.range].characters) }
+            run.link == nil ? nil : String(literalLinked[run.range].characters)
         }
         #expect(literalUrls == ["https://example.com"])
     }

@@ -21,12 +21,11 @@ public struct MermaidXYChart: Sendable, Equatable {
     public let series: [Series]
     public let xCategories: [String]?
 
-    private static let headerPattern = #/(?i)^xychart(-beta)?\b/#
-    private static let namedSeriesPattern = #/(?i)^(\s*)(bar|line)\s+"([^"]*)"\s*(\[[^\]]+\])\s*$/#
-    private static let unnamedSeriesPattern = #/(?i)^(\s*)(bar|line)\s*(\[[^\]]+\])\s*$/#
-    private static let xAxisPattern = #/(?i)^(\s*x-axis(?:\s+"[^"]*")?\s*)\[([^\]]+)\]\s*$/#
-
     public static func parse(_ source: String) -> MermaidXYChart? {
+        let headerPattern = #/(?i)^xychart(-beta)?\b/#
+        let namedSeriesPattern = #/(?i)^(\s*)(bar|line)\s+"([^"]*)"\s*(\[[^\]]+\])\s*$/#
+        let unnamedSeriesPattern = #/(?i)^(\s*)(bar|line)\s*(\[[^\]]+\])\s*$/#
+        let xAxisPattern = #/(?i)^(\s*x-axis(?:\s+"[^"]*")?\s*)\[([^\]]+)\]\s*$/#
         let lines = source.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         guard let first = lines.first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }),
               first.trimmingCharacters(in: .whitespaces).prefixMatch(of: headerPattern) != nil
