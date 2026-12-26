@@ -229,4 +229,27 @@ struct CometStoreThreadTests {
         #expect(payload["requestId"] as? String == "req-1")
         #expect(payload["answer"] as? String == "cancel")
     }
+
+    @Test func `tab.moved updates project, clears stale branch and review, and requests space and plugins`() throws {
+        let store = try store()
+        store.handleConnectionEvent(.connected(mac: PairedMac(deviceId: "d", deviceName: "iPhone", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s"), coreVersion: "1", home: "/Users/me"))
+        store.handleIncoming(.threadBranch(tabId: "t1", branch: "old-branch"))
+        store.requestReview(tabId: "t1", scope: .git)
+        store.sentForTesting = []
+
+        store.handleIncoming(.tabMoved(tabId: "t1", project: "/repo/desk-wt"))
+        #expect(store.tabs[0].project == "/repo/desk-wt")
+        #expect(store.branchFor(tab: store.tabs[0]) == nil)
+        #expect(store.reviews["t1"] == nil)
+        let parts = try (store.sentForTesting ?? []).compactMap { text -> String? in
+            let obj = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+            guard obj["type"] as? String == "project.get", obj["project"] as? String == "/repo/desk-wt" else { return nil }
+            return obj["part"] as? String
+        }
+        #expect(parts == ["space", "plugins"])
+
+        store.sentForTesting = []
+        store.handleIncoming(.tabMoved(tabId: "missing", project: "/repo/other"))
+        #expect(store.sentForTesting?.isEmpty == true)
+    }
 }

@@ -970,6 +970,7 @@ public enum IncomingMessage: Sendable, Decodable {
     case sessionEvent(tabId: String, event: ThreadEvent)
     case queue(tabId: String, messages: [QueuedMessage], held: Bool)
     case tabTitle(tabId: String, title: String)
+    case tabMoved(tabId: String, project: String)
     case tabMode(tabId: String, permissionMode: PermissionMode)
     case threadBranch(tabId: String, branch: String?)
     // The saved thread a tab runs. Nil while the tab has none.
@@ -1123,6 +1124,11 @@ public enum IncomingMessage: Sendable, Decodable {
             self = .tabTitle(
                 tabId: try c.decode(String.self, forKey: .tabId),
                 title: try c.decode(String.self, forKey: .title)
+            )
+        case "tab.moved":
+            self = .tabMoved(
+                tabId: try c.decode(String.self, forKey: .tabId),
+                project: try c.decode(String.self, forKey: .project)
             )
         case "tab.mode":
             self = .tabMode(

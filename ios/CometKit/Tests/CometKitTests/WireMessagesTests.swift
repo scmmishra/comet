@@ -122,4 +122,14 @@ final class WireMessagesTests: XCTestCase {
         XCTAssertEqual(id, "a1")
         XCTAssertEqual(delta, " world")
     }
+
+    func testDecodesTabMoved() throws {
+        let json = #"{"type":"tab.moved","tabId":"t1","project":"/code/wt"}"#
+        let msg = try decoder.decode(IncomingMessage.self, from: Data(json.utf8))
+        guard case .tabMoved(let tabId, let project) = msg else {
+            return XCTFail("Expected tab.moved")
+        }
+        XCTAssertEqual(tabId, "t1")
+        XCTAssertEqual(project, "/code/wt")
+    }
 }

@@ -1514,6 +1514,15 @@ public final class CometStore {
                 tabs[idx].title = title
             }
 
+        case .tabMoved(let tabId, let project):
+            if let idx = tabs.firstIndex(where: { $0.id == tabId }) {
+                tabs[idx].project = project
+                tabBranches.removeValue(forKey: tabId)
+                reviews.removeValue(forKey: tabId)
+                requestSpaceIfNeeded(project)
+                requestProjectPluginsIfNeeded(project)
+            }
+
         case .tabMode(let tabId, let mode):
             if let idx = tabs.firstIndex(where: { $0.id == tabId }) {
                 tabs[idx].permissionMode = mode
