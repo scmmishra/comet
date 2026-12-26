@@ -321,6 +321,8 @@ mod tests {
         let chain = [("t0", None), ("t1", Some("t0")), ("t2", Some("t1")), ("t3", Some("t2"))].map(|(id, parent)| subagent(id, json!({ "parentId": parent })));
         let mut rt = window(&chain, &[]);
         press(&mut rt, "subagent-t3");
+        let expanded = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap().expanded;
+        assert_eq!((expanded("subagent-t3"), expanded("subagent-t2")), (Some(true), Some(false)));
         assert!(has(&said(&rt), "…") && !has(&said(&rt), "Task t0") && !has(&said(&rt), "Subagents"), "{:?}", said(&rt));
         press(&mut rt, "detail-parent-t2");
         assert!(!has(&said(&rt), "…") && has(&said(&rt), "Task t0") && has(&said(&rt), "Subagents"), "{:?}", said(&rt));
