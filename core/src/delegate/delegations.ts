@@ -211,7 +211,7 @@ export class Delegations {
     const endNews = (report: RunReport) => {
       const { run, status, cause } = report
       if (reports(status)) return (pointsToResult(report) ? pointerNews : reportNews)(id, run, wakeReport(id, title, report), shownLine(status === "completed" ? "finished" : "failed"))
-      return host.isTask && cause?.by === "user" && cause.alone ? stopNews(id, run, stopNotice(id, title), shownLine("was stopped")) : undefined
+      return host.isTask && cause?.by === "user" ? stopNews(id, run, stopNotice(id, title), shownLine("was stopped")) : undefined
     }
     // A task gets none of the tools that need a tab.
     const groups = [{ ...tasks.tools, instructions: `${tasks.tools.instructions}\n${CHILD_INSTRUCTION}` }, ...(gateway ? [mcpGatewayTools(gateway, lease)] : []), ...(driver.features.includes("background-wake") ? [waitTools(() => task)] : []), submitTools(() => task)]

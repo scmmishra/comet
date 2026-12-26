@@ -164,9 +164,9 @@ export class DelegatedTask implements LiveTask {
       if (!this.over && PERMISSION_MODES.indexOf(now) > PERMISSION_MODES.indexOf(next)) throw error
     }
   }
-  /** Takes news of a task it delegated. News must not start a task again that was stopped. */
+  /** Takes news of a task it delegated. News must not start a task again that was stopped, unless a message to go on already waits. */
   wake({ id, text }: TaskNews) {
-    if (this.stopped) return
+    if (this.stopped && !this.runs.holdsNextRun) return
     const about = newsAbout(id)
     if (about?.run !== undefined) this.named.add(runKey(about.task, about.run))
     // A message cannot be steered into a turn that waits on a question. News the session cannot take stays untold.

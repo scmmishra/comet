@@ -2542,3 +2542,25 @@ test("a finished task the user or its agent stops starts no run when its command
     expect(wakes).toHaveLength(2)
   }
 })
+
+test("a task that goes on while its own task still stops hears of that stop in the same run", async () => {
+  for (const busy of [false, true]) {
+    const { ids, session, use, codex, handoffs, result, sent, wakes } = await nested()
+    if (!busy) say(session(0), "early", "I wait.")
+    codex.slowInterrupt = true
+    handoffs.stop(false)
+    expect(await use("task_send", { task: ids[0], message: "Go on." })).toMatchObject({ delivery: busy ? "queued" : "started", run: 2 })
+    session(1).emit({ kind: "status", busy: false })
+    expect(result(1)).toMatchObject({ status: "cancelled", stoppedBy: "user" })
+    if (busy) session(0).emit({ kind: "status", busy: false })
+    await Bun.sleep(0)
+    say(session(0), "x0", "I wait for it.")
+    await Bun.sleep(0)
+    expect(sent("Go on.")).toBe(1)
+    expect(sent(stopNotice(ids[1]!, "Task 1."))).toBe(1)
+    say(session(0), "x1", "Done without it.")
+    expect(result(1)!.delivered).toBe(true)
+    expect(result(0)).toMatchObject({ run: 2, status: "completed", summary: "Done without it." })
+    expect(wakes).toHaveLength(1)
+  }
+})
