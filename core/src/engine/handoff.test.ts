@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { ThreadItem } from "@comet/protocol"
-import { continuationPrompt, HANDOFF_CHARS, handoffPrompt, withoutHandoff } from "./handoff"
+import { continuationPrompt, HANDOFF_CHARS, handoffPrompt, transcriptEntry, withoutHandoff } from "./handoff"
 
 const user = (id: string, text: string): ThreadItem => ({ type: "user", id, text })
 const reply = (id: string, text: string): ThreadItem => ({ type: "text", id, text, done: true })
@@ -67,4 +67,15 @@ test("continuationPrompt formats fork and rewind context, escapes closing tags, 
   expect(withoutHandoff(user("u3", rewindPrompt))).toEqual(user("u3", "Edited ask"))
 
   expect(continuationPrompt([{ type: "result", id: "r1", durationMs: 1, isError: false }], "rewind", "Clean")).toBe("Clean")
+})
+
+test("a message Comet sent about a task is Comet's in a transcript, and never takes the place of the user's", () => {
+  const news = (id: string, text: string): ThreadItem => ({ type: "user", id, text, task: true })
+  expect(transcriptEntry(news("n1", "Comet: Done."))).toEqual({ text: "[Comet]\nComet: Done.", conversation: true, kind: "other" })
+  expect(transcriptEntry(user("u1", "Go"))).toEqual({ text: "[User]\nGo", conversation: true, kind: "user" })
+
+  const long = "x".repeat(HANDOFF_CHARS / 2)
+  const prompt = handoffPrompt([news("n0", `Early news ${long}`), user("u1", `The ask ${long}`), news("n1", `Late news ${long}`)], "Codex", "Go")
+  expect(prompt).toContain("[User]\nThe ask")
+  expect(prompt).not.toContain("news")
 })

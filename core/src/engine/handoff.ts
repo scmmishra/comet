@@ -14,7 +14,7 @@ interface Entry {
 
 export function transcriptEntry(item: ThreadItem): Entry | undefined {
   switch (item.type) {
-    case "user": return { text: `[User]\n${item.text}`, conversation: true, kind: "user" }
+    case "user": return item.task ? { text: `[Comet]\n${item.text}`, conversation: true, kind: "other" } : { text: `[User]\n${item.text}`, conversation: true, kind: "user" }
     case "text": return item.text.trim() ? { text: `[Assistant]\n${item.text}`, conversation: true, kind: "assistant" } : undefined
     case "error": return { text: `[Error]\n${item.message}`, conversation: true, kind: "other" }
     case "tool": {
