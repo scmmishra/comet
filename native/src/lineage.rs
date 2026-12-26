@@ -270,6 +270,19 @@ mod tests {
     }
 
     #[test]
+    fn an_earlier_task_whose_end_is_not_known_shows_no_time() {
+        let mut rt = forked(serde_json::json!([]));
+        let task = |id: &str, ended: Option<f64>| serde_json::json!({ "id": id, "description": format!("Task {id}"), "agent": "codex", "status": "stopped", "startedAt": 0.0, "endedAt": ended });
+        hear(&mut rt, serde_json::json!({ "type": "session.event", "tabId": "a", "event": { "kind": "subagents.earlier", "subagents": [task("a", None), task("b", Some(9000.0))] } }));
+        rt.update(|s, _| s.now_ms = 60_000.0);
+        rt.frame(1.0);
+        press(&mut rt, "lineage");
+        let shown = texts(&rt);
+        let from = shown.iter().position(|t| t == "Task a").unwrap();
+        assert_eq!(shown[from..], ["Task a", "Task b", "9 s"]);
+    }
+
+    #[test]
     fn a_subagent_that_asks_needs_the_user_and_can_still_be_stopped() {
         let mut rt = forked(serde_json::json!([]));
         hear(&mut rt, serde_json::json!({ "type": "session.event", "tabId": "a", "event": { "kind": "subagent", "subagent": { "id": "d", "description": "Check the docs", "agent": "codex", "status": "running", "asks": "Which one?", "startedAt": 1.0, "toolUses": 0, "items": [] } } }));

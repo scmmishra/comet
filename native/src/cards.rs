@@ -286,7 +286,7 @@ fn background_card(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
 fn subagent_detail(s: &Comet, subagent: &Subagent, thread_agent: &str, k: &Kit) -> El {
     let Subagent { meta, items } = subagent;
     let runs_on = meta.agent.as_deref().map(|agent| [Some(s.agent_name(agent).to_owned()), meta.model.clone()].into_iter().flatten().collect::<Vec<_>>().join(" "));
-    let facts: Vec<String> = [runs_on, meta.kind.clone(), Some(Status::of(meta).look(k).0.to_owned()), Some(subagents::elapsed(meta, s.now_ms)), (meta.tool_uses > 0).then(|| format::plural(meta.tool_uses as usize, "tool use"))].into_iter().flatten().collect();
+    let facts: Vec<String> = [runs_on, meta.kind.clone(), Some(Status::of(meta).look(k).0.to_owned()), subagents::elapsed(meta, s.now_ms), (meta.tool_uses > 0).then(|| format::plural(meta.tool_uses as usize, "tool use"))].into_iter().flatten().collect();
     let header = col()
         .w_full()
         .px(16.0)

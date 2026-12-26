@@ -76,8 +76,10 @@ impl Status {
     }
 }
 
-pub fn elapsed(subagent: &SubagentMeta, now: f64) -> String {
-    format::duration((subagent.ended_at.unwrap_or(now) - subagent.started_at).max(0.0))
+/// How long it has run or ran. None for one that ended at a time the core does not know, as when Comet quit during its run.
+pub fn elapsed(subagent: &SubagentMeta, now: f64) -> Option<String> {
+    let end = subagent.ended_at.or((subagent.status == "running").then_some(now))?;
+    Some(format::duration((end - subagent.started_at).max(0.0)))
 }
 
 /// `title`, then how many need the user and how many run.
@@ -98,7 +100,8 @@ pub fn mark(subagent: &SubagentMeta, thread_agent: &str, size: f32, k: &Kit) -> 
 
 pub fn row(subagent: &SubagentMeta, thread_agent: &str, now: f64, k: &Kit) -> El {
     let status = Status::of(subagent);
-    let (words, ink) = if status == Status::NeedsYou { status.look(k) } else { (&*elapsed(subagent, now), k.c.text_faint) };
+    let (word, ink) = status.look(k);
+    let (words, ink) = if status == Status::NeedsYou { (Some(word.to_owned()), ink) } else { (elapsed(subagent, now), k.c.text_faint) };
     rune::row()
         .w_full()
         .h(ROW_HEIGHT)
@@ -110,7 +113,7 @@ pub fn row(subagent: &SubagentMeta, thread_agent: &str, now: f64, k: &Kit) -> El
         .role("button")
         .child(mark(subagent, thread_agent, 16.0, k))
         .child(text(format::one_line(&subagent.description)).font(crate::theme::text(13.0)).color(k.c.text_base).truncate().grow(1.0).help_when_truncated(subagent.description.clone()))
-        .child(text(words).font(crate::theme::text(12.0)).color(ink))
+        .children(words.map(|words| text(words).font(crate::theme::text(12.0)).color(ink)))
         .child(icon(&ic::CHEVRON_RIGHT, icons::SIZE).color(k.c.text_faint))
 }
 
@@ -128,7 +131,10 @@ pub fn menu_item(node: &Node, thread_agent: &str, now: f64, k: &Kit) -> MenuItem
         // rune-kit gives every badge one ink, so only the dot is amber.
         status @ (Status::NeedsYou | Status::Running) => item.badge(status.look(k).0),
         // rune-kit draws faint words at a row's end only as a shortcut.
-        _ => item.shortcut(elapsed(subagent, now)),
+        _ => match elapsed(subagent, now) {
+            Some(time) => item.shortcut(time),
+            None => item,
+        },
     }
 }
 
@@ -186,7 +192,9 @@ mod tests {
         ] {
             assert_eq!(Status::of(&subagent(fields)).look(crate::theme::kit(true)).0, word);
         }
-        assert_eq!(elapsed(&subagent(serde_json::json!({ "startedAt": 1_000.0 })), 5_000.0), "4 s");
-        assert_eq!(elapsed(&subagent(serde_json::json!({ "startedAt": 1_000.0, "endedAt": 3_000.0 })), 5_000.0), "2 s");
+        let elapsed = |fields| elapsed(&subagent(fields), 5_000.0);
+        assert_eq!(elapsed(serde_json::json!({ "status": "running", "startedAt": 1_000.0 })).as_deref(), Some("4 s"));
+        assert_eq!(elapsed(serde_json::json!({ "startedAt": 1_000.0, "endedAt": 3_000.0 })).as_deref(), Some("2 s"));
+        assert_eq!(elapsed(serde_json::json!({ "status": "stopped", "startedAt": 1_000.0 })), None, "its end is not known");
     }
 }
