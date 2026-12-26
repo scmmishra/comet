@@ -18,15 +18,15 @@ test("tracks subagent lifecycle, item counting, removals, reopen, and stopRunnin
   tracker.open("sa-1", { description: "Explore code", type: "Explore", background: false, prompt: "Inspect", startedAt: 100 })
   tracker.open("sa-1", { description: "Duplicate", background: true })
   expect(tracker.running).toBe(true)
-  expect(tracker.get("sa-1")).toMatchObject({ id: "sa-1", description: "Explore code", status: "running", startedAt: 100, toolUses: 0, items: [] })
+  expect(tracker.get("sa-1")).toMatchObject({ id: "sa-1", description: "Explore code", status: "running", startedAt: 100, toolUses: 0 })
+  expect(events).toHaveLength(1)
 
   tracker.addItems("sa-1", [toolItem("t1"), { type: "text", id: "txt1", text: "hi", done: true }], true)
   expect(tracker.get("sa-1")).toMatchObject({ toolUses: 1 })
-  expect(tracker.get("sa-1")?.items).toHaveLength(2)
-  expect(events.at(-1)).toMatchObject({ kind: "subagent.items", id: "sa-1", toolUses: 1 })
+  expect(events.at(-1)).toEqual({ kind: "subagent.items", id: "sa-1", items: [toolItem("t1"), { type: "text", id: "txt1", text: "hi", done: true }], toolUses: 1 })
 
-  tracker.removeItems("sa-1", ["txt1"])
-  expect(tracker.get("sa-1")?.items.map((i) => i.id)).toEqual(["t1"])
+  for (const _ of [1, 2]) tracker.removeItems("sa-1", ["txt1"])
+  expect(events).toHaveLength(3)
   expect(events.at(-1)).toEqual({ kind: "subagent.items.remove", id: "sa-1", ids: ["txt1"] })
 
   tracker.end("sa-1", "completed", 500, { summary: "Done" })
@@ -56,19 +56,19 @@ test("goes on with a restored subagent once it is reopened, with its facts, item
 
   const readTool = toolItem("t1")
   const msg1: ThreadItem = { type: "text", id: "txt1", text: "Scanning", done: false }
-  expect(tracker.addItems("thr_1", [readTool, msg1], true)).toBe(true)
+  tracker.addItems("thr_1", [readTool, msg1], true)
   expect(tracker.get("thr_1")?.toolUses).toBe(2)
   expect(events.at(-1)).toEqual({ kind: "subagent.items", id: "thr_1", items: [readTool, msg1], toolUses: 2 })
 
-  expect(tracker.removeItems("thr_1", ["missing"])).toBe(false)
   const writeTool: ThreadItem = { ...toolItem("t2"), name: "Edit" }
-  expect(tracker.removeItems("thr_1", ["txt1"])).toBe(true)
-  expect(tracker.addItems("thr_1", [writeTool], true)).toBe(true)
-  expect(events.slice(-2)).toEqual([
-    { kind: "subagent.items.remove", id: "thr_1", ids: ["txt1"] },
-    { kind: "subagent.items", id: "thr_1", items: [writeTool], toolUses: 3 },
+  events.length = 0
+  tracker.removeItems("thr_1", ["missing"])
+  tracker.removeItems("thr_1", ["txt1", "t0"])
+  tracker.addItems("thr_1", [writeTool], true)
+  expect(events).toEqual([
+    { kind: "subagent.items.remove", id: "thr_1", ids: ["txt1", "t0"] },
+    { kind: "subagent.items", id: "thr_1", items: [writeTool], toolUses: 2 },
   ])
-  expect(tracker.get("thr_1")?.items).toEqual([toolItem("t0"), readTool, writeTool])
 })
 
 test("tells what a subagent asks only when it changes, and drops it once it is answered", () => {

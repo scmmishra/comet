@@ -1,16 +1,17 @@
 import type { Subagent, SubagentMeta, ThreadItem } from "@comet/protocol"
 import type { Emit } from "./driver"
 
-const toMeta = ({ items: _, ...meta }: Subagent): SubagentMeta => meta
+const beforeEnd = ({ endedAt: _, summary: __, ...rest }: SubagentMeta): SubagentMeta => rest
 
-const beforeEnd = ({ endedAt: _, summary: __, ...rest }: Subagent): Subagent => rest
-
-interface TrackedSubagent { subagent: Subagent; readonly items: Map<string, ThreadItem>; readonly tools: Set<string>; itemsDirty: boolean }
+/** `items` and `tools` hold the ids of its items, and of those that are tool calls. */
+interface TrackedSubagent { subagent: SubagentMeta; readonly items: Set<string>; readonly tools: Set<string> }
 
 export interface OpenSubagent {
   readonly description: string; readonly type?: string; readonly model?: string
   readonly background: boolean; readonly prompt?: string; readonly startedAt?: number
 }
+
+type SubagentChange = Partial<Omit<SubagentMeta, "id">>
 
 export class SubagentTracker {
   private readonly tracked = new Map<string, TrackedSubagent>()
@@ -19,46 +20,31 @@ export class SubagentTracker {
   has = (id: string) => this.tracked.has(id)
   get running() { return [...this.tracked.values()].some((e) => e.subagent.status === "running") }
 
-  get(id: string): Subagent | undefined {
-    const entry = this.tracked.get(id)
-    if (!entry) return undefined
-    if (entry.itemsDirty) { entry.subagent = { ...entry.subagent, items: [...entry.items.values()] }; entry.itemsDirty = false }
-    return entry.subagent
-  }
+  get = (id: string) => this.tracked.get(id)?.subagent
 
-  private patch(entry: TrackedSubagent, next: Subagent) {
+  private patch(entry: TrackedSubagent, next: SubagentMeta) {
     entry.subagent = next
-    this.emit({ kind: "subagent.meta", subagent: toMeta(next) })
+    this.emit({ kind: "subagent.meta", subagent: next })
   }
 
   /** Takes up a subagent of an earlier session. It shows once it is reopened. */
-  restore(subagent: Subagent) {
-    this.tracked.set(subagent.id, { subagent, items: new Map(subagent.items.map((item) => [item.id, item])), tools: new Set(subagent.items.flatMap((item) => (item.type === "tool" ? [item.id] : []))), itemsDirty: false })
+  restore({ items, ...subagent }: Subagent): TrackedSubagent {
+    const entry = { subagent, items: new Set(items.map(({ id }) => id)), tools: new Set(items.flatMap(({ type, id }) => (type === "tool" ? [id] : []))) }
+    this.tracked.set(subagent.id, entry)
+    return entry
   }
 
-  open(id: string, initial: OpenSubagent): Subagent {
-    const existing = this.tracked.get(id)
-    if (existing) return existing.subagent
-    const subagent: Subagent = {
-      id, description: initial.description, status: "running", background: initial.background,
-      startedAt: initial.startedAt ?? Date.now(), toolUses: 0, items: [],
-      ...(initial.type ? { type: initial.type } : {}),
-      ...(initial.model ? { model: initial.model } : {}),
-      ...(initial.prompt ? { prompt: initial.prompt } : {}),
-    }
-    const entry: TrackedSubagent = { subagent, items: new Map(), tools: new Set(), itemsDirty: false }
-    this.tracked.set(id, entry)
-    this.patch(entry, subagent)
-    return subagent
+  open(id: string, { type, model, prompt, startedAt = Date.now(), ...initial }: OpenSubagent) {
+    if (this.has(id)) return
+    const entry = this.restore({ id, ...initial, status: "running", startedAt, toolUses: 0, items: [], ...(type ? { type } : {}), ...(model ? { model } : {}), ...(prompt ? { prompt } : {}) })
+    this.patch(entry, entry.subagent)
   }
 
-  reopen(id: string, change: Partial<Omit<Subagent, "id">> = {}): boolean {
+  reopen(id: string, change: SubagentChange = {}) {
     const entry = this.tracked.get(id)
-    if (!entry) return false
+    if (!entry) return
     // The summary of one that still runs tells of its progress, not of how it ended.
-    const open = entry.subagent.status === "running" ? entry.subagent : beforeEnd(entry.subagent)
-    this.patch(entry, { ...open, status: "running", ...change })
-    return true
+    this.patch(entry, { ...(entry.subagent.status === "running" ? entry.subagent : beforeEnd(entry.subagent)), status: "running", ...change })
   }
 
   /** Says what it waits for the user to answer, or that it waits for nothing. */
@@ -69,40 +55,31 @@ export class SubagentTracker {
     this.patch(entry, { ...rest, ...(words !== undefined ? { asks: words } : {}) })
   }
 
-  update(id: string, change: Partial<Omit<Subagent, "id">>): boolean {
+  update(id: string, change: SubagentChange) {
     const entry = this.tracked.get(id)
-    if (!entry) return false
-    this.patch(entry, { ...entry.subagent, ...change })
-    return true
+    if (entry) this.patch(entry, { ...entry.subagent, ...change })
   }
 
-  addItems(id: string, items: readonly ThreadItem[], countTools = false): boolean {
+  addItems(id: string, items: readonly ThreadItem[], countTools = false) {
     const entry = this.tracked.get(id)
-    if (!entry || !items.length) return false
+    if (!entry || !items.length) return
     for (const item of items) {
-      entry.items.set(item.id, item)
+      entry.items.add(item.id)
       if (countTools && item.type === "tool") entry.tools.add(item.id)
     }
-    const toolUses = countTools ? entry.tools.size : undefined
-    entry.itemsDirty = true
-    if (toolUses !== undefined) entry.subagent = { ...entry.subagent, toolUses }
-    this.emit({ kind: "subagent.items", id, items: [...items], ...(toolUses !== undefined ? { toolUses } : {}) })
-    return true
+    const counted = countTools ? { toolUses: entry.tools.size } : {}
+    entry.subagent = { ...entry.subagent, ...counted }
+    this.emit({ kind: "subagent.items", id, items: [...items], ...counted })
   }
 
-  removeItems(id: string, ids: readonly string[]): boolean {
-    const entry = this.tracked.get(id)
-    if (!entry || !ids.length) return false
-    const removed = ids.filter((itemId) => entry.items.delete(itemId) && (entry.tools.delete(itemId), true))
-    if (!removed.length) return false
-    entry.itemsDirty = true
-    this.emit({ kind: "subagent.items.remove", id, ids: removed })
-    return true
+  removeItems(id: string, ids: readonly string[]) {
+    const entry = this.tracked.get(id), removed = entry ? ids.filter((item) => entry.items.delete(item)) : []
+    for (const item of removed) entry!.tools.delete(item)
+    if (removed.length) this.emit({ kind: "subagent.items.remove", id, ids: removed })
   }
 
-  end(id: string, status: Exclude<Subagent["status"], "running">, endedAt = Date.now(), extra: { readonly summary?: string; readonly toolUses?: number } = {}): boolean {
-    const entry = this.tracked.get(id)
-    return entry ? this.update(id, { status, endedAt: entry.subagent.endedAt ?? endedAt, ...(extra.summary !== undefined ? { summary: extra.summary } : {}), ...(extra.toolUses !== undefined ? { toolUses: extra.toolUses } : {}) }) : false
+  end(id: string, status: Exclude<Subagent["status"], "running">, endedAt = Date.now(), extra: Pick<SubagentChange, "summary" | "toolUses"> = {}) {
+    this.update(id, { status, endedAt: this.get(id)?.endedAt ?? endedAt, ...extra })
   }
 
   stopRunning(now = Date.now()) {
