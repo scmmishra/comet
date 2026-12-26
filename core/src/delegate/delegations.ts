@@ -61,7 +61,7 @@ interface ThreadTasks {
 }
 
 export class Delegations {
-  // Every live task of this core by its id, so no second session opens on one, whichever thread asks. A thread can be open in two tabs.
+  // Every live task of this core by its id, so one can be reached whichever thread or task it is under.
   private readonly live = new Map<string, DelegatedTask>()
 
   constructor(private readonly agents: Pick<Agents, "get" | "all" | "info" | "store">, private readonly options: DelegationOptions = {}) {}
@@ -95,7 +95,7 @@ export class Delegations {
     }
   }
 
-  /** Closes every live task under a thread, whichever host launched it. A thread that is deleted takes them with it. */
+  /** Closes every live task under a thread, at any depth. A thread that is deleted takes them with it. */
   closeUnder(threadId: string) { for (const { id } of this.agents.store.tasksUnder(threadId)) this.live.get(id)?.close() }
 
   private answer(thread: ThreadTasks, name: string, input: Record<string, unknown>, signal: AbortSignal): unknown {
@@ -176,7 +176,6 @@ export class Delegations {
   private async send(thread: ThreadTasks, { task: id, message, mode, clientRequestId: requestId, outputSchema }: ReturnType<typeof readSend>) {
     refuseIfStopping(thread)
     const { live } = this, { halts } = thread, row = this.find(thread, id), found = live.get(id)
-    if (this.elsewhere(thread, id)) throw new Error(`Nothing was sent: task ${id} is open in another thread. Message it from there, or after that thread closes.`)
     const state = () => { const { run, status } = this.statusOf(this.find(thread, id), live.get(id)); return { run, status } }
     if (requestId && found?.taken.has(requestId)) return { task: id, ...state() }
     const task = found ?? this.reopen(thread, row, message)
@@ -280,8 +279,6 @@ export class Delegations {
     return ran
   }
 
-  /** Whether another host launched the live task, and so gets its messages. */
-  private elsewhere({ launched }: ThreadTasks, id: string) { return this.live.has(id) && !launched.has(id) }
   private tasks({ host }: ThreadTasks) { return this.agents.store.listTasks(host.threadId) }
   private find(thread: ThreadTasks, id: string): MirroredThreadMeta {
     const tasks = this.tasks(thread), row = tasks.find((t) => t.id === id)
@@ -292,12 +289,12 @@ export class Delegations {
   private statusOf(row: MirroredThreadMeta, live: LiveTask | undefined, options?: Parameters<typeof taskStatus>[3]) { return taskStatus(row, taskResults(this.agents.store, [row])(row), live, options) }
   /** The status a tool returns. The agent has then seen the result in it, unless it gave up on the call. */
   private read(thread: ThreadTasks, id: string, { timedOut: waitTimedOut, gaveUp }: WaitEnd = { timedOut: false, gaveUp: false }): TaskStatus {
-    const row = this.find(thread, id), task = this.live.get(id), elsewhere = this.elsewhere(thread, id)
-    if (!elsewhere && !gaveUp) {
+    const row = this.find(thread, id), task = this.live.get(id)
+    if (!gaveUp) {
       if (!task?.running) this.agents.store.markTaskRunDelivered(id, row.task!.run)
       else for (const { type, requestId } of task.pending) if (type === "question") task.hear(requestId, true)
     }
-    return this.statusOf(row, task, { waitTimedOut, elsewhere })
+    return this.statusOf(row, task, { waitTimedOut })
   }
   private readRun(thread: ThreadTasks, id: string, run: number): TaskStatus {
     const { store } = this.agents, row = this.find(thread, id), task = row.task!
@@ -305,10 +302,10 @@ export class Delegations {
     if (run > task.run) throw new Error(`Run ${run} of task ${id} has not started. Its latest run is ${task.run}.`)
     const result = store.getTaskRun(id, run)
     if (!result) throw new Error(`Comet has no result of run ${run} of task ${id}. Read what the task said in it with task_read.`)
-    if (!this.elsewhere(thread, id)) store.markTaskRunDelivered(id, run)
+    store.markTaskRunDelivered(id, run)
     return taskStatus({ ...row, task: { ...task, run } }, { result, unread: [] }, undefined)
   }
-  private nextResult(thread: ThreadTasks, task: DelegatedTask, id: string, ms: number, signal: AbortSignal) { return task.wait(ms, signal, (end) => this.read(thread, id, end), !this.elsewhere(thread, id)) }
+  private nextResult(thread: ThreadTasks, task: DelegatedTask, id: string, ms: number, signal: AbortSignal) { return task.wait(ms, signal, (end) => this.read(thread, id, end)) }
 }
 
 function refuseIfStopping({ refusal }: ThreadTasks) { if (refusal) throw new Error(refusal) }

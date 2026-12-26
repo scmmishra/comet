@@ -1,9 +1,9 @@
 import type { TurnOutcome } from "@comet/plugin"
-import { followUpFor, isSlashCommand, type AgentId, type CoreMessage, type FollowUp, type ImageAttachment, type ProjectPart, type TabInfo, type ThreadEvent, type ThreadItem } from "@comet/protocol"
+import { followUpFor, isSlashCommand, type AgentId, type CoreMessage, type FollowUp, type ImageAttachment, type ProjectPart, type RunSettings, type TabInfo, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import { canSteer, type Driver, type DriverSession, type Rewound } from "../engine/driver"
 import { Receipts, type Receipted } from "../engine/receipts"
 import type { Agents } from "../engine/registry"
-import type { LoopStore } from "../engine/store"
+import type { LoopStore, MirroredThreadMeta } from "../engine/store"
 import type { Delegations, Handoffs } from "../delegate/delegations"
 import type { TaskNews } from "../delegate/news"
 import { withStopNote, type StopNote } from "../delegate/task"
@@ -22,14 +22,22 @@ import { SHOW_TOOLS } from "../visuals/show"
 import { createWorktree, matchingFolder, samePath } from "../engine/git/worktrees"
 import { DeltaCoalescer } from "./coalescer"
 import { LiveState } from "./live-state"
-import { handOffAgain, keyedId, refAgent, refSession, tabQueueOwner } from "./state"
+import { handOffAgain, refAgent, refSession, sameRunSettings, type WaitingMessage } from "./state"
 import { publicSessionId, tasksFrom, type Store } from "./store"
 import type { Transcripts } from "./transcripts"
 import { TurnWatch } from "./turn"
 import type { Turns } from "./turns"
 import { viewPaneTools } from "./view-pane"
 
-interface Live { readonly agent: AgentId; readonly session: DriverSession; readonly handoffs: Handoffs; readonly tools: SessionTools; readonly liveState: LiveState; move?: string; closing?: boolean; readonly receipts: Receipts<Sent> }
+/** The one open session of a thread, which every tab that shows the thread shares. */
+interface Live {
+  readonly threadId: string; readonly project: string; readonly pluginKey?: string; readonly agent: AgentId; readonly session: DriverSession; readonly handoffs: Handoffs
+  readonly tools: SessionTools; readonly liveState: LiveState; readonly receipts: Receipts<Sent>; move?: string; closing?: boolean
+  /** What the session runs with. Two tabs that show its thread may be set differently. */
+  settings: RunSettings
+  /** The last tab that showed the thread, for the news of a turn that ends while none does. */
+  lastTab: string
+}
 /** `newsId` is set on news of a task, so it goes back to the queue under its own id. */
 interface Sent extends Receipted { readonly newsId?: string | undefined }
 interface Message { readonly text: string; readonly images?: readonly ImageAttachment[]; readonly id?: string; readonly newWorktree?: boolean }
@@ -47,11 +55,12 @@ const THREAD_GONE = new Error("The message was not sent, since its thread left t
 const movable = (agent: Driver, key: string | undefined) => !!agent.movesThreads && !key
 // A task handed off from the session runs on after its call returns, and closing the session stops it.
 const busy = (live: Live) => live.session.busy || live.handoffs.running()
-const end = (live: Live) => { live.closing = true; live.session.close(); live.receipts.clear(); live.handoffs.close(); live.tools.close() }
+const shut = (live: Live) => { live.closing = true; live.session.close(); live.receipts.clear(); live.handoffs.close(); live.tools.close() }
 
 export class Sessions {
+  // By thread id. A session goes on while no tab shows its thread, until its turn and its tasks have ended.
   private readonly sessions = new Map<string, Live>()
-  private readonly parked = new Map<string, { readonly tabId: string; readonly project: string; readonly live: Live }>()
+  // By tab id.
   private readonly starting = new Map<string, Starting>()
   private readonly coalescer: DeltaCoalescer
   private lastActiveTurns = 0
@@ -59,70 +68,98 @@ export class Sessions {
   readonly handlers: Handlers<
     "tab.move" | "session.send" | "session.interrupt" | "session.forceStop" | "queue.send" | "queue.remove" | "queue.resume" | "tasks.stop" | "permission.answer" | "question.answer"
   > = {
-    "tab.move": ({ tabId, project }) => { this.requireUnstarted(tabId); this.closeSession(tabId); this.store.moveTab(tabId, project) },
+    "tab.move": ({ tabId, project }) => { this.requireUnstarted(tabId); this.endSession(tabId); this.store.moveTab(tabId, project) },
     "session.send": ({ tabId, text, images = [], followUp, newWorktree = false }, reply) => this.sendTyped(tabId, { text, images }, { followUp, newWorktree }, reply),
-    "session.interrupt": ({ tabId }) => { const l = this.sessions.get(tabId); if (!l) return; l.handoffs.stop(l.session.busy); this.syncCanStop(tabId, l); return l.session.interrupt() },
-    "session.forceStop": ({ tabId }) => { if (this.sessions.get(tabId)?.session.forceStop()) this.close(tabId) },
+    "session.interrupt": ({ tabId }) => { const l = this.liveOf(tabId); if (!l) return; l.handoffs.stop(l.session.busy); this.syncCanStop(l); return l.session.interrupt() },
+    "session.forceStop": ({ tabId }) => { const l = this.liveOf(tabId); if (l?.session.forceStop()) this.close(...this.store.tabsShowing(l.threadId).map((t) => t.id)) },
     "queue.send": ({ tabId, id }) => this.sendQueued(tabId, id),
     "queue.remove": ({ tabId, id }, reply) => this.removeQueued(tabId, id, reply),
     "queue.resume": ({ tabId }) => { this.store.setQueueHeld(tabId, false); this.sendNextQueued(tabId) },
-    "tasks.stop": async ({ tabId, ids }) => { const l = this.sessions.get(tabId); if (!l) return; const rest = ids.filter((id) => !l.handoffs.stopTask(id)); this.syncCanStop(tabId, l); if (rest.length) await l.session.stopTasks?.(rest) },
-    "permission.answer": ({ tabId, requestId, answer }) => { const l = this.sessions.get(tabId); if (l && !l.handoffs.answerPermission(requestId, answer)) l.session.answerPermission(requestId, answer) },
-    "question.answer": ({ tabId, requestId, answers }) => { const l = this.sessions.get(tabId); if (l && !l.handoffs.answerQuestion(requestId, answers)) l.session.answerQuestion(requestId, answers) },
+    "tasks.stop": async ({ tabId, ids }) => { const l = this.liveOf(tabId); if (!l) return; const rest = ids.filter((id) => !l.handoffs.stopTask(id)); this.syncCanStop(l); if (rest.length) await l.session.stopTasks?.(rest) },
+    "permission.answer": ({ tabId, requestId, answer }) => { const l = this.liveOf(tabId); if (l && !l.handoffs.answerPermission(requestId, answer)) l.session.answerPermission(requestId, answer) },
+    "question.answer": ({ tabId, requestId, answers }) => { const l = this.liveOf(tabId); if (l && !l.handoffs.answerQuestion(requestId, answers)) l.session.answerQuestion(requestId, answers) },
   }
 
   constructor(private readonly store: Store, private readonly turns: Turns, private readonly transcripts: Transcripts, private readonly hooks: SessionHooks) {
     this.coalescer = new DeltaCoalescer((tabId, event) => this.hooks.broadcast({ type: "session.event", tabId, event }), 12, (tabId) => this.store.frontTab()?.id === tabId)
   }
 
+  private liveOf(tabId: string): Live | undefined { const id = this.store.threadIdOf(tabId); return id ? this.sessions.get(id) : undefined }
+  /** The message on its way to the tab's thread, from any tab that shows it. */
+  private startingOf(tabId: string): Starting | undefined {
+    const own = this.starting.get(tabId), id = own ? undefined : this.store.threadIdOf(tabId)
+    return own ?? (id ? this.store.tabsShowing(id).map((t) => this.starting.get(t.id)).find(Boolean) : undefined)
+  }
+  private push(threadId: string, event: ThreadEvent) { for (const { id } of this.store.tabsShowing(threadId)) this.coalescer.push(id, event) }
+
   flush(tabId: string) { this.coalescer.flush(tabId) }
-  hasLive(tabId: string) { return !!this.sessions.get(tabId)?.liveState.active }
-  liveItemIds(tabId: string): ReadonlySet<string> { return this.sessions.get(tabId)?.liveState.itemIds() ?? new Set() }
+  hasLive(tabId: string) { return !!this.liveOf(tabId)?.liveState.active }
+  liveItemIds(tabId: string): ReadonlySet<string> { return this.liveOf(tabId)?.liveState.itemIds() ?? new Set() }
   // Deltas still in the coalescer would reach a client twice: once in the merged items and again when they flush.
-  mergeLiveItems(tabId: string, persisted: readonly ThreadItem[]): ThreadItem[] { this.flush(tabId); const l = this.sessions.get(tabId); return l ? l.liveState.mergeItems(persisted) : [...persisted] }
+  mergeLiveItems(tabId: string, persisted: readonly ThreadItem[]): ThreadItem[] { this.flush(tabId); return this.liveOf(tabId)?.liveState.mergeItems(persisted) ?? [...persisted] }
   // Sends the session's state that no item carries. A client drops that state with every `session.history`, so each one
   // sent for a tab that may have a live session is followed by this.
   catchUp(tabId: string, send: Send, includeRequests = false) {
-    const l = this.sessions.get(tabId)
+    const l = this.liveOf(tabId)
     if (!l) return
     for (const event of l.liveState.catchUpEvents(l.handoffs.pending(), includeRequests)) send({ type: "session.event", tabId, event })
     if (l.move) send({ type: "tab.moving", tabId, project: l.move })
   }
   // Tells when a task starts or ends between turns. A turn's own status carries the rest. A session that closes in a
   // turn may no longer be busy, and must not read as a turn that ended.
-  private syncCanStop(tabId: string, live: Live) {
+  private syncCanStop(live: Live) {
     const canStop = busy(live)
     if (live.liveState.busy || live.liveState.canStop === canStop) return
     const event: ThreadEvent = { kind: "status", busy: false, canStop }
     live.liveState.take(event)
-    if (this.sessions.get(tabId) === live) this.coalescer.push(tabId, event)
+    if (this.sessions.get(live.threadId) === live) this.push(live.threadId, event)
   }
-  movingTo(tabId: string) { return this.sessions.get(tabId)?.move }
-  working(tabId: string) { const l = this.sessions.get(tabId); return (!!l && busy(l)) || this.starting.has(tabId) }
+  movingTo(tabId: string) { return this.liveOf(tabId)?.move }
+  working(tabId: string) { const l = this.liveOf(tabId); return (!!l && busy(l)) || !!this.startingOf(tabId) }
   requireIdle(tabId: string, action: string) {
     if (!this.working(tabId)) return
-    if (this.starting.has(tabId) || this.sessions.get(tabId)?.session.busy) throw new Error(`Stop ${this.agent(tabId).name} before you ${action}.`)
+    if (this.startingOf(tabId) || this.liveOf(tabId)?.session.busy) throw new Error(`Stop ${this.agent(tabId).name} before you ${action}.`)
     throw new Error(`Wait for the subagents this thread started, or stop them, before you ${action}.`)
   }
   restoreFiles(tabId: string, messageId: string) { return this.live(this.store.tab(tabId)).session.restoreFiles!(messageId) }
-  rewindLive(tabId: string, messageId: string): Promise<Rewound> | undefined { const l = this.sessions.get(tabId); return l && this.agent(tabId).features.includes("live-rewind") ? l.session.rewind!(messageId) : undefined }
-  close(tabId: string) { this.closeSession(tabId); this.coalescer.drop(tabId); this.starting.delete(tabId); this.notifyActiveTurns(); this.store.setQueueHeld(tabId, true) }
-  closeSession(tabId: string) { this.coalescer.flush(tabId); const l = this.sessions.get(tabId); if (l) { this.setMove(tabId, l, undefined); end(l) } this.sessions.delete(tabId); this.notifyActiveTurns() }
+  rewindLive(tabId: string, messageId: string): Promise<Rewound> | undefined { const l = this.liveOf(tabId); return l && this.agent(tabId).features.includes("live-rewind") ? l.session.rewind!(messageId) : undefined }
+  /** Lets the tabs go. A thread that none but them shows ends its session and holds its queue. */
+  close(...tabIds: string[]) {
+    const threadIds = new Set(tabIds.flatMap((id) => this.store.threadIdOf(id) ?? []))
+    const shown = [...threadIds].filter((id) => this.store.tabsShowing(id).some((t) => !tabIds.includes(t.id)))
+    for (const id of threadIds) if (!shown.includes(id)) this.end(this.sessions.get(id))
+    for (const id of tabIds) { this.coalescer.drop(id); this.starting.delete(id) }
+    this.notifyActiveTurns()
+    for (const id of threadIds) if (!shown.includes(id)) this.store.setQueueHeldFor(id, true)
+    // What waited for a message that a closed tab was sending goes out from another tab.
+    for (const id of shown) { const other = this.store.tabsShowing(id).find((t) => !tabIds.includes(t.id))!; this.sendNextQueued(other.id) }
+  }
+  /** Ends the session of the tab's thread, unless another tab shows the thread. */
+  closeSession(tabId: string) {
+    const live = this.liveOf(tabId)
+    if (live && this.store.tabsShowing(live.threadId).some((t) => t.id !== tabId)) this.coalescer.flush(tabId); else this.endSession(tabId)
+  }
+  /** Ends the session of the tab's thread, also for the other tabs that show it. */
+  endSession(tabId: string) { this.coalescer.flush(tabId); this.end(this.liveOf(tabId)) }
+  private end(live: Live | undefined) {
+    if (!live || live.closing) return
+    for (const { id } of this.store.tabsShowing(live.threadId)) this.coalescer.flush(id)
+    this.setMove(live, undefined); shut(live); this.sessions.delete(live.threadId)
+    this.releaseProjectIfUnused(live.project); this.notifyActiveTurns()
+  }
   closeAll() {
     this.coalescer.close(); this.starting.clear()
-    for (const l of [...this.sessions.values(), ...[...this.parked.values()].map((p) => p.live)]) end(l)
+    for (const l of this.sessions.values()) shut(l)
     this.notifyActiveTurns()
   }
   // A message still starting or a session with running subagents counts as active, so a drain waits for them.
   // Long-lived background shell tasks do not block an idle drain indefinitely.
   activeTurnCount(): number {
     const running = new Set<DriverSession>()
-    for (const l of [...this.sessions.values(), ...[...this.parked.values()].map((p) => p.live)]) {
-      if (l.session.busy || l.liveState.hasRunningSubagents()) running.add(l.session)
-    }
+    for (const l of this.sessions.values()) if (l.session.busy || l.liveState.hasRunningSubagents()) running.add(l.session)
     let starting = 0
     for (const [tabId, entry] of this.starting) {
-      const live = this.sessions.get(tabId)
+      const live = this.liveOf(tabId)
       if (!entry.pause && !(live && running.has(live.session))) starting++
     }
     return running.size + starting
@@ -135,26 +172,16 @@ export class Sessions {
   }
   private agent(tabId: string): Driver { return this.hooks.agents.get(this.store.agentOf(tabId)) }
   releaseProjectIfUnused(project: string) {
-    if (!this.store.saved.tabs.some((t) => t.project === project) && ![...this.parked.values()].some((p) => p.project === project)) {
-      this.hooks.projectClosed?.(project)
-    }
+    if (!this.store.saved.tabs.some((t) => t.project === project) && ![...this.sessions.values()].some((l) => l.project === project)) this.hooks.projectClosed?.(project)
   }
-  // A parked session stays while its turn or a task it handed off runs.
-  private releaseParked(live: Live) {
-    if (busy(live)) return
-    for (const [id, p] of this.parked) if (p.live === live) { this.parked.delete(id); end(p.live); this.releaseProjectIfUnused(p.project) }
-    this.notifyActiveTurns()
-  }
-  closeParkedFor(project: string) {
-    for (const [id, p] of [...this.parked.entries()]) if (p.project === project) { this.parked.delete(id); end(p.live) }
-    this.notifyActiveTurns()
-  }
-  private started(tabId: string) { const r = this.store.threadRow(tabId); return !!(r && (publicSessionId(r) || r.handoff)) || !!this.sessions.get(tabId)?.session.busy }
+  private closeIfUnshown(live: Live) { if (!busy(live) && !this.store.tabsShowing(live.threadId).length) this.end(live) }
+  closeUnshownFor(project: string) { for (const l of [...this.sessions.values()]) if (l.project === project && !this.store.tabsShowing(l.threadId).length) this.end(l) }
+  private started(tabId: string) { const r = this.store.threadRow(tabId); return !!(r && (publicSessionId(r) || r.handoff)) || !!this.liveOf(tabId)?.session.busy }
   private requireWorktreeAhead(tabId: string) { if (this.started(tabId)) throw new Error("The message was to start a thread in a new worktree, but the tab’s thread has already started. Edit the message to send it here.") }
   private requireUnstarted(tabId: string) {
     this.store.tab(tabId)
     if (this.store.threadKeyOf(tabId)) throw new Error("A plugin's thread stays in the folder its key belongs to.")
-    if (this.started(tabId) || this.starting.has(tabId)) throw new Error("A tab can change its project only before its thread starts.")
+    if (this.started(tabId) || this.startingOf(tabId)) throw new Error("A tab can change its project only before its thread starts.")
   }
 
   private async sendTyped(tabId: string, message: Message, { followUp, newWorktree }: { followUp?: FollowUp; newWorktree: boolean }, reply: Send) {
@@ -165,21 +192,21 @@ export class Sessions {
       else if (newWorktree) reply({ type: "worktree.waitEnded", tabId, again: false })
       throw why
     }
-    try { checkImages(images); if (newWorktree && !this.starting.has(tabId)) this.requireUnstarted(tabId) } catch (e) { giveBack(e) }
+    try { checkImages(images); if (newWorktree && !this.startingOf(tabId)) this.requireUnstarted(tabId) } catch (e) { giveBack(e) }
     await this.send(tabId, message, followUp, newWorktree).catch((e) => { if (e instanceof Unsent) giveBack(e.cause, e.settled); throw e })
   }
 
   private async send(tabId: string, message: Message, followUp: FollowUp = "steer", newWorktree = false) {
-    const running = this.sessions.get(tabId)?.session
+    const running = this.liveOf(tabId)?.session, starting = this.startingOf(tabId)
     if (running?.busy && followUpFor(message.text, followUp) === "steer" && canSteer(this.agent(tabId), running)) return running.steer!(message.text, message.images)
-    if (running?.busy || this.starting.has(tabId)) return void this.store.addQueue(tabId, message.text, message.images ?? [], !!this.starting.get(tabId)?.newWorktree)
+    if (running?.busy || starting) return void this.store.addQueue(tabId, message.text, message.images ?? [], !!starting?.newWorktree)
     if (!newWorktree) return this.start(tabId, message)
     const queued = this.store.addQueue(tabId, message.text, message.images ?? [], true, true)
     await this.start(tabId, queued).catch((e) => { if (e instanceof Unsent && !e.settled) this.store.removeQueue(tabId, queued.id); throw e })
   }
 
   private async start(tabId: string, message: Message) {
-    const still = this.store.watch(tabId), starting: Starting = { ...message }, current = () => still() && this.starting.get(tabId) === starting
+    const still = this.store.watch(tabId), from = this.store.threadIdOf(tabId), starting: Starting = { ...message }, current = () => still() && this.starting.get(tabId) === starting
     let handed = false
     try {
       const { project } = this.store.tab(tabId)
@@ -190,27 +217,30 @@ export class Sessions {
       if (starting.newWorktree) {
         const folder = await createWorktree(project, starting.text, (detail) => this.hooks.broadcast({ type: "error", message: "The worktree was made, but the repo’s post-checkout hook failed in it", detail }))
         if (!current()) throw new Error(`The message was not sent, since ${starting.settled === "removed" ? "you removed it" : "its thread left the tab first"}. The worktree made for it stays, at ${folder}.`)
-        this.closeSession(tabId); this.store.moveTab(tabId, folder)
-        if (this.store.findTab(tabId)) this.store.loopStore.clearQueueWorktreeFlag(tabQueueOwner(tabId))
+        this.endSession(tabId); this.store.moveTab(tabId, folder)
+        this.store.loopStore.clearQueueWorktreeFlag(this.store.ensureThreadId(tabId))
         starting.newWorktree = false
       }
       if (current()) await this.turns.begin(tabId)
       const inContext = current() ? await this.withContext(tabId, starting.text) : starting.text
       if (!current()) throw THREAD_GONE
       const { id, text, images = [] } = starting
-      this.store.dropStrayNews(tabId)
-      if (id && !this.store.loopStore.hasQueueItem(tabQueueOwner(tabId), id)) { this.starting.delete(tabId); this.notifyActiveTurns(); return this.sendNextQueued(tabId) }
-      if (this.sessions.get(tabId)?.session.busy) return void (id || this.store.addQueue(tabId, text, images, false))
-      const live = this.live(this.store.tab(tabId)), note = live.handoffs.stopNote()
+      if (id && !this.store.keepsQueued(tabId, id)) { this.starting.delete(tabId); this.notifyActiveTurns(); return this.sendNextQueued(tabId) }
+      if (this.liveOf(tabId)?.session.busy) return void (id || this.store.addQueue(tabId, text, images, false))
+      const tab = this.store.tab(tabId), live = this.live(tab)
+      // A session another tab opened runs as that tab was set. A tab may name another agent than its running thread has.
+      if (tab.agent === live.agent && !sameRunSettings(tab, live.settings)) this.configure(tab)
+      const note = live.handoffs.stopNote()
       handed = true
       if (id) this.store.removeQueue(tabId, id)
       this.deliver(live, "send", { id, text, images }, inContext, note)
     } catch (error) {
       if (still() && !starting.settled) this.store.setQueueHeld(tabId, true)
-      const waits = !current() && !!starting.id && this.store.keepsQueued(tabId, starting.id)
+      // A cleared plugin thread passes its messages on to the tab's next thread. Else they stay in the thread the tab left.
+      const waits = !current() && !!starting.id && (this.store.keepsQueued(tabId, starting.id) || (!!from && this.store.loopStore.hasQueueItem(from, starting.id)))
       throw handed ? error : new Unsent(error, starting.settled ?? (waits ? "waits" : undefined))
     } finally { if (this.starting.get(tabId) === starting) { this.starting.delete(tabId); this.notifyActiveTurns() } }
-    void this.turns.recordBranch(tabId)
+    void this.turns.recordBranch(this.store.ensureThreadId(tabId))
   }
 
   /** Gives the message to the agent as `inContext`, after the note. */
@@ -235,52 +265,59 @@ export class Sessions {
 
   private async sendQueued(tabId: string, id: string) {
     const queued = this.store.queue(tabId).messages.find((m) => m.id === id)
-    if (!queued || this.starting.has(tabId)) return
+    if (!queued || this.startingOf(tabId)) return
     if (queued.newWorktree) this.requireWorktreeAhead(tabId)
-    const live = this.sessions.get(tabId)
+    const live = this.liveOf(tabId)
     if (!live?.session.busy) return this.start(tabId, queued).catch((e) => Promise.reject(e instanceof Unsent ? e.cause : e))
     if (canSteer(this.agent(tabId), live.session)) { this.deliver(live, "steer", queued); this.store.removeQueue(tabId, id) }
   }
   private removeQueued(tabId: string, id: string, reply: Send) {
-    const removed = this.store.queue(tabId).messages.find((m) => m.id === id), starting = this.starting.get(tabId), going = starting?.id === id
+    const removed = this.store.queue(tabId).messages.find((m) => m.id === id), starting = this.startingOf(tabId), going = starting?.id === id
     this.store.removeQueue(tabId, id)
     if (!removed?.newWorktree || (starting?.newWorktree && !going)) return
     reply({ type: "worktree.waitEnded", tabId, again: true })
-    if (going) { starting.settled = "removed"; this.starting.delete(tabId); this.notifyActiveTurns(); this.sendNextQueued(tabId) }
+    if (going) { starting.settled = "removed"; for (const [tab, entry] of this.starting) if (entry === starting) this.starting.delete(tab); this.notifyActiveTurns(); this.sendNextQueued(tabId) }
   }
   private sendNextQueued(tabId: string) {
-    if (this.starting.has(tabId) || this.sessions.get(tabId)?.session.busy) return
+    if (this.startingOf(tabId) || this.liveOf(tabId)?.session.busy) return
     const next = this.store.nextQueued(tabId)
     if (next) this.start(tabId, next).catch((e) => this.hooks.broadcast({ type: "error", message: "Comet could not send a queued message", detail: errorMessage(e) }))
   }
 
   leaveAgent(tabId: string, left: TabInfo) {
-    const live = this.sessions.get(tabId), ls = this.store.loopStore
-    if (live && !busy(live) && live.agent !== this.store.agentOf(tabId)) this.closeSession(tabId)
+    const live = this.liveOf(tabId), ls = this.store.loopStore
+    if (live && !busy(live) && live.agent !== this.store.agentOf(tabId)) this.endSession(tabId)
     const row = this.store.threadRow(tabId), sessionId = row ? publicSessionId(row) : undefined, agent = row?.agent ?? left.agent
-    if ((live && busy(live)) || this.starting.has(tabId)) return void (sessionId && this.hooks.broadcast({ type: "thread.session", tabId, sessionId, agent }))
+    if ((live && busy(live)) || this.startingOf(tabId)) return void (sessionId && this.hooks.broadcast({ type: "thread.session", tabId, sessionId, agent }))
     if (sessionId && row && agent === left.agent) {
       this.closeSession(tabId)
-      this.store.bindThread(tabId, ls.createThread({
+      this.handOver(tabId, row.id, ls.createThread({
         project: this.store.projectOf(tabId), branch: row.branch, pluginKey: row.pluginKey, threadStart: row.threadStart, turnFrom: row.turnFrom, turnTo: row.turnTo,
         handoff: { from: row.id, fromModel: left.model, ...(row.rewind ? { rewind: row.rewind } : {}) },
       }))
     } else if (row?.handoff && !sessionId) {
       const h = row.handoff, source = this.transcripts.resolveHandoffSource(h.from), sourceAgent = source?.agent ?? refAgent(h.from)
       if (sourceAgent === this.store.tab(tabId).agent) {
-        const pendingId = this.store.threadIdOf(tabId), targetId = source?.id ?? ls.ensureByNative(sourceAgent, refSession(h.from), this.store.projectOf(tabId))
+        const targetId = source?.id ?? ls.ensureByNative(sourceAgent, refSession(h.from), this.store.projectOf(tabId))
         if (h.rewind) ls.updateThreadById(targetId, { rewind: h.rewind })
-        if (pendingId && pendingId !== targetId) ls.moveTasks(pendingId, targetId)
-        this.store.bindThread(tabId, targetId)
-        if (pendingId && pendingId !== targetId) ls.deleteById(pendingId)
+        this.handOver(tabId, row.id, targetId)
+        if (row.id !== targetId && !this.store.tabsShowing(row.id).length) { ls.moveTasks(row.id, targetId); ls.deleteById(row.id) }
       }
     } else return
     void this.showAgain(tabId)
   }
+  /** Puts the tab on the next row of its thread. The queue goes along, unless another tab still shows the row the tab leaves. */
+  private handOver(tabId: string, from: string, to: string) {
+    if (this.store.tabsShowing(from).every((t) => t.id === tabId)) this.store.loopStore.moveQueue(from, to)
+    this.store.bindThread(tabId, to)
+  }
   configure(tab: TabInfo) {
-    const live = this.sessions.get(tab.id), failed = (message: string) => (e: unknown) => this.hooks.broadcast({ type: "error", message, detail: errorMessage(e) })
-    live?.session.configure(tab).catch(failed("Comet could not change how the thread runs"))
-    live?.handoffs.followMode().catch(failed("Comet could not change how the thread’s subagents run"))
+    const live = this.liveOf(tab.id), failed = (message: string) => (e: unknown) => this.hooks.broadcast({ type: "error", message, detail: errorMessage(e) })
+    if (live) {
+      live.settings = tab
+      live.session.configure(tab).catch(failed("Comet could not change how the thread runs"))
+      live.handoffs.followMode().catch(failed("Comet could not change how the thread’s subagents run"))
+    }
     const row = this.store.threadRow(tab.id)
     if (row?.handoff && !publicSessionId(row)) void this.showAgain(tab.id)
   }
@@ -289,163 +326,172 @@ export class Sessions {
   async openKey(tabId: string, { key, title, prompt }: KeyedThread) {
     const leaving = this.store.threadRow(tabId)
     if (leaving?.pluginKey === key) return
-    const { project } = this.store.tab(tabId), starting = this.starting.get(tabId), liveOld = this.sessions.get(tabId)
+    const { project } = this.store.tab(tabId), starting = this.starting.get(tabId), left = this.liveOf(tabId), ls = this.store.loopStore
     this.starting.delete(tabId)
     this.notifyActiveTurns()
-    if (liveOld && busy(liveOld) && leaving?.pluginKey) { this.sessions.delete(tabId); this.parked.set(keyedId(project, leaving.pluginKey), { tabId, project, live: liveOld }) } else this.closeSession(tabId)
-    const beforeQ = this.store.queue(tabId)
-    if (!leaving?.pluginKey) {
-      for (const { id, text, images = [] } of beforeQ.messages.toReversed()) { if (starting?.id === id) starting.settled = "returned"; if (!isTaskMessage(text)) this.hooks.broadcast({ type: "session.unsent", tabId, text, images, newWorktree: false }) }
-      this.store.loopStore.deleteQueue(tabQueueOwner(tabId))
-    } else this.store.parkKeyed(tabId, project, leaving.pluginKey, leaving.id)
-    const shownElsewhere = this.store.findTabShowingKey(project, key)
-    this.store.bindThread(tabId, this.store.takeKeyed(tabId, project, key) ?? (shownElsewhere ? this.store.threadIdOf(shownElsewhere.id) : undefined) ?? this.store.loopStore.createThread({ project, pluginKey: key }))
-    const afterQ = this.store.queue(tabId)
-    if (beforeQ.messages.length || beforeQ.held || afterQ.messages.length || afterQ.held) this.store.broadcastQueue(tabId, afterQ)
-    const still = this.store.watch(tabId), keyStr = keyedId(project, key), back = this.parked.get(keyStr)
-    const live = back?.tabId === tabId ? (this.parked.delete(keyStr), this.sessions.set(tabId, back.live), back.live) : undefined
+    if (left && busy(left) && leaving?.pluginKey) { left.lastTab = tabId; this.coalescer.flush(tabId) } else this.closeSession(tabId)
+    if (leaving?.pluginKey) ls.setKeyedThread(project, leaving.pluginKey, leaving.id)
+    const waited = leaving && !leaving.pluginKey ? this.store.queue(tabId).messages : []
+    const shownIn = this.store.findTabShowingKey(project, key)
+    this.store.bindThread(tabId, ls.takeKeyedThread(project, key)?.id ?? (shownIn ? this.store.threadIdOf(shownIn.id) : undefined) ?? ls.createThread({ project, pluginKey: key }))
+    if (leaving && waited.length) this.returnToComposer(tabId, leaving, waited, starting)
+    const still = this.store.watch(tabId)
     if (title) this.hooks.broadcast({ type: "tab.title", tabId, title })
     const items = await this.transcripts.read(tabId)
     if (!still()) return
-    const merged = this.mergeLiveItems(tabId, items), running = live?.session.busy ?? false
+    const merged = this.mergeLiveItems(tabId, items), running = this.liveOf(tabId)?.session.busy ?? false, working = this.working(tabId)
     this.hooks.broadcast(this.transcripts.message(tabId, running && merged.at(-1)?.type === "result" ? merged.slice(0, -1) : merged))
     this.catchUp(tabId, this.hooks.broadcast)
     this.transcripts.fillContext(tabId)
     if (!running) this.sendNextQueued(tabId)
-    if (!this.store.thread(tabId).sessionId && prompt) await this.send(tabId, { text: prompt }).catch((e) => { if (!(e instanceof Unsent && e.cause === THREAD_GONE)) throw e })
+    if (!working && !this.store.thread(tabId).sessionId && prompt) await this.send(tabId, { text: prompt }).catch((e) => { if (!(e instanceof Unsent && e.cause === THREAD_GONE)) throw e })
   }
 
-  private askMove(tabId: string, live: Live, dir: string): string {
-    const project = this.store.projectOf(tabId), to = isProjectFolder(dir) ? matchingFolder(project, dir) : undefined
+  /** Gives the user back what waited in a thread the tab left. Reports of its tasks stay there. */
+  private returnToComposer(tabId: string, left: MirroredThreadMeta, waited: readonly WaitingMessage[], starting: Starting | undefined) {
+    const own = waited.filter((m) => !isTaskMessage(m.text))
+    if (starting && own.some((m) => m.id === starting.id)) starting.settled = "returned"
+    for (const { text, images = [] } of own.toReversed()) this.hooks.broadcast({ type: "session.unsent", tabId, text, images, newWorktree: false })
+    this.store.setQueueFor(left.id, waited.filter((m) => !own.includes(m)), !this.store.tabsShowing(left.id).length || undefined)
+  }
+
+  private askMove(live: Live, dir: string): string {
+    const { project } = live, to = isProjectFolder(dir) ? matchingFolder(project, dir) : undefined
     if (!to) throw new Error(`${dir} is not a checkout of this project's repo.`)
-    this.setMove(tabId, live, samePath(to, project) ? undefined : to)
+    this.setMove(live, samePath(to, project) ? undefined : to)
     return to
   }
-  private setMove(tabId: string, live: Live, to: string | undefined) {
+  private setMove(live: Live, to: string | undefined) {
     if (live.move === to) return
     live.move = to
-    this.hooks.broadcast({ type: "tab.moving", tabId, ...(to ? { project: to } : {}) })
+    for (const { id } of this.store.tabsShowing(live.threadId)) this.hooks.broadcast({ type: "tab.moving", tabId: id, ...(to ? { project: to } : {}) })
   }
-  private async moveThread(tabId: string, live: Live, lastMessage: () => string | undefined) {
-    const to = live.move, row = this.store.threadRow(tabId)
-    if (!to || !row?.nativeSessionId) return
-    const startsOver = await this.turns.startIn(to)
+  private async moveThread(live: Live, lastMessage: () => string | undefined) {
+    const { threadId, move: to } = live, tab = this.store.primaryTab(threadId)
+    if (!to || !tab || !this.store.threadRow(tab.id)?.nativeSessionId) return
+    const startsOver = await this.turns.startIn(to), tabs = this.store.tabsShowing(threadId)
     // Closing the session also stops the agent's own subagents, so the move waits for a turn that ends with none running.
-    if (this.sessions.get(tabId) !== live || busy(live) || live.move !== to || this.starting.has(tabId) || live.liveState.hasRunningSubagents()) return
-    try { this.store.moveTab(tabId, to) } finally { this.setMove(tabId, live, undefined) }
+    if (this.sessions.get(threadId) !== live || !tabs.length || busy(live) || live.move !== to || tabs.some((t) => this.starting.has(t.id)) || live.liveState.hasRunningSubagents()) return
+    try { for (const { id } of tabs) this.store.moveTab(id, to) } finally { this.setMove(live, undefined) }
     const movedAt = lastMessage()
-    this.store.loopStore.updateThreadById(row.id, { project: to, ...(movedAt ? { movedAt } : {}) })
-    this.store.updateThread(tabId, { ...startsOver, ...(movedAt ? { movedAt } : {}) }); this.closeSession(tabId)
+    this.store.loopStore.updateThreadById(threadId, { project: to })
+    this.store.updateThreadFor(threadId, { ...startsOver, ...(movedAt ? { movedAt } : {}) }); this.end(live)
   }
 
   private live(tab: TabInfo): Live {
-    const found = this.sessions.get(tab.id)
+    const ls = this.store.loopStore, threadId = this.store.ensureThreadId(tab.id), found = this.sessions.get(threadId)
     if (found) return found
-    const ls = this.store.loopStore, threadId = this.store.ensureThreadId(tab.id), row = ls.getThreadById(threadId)!
+    const row = ls.getThreadById(threadId)!, { project } = tab
     const { pluginKey: key, rewind, handoff } = row, agent = this.agent(tab.id), from = tasksFrom(row)
-    // The tasks go with a thread once its next agent takes over, so one that goes back first still has them.
-    if (from) ls.moveTasks(from, threadId)
+    // The tasks go with a thread once its next agent takes over, so one that goes back first still has them. A thread still open in another tab keeps them.
+    if (from && !this.sessions.has(from)) ls.moveTasks(from, threadId)
     let created: Live | undefined
     const early: (() => void)[] = []
     const onceReady = (run: (live: Live) => void) => (created ? run(created) : void early.push(() => run(created!)))
-    const current = () => !!created && this.sessions.get(tab.id) === created
+    const current = () => !!created && this.sessions.get(threadId) === created
+    const eachTab = (run: (tabId: string) => void) => { if (current()) for (const { id } of this.store.tabsShowing(threadId)) run(id) }
     const wake = (news: TaskNews) => {
       const live = created
       if (!live || live.closing) return
-      if (current() && live.session.busy && canSteer(this.agent(tab.id), live.session)) return this.deliver(live, "steer", news)
-      // The answer waits in the thread's queue, which outlives the session and follows a plugin thread out of its tab.
-      const shows = current() ? tab.id : key ? this.store.findTabShowingKey(tab.project, key)?.id : undefined
-      if (shows) { this.store.setQueue(shows, [...this.store.queue(shows).messages, news]); this.sendNextQueued(shows) } else if (key) this.store.putFirstKeyedQueue(tab.project, key, [news])
+      if (live.session.busy && canSteer(agent, live.session)) return this.deliver(live, "steer", news)
+      // The answer waits in the thread's queue, which outlives the session.
+      this.store.setQueueFor(threadId, [...ls.getQueue(threadId).messages, news]); this.sendNextFor(threadId)
     }
-    const taskEnded = () => onceReady((live) => { this.syncCanStop(tab.id, live); if (!current()) this.releaseParked(live) })
-    const handoffs = this.hooks.delegations.open({ threadId, wake, taskEnded, escapesMidPromptSlashCommands: agent.escapesMidPromptSlashCommands, project: tab.project, settings: () => this.store.findTab(tab.id) ?? tab, emit: (e) => onceReady((live) => {
+    const taskEnded = () => onceReady((live) => { this.syncCanStop(live); this.closeIfUnshown(live) })
+    const handoffs = this.hooks.delegations.open({ threadId, wake, taskEnded, escapesMidPromptSlashCommands: agent.escapesMidPromptSlashCommands, project, settings: () => created?.settings ?? tab, emit: (e) => onceReady((live) => {
       live.liveState.take(e)
-      if (current()) this.coalescer.push(tab.id, e)
-      if (e.kind === "subagent" || e.kind === "subagent.meta") { this.notifyActiveTurns(); this.syncCanStop(tab.id, live) }
+      if (current()) this.push(threadId, e)
+      if (e.kind === "subagent" || e.kind === "subagent.meta") { this.notifyActiveTurns(); this.syncCanStop(live) }
     }) })
-    const tools = this.hooks.tools.open([handoffs.tools, ...this.tools(tab, agent, key, () => created!)])
-    const followEvent = this.follow(tab, key, () => created!)
+    const tools = this.hooks.tools.open([handoffs.tools, ...this.tools(agent, () => created!, { key, project })])
+    const followEvent = this.follow(() => created!)
     let handing = !row.nativeSessionId ? handoff : undefined, wasReplaying = !!row.replayReason, advertisedId = publicSessionId(row), advertisedAgent = row.agent
-    const session = agent.open(tab.project, (event) => onceReady(() => followEvent(event)), {
+    const session = agent.open(project, (event) => onceReady(() => followEvent(event)), {
       threadId, resume: row.replayReason ? undefined : row.nativeSessionId, settings: tab, tools: tools.server,
-      ...(rewind ? { resumeAt: rewind.at, onResumedAt: () => onceReady(() => current() && this.store.updateThread(tab.id, { rewind: undefined })) } : {}),
+      ...(rewind ? { resumeAt: rewind.at, onResumedAt: () => onceReady(() => current() && this.store.updateThreadFor(threadId, { rewind: undefined })) } : {}),
       onSessionId: (id) => onceReady((live) => {
         if (live.closing) return
         const changed = id !== advertisedId || agent.id !== advertisedAgent
         advertisedId = id; advertisedAgent = agent.id
-        const nextHandoff = handing ? { ...handing, toModel: tab.model } : undefined; handing = undefined
-        this.store.bindNativeSession(threadId, agent.id, id, tab.project, nextHandoff ? { handoff: nextHandoff } : undefined, changed)
-        if (wasReplaying) { wasReplaying = false; this.hooks.stale(tab.project, "threads") }
+        const nextHandoff = handing ? { ...handing, toModel: live.settings.model } : undefined; handing = undefined
+        this.store.bindNativeSession(threadId, agent.id, id, project, nextHandoff ? { handoff: nextHandoff } : undefined, changed)
+        if (wasReplaying) { wasReplaying = false; this.hooks.stale(project, "threads") }
       }),
       onSessionLost: () => onceReady((live) => {
         if (live.closing) return
         const cur = ls.getThreadById(threadId), hadSession = !!cur?.nativeSessionId || !!advertisedId
         advertisedId = undefined
         ls.updateThreadById(threadId, { nativeSessionId: null, rewind: null, ...(cur?.handoff ? { handoff: handOffAgain(cur.handoff) } : {}) })
-        if (current() && hadSession) this.hooks.broadcast({ type: "thread.session", tabId: tab.id })
+        if (hadSession) eachTab((tabId) => this.hooks.broadcast({ type: "thread.session", tabId }))
       }),
-      onRenamed: (title) => onceReady(() => { if (current()) { this.store.patchTab(tab.id, { title }); this.hooks.broadcast({ type: "tab.title", tabId: tab.id, title }) } }),
-      onModeChanged: (permissionMode) => onceReady(() => { if (current()) { this.store.patchTab(tab.id, { permissionMode }); this.hooks.broadcast({ type: "tab.mode", tabId: tab.id, permissionMode }) } }),
-      ...(movable(agent, key) ? { onMoved: (dir: string) => onceReady((live) => void (current() && this.askMove(tab.id, live, dir))) } : {}),
+      onRenamed: (title) => onceReady(() => eachTab((tabId) => { this.store.patchTab(tabId, { title }); this.hooks.broadcast({ type: "tab.title", tabId, title }) })),
+      onModeChanged: (permissionMode) => onceReady((live) => {
+        live.settings = { ...live.settings, permissionMode }
+        eachTab((tabId) => { this.store.patchTab(tabId, { permissionMode }); this.hooks.broadcast({ type: "tab.mode", tabId, permissionMode }) })
+      }),
+      ...(movable(agent, key) ? { onMoved: (dir: string) => onceReady((live) => void (current() && this.askMove(live, dir))) } : {}),
       onExit: () => onceReady((live) => live.receipts.lose()),
       onUnsent: (messages) => onceReady((live) => {
         const restored = messages.map((m) => ({ ...m, id: live.receipts.returned(m.text)?.newsId ?? m.id, text: stripResentWrappers(m.text) }))
-        const shows = current() ? tab.id : key ? this.store.findTabShowingKey(tab.project, key)?.id : undefined
-        if (!shows) return void (key && this.store.putFirstKeyedQueue(tab.project, key, restored, live.closing ? true : undefined))
-        this.store.setQueue(shows, [...restored, ...this.store.queue(shows).messages])
-        if (live.closing) this.store.setQueueHeld(shows, true)
+        this.store.prependQueueFor(threadId, restored, live.closing || undefined)
       }),
     })
-    created = { agent: agent.id, session, handoffs, tools, liveState: new LiveState(), receipts: new Receipts() }
-    this.sessions.set(tab.id, created)
+    created = { threadId, project, pluginKey: key, agent: agent.id, session, handoffs, tools, liveState: new LiveState(), receipts: new Receipts(), settings: tab, lastTab: tab.id }
+    this.sessions.set(threadId, created)
     for (const run of early.splice(0)) run()
     return created
   }
 
-  private follow(tab: TabInfo, key: string | undefined, live: () => Live) {
-    const current = () => this.sessions.get(tab.id) === live(), turn = new TurnWatch()
+  private sendNextFor(threadId: string) { const tab = this.store.primaryTab(threadId); if (tab) this.sendNextQueued(tab.id) }
+
+  private follow(live: () => Live) {
+    const turn = new TurnWatch()
     let summary: Promise<void> = Promise.resolve()
     return (event: ThreadEvent) => {
-      const ended = turn.take(event)
+      const session = live(), { threadId, project, pluginKey, handoffs, receipts, liveState } = session
+      const current = () => this.sessions.get(threadId) === session, ended = turn.take(event)
       // An agent may go on from a stopped turn with a message it did not read, with a result between the two and no idle status.
-      if (ended || (event.kind === "item" && event.item.type === "result")) live().handoffs.stopOver()
+      if (ended || (event.kind === "item" && event.item.type === "result")) handoffs.stopOver()
       if (ended) {
-        live().receipts.settle()
-        if (key) this.hooks.turnEnded(tab.id, key, ended.outcome)
-        if (this.store.frontTab()?.project === tab.project) { this.store.clearSpaceStale(tab.project); this.hooks.stale(tab.project, "space") } else this.store.markSpaceStale(tab.project)
+        receipts.settle()
+        if (pluginKey) this.hooks.turnEnded(this.store.primaryTab(threadId)?.id ?? session.lastTab, pluginKey, ended.outcome)
+        if (this.store.frontTab()?.project === project) { this.store.clearSpaceStale(project); this.hooks.stale(project, "space") } else this.store.markSpaceStale(project)
       }
-      // A parked session keeps its live state, so the thread shows the turn so far when it comes back.
-      const shown: ThreadEvent = event.kind === "item" ? { ...event, item: unwrapUserItem(event.item) } : event.kind === "status" ? { ...event, canStop: busy(live()) } : event
-      live().liveState.take(shown)
+      // Taken also while no tab shows the thread, so it shows the turn so far when it comes back.
+      const shown: ThreadEvent = event.kind === "item" ? { ...event, item: unwrapUserItem(event.item) } : event.kind === "status" ? { ...event, canStop: busy(session) } : event
+      liveState.take(shown)
       if (event.kind === "status" || event.kind === "subagent" || event.kind === "subagent.meta" || ended) this.notifyActiveTurns()
-      if (!current()) { if (ended) this.releaseParked(live()); return }
-      if (event.kind === "context") this.store.updateThread(tab.id, { context: event.reading ?? undefined })
-      if (event.kind === "item") {
-        const { item } = event
-        if (item.type === "user" && !item.steered && !item.selfStarted) this.turns.noteTurnStart(tab.id, item.id)
-        this.coalescer.push(tab.id, shown)
-        if (item.type === "result" && turn.message) summary = this.turns.end(tab.id, turn.message, current, item.id)
-      } else this.coalescer.push(tab.id, shown)
+      if (!current()) return
+      if (event.kind === "context") this.store.updateThreadFor(threadId, { context: event.reading ?? undefined })
+      if (!this.store.primaryTab(threadId)) { if (ended) this.closeIfUnshown(session); return }
+      if (event.kind === "item" && event.item.type === "user" && !event.item.steered && !event.item.selfStarted) this.turns.noteTurnStart(threadId, event.item.id)
+      this.push(threadId, shown)
+      if (event.kind === "item" && event.item.type === "result" && turn.message) summary = this.turns.end(threadId, turn.message, current, event.item.id)
       if (!ended) return
-      if (ended.held) this.store.setQueueHeld(tab.id, true)
+      if (ended.held) this.store.setQueueHeldFor(threadId, true)
       void summary.then(async () => {
         if (!current()) return
-        await this.moveThread(tab.id, live(), () => turn.lastMessage).catch((e) => this.hooks.broadcast({ type: "error", message: "Comet could not move the thread into the worktree", detail: errorMessage(e) }))
-        if (!ended.held) this.sendNextQueued(tab.id)
+        await this.moveThread(session, () => turn.lastMessage).catch((e) => this.hooks.broadcast({ type: "error", message: "Comet could not move the thread into the worktree", detail: errorMessage(e) }))
+        if (!ended.held) this.sendNextFor(threadId)
       })
     }
   }
 
-  private tools(tab: TabInfo, agent: Driver, key: string | undefined, live: () => Live): ToolGroup[] {
-    const shown = (m: CoreMessage) => { if (this.sessions.get(tab.id) !== live()) throw new Error("This thread is no longer on show in its tab, so Comet cannot open anything beside it."); this.hooks.broadcast(m) }
+  private tools(agent: Driver, live: () => Live, { key, project }: { readonly key: string | undefined; readonly project: string }): ToolGroup[] {
+    // Beside the thread means in the tab the user looks at, if that one shows it.
+    const shownIn = () => {
+      const { threadId } = live(), tab = this.sessions.get(threadId) === live() ? this.store.primaryTab(threadId) : undefined
+      if (!tab) throw new Error("This thread is no longer on show in its tab, so Comet cannot open anything beside it.")
+      return tab.id
+    }
     return [
-      ...(this.hooks.mcpGateway ? [mcpGatewayTools(this.hooks.mcpGateway, tab.project)] : []),
-      ...(movable(agent, key) ? [moveTools((dir) => this.askMove(tab.id, live(), dir))] : []),
+      ...(this.hooks.mcpGateway ? [mcpGatewayTools(this.hooks.mcpGateway, project)] : []),
+      ...(movable(agent, key) ? [moveTools((dir) => this.askMove(live(), dir))] : []),
       ...(agent.drawsVisuals ? [SHOW_TOOLS] : []),
       viewPaneTools({
-        project: () => tab.project, reviewFolder: (scope) => this.turns.reviewFolder(tab.id, scope), changes: (scope) => this.turns.review(tab.id, scope),
-        showFile: (path, line) => shown({ type: "file.show", tabId: tab.id, path, ...(line ? { line } : {}) }),
-        showReview: (scope, path) => shown({ type: "review.show", tabId: tab.id, scope, ...(path ? { path } : {}) }),
+        project: () => project, reviewFolder: (scope) => this.turns.reviewFolder(shownIn(), scope), changes: async (scope) => this.turns.review(shownIn(), scope),
+        showFile: (path, line) => this.hooks.broadcast({ type: "file.show", tabId: shownIn(), path, ...(line ? { line } : {}) }),
+        showReview: (scope, path) => this.hooks.broadcast({ type: "review.show", tabId: shownIn(), scope, ...(path ? { path } : {}) }),
       }),
     ]
   }

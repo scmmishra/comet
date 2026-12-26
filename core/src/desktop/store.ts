@@ -1,14 +1,14 @@
-import type { AgentId, CoreMessage, ImageAttachment, PluginLayout, QueuedMessage, TabInfo } from "@comet/protocol"
-import { newsAbout } from "../delegate/news"
+import type { AgentId, CoreMessage, ImageAttachment, PluginLayout, TabInfo } from "@comet/protocol"
 import { LoopStore, type MirroredThreadMeta, type UpdateThreadPatch } from "../engine/store"
 import { isTaskMessage, stripPromptWrappers } from "../engine/handoff"
 import { checkoutRoot, mainCheckout, samePath } from "../engine/git/worktrees"
 import { isProjectFolder, requireProjectFolder } from "../engine/project/project-path"
 import type { Send } from "../platform/handlers"
 import { loadAndMigrateWindowState } from "./migrate"
-import { closedQueueOwner, keyedQueueOwner, refSession, saveWindowState, saveWindowStateAsync, tabQueueOwner, windowStatePath, type TabThread, type WaitingMessage, type WindowState } from "./state"
+import { refSession, saveWindowState, saveWindowStateAsync, windowStatePath, type TabThread, type WaitingMessage, type WindowState } from "./state"
 
 export const SAVE_DEBOUNCE_MS = 100
+const NO_QUEUE = { messages: [], held: false }
 export interface StoreHooks {
   readonly broadcast: Send; readonly loopStore: LoopStore; readonly tabsChanged: () => void
   readonly threadShown: (tabId: string, threadKey: string | undefined) => void
@@ -83,13 +83,25 @@ export class Store {
   agentOf(tabId: string): AgentId { return this.threadRow(tabId)?.agent ?? this.tab(tabId).agent }
   threadKeyOf(tabId: string) { return this.threadRow(tabId)?.pluginKey }
   findTabShowingKey(project: string, key: string) { return this.state.tabs.find((t) => t.project === project && this.threadKeyOf(t.id) === key) }
-  queue(tabId: string) { return this.loopStore.getQueue(tabQueueOwner(tabId)) }
-  keepsQueued(tabId: string, id: string) { return this.loopStore.hasQueueItem(tabQueueOwner(tabId), id) || this.loopStore.hasQueueItem(closedQueueOwner(tabId), id) }
+  tabsShowing(threadId: string) { return this.state.tabs.filter((t) => this.state.tabThreads[t.id] === threadId) }
+  /** The tab that acts for a thread: the active one if it shows the thread, else the first that does. */
+  primaryTab(threadId: string): TabInfo | undefined { const tabs = this.tabsShowing(threadId); return tabs.find((t) => t.id === this.state.active) ?? tabs[0] }
+  queue(tabId: string): { readonly messages: readonly WaitingMessage[]; readonly held: boolean } { const id = this.threadIdOf(tabId); return id ? this.loopStore.getQueue(id) : NO_QUEUE }
+  keepsQueued(tabId: string, id: string) { const threadId = this.threadIdOf(tabId); return !!threadId && this.loopStore.hasQueueItem(threadId, id) }
   nextQueued(tabId: string) { const q = this.queue(tabId); return q.held ? undefined : q.messages[0] }
-  setQueueHeld(tabId: string, held: boolean) { if (this.findTab(tabId) && this.loopStore.setQueueHeld(tabQueueOwner(tabId), held)) this.broadcastQueue(tabId) }
-  broadcastQueue(tabId: string, snapshot: { readonly messages: readonly WaitingMessage[]; readonly held: boolean } = this.queue(tabId)) { this.hooks.broadcast(wireQueue(tabId, snapshot.messages, snapshot.held)) }
+  setQueueHeldFor(threadId: string, held: boolean) { if (this.loopStore.setQueueHeld(threadId, held)) this.broadcastQueueFor(threadId) }
+  setQueueHeld(tabId: string, held: boolean) { const id = this.threadIdOf(tabId); if (id) this.setQueueHeldFor(id, held) }
+  broadcastQueueFor(threadId: string) {
+    const { messages, held } = this.loopStore.getQueue(threadId)
+    for (const { id } of this.tabsShowing(threadId)) this.hooks.broadcast(wireQueue(id, messages, held))
+  }
   patchTab(tabId: string, patch: Partial<TabInfo>) { if (this.findTab(tabId)) this.update({ tabs: this.state.tabs.map((t) => (t.id === tabId ? { ...t, ...patch } : t)) }) }
-  moveTab(tabId: string, project: string) { requireProjectFolder(project); this.patchTab(tabId, { project }); this.hooks.broadcast({ type: "tab.moved", tabId, project }); this.remember([project]) }
+  moveTab(tabId: string, project: string) {
+    requireProjectFolder(project)
+    const row = this.threadRow(tabId)
+    if (row && !publicSessionId(row)) this.loopStore.updateThreadById(row.id, { project, originProject: project })
+    this.patchTab(tabId, { project }); this.hooks.broadcast({ type: "tab.moved", tabId, project }); this.remember([project])
+  }
   remember(projects: readonly string[]) { this.update({ recent: [...new Set([...projects.map(mainCheckout), ...this.recent()])].slice(0, 20) }); this.hooks.broadcast({ type: "recent", projects: this.state.recent }) }
 
   update(change: Partial<WindowState>) {
@@ -151,17 +163,20 @@ export class Store {
     if (after.pluginKey !== before.pluginKey) this.hooks.threadShown(tabId, after.pluginKey)
   }
 
-  updateThread(tabId: string, change: Partial<Omit<TabThread, "id">>) {
-    if (!this.findTab(tabId) || this.loopStore.isClosed) return
+  updateThread(tabId: string, change: Partial<Omit<TabThread, "id">>) { if (this.findTab(tabId) && !this.loopStore.isClosed) this.updateThreadFor(this.ensureThreadId(tabId), change) }
+  updateThreadFor(threadId: string, change: Partial<Omit<TabThread, "id">>) {
+    if (this.loopStore.isClosed) return
     const mayEmit = "branch" in change || "sessionId" in change || "agent" in change || "pluginKey" in change
-    const before = mayEmit ? this.thread(tabId) : undefined
-    this.loopStore.updateThreadById(this.ensureThreadId(tabId), toUpdatePatch(change))
-    if (mayEmit) this.emitThreadNews(tabId, before!, this.thread(tabId))
+    const read = () => rowToTabThread(this.loopStore.getThreadById(threadId)), before = mayEmit ? read() : undefined
+    this.loopStore.updateThreadById(threadId, toUpdatePatch(change))
+    if (!before) return
+    const after = read()
+    for (const { id } of this.tabsShowing(threadId)) this.emitThreadNews(id, before, after)
   }
 
   bindNativeSession(threadId: string, driver: AgentId, nativeSessionId: string, project: string, extra?: UpdateThreadPatch, forceBroadcast = false) {
     if (this.loopStore.isClosed) return
-    const openTabs = this.state.tabs.filter((t) => this.state.tabThreads[t.id] === threadId)
+    const openTabs = this.tabsShowing(threadId)
     const beforeByTab = new Map(openTabs.map((t) => [t.id, this.thread(t.id)] as const))
     this.loopStore.bindNativeSession(threadId, driver, nativeSessionId, project)
     if (extra) this.loopStore.updateThreadById(threadId, extra)
@@ -175,53 +190,36 @@ export class Store {
   bindThread(tabId: string, threadId: string | undefined) {
     if (!this.findTab(tabId)) return
     this.shown.set(tabId, Symbol())
-    const before = this.thread(tabId), tabThreads = { ...this.state.tabThreads }
+    const before = this.thread(tabId), waited = this.queue(tabId).messages.length > 0, tabThreads = { ...this.state.tabThreads }
     if (threadId) tabThreads[tabId] = threadId; else delete tabThreads[tabId]
     this.update({ tabThreads })
-    this.dropStrayNews(tabId)
+    const { messages, held } = this.queue(tabId)
+    if (waited || messages.length) this.hooks.broadcast(wireQueue(tabId, messages, held))
     this.emitThreadNews(tabId, before, this.thread(tabId))
   }
 
-  parkKeyed(tabId: string, project: string, key: string, threadId: string, hold?: boolean) {
-    this.loopStore.setKeyedThread(project, key, threadId); this.loopStore.moveQueue(tabQueueOwner(tabId), keyedQueueOwner(project, key), hold)
+  setQueueFor(threadId: string, messages: readonly WaitingMessage[], held = this.loopStore.isQueueHeld(threadId)) {
+    // An agent may hand back a message after its thread is deleted.
+    if (!this.loopStore.getThreadById(threadId)) return
+    this.loopStore.setQueue(threadId, messages, held)
+    this.broadcastQueueFor(threadId)
   }
-  takeKeyed(tabId: string, project: string, key: string): string | undefined {
-    const parked = this.loopStore.takeKeyedThread(project, key); if (!parked) return undefined
-    this.loopStore.moveQueue(keyedQueueOwner(project, key), tabQueueOwner(tabId)); return parked.id
-  }
-  private writeQueue(owner: string, messages: readonly WaitingMessage[], held: boolean) {
-    const queueHeld = held && messages.length > 0
-    if (messages.length) this.loopStore.setQueue(owner, messages, queueHeld); else this.loopStore.deleteQueue(owner)
-    return queueHeld
-  }
-  setQueue(tabId: string, waiting: readonly WaitingMessage[], held = this.loopStore.isQueueHeld(tabQueueOwner(tabId))) {
-    if (!this.findTab(tabId)) return
-    const messages = waiting.filter((m) => !this.isStrayNews(tabId, m))
-    this.broadcastQueue(tabId, { messages, held: this.writeQueue(tabQueueOwner(tabId), messages, held) })
-  }
-  // The queue is the tab's, but news of a task is only for the thread that delegated it. Its result stays unread there.
-  private isStrayNews(tabId: string, { id, text }: WaitingMessage): boolean {
-    if (!isTaskMessage(text)) return false
-    const row = this.threadRow(tabId), task = newsAbout(id)?.task, parent = task && this.loopStore.getThreadById(task)?.parentThreadId
-    return !row || !parent || (parent !== row.id && parent !== tasksFrom(row))
-  }
-  dropStrayNews(tabId: string) {
-    const { messages } = this.queue(tabId)
-    if (messages.some((m) => this.isStrayNews(tabId, m))) this.setQueue(tabId, messages)
+  prependQueueFor(threadId: string, messages: readonly WaitingMessage[], held?: boolean) { this.setQueueFor(threadId, [...messages, ...this.loopStore.getQueue(threadId).messages], held) }
+  /** Moves the user's messages to the thread that takes this one's place. A report stays with the thread that delegated its task. */
+  moveOwnQueue(from: string, to: string) {
+    const { messages, held } = this.loopStore.getQueue(from), own = messages.filter((m) => !isTaskMessage(m.text))
+    if (!own.length) return
+    this.setQueueFor(from, messages.filter((m) => !own.includes(m)))
+    this.setQueueFor(to, own, held)
   }
   addQueue(tabId: string, text: string, images: readonly ImageAttachment[], newWorktree: boolean, first = false): WaitingMessage {
     const msg: WaitingMessage = { id: crypto.randomUUID(), text, ...(images.length ? { images } : {}), ...(newWorktree ? { newWorktree } : {}) }
-    const existing = this.queue(tabId).messages
-    this.setQueue(tabId, first ? [msg, ...existing] : [...existing, msg]); return msg
-  }
-  putFirstKeyedQueue(project: string, key: string, messages: readonly QueuedMessage[], hold?: boolean) {
-    const owner = keyedQueueOwner(project, key), cur = this.loopStore.getQueue(owner)
-    this.writeQueue(owner, [...messages, ...cur.messages], hold ?? cur.held)
+    const threadId = this.ensureThreadId(tabId), { messages } = this.loopStore.getQueue(threadId)
+    this.setQueueFor(threadId, first ? [msg, ...messages] : [...messages, msg]); return msg
   }
   removeQueue(tabId: string, id: string) {
-    if (!this.findTab(tabId)) return
-    const res = this.loopStore.removeQueueItem(tabQueueOwner(tabId), id)
-    if (res === "empty") this.broadcastQueue(tabId, { messages: [], held: false }); else if (res === "updated") this.broadcastQueue(tabId)
+    const threadId = this.threadIdOf(tabId)
+    if (threadId && this.loopStore.removeQueueItem(threadId, id) !== "missing") this.broadcastQueueFor(threadId)
   }
   threadFacts(tabId: string): CoreMessage[] {
     const news = threadNews(tabId, {}, this.thread(tabId)), { messages, held } = this.queue(tabId)

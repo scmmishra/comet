@@ -1,4 +1,4 @@
-import { DEFAULT_AGENT, type AgentId, type PaneWidths, type PluginLayout, type TabInfo } from "@comet/protocol"
+import { DEFAULT_AGENT, type AgentId, type PaneWidths, type PluginLayout, type RunSettings, type TabInfo } from "@comet/protocol"
 import { realpathSync } from "node:fs"
 import { join } from "node:path"
 import type { MirroredThreadMeta, StoredHandoff, StoredQueueMessage } from "../engine/store"
@@ -19,17 +19,13 @@ export interface WindowState {
   readonly recent: readonly string[]; readonly layouts: Readonly<Record<string, PluginLayout>>; readonly closed: readonly ClosedTab[]; readonly widths: PaneWidths
 }
 
-export const keyedId = (project: string, key: string) => `${project}\n${key}`
 export const threadRef = (agent: AgentId, sessionId: string) => `${agent}\n${sessionId}`
 export const refSession = (ref: string) => ref.slice(ref.indexOf("\n") + 1)
 export const refAgent = (ref: string) => ref.slice(0, ref.indexOf("\n")) as AgentId
 export const handOffAgain = ({ toModel: _, ...handoff }: Handoff): Handoff => handoff
 
-// Keeps the queues of dev Comet (`COMET_INSTANCE=native`) and installed Comet apart in the shared `comet.db`.
-export const instanceQueuePrefix = () => (process.env.COMET_INSTANCE ? `${process.env.COMET_INSTANCE}:` : "")
-export const tabQueueOwner = (tabId: string) => `tab:${instanceQueuePrefix()}${tabId}`
-export const closedQueueOwner = (tabId: string) => `closed:${instanceQueuePrefix()}${tabId}`
-export const keyedQueueOwner = (project: string, key: string) => `key:${project}\n${key}`
+export const sameRunSettings = (a: RunSettings, b: RunSettings) => a.model === b.model && a.effort === b.effort && !!a.fast === !!b.fast && a.permissionMode === b.permissionMode
+
 export const windowStatePath = () => join(instanceHome(), "window.json")
 
 export const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)

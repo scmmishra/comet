@@ -5,8 +5,6 @@ import type { RunningCommand } from "../engine/work"
 
 const NEXT = "Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left."
 
-const NEXT_ELSEWHERE = "Another thread has this task open and gets its result. Completion does not wake this thread, so read the result with task_wait or task_status."
-
 export interface LiveTask { readonly running: boolean; readonly working: boolean; readonly stopping: boolean; readonly pending: readonly RunRequest[]; /** It asks a question the parent's agent was not told of. */ readonly unheard: boolean; readonly background: readonly RunningCommand[] }
 export interface TaskStatus {
   readonly task: string; readonly title: string; readonly agent: AgentId; readonly model: string; readonly run: number
@@ -32,7 +30,7 @@ export function taskResults(store: Pick<LoopStore, "latestTaskRuns" | "undeliver
   }
 }
 
-export function taskStatus(row: MirroredThreadMeta, { result: latest, unread }: TaskResults, live: LiveTask | undefined, { waitTimedOut = false, elsewhere = false } = {}): TaskStatus {
+export function taskStatus(row: MirroredThreadMeta, { result: latest, unread }: TaskResults, live: LiveTask | undefined, { waitTimedOut = false } = {}): TaskStatus {
   const running = !!live?.running, result = running ? undefined : latest, pending = running ? live.pending : []
   const question = pending.find((r) => r.type === "question"), approval = pending.find((r) => r.type === "permission")
   return {
@@ -46,7 +44,7 @@ export function taskStatus(row: MirroredThreadMeta, { result: latest, unread }: 
     ...(unread.length ? { unreadRuns: unread } : {}),
     ...(waitTimedOut ? { waitTimedOut } : {}),
     // A stopped task wakes nobody.
-    ...(running && !live.stopping && !pending.length ? { next: elsewhere ? NEXT_ELSEWHERE : NEXT } : {}),
+    ...(running && !live.stopping && !pending.length ? { next: NEXT } : {}),
   }
 }
 

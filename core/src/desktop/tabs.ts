@@ -1,17 +1,15 @@
-import type { ProjectPart, RunSettings, TabInfo, ThreadItem, ThreadRow } from "@comet/protocol"
+import type { ProjectPart, TabInfo, ThreadItem, ThreadRow } from "@comet/protocol"
 import type { Handlers, Send } from "../platform/handlers"
 import { isProjectFolder, notAFolder } from "../engine/project/project-path"
 import { isInside, removeWorktree, requireRemovable, worktreeLosses } from "../engine/git/worktrees"
 import type { Sessions } from "./sessions"
-import { closedQueueOwner, paneWidths, tabQueueOwner, type ClosedTab } from "./state"
+import { paneWidths, sameRunSettings, type ClosedTab } from "./state"
 import type { Store } from "./store"
 import type { Transcripts } from "./transcripts"
-import type { Turns } from "./turns"
 
 const CLOSED_TABS = 10
 const GONE = "The agent no longer has this thread."
 const sameTabs = (a: readonly TabInfo[], b: readonly TabInfo[]) => a.length === b.length && a.every((t, i) => JSON.stringify(t) === JSON.stringify(b[i]))
-const sameRunSettings = (a: RunSettings, b: RunSettings) => a.model === b.model && a.effort === b.effort && !!a.fast === !!b.fast && a.permissionMode === b.permissionMode
 
 export interface TabHooks {
   readonly tabClosed: (tabId: string) => void; readonly projectClosed?: (project: string) => void; readonly worktreeGoing: (root: string) => void; readonly stale?: (project: string, part: ProjectPart) => void
@@ -40,12 +38,13 @@ export class Tabs {
     "worktree.check": async ({ tabId }, reply) => reply({ type: "worktree.losses", tabId, ...(await worktreeLosses((await this.requireRemovable(tabId)).project)) }),
     "worktree.remove": async ({ tabId }, reply) => {
       const { project, root } = await this.requireRemovable(tabId)
-      this.sessions.close(tabId); this.sessions.closeParkedFor(project); this.retainTerminals(tabId); this.hooks.worktreeGoing(root); this.hooks.projectClosed?.(project)
+      // The folder goes, so its session ends even if a tab in another folder shows the thread.
+      this.sessions.endSession(tabId); this.sessions.close(tabId); this.sessions.closeUnshownFor(project); this.retainTerminals(tabId); this.hooks.worktreeGoing(root); this.hooks.projectClosed?.(project)
       await removeWorktree(project); reply({ type: "worktree.removed", tabId })
     },
   }
   constructor(
-    private readonly store: Store, private readonly sessions: Sessions, private readonly turns: Turns,
+    private readonly store: Store, private readonly sessions: Sessions,
     private readonly transcripts: Transcripts, private readonly retainTerminals: (leaving?: string) => void, private readonly hooks: TabHooks,
   ) {}
 
@@ -97,7 +96,11 @@ export class Tabs {
   // and then the first page. One that held the tab before gets the first page again, with the turns it asked for.
   async resumed(tabId: string, reply: Send) {
     const still = this.store.watch(tabId)
-    const reading = this.transcripts.readOrThrow(tabId).then((items) => { if (!items.length) throw new Error(GONE); return items })
+    const reading = this.transcripts.readOrThrow(tabId).then((items) => {
+      // The first turn of a thread another tab runs may have saved nothing yet.
+      if (!items.length && !this.sessions.hasLive(tabId)) throw new Error(GONE)
+      return items
+    })
     const read = reading.then(() => true, () => false)
     this.resuming.set(tabId, read)
     const holders: { readonly client: Send; readonly state: ClientHydration; readonly turns?: number }[] = []
@@ -134,24 +137,27 @@ export class Tabs {
     const back = saved.closed.filter(({ tab }) => now.has(tab.id) && !before.has(tab.id))
     const pick = <T>(m: Readonly<Record<string, T>>) => Object.fromEntries(Object.entries(m).filter(([id]) => now.has(id)))
     const tabThreads = pick(saved.tabThreads), layouts = pick(saved.layouts)
+    this.sessions.close(...closing.map(({ tab }) => tab.id))
     for (const { tab, threadId } of closing) {
-      this.sessions.close(tab.id)
       const row = threadId ? ls.getThreadById(threadId) : undefined
-      if (row?.pluginKey) this.store.parkKeyed(tab.id, tab.project, row.pluginKey, row.id, true)
-      else ls.moveQueue(tabQueueOwner(tab.id), closedQueueOwner(tab.id), true)
+      if (row?.pluginKey) ls.setKeyedThread(tab.project, row.pluginKey, row.id)
     }
     for (const { tab, threadId, layout } of back) {
       const oldRow = threadId ? ls.getThreadById(threadId) : undefined
       if (oldRow?.pluginKey) {
-        const parkedId = this.store.takeKeyed(tab.id, tab.project, oldRow.pluginKey)
-        const other = parkedId ? undefined : tabs.find((o) => o.id !== tab.id && o.project === tab.project && tabThreads[o.id] && ls.getThreadById(tabThreads[o.id]!)?.pluginKey === oldRow.pluginKey)
-        tabThreads[tab.id] = parkedId ?? (other && tabThreads[other.id]) ?? oldRow.id
-      } else { if (threadId) tabThreads[tab.id] = threadId; ls.moveQueue(closedQueueOwner(tab.id), tabQueueOwner(tab.id)) }
+        const keptId = ls.takeKeyedThread(tab.project, oldRow.pluginKey)?.id
+        const other = keptId ? undefined : tabs.find((o) => o.id !== tab.id && o.project === tab.project && tabThreads[o.id] && ls.getThreadById(tabThreads[o.id]!)?.pluginKey === oldRow.pluginKey)
+        tabThreads[tab.id] = keptId ?? (other && tabThreads[other.id]) ?? oldRow.id
+      } else if (threadId) tabThreads[tab.id] = threadId
       if (layout) layouts[tab.id] = layout
     }
     const allClosed = [...saved.closed.filter((f) => !back.includes(f)), ...closing]
-    for (const e of allClosed.slice(0, Math.max(0, allClosed.length - CLOSED_TABS))) ls.deleteQueue(closedQueueOwner(e.tab.id))
-    this.store.update({ tabs, active, tabThreads, layouts, closed: allClosed.slice(-CLOSED_TABS) })
+    const closed = allClosed.slice(-CLOSED_TABS), aged = allClosed.slice(0, -CLOSED_TABS).flatMap((e) => e.threadId ?? [])
+    if (aged.length) {
+      const kept = new Set([...Object.values(tabThreads), ...closed.map((e) => e.threadId), ...ls.listKeyedThreads().map(({ thread }) => thread.id)])
+      for (const id of aged) if (!kept.has(id)) ls.deleteQueue(id)
+    }
+    this.store.update({ tabs, active, tabThreads, layouts, closed })
     for (const tab of tabs) {
       const old = before.get(tab.id)
       if (old && old.agent !== tab.agent) this.sessions.leaveAgent(tab.id, old)
@@ -159,7 +165,7 @@ export class Tabs {
     }
     for (const { tab } of closing) {
       for (const s of this.clients.values()) { s.hydrated.delete(tab.id); s.pending.delete(tab.id) }
-      this.turns.forget(tab.id); this.hooks.tabClosed(tab.id)
+      this.hooks.tabClosed(tab.id)
     }
     const frontProject = this.store.frontTab()?.project, opened = tabs.filter((t) => !before.has(t.id)).map((t) => t.project)
     if (frontProject && this.store.takeSpaceStale(frontProject)) this.hooks.stale?.(frontProject, "space")

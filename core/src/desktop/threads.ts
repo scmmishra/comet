@@ -25,11 +25,11 @@ export class Threads {
   readonly handlers: Handlers<"thread.resume" | "thread.clear" | "thread.rename" | "thread.fork" | "thread.rewind" | "thread.delete" | "branch.restore"> = {
     "thread.resume": async ({ tabId, agent, threadId }, reply) => {
       const tab = this.store.tab(tabId), ls = this.store.loopStore
-      this.hooks.agents.get(agent); this.sessions.close(tabId); this.turns.forget(tabId)
+      this.hooks.agents.get(agent); this.sessions.close(tabId)
       this.store.bindThread(tabId, ls.resolveThread(agent, threadId)?.id ?? ls.ensureByNative(agent, threadId, tab.project, { updatedAt: 0 }))
       await this.tabs.resumed(tabId, reply)
     },
-    "thread.clear": ({ tabId }) => this.clear(tabId),
+    "thread.clear": ({ tabId }) => this.startOver([tabId]),
     "thread.rename": ({ tabId, title }) => this.rename(tabId, title),
     "thread.fork": ({ tabId, messageId }, reply) => this.fork(tabId, reply, messageId),
     "thread.rewind": ({ tabId, messageId, restoreFiles }, reply) => this.rewind(tabId, messageId, restoreFiles, reply),
@@ -41,24 +41,28 @@ export class Threads {
     private readonly transcripts: Transcripts, private readonly tabs: Pick<Tabs, "resumed">, private readonly hooks: Pick<SessionHooks, "broadcast" | "agents" | "delegations" | "stale">,
   ) {}
 
-  private clear(tabId: string) {
-    this.sessions.close(tabId); this.turns.forget(tabId)
-    const tab = this.store.tab(tabId), key = this.store.threadKeyOf(tabId)
-    this.store.bindThread(tabId, key ? this.store.loopStore.createThread({ project: tab.project, pluginKey: key }) : undefined)
-    this.hooks.broadcast({ type: "session.history", tabId, items: [] })
+  /** Takes the tabs off the thread they show. A plugin's thread passes its key and the user's queued messages on to the next. */
+  private startOver(tabIds: readonly [string, ...string[]]) {
+    const row = this.store.threadRow(tabIds[0]), { project } = this.store.tab(tabIds[0])
+    this.sessions.close(...tabIds)
+    const next = row?.pluginKey ? this.store.loopStore.createThread({ project, pluginKey: row.pluginKey }) : undefined
+    // Held also when another tab still shows the old thread, so nothing goes out before the user goes on.
+    if (row && next) { this.store.moveOwnQueue(row.id, next); this.store.setQueueHeldFor(next, true) }
+    for (const tabId of tabIds) { this.store.bindThread(tabId, next); this.hooks.broadcast({ type: "session.history", tabId, items: [] }) }
   }
   private async rename(tabId: string, title: string) {
     const name = title.trim(); if (!name) throw new Error("A thread needs a name.")
     const { agent, project, row } = this.started(tabId)
     requireFeature(agent, "rename", "rename a thread")
     if (agent.threads.rename && row.nativeSessionId) await agent.threads.rename(project, row.nativeSessionId, name)
-    this.store.loopStore.updateThreadById(row.id, { title: name }); this.store.patchTab(tabId, { title: name })
-    this.hooks.broadcast({ type: "tab.title", tabId, title: name }); this.listsStale(project)
+    this.store.loopStore.updateThreadById(row.id, { title: name })
+    for (const { id } of this.store.tabsShowing(row.id)) { this.store.patchTab(id, { title: name }); this.hooks.broadcast({ type: "tab.title", tabId: id, title: name }) }
+    this.listsStale(project)
   }
   private async delete(tabId: string) {
     const { agent, project, row } = this.started(tabId)
     requireFeature(agent, "delete", "delete a thread")
-    this.clear(tabId)
+    this.startOver([tabId, ...this.store.tabsShowing(row.id).flatMap((t) => (t.id === tabId ? [] : [t.id]))])
     await this.deleteWithTasks({ ...row, agent: agent.id, project })
   }
   // An agent refuses to delete a session it no longer has, and a slow one may never answer. Neither must keep the thread, so the rows go first.
@@ -151,7 +155,7 @@ export class Threads {
     if (!nativeRewind && (cutIndex = (await readItems()).findIndex((i) => i.id === messageId && i.type === "user")) < 0) throw new Error("Comet could not find that message in the thread's transcript.")
     if (restoreFiles) {
       const nativeRestore = agent.features.includes("native-restore-files")
-      if (this.store.threadsIn(project).some((k) => k.tabId && k.tabId !== tabId && this.sessions.working(k.tabId))) throw new Error("Another tab in this checkout is working. Restoring files could undo its work. Wait for it to finish, or rewind without restoring files.")
+      if (this.store.threadsIn(project).some((k) => k.tabId && k.threadId !== row.id && this.sessions.working(k.tabId))) throw new Error("Another tab in this checkout is working. Restoring files could undo its work. Wait for it to finish, or rewind without restoring files.")
       const items = await readItems(), from = items.findIndex((i) => i.id === messageId)
       if (from >= 0) {
         const sent = items[from]!, files = this.turns.changedByOthers(tabId, items.slice(from).flatMap((i) => (i.type === "user" ? [i.id] : [])), (sent.type === "user" && sent.at) || 0, !nativeRestore)
@@ -171,24 +175,28 @@ export class Threads {
     }
     requireStill()
     const inPlace = await this.sessions.rewindLive(tabId, messageId)
-    if (!inPlace || inPlace.empty) this.sessions.closeSession(tabId)
+    if (!inPlace || inPlace.empty) this.sessions.endSession(tabId)
     const mirrorRewind = !inPlace && !(agent.threads.rewind && row.nativeSessionId)
     const rewound: Rewound = inPlace ?? (agent.threads.rewind && row.nativeSessionId ? await agent.threads.rewind(project, row.nativeSessionId, messageId) : { empty: !cachedItems!.slice(0, cutIndex).some((i) => i.type === "user") })
     const turnTo = await capture(project).catch((e) => { this.hooks.broadcast({ type: "error", message: "Comet could not record the files the thread was rewound to, so Review starts again from the next message", detail: errorMessage(e) }); return undefined })
     requireStill()
     ls.truncateFromById(row.id, messageId)
     if (mirrorRewind && !rewound.empty) ls.updateThreadById(row.id, { replayReason: "rewind" })
-    const thread = this.store.thread(tabId), threadStart = turnTo && thread.threadStart
+    const tabs = this.store.tabsShowing(row.id), thread = this.store.thread(tabId), threadStart = turnTo && thread.threadStart
     if (rewound.empty) {
-      const h = row.handoff, needsRow = Boolean(thread.pluginKey || h || threadStart || turnTo)
+      const h = row.handoff, needsRow = Boolean(thread.pluginKey || h || threadStart || turnTo || this.store.queue(tabId).messages.length)
       const next = needsRow ? ls.createThread({ project, ...(thread.pluginKey ? { pluginKey: thread.pluginKey } : {}), ...(threadStart ? { threadStart } : {}), ...(turnTo ? { turnTo } : {}), ...(h ? { handoff: handOffAgain(h), forkedFrom: row.forkedFrom } : {}) }) : undefined
       // The thread is back at its handoff, and so are the tasks it had then.
       if (h && next) ls.moveTasks(row.id, this.transcripts.resolveHandoffSource(h.from)?.id ?? next, { earlier: true })
-      this.store.bindThread(tabId, next)
+      if (next) this.store.moveOwnQueue(row.id, next)
+      for (const { id } of tabs) this.store.bindThread(id, next)
     } else this.store.updateThread(tabId, { threadStart, turnFrom: undefined, turnTo, rewind: rewound.resumeAt ? { at: rewound.resumeAt, from: messageId } : undefined, context: undefined })
     reply({ type: "thread.rewound", tabId, messageId })
-    this.hooks.broadcast(this.transcripts.message(tabId, await this.transcripts.read(tabId)))
-    this.sessions.catchUp(tabId, this.hooks.broadcast)
+    for (const { id } of tabs) {
+      if (!this.store.findTab(id)) continue
+      this.hooks.broadcast(this.transcripts.message(id, await this.transcripts.read(id)))
+      this.sessions.catchUp(id, this.hooks.broadcast)
+    }
     return mirrorRewind && rewound.empty ? row : undefined
   }
 

@@ -140,7 +140,7 @@ test("migrates a full legacy window.json atomically into LoopStore and rewrites 
     u1: [{ path: "a.ts", status: "modified", additions: 3, deletions: 1 }],
   })
   expect(store.getTurnChangesById(preId).endedAtByMessage).toEqual({ u1: 5000 })
-  expect(store.getQueue(tabQueueOwner("t1"))).toEqual({
+  expect(store.getQueue(state.tabThreads.t1!)).toEqual({
     messages: [{ id: "q1", text: "Queued with blob", images: [png] }],
     held: true,
   })
@@ -157,21 +157,21 @@ test("migrates a full legacy window.json atomically into LoopStore and rewrites 
     rewind: { at: "a0", from: "u2" },
     movedAt: "u1",
   })
-  expect(store.getQueue(tabQueueOwner("t2"))).toEqual({
+  expect(store.getQueue(state.tabThreads.t2!)).toEqual({
     messages: [{ id: "q2", text: "Queued inline image", images: [png], newWorktree: true }],
     held: true,
   })
 
   const parked = store.getKeyedThread("/work/app", "conv-1")!
   expect(parked).toMatchObject({ agent: "codex", nativeSessionId: "x-parked", pluginKey: "conv-1" })
-  expect(store.getQueue(keyedQueueOwner("/work/app", "conv-1"))).toEqual({
+  expect(store.getQueue(parked.id)).toEqual({
     messages: [{ id: "qk1", text: "Parked message" }],
     held: true,
   })
 
   const closedThread = store.getThreadById(state.closed[0]!.threadId!)!
   expect(closedThread).toMatchObject({ agent: "codex", nativeSessionId: "x-closed", branch: "old-branch" })
-  expect(store.getQueue(closedQueueOwner("t-closed"))).toEqual({
+  expect(store.getQueue(closedThread.id)).toEqual({
     messages: [{ id: "qc1", text: "Closed tab queue" }],
     held: true,
   })
@@ -201,7 +201,7 @@ test("migrates ancient `keys` and pre-commit `threadStart` objects, and is idemp
   const retry = loadAndMigrateWindowState(path, store)
   expect(retry.migrated).toBe(true)
   expect(retry.state.tabThreads.t1).toBe(first.state.tabThreads.t1)
-  expect(store.getQueue(tabQueueOwner("t1"))).toEqual({ messages: [{ id: "q1", text: "Later" }], held: true })
+  expect(store.getQueue(first.state.tabThreads.t1!)).toEqual({ messages: [{ id: "q1", text: "Later" }], held: true })
   expect(existsSync(path)).toBe(true)
 })
 
@@ -215,8 +215,7 @@ test("isolates tab queues between installed and dev Comet instances sharing come
       threads: { "same-tab": { queue: [{ id: "q-inst", text: "Installed" }] } },
     }),
   )
-  loadAndMigrateWindowState(installedPath, store)
-  const installedOwner = tabQueueOwner("same-tab")
+  const installed = loadAndMigrateWindowState(installedPath, store).state.tabThreads["same-tab"]!
 
   process.env.COMET_INSTANCE = "native"
   mkdirSync(join(process.env.COMET_HOME!, "native"), { recursive: true })
@@ -228,10 +227,56 @@ test("isolates tab queues between installed and dev Comet instances sharing come
       threads: { "same-tab": { queue: [{ id: "q-dev", text: "Dev" }] } },
     }),
   )
-  loadAndMigrateWindowState(devPath, store)
-  const devOwner = tabQueueOwner("same-tab")
+  const dev = loadAndMigrateWindowState(devPath, store).state.tabThreads["same-tab"]!
 
-  expect(installedOwner).not.toBe(devOwner)
-  expect(store.getQueue(installedOwner).messages.map((m) => m.text)).toEqual(["Installed"])
-  expect(store.getQueue(devOwner).messages.map((m) => m.text)).toEqual(["Dev"])
+  expect(installed).not.toBe(dev)
+  expect(store.getQueue(installed).messages.map((m) => m.text)).toEqual(["Installed"])
+  expect(store.getQueue(dev).messages.map((m) => m.text)).toEqual(["Dev"])
+})
+
+test("moves the queues a slim window kept by tab, closed tab and plugin key to their threads once, held", () => {
+  const store = openStore(), path = windowStatePath(), project = "/work/app"
+  const [open, closed, keyed] = ["c1", "c2", "c3"].map((id) => store.ensureByNative("claude", id, project))
+  store.setKeyedThread(project, "conv-1", keyed!)
+  store.setQueue(open!, [{ id: "own", text: "Own" }], false)
+  store.setQueue(tabQueueOwner("t1"), [{ id: "q1", text: "Open" }], false)
+  store.setQueue(tabQueueOwner("t2"), [{ id: "q2", text: "No thread yet", newWorktree: true }], false)
+  store.setQueue(closedQueueOwner("t3"), [{ id: "q3", text: "Closed" }], true)
+  store.setQueue(closedQueueOwner("t4"), [{ id: "q4", text: "Closed, no thread" }], true)
+  store.setQueue(keyedQueueOwner(project, "conv-1"), [{ id: "q5", text: "Keyed" }], false)
+  writeFileSync(path, JSON.stringify({ tabs: ["t1", "t2", "t5"].map((id) => makeTab(id, project)), tabThreads: { t1: open }, closed: [{ tab: makeTab("t3", project), index: 0, threadId: closed }, { tab: makeTab("t4", project), index: 1 }], recent: [] }))
+
+  const { state } = loadAndMigrateWindowState(path, store)
+  const ids = [open!, state.tabThreads.t2!, closed!, state.closed[1]!.threadId!, keyed!]
+  const queues = () => ids.map((id) => { const { messages, held } = store.getQueue(id); return [messages.map((m) => m.id), held] })
+  const moved = [[["own", "q1"], true], [["q2"], true], [["q3"], true], [["q4"], true], [["q5"], true]]
+  expect(queues()).toEqual(moved)
+  expect(store.getQueue(ids[1]!).messages[0]).toMatchObject({ newWorktree: true })
+  expect(store.getThreadById(ids[1]!)).toMatchObject({ project })
+  expect(state.tabThreads.t5).toBeUndefined()
+  for (const table of ["queue", "queue_state"]) expect(store.db.query(`SELECT 1 FROM ${table} WHERE owner_id NOT LIKE 'thr_%'`).all()).toEqual([])
+  expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ tabThreads: state.tabThreads, closed: state.closed })
+
+  expect(loadAndMigrateWindowState(path, store).state).toEqual(state)
+  expect(queues()).toEqual(moved)
+})
+
+test("holds every thread's queue at launch, and leaves the queues of threads this window does not show", () => {
+  const store = openStore(), path = windowStatePath()
+  const [open, closed, keyed, other] = ["c1", "c2", "c3", "c4"].map((id) => store.ensureByNative("claude", id, "/work/app"))
+  for (const id of [open!, closed!, keyed!, other!]) store.setQueue(id, [{ id: "q", text: "Waits" }], false)
+  store.setKeyedThread("/work/app", "conv-1", keyed!)
+  writeFileSync(path, JSON.stringify({ tabs: [makeTab("t1", "/work/app")], tabThreads: { t1: open }, closed: [{ tab: makeTab("t2", "/work/app"), index: 0, threadId: closed }], recent: [] }))
+  loadAndMigrateWindowState(path, store)
+  expect([open, closed, keyed, other].map((id) => store.getQueue(id!).held)).toEqual([true, true, true, false])
+})
+
+test("keeps both queues of two legacy tabs that ran one session", () => {
+  const store = openStore(), path = windowStatePath()
+  const legacy = JSON.stringify({ tabs: [makeTab("t1", "/work/app"), makeTab("t2", "/work/app")], threads: { t1: { sessionId: "c1", agent: "claude", queue: [{ id: "q1", text: "One" }] }, t2: { sessionId: "c1", agent: "claude", queue: [{ id: "q2", text: "Two" }] } }, recent: [] })
+  for (let run = 0; run < 2; run++) {
+    writeFileSync(path, legacy)
+    const { state } = loadAndMigrateWindowState(path, store)
+    expect(store.getQueue(state.tabThreads.t1!)).toEqual({ messages: [{ id: "q1", text: "One" }, { id: "q2", text: "Two" }], held: true })
+  }
 })

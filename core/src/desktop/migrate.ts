@@ -2,9 +2,13 @@ import { DEFAULT_AGENT, type AgentId, type ChangedFile, type ImageAttachment, ty
 import type { BlobRef } from "../engine/blobs"
 import type { LoopStore, StoredHandoff, StoredQueueMessage, StoredRewind, UpdateThreadPatch } from "../engine/store"
 import { readJsonFile, writeJsonFile } from "../platform/data-files"
-import { closedQueueOwner, emptyWindowState, isRecord, isTab, keyedQueueOwner, parseWindowState, refAgent, refSession, tabQueueOwner, withAgent, type ClosedTab, type TabThread, type WindowState } from "./state"
+import { emptyWindowState, isRecord, isTab, parseWindowState, refAgent, refSession, withAgent, type ClosedTab, type TabThread, type WindowState } from "./state"
 
-export { closedQueueOwner, keyedQueueOwner, tabQueueOwner }
+// A queue had these owners before it belonged to its thread. Dev Comet (`COMET_INSTANCE=native`) and installed Comet share `comet.db`.
+const instancePrefix = () => (process.env.COMET_INSTANCE ? `${process.env.COMET_INSTANCE}:` : "")
+export const tabQueueOwner = (tabId: string) => `tab:${instancePrefix()}${tabId}`
+export const closedQueueOwner = (tabId: string) => `closed:${instancePrefix()}${tabId}`
+export const keyedQueueOwner = (project: string, key: string) => `key:${project}\n${key}`
 
 const LEGACY_KEYS = ["threads", "keyed", "keys", "moved", "forks", "handoffs"] as const
 const THREAD_STATE_KEYS = ["sessionId", "agent", "threadStart", "turnFrom", "turnTo", "context", "branch", "key", "rewind", "movedAt", "handoff"] as const
@@ -21,18 +25,38 @@ function hydrateQueue(raw: unknown, loopStore: LoopStore): StoredQueueMessage[] 
   })
 }
 
+/** Gives each queue that a tab, a closed tab or a plugin's key still owns to its thread. */
+function moveQueuesToThreads(path: string, state: WindowState, loopStore: LoopStore): WindowState {
+  return loopStore.db.transaction(() => {
+    const tabThreads = { ...state.tabThreads }
+    let made = false
+    const move = (owner: string, project: string, threadId: string | undefined): string | undefined => {
+      if (!loopStore.getQueue(owner).messages.length) return threadId
+      const known = threadId && loopStore.getThreadById(threadId)?.id, id = known || loopStore.createThread({ project, updatedAt: 0 })
+      made ||= !known
+      loopStore.moveQueue(owner, id)
+      return id
+    }
+    for (const { id, project } of state.tabs) { const threadId = move(tabQueueOwner(id), project, tabThreads[id]); if (threadId) tabThreads[id] = threadId }
+    const closed = state.closed.map((entry) => { const threadId = move(closedQueueOwner(entry.tab.id), entry.tab.project, entry.threadId); return threadId ? { ...entry, threadId } : entry })
+    for (const { project, pluginKey, thread } of loopStore.listKeyedThreads()) move(keyedQueueOwner(project, pluginKey), project, thread.id)
+    if (!made) return state
+    const next = { ...state, tabThreads, closed }
+    // Written before the queues commit, so no queue moves to a thread that no tab names.
+    writeJsonFile(path, next)
+    return next
+  })()
+}
+
 // Holds queues that survived a quit, so their messages never send by themselves at launch.
 export function loadAndMigrateWindowState(path: string, loopStore: LoopStore): { readonly state: WindowState; readonly migrated: boolean } {
   const raw = readJsonFile(path)
   if (!isRecord(raw)) return { state: emptyWindowState(), migrated: false }
   const base = parseWindowState(raw), rawClosed = Array.isArray(raw.closed) ? raw.closed : []
   if (!LEGACY_KEYS.some((k) => k in raw) && !rawClosed.some((e) => isRecord(e) && "thread" in e)) {
-    loopStore.holdQueues([
-      ...base.tabs.map((t) => tabQueueOwner(t.id)),
-      ...base.closed.map((e) => closedQueueOwner(e.tab.id)),
-      ...loopStore.listKeyedThreads().map(({ project, pluginKey }) => keyedQueueOwner(project, pluginKey)),
-    ])
-    return { state: base, migrated: false }
+    const state = moveQueuesToThreads(path, base, loopStore)
+    loopStore.holdQueues([...Object.values(state.tabThreads), ...state.closed.flatMap((e) => e.threadId ?? []), ...loopStore.listKeyedThreads().map(({ thread }) => thread.id)])
+    return { state, migrated: false }
   }
 
   const tabThreads: Record<string, string> = { ...base.tabThreads }, closed: ClosedTab[] = []
@@ -46,7 +70,7 @@ export function loadAndMigrateWindowState(path: string, loopStore: LoopStore): {
     const src = h as unknown as StoredHandoff
     return { from: ensureRef(src.from, project) ?? src.from, ...(src.fromModel ? { fromModel: src.fromModel } : {}), ...(src.toModel ? { toModel: src.toModel } : {}), ...(src.rewind ? { rewind: src.rewind } : {}) }
   }
-  const migrateThread = (rawThread: unknown, project: string, fallbackAgent: AgentId | undefined, queueOwner: string, existingId?: string): string | undefined => {
+  const migrateThread = (rawThread: unknown, project: string, fallbackAgent: AgentId | undefined, existingId?: string): string | undefined => {
     if (!isRecord(rawThread)) return existingId
     const thread: LegacyThread = { ...(rawThread as LegacyThread), threadStart: typeof rawThread.threadStart === "string" ? rawThread.threadStart : undefined }
     const queue = hydrateQueue(thread.queue, loopStore)
@@ -72,7 +96,8 @@ export function loadAndMigrateWindowState(path: string, loopStore: LoopStore): {
         if (Array.isArray(files) && files.length) loopStore.saveTurnChangesById(id, existing?.project || project, msgId, files, typeof ended[msgId] === "number" ? (ended[msgId] as number) : 0)
       }
     }
-    if (queue.length) loopStore.setQueue(queueOwner, queue, true)
+    // Two tabs may have run one session. A run cut off by a crash left its messages here.
+    if (queue.length) loopStore.setQueue(id, [...loopStore.getQueue(id).messages.filter((m) => !queue.some((q) => q.id === m.id)), ...queue], true)
     return id
   }
 
@@ -86,7 +111,7 @@ export function loadAndMigrateWindowState(path: string, loopStore: LoopStore): {
     if (isRecord(raw.handoffs)) for (const [ref, h] of Object.entries(raw.handoffs)) { const r = resolveHandoff(h, ""); if (r) patchRef(ref, { handoff: r }) }
 
     const rawThreads = isRecord(raw.threads) ? raw.threads : {}
-    for (const tab of base.tabs) { const id = migrateThread(rawThreads[tab.id], tab.project, tab.agent, tabQueueOwner(tab.id), tabThreads[tab.id]); if (id) tabThreads[tab.id] = id }
+    for (const tab of base.tabs) { const id = migrateThread(rawThreads[tab.id], tab.project, tab.agent, tabThreads[tab.id]); if (id) tabThreads[tab.id] = id }
 
     const rawKeyed: Record<string, unknown> = isRecord(raw.keyed) ? raw.keyed
       : isRecord(raw.keys) ? Object.fromEntries(Object.entries(raw.keys).flatMap(([id, sid]) => (id.indexOf("\n") > 0 && typeof sid === "string" && sid ? [[id, { key: id.slice(id.indexOf("\n") + 1), sessionId: sid, agent: DEFAULT_AGENT }]] : []))) : {}
@@ -94,14 +119,14 @@ export function loadAndMigrateWindowState(path: string, loopStore: LoopStore): {
       const sep = keyId.indexOf("\n")
       if (sep <= 0 || !isRecord(rawThread)) continue
       const project = keyId.slice(0, sep), key = typeof rawThread.key === "string" && rawThread.key ? rawThread.key : keyId.slice(sep + 1)
-      const id = migrateThread({ ...rawThread, key }, project, undefined, keyedQueueOwner(project, key))
+      const id = migrateThread({ ...rawThread, key }, project, undefined)
       if (id) loopStore.setKeyedThread(project, key, id)
     }
 
     for (const entry of rawClosed) {
       if (!isRecord(entry) || !isTab(entry.tab) || !Number.isInteger(entry.index)) continue
       const tab = withAgent(entry.tab), prevId = typeof entry.threadId === "string" && entry.threadId ? entry.threadId : undefined
-      const threadId = entry.thread ? migrateThread(entry.thread, tab.project, tab.agent, closedQueueOwner(tab.id), prevId) : prevId
+      const threadId = entry.thread ? migrateThread(entry.thread, tab.project, tab.agent, prevId) : prevId
       closed.push({ tab, index: entry.index as number, ...(threadId ? { threadId } : {}), ...(entry.layout ? { layout: entry.layout as PluginLayout } : {}) })
     }
   })()

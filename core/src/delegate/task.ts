@@ -67,7 +67,7 @@ export class DelegatedTask implements LiveTask {
   private readonly requests = new Map<string, RunRequest>()
   // The questions the parent's agent knows of.
   private readonly heard = new Set<string>()
-  // What ends each wait, and whether it takes the result or the question from the thread that gets the task's messages.
+  // What ends each wait, and whether it takes the result or the question, so that no message about it goes out.
   private readonly waits = new Map<() => void, () => boolean>()
   private run: number
   settings: RunSettings
@@ -190,15 +190,15 @@ export class DelegatedTask implements LiveTask {
   answerPermission(requestId: string, answer: PermissionAnswer) { const asked = this.requests.has(requestId); if (asked) this.runs.session.answerPermission(requestId, answer); return asked }
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined) { const asked = this.requests.has(requestId); if (asked) this.runs.session.answerQuestion(requestId, answers); return asked }
 
-  /** Ends when the run ends, the task asks something, the time is up or the caller gives up. `read` runs right then, so a result is never both returned and sent, or neither. A caller that gave up gets no answer, so its wait takes nothing. `takes` is false for a thread that does not get the task's messages. */
-  wait<T>(ms: number, signal: AbortSignal, read: (end: WaitEnd) => T, takes = true): Promise<T> {
+  /** Ends when the run ends, the task asks something, the time is up or the caller gives up. `read` runs right then, so a result is never both returned and sent, or neither. A caller that gave up gets no answer, so its wait takes nothing. */
+  wait<T>(ms: number, signal: AbortSignal, read: (end: WaitEnd) => T): Promise<T> {
     const { promise, resolve } = Promise.withResolvers<T>()
     const finish = (timedOut: boolean) => {
       this.waits.delete(end); clearTimeout(timer); signal.removeEventListener("abort", end)
       resolve(new Promise<T>((answer) => answer(read({ timedOut, gaveUp: signal.aborted }))))
     }
     const end = () => finish(false), timer = setTimeout(() => finish(true), ms)
-    this.waits.set(end, () => takes && !signal.aborted)
+    this.waits.set(end, () => !signal.aborted)
     if (signal.aborted) end(); else signal.addEventListener("abort", end, { once: true })
     return promise
   }

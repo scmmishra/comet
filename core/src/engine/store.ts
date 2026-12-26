@@ -440,6 +440,7 @@ export class LoopStore implements ThreadMirror {
   private deleteRow(threadId: string) {
     const existing = this.q<{ driver: string | null; native_session_id: string | null }>("SELECT driver, native_session_id FROM threads WHERE id = ?").get(threadId)
     for (const table of ["keyed_threads", "items", "task_runs", "turn_changes", "turn_checkpoints"]) this.q(`DELETE FROM ${table} WHERE thread_id = ?`).run(threadId)
+    for (const table of ["queue", "queue_state"]) this.q(`DELETE FROM ${table} WHERE owner_id = ?`).run(threadId)
     if (existing?.driver && existing.native_session_id) this.q("UPDATE threads SET deleted = 1, plugin_key = NULL, forked_from = NULL, handoff_from = NULL, handoff_json = NULL, rewind_json = NULL, replay_reason = NULL, parent_thread_id = NULL, task_json = NULL, updated_at = ? WHERE id = ?").run(Date.now(), threadId)
     else this.q("DELETE FROM threads WHERE id = ?").run(threadId)
   }
@@ -544,14 +545,14 @@ export class LoopStore implements ThreadMirror {
     })
   }
 
-  moveQueue(fromOwnerId: string, toOwnerId: string, hold?: boolean) {
+  /** Adds the messages of one queue after those of another, which is then held if either was. */
+  moveQueue(fromOwnerId: string, toOwnerId: string) {
     if (this.closed || fromOwnerId === toOwnerId) return
     this.tx(() => {
-      const fromHeld = this.q<{ held: number }>("SELECT held FROM queue_state WHERE owner_id = ?").get(fromOwnerId)?.held === 1
-      this.q("DELETE FROM queue WHERE owner_id = ?").run(toOwnerId)
-      this.q("DELETE FROM queue_state WHERE owner_id IN (?, ?)").run(toOwnerId, fromOwnerId)
-      this.q("UPDATE queue SET owner_id = ? WHERE owner_id = ?").run(toOwnerId, fromOwnerId)
-      this.writeQueueState(toOwnerId, hold ?? fromHeld)
+      const held = this.isQueueHeld(fromOwnerId) || this.isQueueHeld(toOwnerId)
+      this.q("UPDATE OR REPLACE queue SET owner_id = ?1, seq = seq + (SELECT COALESCE(MAX(seq), 0) FROM queue WHERE owner_id = ?1) WHERE owner_id = ?2").run(toOwnerId, fromOwnerId)
+      this.q("DELETE FROM queue_state WHERE owner_id = ?").run(fromOwnerId)
+      this.writeQueueState(toOwnerId, held)
     })
   }
 

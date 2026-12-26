@@ -557,50 +557,21 @@ test("only the thread that delegated a task can use the task tools on it, and a 
   expect((await refusal("task_wait", { task: "thr_no" })).match(/^- /gmu)).toHaveLength(10)
 })
 
-test("a thread open twice shares one live task, which only the host that launched it can message, and which closes with that host", async () => {
-  const { store, service, host, codex, handoffs, detached, wakes } = await delegations()
-  const second: string[] = [], other = service.open({ ...host, wake: ({ text }) => void second.push(text) })
-  opened.push(other)
-  const useThere = async (tool: string, input: Record<string, unknown>) => JSON.parse((await other.tools.call(tool, input, new AbortController().signal)).text)
-  const { id } = await detached({ agent: "codex", task: "Fix it." }), session = codex.sessions[0]!
-  const status = await useThere("task_status", { task: id })
-  expect(status).toMatchObject({ status: "running", workState: "working" })
-  expect(status.next).toContain("Completion does not wake this thread")
-  expect((await useThere("task_read", { task: id })).status).toBe("running")
-  await expect(useThere("task_send", { task: id, message: "Hi." })).rejects.toThrow(`Nothing was sent: task ${id} is open in another thread. Message it from there, or after that thread closes.`)
-
-  const asked = useThere("task_wait", { task: id })
-  session.emit({ kind: "item", item: { type: "question", id: "q1", requestId: "q1", questions: [{ question: "Which?", header: "Which", options: [], multiSelect: false }] } })
-  expect(await asked).toMatchObject({ pendingQuestion: { requestId: "q1" } })
-  expect(wakes).toHaveLength(1)
-  await useThere("task_answer", { task: id, requestId: "q1", answers: { "Which?": "This" } })
-  expect(codex.calls).toContain("question q1")
-  session.emit({ kind: "item", item: { type: "question", id: "q1", requestId: "q1", questions: [], answered: true } })
-
-  // The wait there takes nothing from the host that launched the task.
-  const waited = useThere("task_wait", { task: id })
-  answered(session, "Fixed.")
-  expect(await waited).toMatchObject({ status: "completed", summary: "Fixed." })
-  expect([wakes.length, second.length]).toEqual([2, 0])
-
-  const { id: next } = await detached({ agent: "codex", task: "Go." })
-  expect(await useThere("task_cancel", { task: next })).toMatchObject({ status: "cancel_requested" })
-  expect(latestRun(store, next)).toMatchObject({ status: "cancelled" })
-  expect(codex.sessions).toHaveLength(2)
-
-  other.close()
-  expect(codex.calls).not.toContain("close")
+test("a thread's tasks close with its session, and the session it opens next goes on with them", async () => {
+  const { store, service, host, codex, handoffs, detached } = await delegations()
+  const { id } = await detached({ agent: "codex", task: "Fix it." })
   handoffs.close()
-  expect(codex.calls.filter((call) => call === "close")).toHaveLength(2)
-  const third = service.open(host)
-  opened.push(third)
-  await third.tools.call("task_send", { task: id, message: "Go on." }, new AbortController().signal)
-  expect(codex.sessions).toHaveLength(3)
+  expect(codex.calls).toEqual(["send Fix it.", "close"])
+  expect(latestRun(store, id)).toMatchObject({ status: "interrupted" })
+  const next = service.open(host)
+  opened.push(next)
+  expect(JSON.parse((await next.tools.call("task_send", { task: id, message: "Go on." }, new AbortController().signal)).text)).toMatchObject({ task: id, status: "running", delivery: "started" })
+  expect(codex.sessions).toHaveLength(2)
+  expect(next.running()).toBe(true)
 })
 
-test("closeUnder closes the live tasks of a thread at every depth, whichever host launched them", async () => {
-  const { service, host, threadId, ids, codex, handoffs, result } = await nested()
-  opened.push(service.open(host))
+test("closeUnder closes the live tasks of a thread at every depth", async () => {
+  const { service, threadId, ids, codex, handoffs, result } = await nested()
   service.closeUnder(threadId)
   expect(codex.calls.filter((call) => call === "close")).toHaveLength(2)
   expect(ids.map((_, at) => result(at)!.status)).toEqual(["interrupted", "interrupted"])

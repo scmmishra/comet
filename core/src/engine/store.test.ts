@@ -461,10 +461,17 @@ test("supports first-class immutable threadId lifecycle, bindNativeSession, crea
   expect(store.takeKeyedThread("/repo", "conv-1")?.id).toBe(id)
   expect(store.getKeyedThread("/repo", "conv-1")).toBeUndefined()
 
-  store.setQueue("tab:a", [{ id: "q1", text: "Wait", images: [PNG] }], false)
-  store.moveQueue("tab:a", "key:/repo\nconv-1", true)
-  expect(store.getQueue("tab:a")).toEqual({ messages: [], held: false })
-  expect(store.getQueue("key:/repo\nconv-1")).toEqual({ messages: [{ id: "q1", text: "Wait", images: [PNG] }], held: true })
+  const [from, to] = [store.createThread({ project: "/repo" }), store.createThread({ project: "/repo" })]
+  store.setQueue(from, [{ id: "q1", text: "Wait", images: [PNG] }], true)
+  store.setQueue(to, [{ id: "q0", text: "First" }], false)
+  store.moveQueue(from, to)
+  expect(store.getQueue(from)).toEqual({ messages: [], held: false })
+  expect(store.getQueue(to)).toEqual({ messages: [{ id: "q0", text: "First" }, { id: "q1", text: "Wait", images: [PNG] }], held: true })
+  store.moveQueue(from, to)
+  store.moveQueue(to, to)
+  expect(store.getQueue(to).messages).toHaveLength(2)
+  store.deleteById(to)
+  for (const table of ["queue", "queue_state"]) expect(store.db.query(`SELECT 1 FROM ${table} WHERE owner_id = ?`).all(to)).toEqual([])
 })
 
 test("sweepBlobs derives live references from items and queues without blob_refs", async () => {
@@ -476,7 +483,7 @@ test("sweepBlobs derives live references from items and queues without blob_refs
   const id = store.createThread({ project: "/repo", agent: "codex" })
   store.upsertItemById(id, { type: "user", id: "u1", text: "with image", images: [itemImg] })
   store.setQueue("tab:1", [{ id: "q1", text: "queued", images: [queueImg] }], false)
-  store.moveQueue("tab:1", "tab:2", true)
+  store.moveQueue("tab:1", "tab:2")
   const [itemRef, queueRef, orphanRef] = store.blobs.externalize([itemImg, queueImg, orphanImg])
 
   const old = new Date(Date.now() - 2 * 60 * 60_000)

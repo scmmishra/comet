@@ -40,7 +40,7 @@ export function openDesktop(hooks: DesktopHooks) {
   }
   const retain = (leaving?: string) => pty.retain(new Set(store.saved.tabs.filter((t) => t.id !== leaving).flatMap((t) => t.terminals.map((term) => term.id))))
   const terminals = { handlers: terminalHandlers, inputBytes: (id: string, data: Uint8Array | string) => pty.input(id, data), taken: (id: string, bytes: number) => pty.taken(id, bytes) }
-  const tabs = new Tabs(store, sessions, turns, transcripts, retain, hooks)
+  const tabs = new Tabs(store, sessions, transcripts, retain, hooks)
   const threads = new Threads(store, sessions, turns, transcripts, tabs, hooks)
   return {
     store, loopStore, sessions, threads, tabs, terminals, turns,
