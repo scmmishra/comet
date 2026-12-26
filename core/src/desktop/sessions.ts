@@ -6,6 +6,7 @@ import type { Agents } from "../engine/registry"
 import type { LoopStore, MirroredThreadMeta } from "../engine/store"
 import type { Delegations, Handoffs } from "../delegate/delegations"
 import type { TaskNews } from "../delegate/news"
+import { savedInFull, savedSubagents } from "../delegate/subagent"
 import { withStopNote, type StopNote } from "../delegate/task"
 import type { McpGateway } from "../engine/mcp/gateway"
 import { mcpGatewayTools } from "../engine/mcp/meta-tools"
@@ -46,7 +47,7 @@ interface Starting extends Message { newWorktree?: boolean; settled?: "removed" 
 class Unsent extends Error { constructor(override readonly cause: unknown, readonly settled?: "waits" | Starting["settled"]) { super(errorMessage(cause)) } }
 export interface SessionHooks {
   readonly broadcast: Send; readonly agents: Pick<Agents, "get" | "all"> & { readonly store?: LoopStore }
-  readonly delegations: Pick<Delegations, "open" | "closeUnder" | "saved" | "savedInFull">; readonly tools: Pick<ToolSessions, "open">; readonly mcpGateway?: McpGateway
+  readonly delegations: Pick<Delegations, "open" | "closeUnder">; readonly tools: Pick<ToolSessions, "open">; readonly mcpGateway?: McpGateway
   readonly stale: (project: string, part: ProjectPart) => void; readonly turnEnded: (tabId: string, threadKey: string, outcome: TurnOutcome) => void
   readonly projectClosed?: (project: string) => void
   readonly onActiveTurnsChanged?: () => void
@@ -111,8 +112,8 @@ export class Sessions {
   /** The row whose tasks a thread takes once its next agent takes over, so one that goes back first still has them. A thread still open in another tab keeps them. */
   private takesFrom(threadId: string) { const row = this.store.loopStore.getThreadById(threadId), from = row && tasksFrom(row); return from && !this.sessions.has(from) ? from : undefined }
   private taskOwners(threadId: string) { return [this.takesFrom(threadId) ?? [], threadId].flat() }
-  private savedInFull(threadId: string, ids: readonly string[]) { return this.taskOwners(threadId).flatMap((owner) => this.hooks.delegations.savedInFull(owner, ids)) }
-  private savedList(threadId: string) { return new SubagentList(this.taskOwners(threadId).flatMap((owner) => this.hooks.delegations.saved(owner)), (ids) => this.savedInFull(threadId, ids)) }
+  private savedInFull(threadId: string, ids: readonly string[]) { return this.taskOwners(threadId).flatMap((owner) => savedInFull(this.store.loopStore, owner, ids)) }
+  private savedList(threadId: string) { return new SubagentList(this.taskOwners(threadId).flatMap((owner) => savedSubagents(this.store.loopStore, owner)), (ids) => this.savedInFull(threadId, ids)) }
   // Sends the session's state that no item carries, and the record of earlier turns also when no session is open. A client drops that state with every `session.history`, so each one
   // sent for a tab that may have a live session is followed by this.
   catchUp(tabId: string, send: Send, includeRequests = false) {

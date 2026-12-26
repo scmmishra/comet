@@ -10,6 +10,7 @@ import { LoopStore, type StoredTask, type StoredTaskResult } from "../engine/sto
 import { fakeAgent, gitRepo, tempFolder, useTempHome } from "../test-support"
 import { Delegations, narrowed, type Handoffs } from "./delegations"
 import type { TaskNews } from "./news"
+import { savedInFull, savedSubagents } from "./subagent"
 import { DEFAULT_WAIT_MS, MAX_WAIT_MS } from "./tools"
 
 useTempHome()
@@ -1208,7 +1209,7 @@ test("a task that goes on in the thread's next session keeps its facts, items an
   codex.sessions[0]!.emit({ kind: "item", item: { ...tool, id: "t1" } })
   answered(codex.sessions[0]!, "Fixed.")
   handoffs.close()
-  const { startedAt } = service.saved(host.threadId)[0]!
+  const { startedAt } = savedSubagents(store, host.threadId)[0]!
   store.updateThreadById(id, { task: { ...store.getThreadById(id)!.task!, startedAt: startedAt - 60_000 } })
   const next = service.open(host)
   opened.push(next)
@@ -1224,7 +1225,7 @@ test("a saved task shows the prompt it showed live, without what Comet adds for 
   const { service, store, threadId, detached, last } = await delegations()
   Object.assign(service["agents"].get("codex"), { escapesMidPromptSlashCommands: true })
   for (const asked of [{ task: "Count them.", outputSchema: { type: "object" } }, { task: "Then run /compact now." }]) {
-    const { id } = await detached({ agent: "codex", ...asked }), sent = store.getItemsById(id).find((item) => item.type === "user")!.text, prompt = () => service.savedInFull(threadId, [id])[0]!.prompt
+    const { id } = await detached({ agent: "codex", ...asked }), sent = store.getItemsById(id).find((item) => item.type === "user")!.text, prompt = () => savedInFull(store, threadId, [id])[0]!.prompt
     expect(sent).not.toBe(asked.task)
     expect([last().prompt, prompt()]).toEqual([asked.task, asked.task])
     const { prompt: _, ...older } = store.getThreadById(id)!.task!
@@ -1234,10 +1235,10 @@ test("a saved task shows the prompt it showed live, without what Comet adds for 
 })
 
 test("a task whose run was cut off with no result reads as stopped, on the model id when its name was never saved", async () => {
-  const { store, threadId, service } = await delegations()
+  const { store, threadId } = await delegations()
   store.createThread({ id: "cut", project: APP, agent: "codex", title: "Old", parentThreadId: threadId, task: { model: "gone-model", run: 2, startedAt: 7 } })
   store.saveTaskRun("cut", { run: 1, status: "completed", summary: "First.", at: 5 })
-  expect(service.saved(threadId)).toEqual([{ id: "cut", description: "Old", agent: "codex", model: "gone-model", status: "stopped", background: false, startedAt: 7, toolUses: 0 }])
+  expect(savedSubagents(store, threadId)).toEqual([{ id: "cut", description: "Old", agent: "codex", model: "gone-model", status: "stopped", background: false, startedAt: 7, toolUses: 0 }])
 })
 
 test("a task whose saved session is gone fails its run, and a later message does not use the closed session", async () => {
@@ -1713,16 +1714,16 @@ test("a task reports only after it has read the results of the tasks it delegate
 })
 
 test("the store shows the tasks under a thread at any depth as they showed live, and nothing of them once they are gone", async () => {
-  const { ids, latest, session, service, store, threadId } = await nested(3)
+  const { ids, latest, session, store, threadId } = await nested(3)
   session(2).emit({ kind: "item", item: { type: "tool", id: "t1", name: "Bash", summary: "ls", kind: "command", label: "Ran ls" } })
   for (const at of [0, 1]) say(session(at), "early", "I wait.")
   for (const at of [2, 1, 0]) { say(session(at), `x${at}`, `Answer ${at}.`); await Bun.sleep(0) }
-  const saved = service.saved(threadId), live = ids.map((id) => { const { items: _, prompt: __, ...meta } = latest(id); return meta })
+  const saved = savedSubagents(store, threadId), live = ids.map((id) => { const { items: _, prompt: __, ...meta } = latest(id); return meta })
   expect(saved.toSorted((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id))).toEqual(live)
   expect(live.map(({ parentId, summary, toolUses }) => [parentId, summary, toolUses])).toEqual([[undefined, "Answer 0.", 0], [ids[0], "Answer 1.", 0], [ids[1], "Answer 2.", 1]])
-  expect(service.savedInFull(threadId, [...ids, "thr_none"])).toEqual(ids.map(latest))
+  expect(savedInFull(store, threadId, [...ids, "thr_none"])).toEqual(ids.map(latest))
   store.deleteById(threadId)
-  expect([service.saved(threadId), service.savedInFull(threadId, ids)]).toEqual([[], []])
+  expect([savedSubagents(store, threadId), savedInFull(store, threadId, ids)]).toEqual([[], []])
 })
 
 test("a result is steered into the turn of the task that waits for it", async () => {

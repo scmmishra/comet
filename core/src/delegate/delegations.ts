@@ -1,4 +1,4 @@
-import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionMode, type Question, type RunSettings, type EarlierSubagent, type Subagent, type ThreadEvent } from "@comet/protocol"
+import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionMode, type Question, type RunSettings, type ThreadEvent } from "@comet/protocol"
 import { currentBranch } from "../engine/git/space"
 import { createWorktree } from "../engine/git/worktrees"
 import type { McpGateway, McpLease } from "../engine/mcp/gateway"
@@ -17,7 +17,7 @@ import { newsAbout, pointerNews, questionNews, reportNews, stopNews, type TaskNe
 import { withOutputAsk, type OutputAsk } from "./output"
 import { resultText, threadPage } from "./page"
 import { reports, taskEntry, taskResults, taskStatus, type LiveTask, type TaskStatus } from "./status"
-import { savedSubagent, savedSubagents } from "./subagent"
+import { savedSubagent } from "./subagent"
 import { DelegatedTask, runKey, type RunReport, type StopCause, type StopNote, type TasksUnder, type WaitEnd } from "./task"
 import { BACKGROUND_WAIT, CHILD_INSTRUCTION, DELEGATE, DELEGATE_TOOLS, INSTRUCTIONS, LIST_AGENTS, NO_COMMAND_MATCHED, SUBMIT_INSTRUCTIONS, SUBMIT_OUTPUT, TASK_ANSWER, TASK_CANCEL, TASK_READ, TASK_SEND, TASK_STATUS, TASK_WAIT, WAIT_INSTRUCTIONS } from "./tools"
 
@@ -98,14 +98,6 @@ export class Delegations {
 
   /** Closes every live task under a thread, at any depth. A thread that is deleted takes them with it. */
   closeUnder(threadId: string) { for (const { id } of this.agents.store.tasksUnder(threadId)) this.live.get(id)?.close() }
-
-  /** The tasks under a thread at any depth, as the store has them. */
-  saved(threadId: string): EarlierSubagent[] { return savedSubagents(this.agents.store, this.agents.store.tasksUnder(threadId), threadId) }
-  /** Those of them with these ids, in full. */
-  savedInFull(threadId: string, ids: readonly string[]): Subagent[] {
-    const rows = new Map(this.agents.store.tasksUnder(threadId).map((row) => [row.id, row]))
-    return ids.flatMap((id) => { const row = rows.get(id); return row ? [savedSubagent(this.agents.store, row, threadId)] : [] })
-  }
 
   private answer(thread: ThreadTasks, name: string, input: Record<string, unknown>, signal: AbortSignal): unknown {
     switch (name) {
