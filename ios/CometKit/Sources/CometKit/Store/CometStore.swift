@@ -104,6 +104,8 @@ public struct TabSessionState: Sendable, Equatable {
     public var older: String?
     // The page asked for and not yet answered. A page that answers anything else is stale.
     var olderRequest: OlderRequest?
+    // Whether the session changed since the last history, so the next history is another thread's.
+    var replaced = false
 
     public init() {}
 
@@ -165,14 +167,26 @@ public struct TabSessionState: Sendable, Equatable {
     mutating func forgetConnection(keepRequests: Bool) {
         if history == .loaded { history = .stale }
         if !keepRequests { items.removeAll(where: \.isOpenRequest) }
-        busy = false
-        stopping = false
-        subagents = []
-        background = []
+        forgetWork()
         queued = []
         queueHeld = false
         historyError = nil
         olderRequest = nil
+    }
+
+    // The core sends back what still runs, after a reconnect and after the history of another thread.
+    private mutating func forgetWork() {
+        busy = false
+        stopping = false
+        subagents = []
+        background = []
+    }
+
+    // A history of the same thread must keep the work, since the core sends no catch-up after a rewind, and Codex's
+    // background work goes on through one.
+    mutating func forgetReplacedThread() {
+        if replaced { forgetWork() }
+        replaced = false
     }
 
     // Stop ends the turn and the delegated tasks. An agent's own background subagent outlives a Stop between turns.
@@ -1439,6 +1453,9 @@ public final class CometStore {
             plugins.showPanel(tabId: tabId, id: id)
 
         case .threadSession(let tabId, let sessionId, let agent):
+            // A session that starts in the thread on show is the first one there, so it does not replace the thread.
+            let before = tabSessions[tabId]?.sessionId
+            if before != sessionId { sessions.mutate(tabId) { $0.replaced = before != nil } }
             tabSessions[tabId] = sessionId.map { ($0, agent) }
             if let resume = resumes[tabId], resume.threadId == sessionId { resumes[tabId]?.bound = true }
 
@@ -1454,6 +1471,7 @@ public final class CometStore {
 
         case .sessionHistory(let tabId, let items, let context, let rows, let older):
             sessions.mutate(tabId) { s in
+                s.forgetReplacedThread()
                 s.take(history: items, older: older)
                 s.rows = rows
                 s.context = context

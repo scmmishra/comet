@@ -117,6 +117,44 @@ struct SubagentTests {
         #expect(store.session(for: "t1").runningWork == 0)
     }
 
+    @Test func `another thread in the tab replaces the work of the last one, and the core's catch-up brings it back`() throws {
+        let store = store()
+        let show = { (session: String?) in
+            store.handleIncoming(.threadSession(tabId: "t1", sessionId: session, agent: session == nil ? nil : .claude))
+            store.handleIncoming(.sessionHistory(tabId: "t1", items: [], context: nil, rows: nil))
+        }
+        let work = {
+            try apply(store, #"{"kind": "status", "busy": true}"#)
+            try apply(store, running)
+            try apply(store, #"{"kind": "background", "tasks": [{"id": "b1", "label": "mise run dev", "startedAt": 5}]}"#)
+            try apply(store, #"{"kind": "stopping", "since": 5, "unresponsive": false}"#)
+        }
+        for other in ["B", nil] {
+            show("A")
+            try work()
+            store.handleIncoming(.sessionHistory(tabId: "t1", items: [], context: nil, rows: nil))
+            #expect(store.session(for: "t1").runningWork == 2, "a history of the same thread keeps its work")
+
+            show(other)
+            let session = store.session(for: "t1")
+            #expect(session.subagents.isEmpty && session.background.isEmpty)
+            #expect(!session.busy && !session.stopping && !session.canStop)
+
+            show("A")
+            try work()
+            #expect(store.session(for: "t1").subagents.map(\.id) == ["s1"])
+            #expect(store.session(for: "t1").canStop)
+        }
+    }
+
+    @Test func `a session that starts in the thread on show keeps the thread's work`() throws {
+        let store = store()
+        try apply(store, running)
+        store.handleIncoming(.threadSession(tabId: "t1", sessionId: "A", agent: .claude))
+        store.handleIncoming(.sessionHistory(tabId: "t1", items: [], context: nil, rows: nil))
+        #expect(store.session(for: "t1").subagents.map(\.id) == ["s1"])
+    }
+
     @Test func `stopping a background command sends its id with the tab`() throws {
         let store = store()
         store.stopBackgroundCommand(tabId: "t1", id: "b1")
