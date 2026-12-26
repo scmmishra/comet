@@ -1430,7 +1430,7 @@ test("a run whose subagent's report starts no turn ends once Claude Code rests, 
   }
 })
 
-test("a run that waits for a turn ends at once when it is stopped, and when Claude Code exits", async () => {
+test("a run that waits for a turn ends at once when it is stopped, and fails when Claude Code exits", async () => {
   const stopped = await runWithSubagent()
   stopped.push(reported, said("a1", "Done."), result("r1"))
   await Bun.sleep(30)
@@ -1442,7 +1442,7 @@ test("a run that waits for a turn ends at once when it is stopped, and when Clau
   await Bun.sleep(30)
   expect(exited.ended()).toBeUndefined()
   exited.running.end()
-  await until(() => exited.ended() === "Done.")
+  expect(await exited.run.done).toEqual({ status: "failed", error: "Claude Code exited. Its process exited before it replied to the work it waited on.", lastAnswer: "Done." })
 })
 
 test("a run ends with its turn whatever a background command reports", async () => {
