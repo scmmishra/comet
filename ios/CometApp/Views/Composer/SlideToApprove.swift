@@ -42,9 +42,9 @@ struct SlideToApprove: View {
         .onChange(of: approved) { _, approved in
             withAnimation(reduceMotion ? nil : Self.finish) { place = approved ? travel : 0 }
         }
-        // A drag that iOS takes away ends with no `onEnded`.
+        // A drag that iOS takes away ends with no `onEnded`. The user did not let go, so it approves nothing.
         .onChange(of: touching) { _, touching in
-            if !touching, held { letGo(velocity: 0) }
+            if !touching, held { goHome(velocity: 0) }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: held && armed) { was, now in !was && now }
         .sensoryFeedback(.success, trigger: approved) { _, now in now }
@@ -100,13 +100,18 @@ struct SlideToApprove: View {
                 }
                 place = ApproveSlide.place(from: start, moved: value.translation.width, travel: travel)
             }
-            .onEnded { letGo(velocity: $0.velocity.width) }
+            .onEnded { value in
+                guard held else { return }
+                if ApproveSlide.isArmed(place, travel: travel), onApprove() {
+                    held = false
+                } else {
+                    goHome(velocity: value.velocity.width)
+                }
+            }
     }
 
-    private func letGo(velocity: Double) {
-        guard held else { return }
+    private func goHome(velocity: Double) {
         held = false
-        if ApproveSlide.isArmed(place, travel: travel), onApprove() { return }
         let relative = ApproveSlide.homeVelocity(from: place, velocity: velocity, travel: travel)
         withAnimation(.interpolatingSpring(duration: ApproveSlide.homeDuration, bounce: 0, initialVelocity: relative)) { place = 0 }
     }
