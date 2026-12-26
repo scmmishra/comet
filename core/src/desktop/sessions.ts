@@ -4,11 +4,12 @@ import { canSteer, type Driver, type DriverSession, type Rewound } from "../engi
 import { Receipts, type Receipted } from "../engine/receipts"
 import type { Agents } from "../engine/registry"
 import type { LoopStore } from "../engine/store"
-import type { Delegations, Handoffs, StopNote } from "../delegate/delegations"
+import type { Delegations, Handoffs } from "../delegate/delegations"
 import type { TaskNews } from "../delegate/news"
+import { withStopNote, type StopNote } from "../delegate/task"
 import type { McpGateway } from "../engine/mcp/gateway"
 import { mcpGatewayTools } from "../engine/mcp/meta-tools"
-import { continuationPrompt, handoffPrompt, isTaskMessage, notePrompt, stripResentWrappers, unwrapUserItem } from "../engine/handoff"
+import { continuationPrompt, handoffPrompt, isTaskMessage, stripResentWrappers, unwrapUserItem } from "../engine/handoff"
 import { errorMessage } from "../platform/errors"
 import type { Handlers, Send } from "../platform/handlers"
 import { checkImages } from "../platform/images"
@@ -189,10 +190,10 @@ export class Sessions {
       this.store.dropStrayNews(tabId)
       if (id && !this.store.loopStore.hasQueueItem(tabQueueOwner(tabId), id)) { this.starting.delete(tabId); this.notifyActiveTurns(); return this.sendNextQueued(tabId) }
       if (this.sessions.get(tabId)?.session.busy) return void (id || this.store.addQueue(tabId, text, images, false))
-      const live = this.live(this.store.tab(tabId)), note = isSlashCommand(text) ? undefined : live.handoffs.stopNote(), prompt = note ? notePrompt(note.text, inContext) : inContext
+      const live = this.live(this.store.tab(tabId)), note = live.handoffs.stopNote()
       handed = true
       if (id) this.store.removeQueue(tabId, id)
-      this.deliver(live, "send", { id, text, images }, prompt, note)
+      this.deliver(live, "send", { id, text, images }, inContext, note)
     } catch (error) {
       if (still() && !starting.settled) this.store.setQueueHeld(tabId, true)
       const waits = !current() && !!starting.id && this.store.keepsQueued(tabId, starting.id)
@@ -201,10 +202,10 @@ export class Sessions {
     void this.turns.recordBranch(tabId)
   }
 
-  /** Gives the message to the agent as `prompt`. */
-  private deliver(live: Live, how: "send" | "steer", { id, text, images }: Message, prompt = text, note?: StopNote) {
+  /** Gives the message to the agent as `inContext`, after the note. */
+  private deliver(live: Live, how: "send" | "steer", { id, text, images }: Message, inContext = text, note?: StopNote) {
     const newsId = isTaskMessage(text) ? id : undefined
-    const told = newsId || note ? (reached: boolean) => { note?.told(reached); if (newsId) live.handoffs.told(newsId, reached) } : undefined
+    const { text: prompt, told } = withStopNote({ text: inContext, told: newsId ? (reached) => live.handoffs.told(newsId, reached) : undefined }, note)
     live.receipts.deliver(prompt, { newsId, told }, () => live.session[how]!(prompt, images))
   }
 

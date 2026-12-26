@@ -1,27 +1,37 @@
-import { followUpFor, PERMISSION_MODES, type PermissionAnswer, type PermissionMode, type RunSettings, type Subagent, type ThreadItem } from "@comet/protocol"
+import { followUpFor, isSlashCommand, PERMISSION_MODES, type PermissionAnswer, type PermissionMode, type RunSettings, type Subagent, type ThreadItem } from "@comet/protocol"
 import { canSteer, type Driver, type McpEndpoint } from "../engine/driver"
-import { stripPromptWrappers } from "../engine/handoff"
+import { notePrompt, stripPromptWrappers } from "../engine/handoff"
 import { SessionRuns, type Message, type RunOutcome, type RunRequest } from "../engine/run"
 import type { LoopStore, TaskRunStatus } from "../engine/store"
 import type { SubagentTracker } from "../engine/subagents"
 import { firstLine } from "../platform/text"
-import type { TaskNews } from "./news"
+import { newsAbout, type TaskNews } from "./news"
 import type { LiveTask } from "./status"
 import { readOutput, type OutputAsk } from "./output"
 import { taskWords, type SendMode } from "./tools"
 
 /** Who stopped a task: the user, or the agent that delegated it, with a reason. `alone` says that the user picked this task, and did not stop the thread or a task above it. */
 export type StopCause = { readonly by: "user"; readonly alone?: true } | { readonly by: "agent"; readonly reason: string }
+/** What an agent must know of its tasks that the user stopped. The note is owed until it is `told`. `runs` holds the `runKey` of each run it names. */
+export interface StopNote { readonly text: string; readonly runs: readonly string[]; told(reached: boolean): void }
+export const runKey = (task: string, run: number) => `${task}:${run}`
+/** Puts the note before the message, unless that is a slash command, which an agent runs only from the start of a message. */
+export function withStopNote({ text, told }: Pick<Message, "text" | "told">, note: StopNote | undefined): Pick<Message, "text" | "told"> {
+  if (!note || isSlashCommand(text)) return { text, told }
+  return { text: notePrompt(note.text, text), told: (reached) => { note.told(reached); told?.(reached) } }
+}
 /** The tasks under a thread or a task, at any depth. */
 export interface TasksUnder {
   answerPermission(requestId: string, answer: PermissionAnswer): boolean
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined): boolean
   pending(): ThreadItem[]; running(): boolean; idle(): boolean; close(): void
-  /** `refuse` says that the turn above them is stopping too. It can then start no task until `stopOver`. */
+  /** `refuse` says that the agent above them is stopped too. It can then start no task until `stopOver`. */
   stopAll(cause: StopCause | undefined, refuse: boolean): void
   stopOver(): void
   /** The user's Stop on one task. */
   stopTask(id: string): boolean
+  /** The note the agent above them is owed, without the runs in `named`. */
+  stopNote(named?: ReadonlySet<string>): StopNote | undefined
   /** Says whether news of a task reached the agent above it. */
   told(newsId: string, reached: boolean): void
   /** Brings every live task to the permission mode of the thread above it, from the top down. */
@@ -66,6 +76,8 @@ export class DelegatedTask implements LiveTask {
   // The data the open run was asked for, and what it submitted.
   private owed?: { readonly ask: OutputAsk; readonly output?: unknown }
   private quiet = false
+  // The runs of its tasks that a message of the open run tells it the user stopped.
+  private readonly named = new Set<string>()
   private over = false
   private following: Promise<void> = Promise.resolve()
   private idleTimer?: ReturnType<typeof setTimeout>
@@ -110,22 +122,27 @@ export class DelegatedTask implements LiveTask {
     const { text } = message
     const { runs, spec: { id, driver } } = this, turnRuns = runs.turnRuns && !this.quiet, steers = canSteer(driver, runs.session)
     if ((mode === "steer" || mode === "restart") && !turnRuns) throw new Error(`Task ${id} has no running turn that can be ${mode}ed. Send with mode "auto" or "queue" to start a new turn there.`)
-    if (mode === "restart") { runs.restart(text); return "restarted" }
+    if (mode === "restart") { runs.restart(this.noted(message)); return "restarted" }
     // An agent runs a slash command only from a message of its own.
     if (mode === "steer" || (mode === "auto" && turnRuns && steers && followUpFor(text, "steer") === "steer")) {
       if (this.pending.some((asked) => asked.type === "question")) throw new Error(`Nothing was sent: task ${id} is waiting on a question, and a message cannot reach it. Read the question with task_status. Answer it with task_answer, or let the user answer it in Comet.`)
       if (!steers) throw new Error(`${driver.name} cannot take a message into the running turn of task ${id} now. Send with mode "queue" to run it after that turn.`)
-      runs.steer(message)
+      runs.steer(this.noted(message))
       return "steered"
     }
     const open = runs.running && !this.quiet && !this.stopped
     // The open run waits for the tasks under it, so it reads their news itself.
-    if (open ? message.starts || (runs.holdsNextRun && !message.told) : runs.running || runs.holdsNextRun) { runs.sendNextRun(message); return "queued" }
-    if (open) { runs.send(message); return "queued" }
+    if (open ? message.starts || (runs.holdsNextRun && !message.told) : runs.running || runs.holdsNextRun) { runs.sendNextRun(this.noted(message)); return "queued" }
+    if (open) { runs.send(this.noted(message)); return "queued" }
     this.clearStop()
     // A session that could not take the message must not be used again.
-    try { runs.send(message) } catch (error) { this.close(); throw error }
+    try { runs.send(this.noted(message)) } catch (error) { this.close(); throw error }
     return "started"
+  }
+  private noted(message: Message): Message {
+    const note = this.tasks.stopNote(this.named), noted = withStopNote(message, note)
+    if (noted.text !== message.text) for (const run of note!.runs) this.named.add(run)
+    return { ...message, ...noted }
   }
   submitOutput(json: string) {
     if (!this.owed) throw new Error("This turn was not asked for an output.")
@@ -150,18 +167,20 @@ export class DelegatedTask implements LiveTask {
   /** Takes news of a task it delegated. News must not start a task again that was stopped. */
   wake({ id, text }: TaskNews) {
     if (this.stopped) return
+    const about = newsAbout(id)
+    if (about?.run !== undefined) this.named.add(runKey(about.task, about.run))
     // A message cannot be steered into a turn that waits on a question. News the session cannot take stays untold.
     try { this.deliver({ text, told: (reached) => this.tasks.told(id, reached) }, this.pending.some((asked) => asked.type === "question") ? "queue" : "auto") } catch {}
   }
   /** A task under this one ended. The halt of a stopped run ends it, not this. */
   taskEnded() { this.waitIdle(); if (!this.stopped) this.runs.settle() }
-  /** Stops the tasks under it first, deepest first, also when it has no open run itself. */
+  /** Stops the tasks under it first, deepest first, also when it has no open run itself. A turn its agent then starts by itself is no run. */
   stop(cause?: StopCause) {
     const { running } = this
     // Set before its tasks stop, so the end of the last one does not end this run as completed.
-    if (running) this.stopped ??= { status: "cancelled", ...(cause ? { cause } : {}) }
+    this.stopped ??= { status: "cancelled", ...(cause ? { cause } : {}) }
     // The agent's reason is about this task, not about the ones under it.
-    this.tasks.stopAll(cause?.by === "user" ? { by: "user" } : undefined, running)
+    this.tasks.stopAll(cause?.by === "user" ? { by: "user" } : undefined, true)
     if (!running) return
     this.runs.dropNextRun()
     this.halt()
@@ -203,6 +222,7 @@ export class DelegatedTask implements LiveTask {
   }
   private ended(ending: RunOutcome, unread: readonly string[]) {
     this.waitIdle()
+    this.named.clear()
     // A message sent while the task was stopping clears the stop, but the run it stopped still reads as stopped.
     const goesOn = this.runs.holdsNextRun, { stopped } = this
     if (goesOn) this.clearStop()

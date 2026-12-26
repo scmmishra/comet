@@ -17,7 +17,7 @@ import { newsAbout, pointerNews, questionNews, reportNews, stopNews, type TaskNe
 import { withOutputAsk, type OutputAsk } from "./output"
 import { resultText, threadPage } from "./page"
 import { reports, taskEntry, taskResults, taskStatus, type LiveTask, type TaskStatus } from "./status"
-import { DelegatedTask, type RunReport, type StopCause, type TaskSpec, type TasksUnder, type WaitEnd } from "./task"
+import { DelegatedTask, runKey, type RunReport, type StopCause, type StopNote, type TaskSpec, type TasksUnder, type WaitEnd } from "./task"
 import { BACKGROUND_WAIT, CHILD_INSTRUCTION, DELEGATE, DELEGATE_TOOLS, INSTRUCTIONS, LIST_AGENTS, NO_COMMAND_MATCHED, SUBMIT_INSTRUCTIONS, SUBMIT_OUTPUT, TASK_ANSWER, TASK_CANCEL, TASK_READ, TASK_SEND, TASK_STATUS, TASK_WAIT, WAIT_INSTRUCTIONS } from "./tools"
 
 const WAKE_BYTES = 16_000
@@ -26,7 +26,7 @@ const IDLE_CLOSE_MS = 20 * 60_000
 
 export interface DelegationHost {
   readonly threadId: string; readonly project: string; readonly escapesMidPromptSlashCommands?: boolean
-  /** Set on a task that hosts tasks. The user writes it no message that could carry the stop note, so Comet sends it a notice. */
+  /** Set on a task that hosts tasks. The user writes it no message, and its parent may write none soon, so Comet sends it a notice when the user stops one of its tasks. */
   readonly isTask?: true
   /** Set on a task that hosts tasks: the project of the thread at the top, whose MCP settings apply to every task under it. */
   readonly mcpProject?: string
@@ -40,11 +40,7 @@ export interface Handoffs extends TasksUnder {
   readonly tools: ToolGroup
   /** The user's Stop on the thread. `turnRuns` says whether the thread's own turn runs, whose end `stopOver` then tells. */
   stop(turnRuns: boolean): void
-  /** What the thread's agent must know of the tasks the user stopped. */
-  stopNote(): StopNote | undefined
 }
-/** The note is owed until it is `told`. */
-export interface StopNote { readonly text: string; told(reached: boolean): void }
 export interface DelegationOptions {
   /** Without it, a task's session opens with no Comet tools. */
   readonly tools?: Pick<ToolSessions, "open">
@@ -91,7 +87,7 @@ export class Delegations {
       stopAll,
       stop: (turnRuns) => stopAll({ by: "user" }, turnRuns),
       stopOver: () => { thread.refusal = undefined },
-      stopNote: () => this.stopNote(thread),
+      stopNote: (named) => this.stopNote(thread, named),
       told: (id, reached) => this.told(id, reached),
       followMode: async () => { await Promise.all(all().map((t) => t.followParent().finally(() => t.tasks.followMode()))) },
       stopTask: (id) => (thread.launched.has(id) && this.stopLive(id, { by: "user", alone: true })) || all().some((t) => t.tasks.stopTask(id)),
@@ -116,11 +112,11 @@ export class Delegations {
     }
   }
 
-  private stopNote(thread: ThreadTasks): StopNote | undefined {
+  private stopNote(thread: ThreadTasks, named?: ReadonlySet<string>): StopNote | undefined {
     const { store } = this.agents, tasks = this.tasks(thread), results = taskResults(store, tasks)
-    const stopped = tasks.filter((row) => { const { result } = results(row); return result?.stoppedBy === "user" && !result.delivered })
+    const stopped = tasks.filter((row) => { const { result } = results(row); return result?.stoppedBy === "user" && !result.delivered && !named?.has(runKey(row.id, result.run)) })
     if (!stopped.length) return undefined
-    return { text: writtenFor(thread.host, stoppedNote(stopped)), told: (reached) => { for (const { id, task } of stopped) store.markTaskRunDelivered(id, task!.run, reached) } }
+    return { text: writtenFor(thread.host, stoppedNote(stopped)), runs: stopped.map(({ id, task }) => runKey(id, task!.run)), told: (reached) => { for (const { id, task } of stopped) store.markTaskRunDelivered(id, task!.run, reached) } }
   }
 
   private told(newsId: string, reached: boolean) {
@@ -277,11 +273,11 @@ export class Delegations {
     return { task: id, status: this.stopLive(id, reason ? { by: "agent", reason } : undefined) ? "cancel_requested" : this.statusOf(row, undefined).status }
   }
 
+  /** Says whether the task or one under it ran. One that did not is stopped too, since a background command can still wake its agent. */
   private stopLive(id: string, cause: StopCause | undefined): boolean {
-    const task = this.live.get(id)
-    if (!task || !(task.running || task.tasks.running())) return false
-    task.stop(cause)
-    return true
+    const task = this.live.get(id), ran = !!task && (task.running || task.tasks.running())
+    task?.stop(cause)
+    return ran
   }
 
   /** Whether another host launched the live task, and so gets its messages. */

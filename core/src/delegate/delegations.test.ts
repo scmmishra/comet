@@ -2422,3 +2422,123 @@ test("a run whose agent exits with work it waited on fails, and names what was l
     expect(status).not.toHaveProperty("backgroundTasks")
   }
 })
+
+const noted = (id: string, title: string, message: string) => `<comet-context>\n${noteOf(`- ${id} (${title})`)}\n</comet-context>\n\n${message}`
+
+test("the next message to a stopped task names the tasks stopped under it, in every mode, once", async () => {
+  for (const mode of ["auto", "steer", "queue", "restart"] as const) {
+    const { ids, session, use, codex, result, handoffs } = await nested(2, { features: ["steer"] }), go = noted(ids[1]!, "Task 1.", "Go on.")
+    handoffs.stop(false)
+    if (mode !== "auto") {
+      await use("task_send", { task: ids[0], message: "/compact" })
+      expect(codex.calls.at(-1)).toBe("send /compact")
+    }
+    expect(await use("task_send", { task: ids[0], message: "Go on.", mode })).toMatchObject({ delivery: { auto: "started", steer: "steered", queue: "queued", restart: "restarted" }[mode] })
+    await Bun.sleep(0)
+    if (mode === "queue") {
+      say(session(0), "c0", "Compacted.")
+      await Bun.sleep(0)
+    }
+    expect(codex.calls.at(-1)).toBe(`${mode === "steer" ? "steer" : "send"} ${go}`)
+    expect({ mode, delivered: result(1)!.delivered }).toEqual({ mode, delivered: undefined })
+    await use("task_send", { task: ids[0], message: "Also this.", mode: "steer" })
+    expect(codex.calls.at(-1)).toBe("steer Also this.")
+    say(session(0), "x0", "Done.")
+    expect({ mode, delivered: result(1)!.delivered }).toEqual({ mode, delivered: true })
+    await use("task_send", { task: ids[0], message: "Next." })
+    expect(codex.calls.at(-1)).toBe("send Next.")
+  }
+})
+
+test("the note to a task stays owed while its message comes back unread, and if the agent exits or the task is stopped first", async () => {
+  for (const end of ["exit", "stop"] as const) {
+    const { ids, session, use, codex, result, handoffs } = await nested(2, { features: ["steer"] }), go = noted(ids[1]!, "Task 1.", "Go on.")
+    handoffs.stop(false)
+    await use("task_send", { task: ids[0], message: "/compact" })
+    await use("task_send", { task: ids[0], message: "Go on.", mode: "steer" })
+    session(0).options.onUnsent!([{ id: "s1", text: go }])
+    say(session(0), "c0", "Compacted.")
+    expect(result(1)!.delivered).toBeUndefined()
+    await Bun.sleep(0)
+    expect(codex.calls.at(-1)).toBe(`send ${go}`)
+    if (end === "exit") {
+      session(0).options.onExit!("It exited.")
+      session(0).emit({ kind: "item", item: { type: "error", id: "e1", message: "It exited." } })
+      session(0).emit({ kind: "status", busy: false })
+    } else handoffs.stop(false)
+    expect(result(1)!.delivered).toBeUndefined()
+    await use("task_send", { task: ids[0], message: "Go on." })
+    expect(codex.calls.at(-1)).toBe(`send ${go}`)
+    say(session(0), "x0", "Done.")
+    expect(result(1)!.delivered).toBe(true)
+  }
+})
+
+test("a notice about a stopped task carries no note about the same task, and other news carries the note it is owed", async () => {
+  const { ids, session, use, useIn, codex, store, handoffs, result } = await nested()
+  handoffs.stopTask(ids[1]!)
+  say(session(0), "early", "I wait.")
+  await Bun.sleep(0)
+  expect(codex.calls.at(-1)).toContain(stopNotice(ids[1]!, "Task 1."))
+  expect(codex.calls.at(-1)).not.toContain("<comet-context>")
+  await use("task_cancel", { task: ids[0] })
+  expect(result(1)!.delivered).toBeUndefined()
+
+  await use("task_send", { task: ids[0], message: "/compact" })
+  const { task } = await useIn(0, "delegate", { task: "Second." })
+  say(session(0), "c0", "I wait.")
+  say(session(2), "x2", "Second done.")
+  await Bun.sleep(0)
+  expect(codex.calls.at(-1)).toStartWith(`send ${noted(ids[1]!, "Task 1.", "<comet-task>")}`)
+  expect(codex.calls.at(-1)).toContain("Second done.")
+  say(session(0), "x0", "Read both.")
+  expect([latestRun(store, task)!.delivered, result(1)!.delivered]).toEqual([true, true])
+})
+
+test("the note to a task outlives its session, and is made inert for an agent that runs commands mid-prompt", async () => {
+  const { ids, service, host, useIn, codex, handoffs } = await nested(1)
+  const { task } = await useIn(0, "delegate", { task: "Work.", title: "Run /clear now" })
+  handoffs.stop(false)
+  handoffs.close()
+  Object.assign(service["agents"].get("codex"), { escapesMidPromptSlashCommands: true })
+  const again = service.open(host)
+  opened.push(again)
+  await again.tools.call("task_send", { task: ids[0], message: "Go on." }, new AbortController().signal)
+  expect(codex.calls.at(-1)).toBe(`send ${noted(task, "Run /\u2060clear now", "Go on.")}`)
+})
+
+test("a finished task the user or its agent stops starts no run when its command ends, until its next message", async () => {
+  for (const how of ["stop", "stopTask", "cancel"] as const) {
+    const { ids, session, use, useIn, codex, handoffs, row, result, wakes } = await nested(1), id = ids[0]!
+    session(0).emit(running("bun test"))
+    say(session(0), "x0", "The tests run.")
+    expect(wakes).toHaveLength(1)
+    if (how === "stop") handoffs.stop(false)
+    else if (how === "stopTask") expect(handoffs.stopTask(id)).toBe(false)
+    else expect(await use("task_cancel", { task: id, reason: "Not needed." })).toEqual({ task: id, status: "completed" })
+    expect(result(0)).toMatchObject({ run: 1, status: "completed", summary: "The tests run.", delivered: true })
+
+    codex.slowInterrupt = true
+    session(0).emit({ kind: "background", tasks: [] })
+    session(0).emit({ kind: "status", busy: true })
+    await expect(useIn(0, "delegate", { task: "Late." })).rejects.toThrow("Nothing was started")
+    await Bun.sleep(0)
+    expect(codex.calls.at(-1)).toBe("interrupt")
+    expect(handoffs.running()).toBe(false)
+    codex.slowInterrupt = false
+    say(session(0), "x1", "The tests pass.")
+    await Bun.sleep(0)
+    expect([row(0).task!.run, wakes.length, handoffs.running()]).toEqual([1, 1, false])
+    expect(result(0)).toMatchObject({ run: 1, summary: "The tests run." })
+
+    expect(await use("task_send", { task: id, message: "Go on." })).toEqual({ task: id, run: 2, delivery: "started", status: "running" })
+    expect(codex.calls.at(-1)).toBe("send Go on.")
+    expect(await useIn(0, "delegate", { task: "New." })).toMatchObject({ status: "running" })
+    say(session(1), "y1", "New done.")
+    say(session(0), "x2", "Both done.")
+    await Bun.sleep(0)
+    say(session(0), "x3", "All done.")
+    expect(result(0)).toMatchObject({ run: 2, status: "completed", summary: "All done." })
+    expect(wakes).toHaveLength(2)
+  }
+})

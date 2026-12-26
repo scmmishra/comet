@@ -256,7 +256,7 @@ test("an agent that goes on with an unread steer after an interrupt is interrupt
   for (const restart of [false, true]) {
     const { fake, runs, session, ended, stopTurn, say } = openRuns()
     fake.slowInterrupt = true
-    if (restart) runs.restart("Instead"); else runs.stop()
+    if (restart) runs.restart({ text: "Instead" }); else runs.stop()
     stopTurn()
     session.emit({ kind: "item", item: { type: "user", id: "s1", text: "Steered" } })
     await Bun.sleep(0)
@@ -415,6 +415,22 @@ test("a failure after the session went idle settles the turn, so nothing is told
   Object.defineProperty(runs.session, "busy", { get: () => false })
   session.emit({ kind: "item", item: { type: "error", id: "e1", message: "Rate limited" } })
   expect(heard).toEqual([true])
+})
+
+test("a message that restarts the turn is told once its own turn ends, and is left unread if a stop cuts it first", async () => {
+  for (const stops of [false, true]) {
+    const { fake, runs, session, ended } = openRuns(), heard: boolean[] = []
+    fake.slowInterrupt = true
+    runs.restart({ text: "Instead", told: (reached) => void heard.push(reached) })
+    if (stops) runs.stop()
+    session.emit({ kind: "status", busy: false })
+    await Bun.sleep(0)
+    expect(heard).toEqual([])
+    if (stops) { expect(ended).toEqual([[{ status: "stopped" }, ["Instead"]]]); continue }
+    expect(fake.calls.at(-1)).toBe("send Instead")
+    session.finish()
+    expect(heard).toEqual([true])
+  }
 })
 
 test("a one-shot run whose agent exits with a subagent still at work fails, and names the subagent", async () => {

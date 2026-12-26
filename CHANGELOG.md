@@ -44,7 +44,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - A subagent can start subagents of its own, when its instructions say so. They show in the same thread, with their prompts and questions. It reports only after they have reported to it.
 - When a subagent asks a question, the agent that started it can answer it. You see the question in the thread too, and the first answer counts. Only you can answer a permission prompt.
 - When a subagent finishes, fails or asks a question, the thread shows one quiet line that names its agent and its task. It does not look like a message you wrote, and it cannot be edited in the queue. If the tab gets another thread first, the line leaves the queue, and the agent can still read the result.
-- Stop on a thread now stops all its subagents, and the ones under them. It is there while only subagents work. Before, Stop ended only a subagent the agent was waiting for. The agent learns with your next message which ones were stopped, also when you stopped one by itself. A subagent whose own subagent you stop is told at once.
+- Stop on a thread now stops all its subagents, and the ones under them. It is there while only subagents work. Before, Stop ended only a subagent the agent was waiting for. The agent learns with your next message which ones were stopped, also when you stopped one by itself. A subagent whose own subagent you stop is told at once, and one that stopped too learns with its next message. A subagent that had already reported stays quiet after Stop, also when a command it left running ends.
 - When you change a thread's permission mode, its running subagents follow, and so do the ones under them.
 - A Claude Code subagent can wait for a background command, such as a test run, before it reports. A command it does not wait for, such as a dev server, keeps running, and the result names it. If Claude Code exits during the wait, the subagent fails, and its result names the lost command.
 - Comet closes a subagent's session after 20 minutes with no work and no command running, which frees its process. A later message opens it again with its full context.
@@ -83,6 +83,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Terminals draw with Ghostty's terminal library, which the core also runs, so programs that use the Kitty keyboard protocol get their keys as they ask.
 - A terminal you open again, or after the app reconnects, shows its screen as the program left it, with its history, colours, title and the program's modes. Before, Comet replayed only its last output, and a full-screen program could draw garbled until it redrew.
 - Antigravity runs Comet's own tools without asking again, as it did before agy 1.5.26. In Auto, it runs every Comet tool without asking, including calls to your MCP servers.
+- When Comet ends Antigravity because it went silent or needs a sign-in, the result of a subagent that failed with it says so.
 - When an agent opens a diff or a file, it comes to the front of the view pane even if a terminal there has focus. It stays behind only while you type in the pane.
 - When agents in two tabs open diffs, each tab now scrolls to its own file.
 - A long reply that links to files takes less work to draw as each word arrives. Comet now runs on a December build of Rune, its UI framework.

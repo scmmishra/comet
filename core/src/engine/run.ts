@@ -24,7 +24,7 @@ export class SessionRuns {
   // What the session emits before its first message, held until that message begins a run.
   private early?: ThreadEvent[] = []
   // `cut` says that a stop ended the last turn. `restart` holds the message that waits for the interrupted turn to end. `owed` says that the agent still owes a turn. `lost` says how its process went away with work the run waited on.
-  private run?: { failed: boolean; stopping: boolean; cut: boolean; owed: boolean; restart?: string; lost?: string }
+  private run?: { failed: boolean; stopping: boolean; cut: boolean; owed: boolean; restart?: Message; lost?: string }
   private readonly queue: (Message & Pick<QueuedMessage, "id">)[] = []
   private readonly forNextRun: Message[] = []
   private readonly receipts = new Receipts<Message>()
@@ -69,9 +69,9 @@ export class SessionRuns {
     try { this.receipts.deliver(message.text, message, () => this.session.steer!(message.text)) } finally { this.steering = false }
     if (!this.session.busy) this.turnEnded()
   }
-  restart(prompt: string) {
+  restart(message: Message) {
     if (!this.run) return
-    this.run.restart = prompt
+    this.run.restart = message
     this.interrupt()
   }
   stop() {
@@ -91,7 +91,7 @@ export class SessionRuns {
     this.end(true)
   }
 
-  private get halting() { return !!this.run && (this.run.stopping || this.run.restart !== undefined) }
+  private get halting() { return !!this.run && (this.run.stopping || !!this.run.restart) }
   private interrupt() { void this.session.interrupt().catch(() => undefined) }
   private addError(message: string) { this.items.set("run-failed", { type: "error", id: "run-failed", message }) }
   private unread(messages: readonly Pick<QueuedMessage, "id" | "text">[]) {
@@ -115,7 +115,7 @@ export class SessionRuns {
   private end(stopped = false) {
     if (!this.run) return
     if (stopped) this.receipts.clear(); else this.receipts.settle()
-    const { restart, lost } = this.run, unread = [...(restart !== undefined ? [restart] : []), ...this.queue.splice(0).map(({ text }) => text)]
+    const { restart, lost } = this.run, unread = [...(restart ? [restart.text] : []), ...this.queue.splice(0).map(({ text }) => text)]
     this.run = undefined
     this.work.clearAwaited()
     if (lost) this.addError(lost)
@@ -142,7 +142,7 @@ export class SessionRuns {
     if (!run || this.steering) return
     if (run.stopping) return this.end(true)
     this.receipts.settle()
-    if (run.restart !== undefined) return this.nextTurn()
+    if (run.restart) return this.nextTurn()
     if (run.failed) return this.end()
     if (!this.work.sessionSettled) return
     const goOn = () => { if (!run.cut && this.queue.length) this.nextTurn(); else if (run.cut || this.work.settled) this.end() }, owed = this.session.owedTurn?.()
@@ -155,14 +155,14 @@ export class SessionRuns {
     this.onceTurnIsOver(() => {
       if (this.run !== run || this.session.busy) return
       const { restart } = run
-      if (restart === undefined) {
+      if (!restart) {
         if (!this.work.sessionSettled || !this.queue.length) return
         return this.startTurn(this.queue.shift()!)
       }
       run.restart = run.lost = undefined
       // The interrupted turn's answer or error is not the run's.
       this.items.clear()
-      this.session.send(restart)
+      this.startTurn(restart)
     })
   }
   // Claude Code and Codex go on from an interrupted turn with a steer it did not read, as a turn of its own, and never report that they were idle.
