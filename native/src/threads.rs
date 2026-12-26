@@ -1,6 +1,6 @@
 use crate::approvals::Approval;
 use crate::images::Pictures;
-use crate::protocol::{ContextReading, Question, QueuedMessage, Retry, Subagent, ThreadEvent, ThreadItem, ThreadRow};
+use crate::protocol::{ContextReading, Question, QueuedMessage, Retry, Subagent, SubagentMeta, ThreadEvent, ThreadItem, ThreadRow};
 use rune::Live;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -70,6 +70,7 @@ pub struct Thread {
     pub queue: Vec<QueuedMessage>,
     pub queue_held: bool,
     pub subagents: Vec<Subagent>,
+    pub earlier_subagents: Vec<SubagentMeta>,
     pub background: Vec<crate::protocol::BackgroundTask>,
     pub session_id: Option<String>,
     pub forked_from: Option<String>,
@@ -268,6 +269,7 @@ impl Thread {
         self.retry = None;
         self.background.clear();
         self.subagents.clear();
+        self.earlier_subagents.clear();
         self.requests.clear();
     }
 
@@ -436,6 +438,7 @@ impl Threads {
                 }
             }
             ThreadEvent::SubagentsDrop { ids } => thread.subagents.retain(|x| !ids.contains(&x.meta.id)),
+            ThreadEvent::SubagentsEarlier { subagents } => thread.earlier_subagents = subagents,
             ThreadEvent::Background { tasks } => thread.background = tasks,
             ThreadEvent::Stopping { since, unresponsive } => {
                 let forcing = thread.stopping.as_ref().is_some_and(|stop| stop.forcing);
@@ -443,7 +446,7 @@ impl Threads {
             }
             ThreadEvent::Retry(retry) => thread.retry = Some(retry),
             ThreadEvent::ItemsRemove { ids } => thread.remove(&ids, revision),
-            ThreadEvent::SubagentsEarlier { .. } | ThreadEvent::Other => {}
+            ThreadEvent::Other => {}
         }
     }
 
@@ -674,6 +677,18 @@ mod tests {
     }
 
     #[test]
+    fn the_record_of_earlier_turns_replaces_the_one_before_and_a_history_drops_it() {
+        let mut threads = Threads::default();
+        for ids in [vec!["a", "b"], vec!["c"]] {
+            let record: Vec<_> = ids.iter().map(|id| serde_json::json!({ "id": id, "description": id, "agent": "codex", "status": "completed", "startedAt": 1.0 })).collect();
+            threads.apply("t", ThreadEvent::SubagentsEarlier { subagents: serde_json::from_value(record.into()).unwrap() });
+            assert_eq!(threads.get("t").unwrap().earlier_subagents.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ids);
+        }
+        threads.history("t", vec![], None);
+        assert!(threads.get("t").unwrap().earlier_subagents.is_empty());
+    }
+
+    #[test]
     fn a_thread_can_be_stopped_while_its_turn_or_a_delegated_task_runs() {
         for (busy, agent, status, stops) in [
             (false, Some("codex"), "running", true),
@@ -826,11 +841,13 @@ mod tests {
             ThreadEvent::SubagentMeta {
                 subagent: SubagentMeta {
                     id: "sa1".into(),
+                    parent_id: None,
                     description: "Explore".into(),
                     kind: None,
                     agent: None,
                     model: None,
                     status: "running".into(),
+                    asks: None,
                     started_at: 1.0,
                     ended_at: None,
                     summary: None,

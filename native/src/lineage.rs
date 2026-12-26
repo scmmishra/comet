@@ -1,14 +1,23 @@
-
 use crate::protocol::{ClientMessage, TabInfo, ThreadSummary};
 use crate::shell::Comet;
+use crate::subagents::{self, Node};
 use rune::{El, icon, row, text};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Link, LinkVariant, Menu, MenuEntry, MenuItem, Placement};
 use rune_theme_opencode::icons as ic;
+
+const EARLIER_TREES: usize = 3;
 
 #[derive(Default)]
 pub struct Lineage {
     open: bool,
     stopping: Option<String>,
+    all_earlier: bool,
+}
+
+impl Lineage {
+    pub fn show(&mut self) {
+        *self = Lineage { open: true, ..Lineage::default() };
+    }
 }
 
 impl Comet {
@@ -76,32 +85,37 @@ fn stoppable(item: MenuItem, tab: &str, id: &str, open: bool) -> MenuItem {
         s.lineage.open = false;
         s.tell(ClientMessage::TasksStop { tab_id: tab.clone(), ids: vec![stop.clone()] });
     });
-    item.badge("Running").submenu(vec![MenuEntry::item(stop)], open).submenu_min_width(0.0).on_submenu(move |s: &mut Comet, open| s.lineage.stopping = open.then(|| shown.clone()))
+    item.submenu(vec![MenuEntry::item(stop)], open).submenu_min_width(0.0).on_submenu(move |s: &mut Comet, open| s.lineage.stopping = open.then(|| shown.clone()))
+}
+
+fn close(s: &mut Comet) {
+    s.lineage.open = false;
 }
 
 pub fn menu(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
     let thread = s.threads.get(&tab.id)?;
     let source = s.fork_source(tab);
     let forks = s.forks_of(tab);
-    if source.is_none() && forks.is_empty() && thread.subagents.is_empty() {
+    let now = subagents::this_turn(thread);
+    let earlier = subagents::tree(&thread.earlier_subagents);
+    if source.is_none() && forks.is_empty() && now.is_empty() && earlier.is_empty() {
         return None;
     }
-    let running = thread.subagents.iter().filter(|subagent| subagent.meta.status == "running").count();
-    let heading = if running > 0 { format!("Lineage · {running} running") } else { "Lineage".into() };
+    let heading = subagents::heading("Lineage", &now);
     let trigger = IconButton::new(&crate::icons::LINEAGE)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Regular)
         .label("Lineage")
         .help(heading.clone())
-        .on_press(|s: &mut Comet| s.lineage.open = !s.lineage.open)
+        .on_press(|s: &mut Comet| if s.lineage.open { close(s) } else { s.lineage.show() })
         .build(k)
         .key("lineage");
-    let mut menu = Menu::new("lineage-menu").trigger(trigger).open(s.lineage.open).placement(Placement::BottomEnd).min_width(240.0).max_width(360.0).on_close(|s: &mut Comet| s.lineage.open = false).group_label(heading);
+    let mut menu = Menu::new("lineage-menu").trigger(trigger).open(s.lineage.open).placement(Placement::BottomEnd).min_width(240.0).max_width(360.0).on_close(close).group_label(heading);
     if let Some((_, source)) = source {
         menu = menu.group_label("Forked from");
         menu = match source {
             Some(thread) => menu.item(open_item(thread).icon(&ic::FORK)),
-            None => menu.item(MenuItem::new("Another thread").icon(&ic::FORK).on_select(|s: &mut Comet| s.lineage.open = false)),
+            None => menu.item(MenuItem::new("Another thread").icon(&ic::FORK).on_select(close)),
         };
     }
     if !forks.is_empty() {
@@ -110,22 +124,24 @@ pub fn menu(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<El
             menu = menu.item(open_item(fork));
         }
     }
-    if !thread.subagents.is_empty() {
+    let item = |node: &Node| subagents::menu_item(node, &tab.agent, s.now_ms, k).key(format!("lineage-subagent-{}", node.subagent.id));
+    if !now.is_empty() {
         menu = menu.group_label("Subagents");
-        for subagent in thread.subagents.iter().map(|subagent| &subagent.meta) {
-            let item = MenuItem::new(crate::format::one_line(&subagent.description))
-                .key(format!("lineage-subagent-{}", subagent.id))
-                .lead(crate::agents::mark(subagent.agent.as_deref().unwrap_or(&tab.agent), 14.0, k));
-            let stoppable_subagent = subagent.agent.is_some() || s.tab_can(&tab.id, "stop-subagents");
-            menu = menu.item(if subagent.status == "running" {
-                if stoppable_subagent {
-                    stoppable(item, &tab.id, &subagent.id, s.lineage.stopping.as_deref() == Some(subagent.id.as_str()))
-                } else {
-                    item.badge("Running").on_select(|s: &mut Comet| s.lineage.open = false)
-                }
-            } else {
-                item.on_select(|s: &mut Comet| s.lineage.open = false)
-            });
+        for node in &now {
+            let subagent = node.subagent;
+            let can_stop = subagent.status == "running" && (subagent.agent.is_some() || s.tab_can(&tab.id, "stop-subagents"));
+            menu = menu.item(if can_stop { stoppable(item(node), &tab.id, &subagent.id, s.lineage.stopping.as_ref() == Some(&subagent.id)) } else { item(node).on_select(close) });
+        }
+    }
+    if !earlier.is_empty() {
+        let cut = earlier.iter().enumerate().filter(|(_, node)| node.level == 0 && !s.lineage.all_earlier).nth(EARLIER_TREES).map(|(i, _)| i);
+        menu = menu.group_label("Earlier turns");
+        for node in &earlier[..cut.unwrap_or(earlier.len())] {
+            menu = menu.item(item(node).on_select(close));
+        }
+        if cut.is_some() {
+            let all = format!("Show all {}", crate::format::grouped(earlier.len() as f64));
+            menu = menu.item(MenuItem::new(all).key("lineage-earlier").on_select(|s: &mut Comet| s.lineage.all_earlier = true));
         }
     }
     Some(menu.build(k, layer))
@@ -226,6 +242,40 @@ mod tests {
         rt.pointer_up(fork[0] + 4.0, fork[1] + fork[3] / 2.0);
         rt.frame(1.0 / 60.0);
         assert!(rt.state.sent().iter().any(|m| m["type"] == "thread.resume" && m["threadId"] == "s2"), "the fork opens");
+    }
+
+    #[test]
+    fn earlier_turns_show_three_trees_until_the_user_asks_for_all() {
+        let mut rt = forked(serde_json::json!([]));
+        let task = |id: &str, parent: Option<&str>| serde_json::json!({ "id": id, "parentId": parent, "description": format!("Task {id}"), "agent": "codex", "status": "completed", "startedAt": 0.0, "endedAt": 9000.0, "toolUses": 0 });
+        let earlier = [task("a", None), task("b", None), task("a1", Some("a")), task("c", None), task("d", None)];
+        hear(&mut rt, serde_json::json!({ "type": "session.event", "tabId": "a", "event": { "kind": "subagents.earlier", "subagents": earlier } }));
+        rt.frame(1.0);
+        let tasks = |rt: &Runtime<Comet>| texts(rt).into_iter().filter(|t| t.starts_with("Task ")).collect::<Vec<_>>();
+        press(&mut rt, "lineage");
+        assert!(texts(&rt).iter().any(|t| t == "Earlier turns") && texts(&rt).iter().any(|t| t == "9 s"));
+        assert!(!texts(&rt).iter().any(|t| t == "Subagents"), "none is of this turn");
+        assert_eq!(tasks(&rt), ["Task a", "Task a1", "Task b", "Task c"]);
+        assert!(texts(&rt).iter().any(|t| t == "Show all 5"));
+        press(&mut rt, "lineage-earlier");
+        assert_eq!(tasks(&rt), ["Task a", "Task a1", "Task b", "Task c", "Task d"]);
+        assert!(rt.find("lineage-earlier").is_none());
+        press(&mut rt, "lineage-subagent-d");
+        assert!(!rt.state.lineage.open, "the menu closes");
+        rt.frame(1.0);
+        press(&mut rt, "lineage");
+        assert_eq!(tasks(&rt).len(), 4, "it opens short again");
+    }
+
+    #[test]
+    fn a_subagent_that_asks_needs_the_user_and_can_still_be_stopped() {
+        let mut rt = forked(serde_json::json!([]));
+        hear(&mut rt, serde_json::json!({ "type": "session.event", "tabId": "a", "event": { "kind": "subagent", "subagent": { "id": "d", "description": "Check the docs", "agent": "codex", "status": "running", "asks": "Which one?", "startedAt": 1.0, "toolUses": 0, "items": [] } } }));
+        rt.frame(1.0);
+        press(&mut rt, "lineage");
+        assert!(texts(&rt).iter().any(|t| t == "Lineage · 1 needs you") && texts(&rt).iter().any(|t| t == "Needs you"));
+        hover(&mut rt, "lineage-subagent-d");
+        assert!(rt.find("lineage-stop-d").is_some());
     }
 
     #[test]

@@ -1,7 +1,8 @@
 use crate::format;
 use crate::icons;
-use crate::protocol::{Changes, ClientMessage, Space, Subagent, SubagentMeta, TabInfo, ThreadItem};
+use crate::protocol::{Changes, ClientMessage, Space, Subagent, TabInfo, ThreadItem};
 use crate::shell::Comet;
+use crate::subagents::{self, Status};
 use crate::theme;
 use rune::{El, ScrollSpec, col, el, icon, memo, row, text};
 use rune_kit::{Badge, BadgeVariant, IconButton, IconButtonVariant, Kit, Placement, popover};
@@ -14,6 +15,9 @@ const RAIL_SPACE: f32 = 288.0;
 const RAIL_FROM: f32 = 904.0;
 const EDGE: f32 = 16.0;
 const DETAIL_WIDTH: f32 = 440.0;
+// The rows past these scroll inside the card, so the cards below keep their place.
+const SUBAGENT_ROWS: f32 = 9.0;
+const SUBAGENTS_FADE: f32 = 28.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lane {
@@ -125,7 +129,7 @@ fn plugin_cards(s: &Comet, tab: &TabInfo, k: &Kit) -> Vec<El> {
         .map(|view| {
             card(k, 6.0)
                 .key(format!("card-{}", view.id))
-                .child(text(view.title.clone()).font(crate::theme::text(12.0)).color(k.c.text_faint).px(8.0).pb(4.0).pt(6.0))
+                .child(heading(view.title.clone(), k))
                 .child(col().w_full().px(8.0).child(crate::plugins::view(s, view, &tab.project, crate::plugins::Frame::Card, k)))
         })
         .collect()
@@ -134,6 +138,10 @@ fn plugin_cards(s: &Comet, tab: &TabInfo, k: &Kit) -> Vec<El> {
 fn card(k: &Kit, padding: f32) -> El {
     // Rune draws a border inside the box without taking room, where CSS sets the content in by its width, so the padding adds it.
     col().w_full().radius(12.0).fill(k.c.layer_01).border(1.0, k.c.border_muted).padding(padding + 1.0)
+}
+
+fn heading(words: String, k: &Kit) -> El {
+    text(words).font(crate::theme::text(12.0)).color(k.c.text_faint).px(8.0).pb(4.0).pt(6.0)
 }
 
 fn line(k: &Kit, mark: &'static rune::Icon, words: String, detail: Option<El>) -> El {
@@ -210,62 +218,30 @@ fn space_card(s: &Comet, space: &Space, tab: &str, k: &Kit) -> El {
     card(k, 0.0).key("space-card").child(local).children(pr)
 }
 
-fn status(subagent: &SubagentMeta) -> (&'static str, fn(&Kit) -> rune::Color) {
-    match subagent.status.as_str() {
-        "running" => ("Running", |k| k.c.text_accent),
-        "completed" => ("Done", |k| k.c.success.fg),
-        "failed" => ("Failed", |k| k.c.danger.fg),
-        _ => ("Stopped", |k| k.c.text_faint),
-    }
-}
-
-fn elapsed(subagent: &SubagentMeta, now: f64) -> String {
-    format::duration((subagent.ended_at.unwrap_or(now) - subagent.started_at).max(0.0))
-}
-
-fn status_mark(subagent: &SubagentMeta, thread_agent: &str, k: &Kit) -> El {
-    el().size(16.0, 16.0)
-        .child(crate::agents::mark(subagent.agent.as_deref().unwrap_or(thread_agent), 16.0, k))
-        .child(row().absolute(9.0, 9.0).size(11.0, 11.0).radius(5.5).center().fill(k.c.layer_01).child(el().size(7.0, 7.0).radius(3.5).fill((status(subagent).1)(k))))
-}
-
 fn subagents_card(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
     let thread = s.threads.get(&tab.id)?;
-    let mut list: Vec<&Subagent> = thread.subagents.iter().collect();
-    list.sort_by(|a, b| a.meta.started_at.total_cmp(&b.meta.started_at));
-    let running = list.iter().filter(|x| x.meta.status == "running").count();
-    if list.is_empty() {
+    let nodes = subagents::this_turn(thread);
+    if nodes.is_empty() {
         return None;
     }
-    let now = s.now_ms;
-    let heading = if running > 0 { format!("Subagents · {running} running") } else { "Subagents".into() };
-    let rows = list.iter().map(|subagent| {
-        let open = s.cards.open_subagent.as_deref() == Some(subagent.meta.id.as_str());
-        let id = subagent.meta.id.clone();
-        let key = format!("subagent-{}", subagent.meta.id);
-        if open {
-            let detail = crate::ui::popover(k, subagent_detail(s, subagent, &tab.agent, now, k)).modal(true, |s: &mut Comet| s.cards.open_subagent = None);
-            layer.push(popover::anchored(k, detail, &key, Placement::LeftStart, 12.0));
-        }
-        row()
-            .key(key)
-            .w_full()
-            .gap(10.0)
-            .items_center()
-            .px(8.0)
-            .py(7.0)
-            .radius(7.0)
+    let opened = s.cards.open_subagent.as_ref();
+    if let Some(subagent) = thread.subagents.iter().find(|x| opened == Some(&x.meta.id)) {
+        let detail = crate::ui::popover(k, subagent_detail(s, subagent, &tab.agent, k)).modal(true, |s: &mut Comet| s.cards.open_subagent = None);
+        layer.push(popover::anchored(k, detail, &format!("subagent-{}", subagent.meta.id), Placement::LeftStart, 12.0));
+    }
+    let rows = nodes.iter().map(|node| {
+        let id = &node.subagent.id;
+        let open = opened == Some(id);
+        let next = (!open).then(|| id.clone());
+        let row = subagents::row(node.subagent, &tab.agent, s.now_ms, k)
+            .key(format!("subagent-{id}"))
             .fill(if open { k.c.bg_base } else { rune::Color::TRANSPARENT })
-            .hover(k.c.bg_base)
-            .role("button")
             .expanded(open)
-            .on_press(move |s: &mut Comet| s.cards.open_subagent = if s.cards.open_subagent.as_deref() == Some(id.as_str()) { None } else { Some(id.clone()) })
-            .child(status_mark(&subagent.meta, &tab.agent, k))
-            .child(text(format::one_line(&subagent.meta.description)).font(crate::theme::text(13.0)).color(k.c.text_base).truncate().grow(1.0).help_when_truncated(subagent.meta.description.clone()))
-            .child(text(elapsed(&subagent.meta, now)).font(crate::theme::text(12.0)).color(k.c.text_faint))
-            .child(icon(&ic::CHEVRON_RIGHT, icons::SIZE).color(k.c.text_faint))
+            .on_press(move |s: &mut Comet| s.cards.open_subagent = next.clone());
+        subagents::indented(row, node.level, k)
     });
-    Some(card(k, 6.0).key("subagents-card").role("region").label("Subagents").child(text(heading).font(crate::theme::text(12.0)).color(k.c.text_faint).px(8.0).pb(4.0).pt(6.0)).children(rows.collect::<Vec<_>>()))
+    let list = col().key("subagents-list").w_full().max_h(SUBAGENT_ROWS * subagents::ROW_HEIGHT).scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(SUBAGENTS_FADE).children(rows.collect::<Vec<_>>());
+    Some(card(k, 6.0).key("subagents-card").role("region").label("Subagents").child(heading(subagents::heading("Subagents", &nodes), k)).child(list))
 }
 
 fn background_card(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
@@ -273,7 +249,6 @@ fn background_card(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
     if thread.background.is_empty() {
         return None;
     }
-    let heading = format!("Background · {} running", thread.background.len());
     let rows = thread.background.iter().map(|task| {
         let (tab, id) = (tab.to_owned(), task.id.clone());
         let stop = IconButton::new(&ic::STOP)
@@ -302,22 +277,22 @@ fn background_card(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
             .key("background-card")
             .role("region")
             .label("Background commands")
-            .child(text(heading).font(crate::theme::text(12.0)).color(k.c.text_faint).px(8.0).pb(4.0).pt(6.0))
+            .child(heading(format!("Background · {} running", thread.background.len()), k))
             .children(rows.collect::<Vec<_>>())
             .children(waiting),
     )
 }
 
-fn subagent_detail(s: &Comet, subagent: &Subagent, thread_agent: &str, now: f64, k: &Kit) -> El {
+fn subagent_detail(s: &Comet, subagent: &Subagent, thread_agent: &str, k: &Kit) -> El {
     let Subagent { meta, items } = subagent;
     let runs_on = meta.agent.as_deref().map(|agent| [Some(s.agent_name(agent).to_owned()), meta.model.clone()].into_iter().flatten().collect::<Vec<_>>().join(" "));
-    let facts: Vec<String> = [runs_on, meta.kind.clone(), Some(status(meta).0.to_owned()), Some(elapsed(meta, now)), (meta.tool_uses > 0).then(|| format::plural(meta.tool_uses as usize, "tool use"))].into_iter().flatten().collect();
+    let facts: Vec<String> = [runs_on, meta.kind.clone(), Some(Status::of(meta).look(k).0.to_owned()), Some(subagents::elapsed(meta, s.now_ms)), (meta.tool_uses > 0).then(|| format::plural(meta.tool_uses as usize, "tool use"))].into_iter().flatten().collect();
     let header = col()
         .w_full()
         .px(16.0)
         .py(12.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
-        .child(row().gap(8.0).items_center().child(status_mark(meta, thread_agent, k)).child(text(format::one_line(&meta.description)).font(crate::theme::medium(13.0)).color(k.c.text_base).truncate().help_when_truncated(meta.description.clone())))
+        .child(row().gap(8.0).items_center().child(subagents::mark(meta, thread_agent, 16.0, k)).child(text(format::one_line(&meta.description)).font(crate::theme::medium(13.0)).color(k.c.text_base).truncate().help_when_truncated(meta.description.clone())))
         .child(text(facts.join(" · ")).font(crate::theme::text(12.0)).color(k.c.text_faint).mt(4.0))
         .children(meta.summary.clone().map(|summary| text(summary).font(crate::theme::text(13.0)).color(k.c.text_muted).wrap().mt(6.0)));
     let look = theme::look_key(k, s.account.color_theme(), 13.0);
@@ -395,6 +370,30 @@ mod tests {
         assert!(!s.threads.get("t").unwrap().busy);
         let info = s.workspace.tabs.iter().find(|x| x.id == "t").unwrap().clone();
         assert!(subagents_card(&s, &info, k, &mut Vec::new()).is_some());
+    }
+
+    #[test]
+    fn the_subagents_card_indents_the_tree_and_scrolls_past_nine_rows() {
+        let mut s = Comet::default();
+        s.status = crate::shell::CoreState::Ready;
+        let mut rt = rune::Runtime::new(s, crate::shell::view, (1600.0, 820.0), rune::Env { system_dark: true, scale: 2.0 });
+        let mut hear = |message: serde_json::Value| {
+            let message: crate::protocol::CoreMessage = serde_json::from_value(message).unwrap();
+            rt.update(move |s, tx| s.receive_in(crate::core::Event::Message(message), tx));
+        };
+        hear(serde_json::json!({ "type": "tabs", "active": "t", "tabs": [{ "id": "t", "title": "New", "project": "/code/web", "terminals": [], "agent": "claude", "model": "default", "permissionMode": "auto" }] }));
+        for n in (0..12).rev() {
+            let subagent = serde_json::json!({ "id": n.to_string(), "parentId": (n == 1).then_some("0"), "description": format!("Task {n}"), "status": "running", "asks": (n == 1).then_some("Which one?"), "startedAt": n, "items": [] });
+            hear(serde_json::json!({ "type": "session.event", "tabId": "t", "event": { "kind": "subagent", "subagent": subagent } }));
+        }
+        rt.frame(1.0);
+        let rect = |key: &str| rt.presented(key).unwrap().0;
+        assert_eq!(rect("subagent-1")[0] - rect("subagent-0")[0], 16.0);
+        assert_eq!(rect("subagent-2")[0], rect("subagent-0")[0]);
+        assert!(rect("subagent-0")[1] < rect("subagent-1")[1] && rect("subagent-1")[1] < rect("subagent-2")[1], "the first started comes first");
+        assert_eq!(rect("subagents-list")[3], 301.5);
+        let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(texts.iter().any(|t| t == "Subagents · 1 needs you · 11 running") && texts.iter().any(|t| t == "Needs you"), "{texts:?}");
     }
 
     #[test]

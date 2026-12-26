@@ -54,6 +54,7 @@ mod session_menu;
 mod settings;
 mod shell;
 mod start_screen;
+mod subagents;
 mod tab_bar;
 mod tab_numbers;
 mod tabs;

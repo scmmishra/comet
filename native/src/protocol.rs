@@ -670,12 +670,14 @@ pub struct Subagent {
 #[serde(rename_all = "camelCase")]
 pub struct SubagentMeta {
     pub id: String,
+    pub parent_id: Option<String>,
     pub description: String,
     #[serde(rename = "type")]
     pub kind: Option<String>,
     pub agent: Option<String>,
     pub model: Option<String>,
     pub status: String,
+    pub asks: Option<String>,
     pub started_at: f64,
     pub ended_at: Option<f64>,
     pub summary: Option<String>,
@@ -960,8 +962,6 @@ pub enum ThreadEvent {
     SubagentItemsRemove { id: String, ids: Vec<String> },
     #[serde(rename = "subagents.drop")]
     SubagentsDrop { ids: Vec<String> },
-    // The app does not use it yet.
-    #[allow(dead_code)]
     #[serde(rename = "subagents.earlier")]
     SubagentsEarlier { subagents: Vec<SubagentMeta> },
     #[serde(rename = "background")]
