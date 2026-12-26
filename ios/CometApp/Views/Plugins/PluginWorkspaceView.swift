@@ -134,7 +134,7 @@ struct PluginWorkspaceView: View {
 
     private func panelPage(_ panel: DrawnView) -> some View {
         ScrollView {
-            PluginView(view: panel, store: store)
+            PluginView(view: panel, store: store, project: tab?.project)
                 .padding(.horizontal, ThreadMetrics.inset)
                 .padding(.vertical, 12)
         }

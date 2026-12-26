@@ -1,5 +1,15 @@
 import CometKit
 import SwiftUI
+import UIKit
+
+struct AssetContext {
+    let store: CometStore
+    let project: String?
+}
+
+extension EnvironmentValues {
+    @Entry var assetContext: AssetContext? = nil
+}
 
 struct MarkdownBlockView: View {
     let block: MarkdownBlock
@@ -31,6 +41,8 @@ struct MarkdownBlockView: View {
             CodeBlock(language: language, code: text)
         case .table(let header, let rows):
             MarkdownTable(header: header, rows: rows)
+        case .image(let alt, let source):
+            MarkdownImage(alt: alt, source: source)
         case .quote(let text):
             BodyText(text: text)
                 .foregroundStyle(CometTheme.fg2)
@@ -41,6 +53,98 @@ struct MarkdownBlockView: View {
         case .rule:
             Hairline().padding(.vertical, 6)
         }
+    }
+}
+
+private struct MarkdownImage: View {
+    private static let maxHeight: CGFloat = 360
+    private static let maxPixelWidth: CGFloat = 720
+
+    @Environment(\.assetContext) private var assetContext
+    @Environment(\.displayScale) private var displayScale
+    let alt: String
+    let source: String
+    @State private var decoded: UIImage?
+
+    var body: some View {
+        Group {
+            if let picture = Self.decodeDataURI(source) {
+                framed(Image(uiImage: picture).resizable().scaledToFit())
+            } else if let url = Self.remoteURL(source) {
+                AsyncImage(url: url) { phase in
+                    if case .success(let image) = phase {
+                        framed(image.resizable().scaledToFit())
+                    } else if case .failure = phase {
+                        fallback
+                    } else {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(CometTheme.fill)
+                            .frame(height: 120)
+                    }
+                }
+            } else if let ctx = assetContext {
+                localImage(ctx: ctx)
+            } else {
+                fallback
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func localImage(ctx: AssetContext) -> some View {
+        let attachment = ctx.store.imageAsset(project: ctx.project, path: source)
+        let missing = ctx.store.isImageAssetMissing(project: ctx.project, path: source)
+        let key = AssetStore.imageKey(project: ctx.project, path: CometStore.normalizedAssetPath(source))
+        Group {
+            if let decoded {
+                framed(Image(uiImage: decoded).resizable().scaledToFit())
+            } else if missing {
+                fallback
+            } else {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(CometTheme.fill)
+                    .frame(height: 120)
+            }
+        }
+        .task(id: "\(key):\(ctx.store.connectionState.isConnected)") {
+            ctx.store.requestImageAsset(project: ctx.project, path: source)
+        }
+        .task(id: attachment?.data.hashValue) {
+            guard let attachment else { return }
+            let maxPixel = Int(Self.maxPixelWidth * displayScale)
+            if let cg = await AttachmentImages.shared.image(attachment, key: key, maxPixel: maxPixel) {
+                decoded = UIImage(cgImage: cg)
+            }
+        }
+    }
+
+    private func framed(_ image: some View) -> some View {
+        image
+            .frame(maxWidth: .infinity, maxHeight: Self.maxHeight, alignment: .leading)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .accessibilityLabel(alt.isEmpty ? "Image" : alt)
+    }
+
+    @ViewBuilder
+    private var fallback: some View {
+        if !alt.isEmpty {
+            Text(alt)
+                .cometFont(13)
+                .foregroundStyle(CometTheme.fg3)
+        }
+    }
+
+    private static func decodeDataURI(_ source: String) -> UIImage? {
+        guard source.hasPrefix("data:"), let comma = source.firstIndex(of: ","),
+              source[..<comma].hasSuffix(";base64"),
+              let data = Data(base64Encoded: String(source[source.index(after: comma)...]))
+        else { return nil }
+        return UIImage(data: data)
+    }
+
+    private static func remoteURL(_ source: String) -> URL? {
+        guard let url = URL(string: source), url.scheme == "https" || url.scheme == "http" else { return nil }
+        return url
     }
 }
 

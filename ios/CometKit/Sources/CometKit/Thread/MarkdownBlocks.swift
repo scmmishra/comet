@@ -12,6 +12,7 @@ public enum MarkdownBlock: Sendable, Equatable {
     case list([MarkdownListItem])
     case code(language: String?, text: String)
     case table(header: [AttributedString], rows: [[AttributedString]])
+    case image(alt: String, source: String)
     case quote(AttributedString)
     case rule
 }
@@ -32,28 +33,51 @@ public enum MarkdownBlocks {
                 groups.append((outer, [(intent, range)]))
             }
         }
-        return groups.compactMap { outer, runs in block(outer?.kind, runs: runs, in: document) }
+        return groups.flatMap { outer, runs in blocks(outer?.kind, runs: runs, in: document) }
     }
 
-    private static func block(_ kind: PresentationIntent.Kind?, runs: [(PresentationIntent?, Range<AttributedString.Index>)], in document: AttributedString) -> MarkdownBlock? {
+    private static func blocks(_ kind: PresentationIntent.Kind?, runs: [(PresentationIntent?, Range<AttributedString.Index>)], in document: AttributedString) -> [MarkdownBlock] {
         switch kind {
         case .codeBlock(let language):
             let text = runs.map { String(document[$0.1].characters) }.joined()
-            return .code(language: language.flatMap { $0.isEmpty ? nil : $0 }, text: text.hasSuffix("\n") ? String(text.dropLast()) : text)
+            return [.code(language: language.flatMap { $0.isEmpty ? nil : $0 }, text: text.hasSuffix("\n") ? String(text.dropLast()) : text)]
         case .header(let level):
-            return .heading(level: level, inline(runs, in: document))
+            return [.heading(level: level, inline(runs, in: document))]
         case .orderedList, .unorderedList:
-            return .list(listItems(runs, in: document))
+            return [.list(listItems(runs, in: document))]
         case .table:
-            return table(runs, in: document)
+            return [table(runs, in: document)]
         case .blockQuote:
-            return .quote(inline(runs, in: document))
+            return [.quote(inline(runs, in: document))]
         case .thematicBreak:
-            return .rule
+            return [.rule]
         default:
-            let text = inline(runs, in: document)
-            return text.characters.isEmpty ? nil : .paragraph(text)
+            return paragraphBlocks(inline(runs, in: document))
         }
+    }
+
+    private static func paragraphBlocks(_ text: AttributedString) -> [MarkdownBlock] {
+        guard text.runs.contains(where: { $0.imageURL != nil }) else {
+            return text.characters.isEmpty ? [] : [.paragraph(text)]
+        }
+        var out: [MarkdownBlock] = []
+        var buffer = AttributedString()
+        func flush() {
+            let trimmed = String(buffer.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { out.append(.paragraph(buffer)) }
+            buffer = AttributedString()
+        }
+        for run in text.runs {
+            if let url = run.imageURL {
+                flush()
+                let alt = String(text[run.range].characters)
+                out.append(.image(alt: alt, source: url.absoluteString))
+            } else {
+                buffer += AttributedString(text[run.range])
+            }
+        }
+        flush()
+        return out
     }
 
     private static func inline(_ runs: [(PresentationIntent?, Range<AttributedString.Index>)], in document: AttributedString) -> AttributedString {

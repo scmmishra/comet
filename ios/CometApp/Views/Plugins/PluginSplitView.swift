@@ -50,7 +50,7 @@ struct PluginSplitView: View {
 
     private func panelPane(showLeading: Bool) -> some View {
         ScrollView {
-            PluginView(view: activePanel, store: store)
+            PluginView(view: activePanel, store: store, project: store.tabs.first { $0.id == tabId }?.project)
                 .padding(.horizontal, ThreadMetrics.inset)
                 .padding(.vertical, 12)
         }

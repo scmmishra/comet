@@ -159,4 +159,31 @@ final class WireMessagesTests: XCTestCase {
         XCTAssertTrue(held)
         XCTAssertEqual(messages.map(\.task), [false, true])
     }
+
+    func testEncodesAssetGetAndDecodesAsset() throws {
+        let encoded = try OutboundMessage.assetGet(key: "image:/repo\0shot.png", kind: "image", project: "/repo", path: "shot.png", reqId: "r1")
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any])
+        XCTAssertEqual(obj["type"] as? String, "asset.get")
+        XCTAssertEqual(obj["key"] as? String, "image:/repo\0shot.png")
+        XCTAssertEqual(obj["kind"] as? String, "image")
+        XCTAssertEqual(obj["project"] as? String, "/repo")
+        XCTAssertEqual(obj["path"] as? String, "shot.png")
+        XCTAssertEqual(obj["reqId"] as? String, "r1")
+
+        let ready = try decoder.decode(IncomingMessage.self, from: Data(#"{"type":"asset","key":"k","mediaType":"image/png","data":"YQ==","reqId":"r1"}"#.utf8))
+        guard case .asset(let key, let mediaType, let data, let missing, let reqId) = ready else {
+            return XCTFail("Expected asset")
+        }
+        XCTAssertEqual(key, "k")
+        XCTAssertEqual(mediaType, "image/png")
+        XCTAssertEqual(data, "YQ==")
+        XCTAssertFalse(missing)
+        XCTAssertEqual(reqId, "r1")
+
+        let absent = try decoder.decode(IncomingMessage.self, from: Data(#"{"type":"asset","key":"k2","missing":true}"#.utf8))
+        guard case .asset(_, _, _, let isMissing, _) = absent else {
+            return XCTFail("Expected missing asset")
+        }
+        XCTAssertTrue(isMissing)
+    }
 }

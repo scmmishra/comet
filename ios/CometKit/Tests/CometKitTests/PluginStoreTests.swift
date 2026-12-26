@@ -492,4 +492,33 @@ struct PluginDemoTests {
         cyclic[3] = UiNode(type: "messages")
         #expect(cyclic.containsType("messages", under: 1))
     }
+
+    @Test func `asset store caches, deduplicates, evicts LRU, honors missing TTL, and resets pending`() {
+        let store = AssetStore()
+        let t0 = Date(timeIntervalSince1970: 100)
+        #expect(store.needsFetch(key: "a", now: t0))
+        store.markPending(key: "a")
+        #expect(!store.needsFetch(key: "a", now: t0))
+        store.resetPending()
+        #expect(store.needsFetch(key: "a", now: t0))
+
+        store.receive(key: "a", mediaType: "image/png", data: "YQ==", missing: false, now: t0)
+        #expect(store.attachment(forKey: "a") == ImageAttachment(mediaType: "image/png", data: "YQ=="))
+        #expect(!store.needsFetch(key: "a", now: t0))
+
+        store.receive(key: "m", mediaType: nil, data: nil, missing: true, now: t0)
+        #expect(store.isMissing(forKey: "m", now: t0.addingTimeInterval(1)))
+        #expect(!store.needsFetch(key: "m", now: t0.addingTimeInterval(1)))
+        #expect(store.needsFetch(key: "m", now: t0.addingTimeInterval(AssetStore.missingTTL + 0.1)))
+
+        store.receive(key: "bad", mediaType: "image/svg+xml", data: "PHN2Zz4=", missing: false, now: t0)
+        #expect(store.attachment(forKey: "bad") == nil)
+        #expect(store.isMissing(forKey: "bad", now: t0))
+
+        for i in 0..<(AssetStore.maxReady + 5) {
+            store.receive(key: "k\(i)", mediaType: "image/png", data: "YQ==", missing: false, now: t0)
+        }
+        #expect(store.attachment(forKey: "k0") == nil)
+        #expect(store.attachment(forKey: "k\(AssetStore.maxReady + 4)") != nil)
+    }
 }

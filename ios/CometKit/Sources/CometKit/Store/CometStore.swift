@@ -365,6 +365,7 @@ public final class CometStore {
     public private(set) var demoShown: Bool = false
 
     public let credentials: CredentialStoring
+    public let assets = AssetStore()
     private var transport: RemoteConnection?
     // The thread on the phone's screen.
     private var viewedTabId: String?
@@ -1435,6 +1436,28 @@ public final class CometStore {
         sendOutbound { try OutboundMessage.layoutVisible(tabId: tabId, views: views) }
     }
 
+    public static func normalizedAssetPath(_ source: String) -> String {
+        if let url = URL(string: source), url.isFileURL { return url.path }
+        return source
+    }
+
+    public func imageAsset(project: String?, path: String) -> ImageAttachment? {
+        assets.attachment(forKey: AssetStore.imageKey(project: project, path: Self.normalizedAssetPath(path)))
+    }
+
+    public func isImageAssetMissing(project: String?, path: String) -> Bool {
+        assets.isMissing(forKey: AssetStore.imageKey(project: project, path: Self.normalizedAssetPath(path)))
+    }
+
+    public func requestImageAsset(project: String?, path: String) {
+        guard !demoMode, connectionState.isConnected else { return }
+        let normalized = Self.normalizedAssetPath(path)
+        let key = AssetStore.imageKey(project: project, path: normalized)
+        guard assets.needsFetch(key: key) else { return }
+        assets.markPending(key: key)
+        sendOutbound { try OutboundMessage.assetGet(key: key, kind: "image", project: project, path: normalized) }
+    }
+
     // MARK: - Demo Mode
 
     // The pairing stays saved, and leaving the demo connects to the Mac again.
@@ -1649,6 +1672,9 @@ public final class CometStore {
             fsEntries = entries
             fsError = error
 
+        case .asset(let key, let mediaType, let data, let missing, _):
+            assets.receive(key: key, mediaType: mediaType, data: data, missing: missing)
+
         case .error(let message, _, let reqId):
             if let reqId, fileSearch.fail(reqId: reqId) { break }
             // The core holds no such part of the thread any more, so the phone stops asking and keeps what it has.
@@ -1793,6 +1819,7 @@ public final class CometStore {
             fetchedSpaces.removeAll()
             fetchedLayouts.removeAll()
             fetchedProjectPlugins.removeAll()
+            assets.resetPending()
             lastPluginVisible = nil
             let failedResumes = Set(resumes.keys.filter { sessions[$0]?.historyError != nil })
             // The core sends a thread's state to each connection afresh, and what it no longer holds it does not send.
@@ -1973,6 +2000,7 @@ public final class CometStore {
         resumes = [:]
         fetchedSpaces = []
         plugins.clear()
+        assets.clear()
         fetchedLayouts = []
         fetchedProjectPlugins = []
         lastPluginVisible = nil

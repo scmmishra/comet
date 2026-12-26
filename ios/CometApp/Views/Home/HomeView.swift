@@ -260,7 +260,7 @@ struct HomeView: View {
         if let sidebarView = store.plugins.layouts[tab.id]?.sidebar {
             ScrollView {
                 PluginView(
-                    view: sidebarView, store: store, query: tab.id == activeWorkspace?.id ? pageQuery ?? "" : "",
+                    view: sidebarView, store: store, project: tab.project, query: tab.id == activeWorkspace?.id ? pageQuery ?? "" : "",
                     onItemSelect: { _, _ in onOpenTab(tab.id) }
                 )
                 .padding(.horizontal, 14)

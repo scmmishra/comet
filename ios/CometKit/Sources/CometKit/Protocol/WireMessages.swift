@@ -989,6 +989,7 @@ public enum IncomingMessage: Sendable, Decodable {
     // The saved thread a tab runs. Nil while the tab has none.
     case threadSession(tabId: String, sessionId: String?, agent: AgentId?)
     case fsEntries(path: String, parent: String?, home: String, entries: [FsEntry], error: String?, reqId: String?)
+    case asset(key: String, mediaType: String?, data: String?, missing: Bool, reqId: String?)
     case error(message: String, detail: String?, reqId: String?)
     case notice(message: String)
     case unknown(type: String)
@@ -1004,6 +1005,7 @@ public enum IncomingMessage: Sendable, Decodable {
         case path, parent, entries, error, reqId, message, detail, query, paths, sessionId, agent
         case scope, files, rev, unchanged, rows, from, older, before
         case setups, layout, plugin, ops, reset
+        case key, mediaType, data, missing
     }
 
     public init(from decoder: Decoder) throws {
@@ -1174,6 +1176,14 @@ public enum IncomingMessage: Sendable, Decodable {
                 home: try c.decode(String.self, forKey: .home),
                 entries: try c.decode([FsEntry].self, forKey: .entries),
                 error: try c.decodeIfPresent(String.self, forKey: .error),
+                reqId: try c.decodeIfPresent(String.self, forKey: .reqId)
+            )
+        case "asset":
+            self = .asset(
+                key: try c.decode(String.self, forKey: .key),
+                mediaType: try c.decodeIfPresent(String.self, forKey: .mediaType),
+                data: try c.decodeIfPresent(String.self, forKey: .data),
+                missing: try c.decodeIfPresent(Bool.self, forKey: .missing) ?? false,
                 reqId: try c.decodeIfPresent(String.self, forKey: .reqId)
             )
         case "files.found":
@@ -1440,6 +1450,18 @@ public enum OutboundMessage {
 
     public static func setupsGet(project: String) throws -> String {
         try encodeJSON(["type": "setups.get", "project": project])
+    }
+
+    public static func assetGet(key: String, kind: String, project: String?, path: String, reqId: String? = nil) throws -> String {
+        struct Payload: Encodable {
+            let type = "asset.get"
+            let key: String
+            let kind: String
+            let project: String?
+            let path: String
+            let reqId: String?
+        }
+        return try encodeEncodable(Payload(key: key, kind: kind, project: project, path: path, reqId: reqId))
     }
 
     private static func encodeJSON(_ dict: [String: String]) throws -> String {

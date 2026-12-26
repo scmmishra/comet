@@ -132,4 +132,19 @@ struct ThreadContentTests {
         #expect(MermaidXYChart.parse("flowchart LR\n    A --> B") == nil)
         #expect(MermaidXYChart.parse("sequenceDiagram\n    Alice->>Bob: Hi") == nil)
     }
+
+    @Test func `markdown extracts image blocks standalone and inline`() {
+        let blocks = MarkdownBlocks.parse("""
+        Before ![shot](shots/home.png) after
+
+        ![abs](/tmp/a.png)
+
+        ![remote](https://example.com/pic.png)
+        """)
+        #expect(blocks.contains(.image(alt: "shot", source: "shots/home.png")))
+        #expect(blocks.contains(.image(alt: "abs", source: "/tmp/a.png")))
+        #expect(blocks.contains(.image(alt: "remote", source: "https://example.com/pic.png")))
+        #expect(blocks.contains { if case .paragraph(let t) = $0 { String(t.characters).contains("Before") } else { false } })
+        #expect(blocks.contains { if case .paragraph(let t) = $0 { String(t.characters).contains("after") } else { false } })
+    }
 }

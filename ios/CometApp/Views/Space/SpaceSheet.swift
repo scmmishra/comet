@@ -80,7 +80,7 @@ struct SpaceSheet: View {
                 }
                 ForEach(pluginCards) { card in
                     SheetGroup(label: card.title) {
-                        PluginView(view: card, store: store, cardStyle: true)
+                        PluginView(view: card, store: store, project: tab.project, cardStyle: true)
                     }
                 }
                 if !session.subagents.isEmpty {
