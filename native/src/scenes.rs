@@ -2,10 +2,11 @@
 use crate::core::Event;
 use crate::protocol::CoreMessage;
 use crate::shell::{CoreState, Comet};
+use crate::subagent_detail::From;
 
 type Scene = (&'static str, fn(&mut Comet));
 
-pub const SCENES: &[Scene] = &[("thread", thread), ("subagents", subagents), ("subagents-lineage", subagents_lineage), ("context-popover", context_popover), ("models", models), ("models-other-agent", models_other_agent), ("models-missing-agent", models_missing_agent), ("models-new-tab", models_new_tab), ("start", start), ("worktree", worktree), ("review", review), ("terminal", terminal), ("composer-chips", composer_chips), ("palette", palette), ("plugin", plugin), ("panes", panes), ("settings", settings), ("devices", devices), ("settings-core", settings_core), ("settings-codex", settings_codex), ("settings-antigravity", settings_antigravity), ("settings-signing-in", settings_signing_in), ("models-signing-in", models_signing_in), ("settings-projects", settings_projects), ("settings-plugins", settings_plugins), ("settings-skills", settings_skills), ("settings-mcp", settings_mcp), ("settings-mcp-tools", settings_mcp_tools), ("settings-mcp-form", settings_mcp_form), ("settings-appearance", settings_appearance), ("settings-verdigris", settings_verdigris), ("settings-dracula", settings_dracula), ("extensions", extensions), ("extensions-skills", extensions_skills), ("stop-notice", stop_notice), ("branch-notice", branch_notice), ("branch-confirm", branch_confirm), ("markdown", markdown), ("file", file)];
+pub const SCENES: &[Scene] = &[("thread", thread), ("subagents", subagents), ("subagents-lineage", subagents_lineage), ("subagent-running", subagent_running), ("subagent-waiting", subagent_waiting), ("subagent-done", subagent_done), ("subagent-failed", subagent_failed), ("subagent-deep", subagent_deep), ("subagent-earlier", subagent_earlier), ("subagent-loading", subagent_loading), ("context-popover", context_popover), ("models", models), ("models-other-agent", models_other_agent), ("models-missing-agent", models_missing_agent), ("models-new-tab", models_new_tab), ("start", start), ("worktree", worktree), ("review", review), ("terminal", terminal), ("composer-chips", composer_chips), ("palette", palette), ("plugin", plugin), ("panes", panes), ("settings", settings), ("devices", devices), ("settings-core", settings_core), ("settings-codex", settings_codex), ("settings-antigravity", settings_antigravity), ("settings-signing-in", settings_signing_in), ("models-signing-in", models_signing_in), ("settings-projects", settings_projects), ("settings-plugins", settings_plugins), ("settings-skills", settings_skills), ("settings-mcp", settings_mcp), ("settings-mcp-tools", settings_mcp_tools), ("settings-mcp-form", settings_mcp_form), ("settings-appearance", settings_appearance), ("settings-verdigris", settings_verdigris), ("settings-dracula", settings_dracula), ("extensions", extensions), ("extensions-skills", extensions_skills), ("stop-notice", stop_notice), ("branch-notice", branch_notice), ("branch-confirm", branch_confirm), ("markdown", markdown), ("file", file)];
 
 fn feed(s: &mut Comet, messages: serde_json::Value) {
     for message in serde_json::from_value::<Vec<CoreMessage>>(messages).expect("the scene's messages decode") {
@@ -525,13 +526,13 @@ fn subagents(s: &mut Comet) {
         })
     };
     let (claude, codex, antigravity) = (Some("claude"), Some("codex"), Some("antigravity"));
-    let this_turn = [
+    let mut this_turn = [
         subagent("f", None, None, "Find the login tests", "completed", None, [130.0, 31.0]),
         subagent("r", None, codex, "Review the retry fix", "running", None, [124.0, 0.0]),
         subagent("d", Some("r"), antigravity, "Check the docs for the retry API and list every breaking change", "running", Some("Which version should I check?"), [98.0, 0.0]),
         subagent("c", Some("d"), codex, "Read the changelog", "completed", None, [90.0, 9.0]),
         subagent("c2", Some("c"), claude, "Read the wire tests", "completed", None, [89.0, 5.0]),
-        subagent("c3", Some("c2"), codex, "Trace the patch through thread-rows.ts", "completed", None, [88.0, 2.0]),
+        subagent("c3", Some("c2"), codex, "Refactor core/src/desktop/thread-rows.ts and core/src/desktop/thread-rows.test.ts so closed-turn prefix caching survives a session.rows.patch", "completed", None, [88.0, 2.0]),
         subagent("s", Some("r"), claude, "Run the login tests on Safari", "failed", None, [80.0, 52.0]),
         subagent("o", None, antigravity, "Compare with the old form", "stopped", None, [70.0, 15.0]),
         subagent("ar", None, claude, "راجع إصلاح إعادة المحاولة في نموذج تسجيل الدخول", "failed", None, [60.0, 52.0]),
@@ -545,6 +546,23 @@ fn subagents(s: &mut Comet) {
         subagent("e4", None, claude, "Bump the version", "completed", None, [9200.0, 5.0]),
         subagent("e5", None, codex, "Lint the docs", "stopped", None, [9300.0, 11.0]),
     ];
+    let tool = |id: &str, label: &str| serde_json::json!({ "type": "tool", "id": id, "kind": "read", "name": "Read", "summary": "", "label": label });
+    let details = serde_json::json!({
+        "r": { "model": "GPT-6-Sol", "effort": "medium", "role": "review", "prompt": "Review the retry fix in src/login.ts. Check that the error stays after a retry, and that the docs for the retry API still match. Run the login tests on Safari too. Report each problem with its file and line.",
+            "items": [tool("1", "Read src/login.ts"), tool("2", "Ran git diff main -- src/login.ts"), tool("3", "Handed a task to Antigravity: Check the docs for the retry API")] },
+        "d": { "model": "Gemini Neon", "effort": "high", "role": "research", "asks": "The docs have a page for 2.3 and a page for 2.4. Which one should I check?", "prompt": "Check the docs for the retry API and list every breaking change since 2.0.", "items": [tool("1", "Read docs/retry.md")] },
+        "c": { "prompt": "Read CHANGELOG.md and list the entries that mention retry.", "items": [tool("1", "Read CHANGELOG.md"), { "type": "text", "id": "2", "text": "Four entries mention `retry`: 2.0, 2.1, 2.3 and 2.4.", "done": true }] },
+        "s": { "model": "Sonnet 5.6", "dir": "/Users/me/.comet/worktrees/web/run-the-login-tests-on-safari-with-the-new-retry-9f8e7d6c", "branch": "comet/run-the-login-tests-on-safari-with-the-new-retry-9f8e7d6c-5b4a-4c3d-8e2f", "prompt": "Run the login tests on Safari.",
+            "items": [tool("1", "Ran npx playwright test login --project=webkit"), { "type": "error", "id": "2", "message": "Claude Code stopped with an API error: 529 Overloaded." }] },
+        "c3": { "model": "gpt-6.3-astra", "effort": "max", "toolUses": 2311, "items": [{ "type": "changes", "id": "1", "files": [
+            { "path": "core/src/desktop/thread-rows.ts", "status": "modified", "additions": 12840, "deletions": 9311 },
+            { "path": "core/test/golden/traces/antigravity/2026-12-14T09-41-22Z-subagent-forced-stop-with-low-priority-system-notice.trace.jsonl", "status": "added", "additions": 1, "deletions": 0 }] }] },
+    });
+    for subagent in &mut this_turn {
+        for (field, value) in details[subagent["id"].as_str().unwrap_or_default()].as_object().into_iter().flatten() {
+            subagent[field] = value.clone();
+        }
+    }
     let events = this_turn.into_iter().map(|subagent| serde_json::json!({ "kind": "subagent", "subagent": subagent })).chain([serde_json::json!({ "kind": "subagents.earlier", "subagents": earlier })]);
     feed(s, events.map(|event| serde_json::json!({ "type": "session.event", "tabId": "tab", "event": event })).collect());
 }
@@ -552,6 +570,41 @@ fn subagents(s: &mut Comet) {
 fn subagents_lineage(s: &mut Comet) {
     subagents(s);
     s.lineage.show();
+}
+
+fn detail(s: &mut Comet, id: &str, from: From) {
+    subagents(s);
+    s.open_subagent("tab", id, from);
+}
+
+fn subagent_running(s: &mut Comet) {
+    detail(s, "r", From::Card);
+}
+
+fn subagent_waiting(s: &mut Comet) {
+    detail(s, "d", From::Card);
+}
+
+fn subagent_done(s: &mut Comet) {
+    detail(s, "c", From::Card);
+}
+
+fn subagent_failed(s: &mut Comet) {
+    detail(s, "s", From::Menu);
+}
+
+fn subagent_deep(s: &mut Comet) {
+    detail(s, "c3", From::Menu);
+}
+
+fn subagent_loading(s: &mut Comet) {
+    detail(s, "e1", From::Menu);
+}
+
+fn subagent_earlier(s: &mut Comet) {
+    subagent_loading(s);
+    let loaded = serde_json::json!({ "id": "e1", "description": "Fix the tests", "status": "completed", "startedAt": 0.0, "prompt": "Fix the tests.", "items": [{ "type": "text", "id": "1", "text": "All of them pass.", "done": true }] });
+    feed(s, serde_json::json!([{ "type": "subagent.loaded", "tabId": "tab", "subagent": loaded, "reqId": "r-1" }]));
 }
 
 fn context_popover(s: &mut Comet) {
