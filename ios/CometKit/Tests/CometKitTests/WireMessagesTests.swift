@@ -132,4 +132,16 @@ final class WireMessagesTests: XCTestCase {
         XCTAssertEqual(tabId, "t1")
         XCTAssertEqual(project, "/code/wt")
     }
+
+    func testDecodesSessionUnsent() throws {
+        let json = #"{"type":"session.unsent","tabId":"t1","text":"Try again","images":[{"mediaType":"image/png","data":"YQ=="}],"newWorktree":true}"#
+        let msg = try decoder.decode(IncomingMessage.self, from: Data(json.utf8))
+        guard case .sessionUnsent(let tabId, let text, let images, let newWorktree) = msg else {
+            return XCTFail("Expected session.unsent")
+        }
+        XCTAssertEqual(tabId, "t1")
+        XCTAssertEqual(text, "Try again")
+        XCTAssertEqual(images, [ImageAttachment(mediaType: "image/png", data: "YQ==")])
+        XCTAssertEqual(newWorktree, true)
+    }
 }

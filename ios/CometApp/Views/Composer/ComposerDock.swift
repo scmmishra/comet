@@ -60,6 +60,7 @@ struct ComposerDock: View {
                     hint: triggers.pickedSkill?.argumentHint,
                     canStop: session.canStop,
                     followUp: store.followUpChoice(tabId: tab.id),
+                    canSend: store.canSend,
                     focused: $focused,
                     triggers: triggers,
                     onSend: { store.sendDraft(tabId: tab.id, followUp: $0) },

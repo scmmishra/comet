@@ -193,4 +193,25 @@ struct ComposerTests {
         let bundled = try FileManager.default.contentsOfDirectory(atPath: catalog.path).filter { $0.hasSuffix(".imageset") }
         #expect(bundled.count == names.count, "the catalog holds no icon the mapping cannot return")
     }
+
+    @Test func `prepend and append preserve existing text, caret, and images`() {
+        let first = ImageAttachment(mediaType: "image/png", data: "YQ==")
+        let second = ImageAttachment(mediaType: "image/png", data: "Yg==")
+        var draft = ComposerDraft()
+        draft.prepend(text: "Restored", images: [first])
+        #expect(draft.text == "Restored")
+        #expect(draft.caret == 8)
+        #expect(draft.images.map(\.attachment) == [first])
+
+        draft.caret = 3
+        draft.prepend(text: "Earlier", images: [second])
+        #expect(draft.text == "Earlier\n\nRestored")
+        #expect(draft.caret == 12)
+        #expect(draft.images.map(\.attachment) == [second, first])
+
+        draft.append(text: "Later", images: [first])
+        #expect(draft.text == "Earlier\n\nRestored\n\nLater")
+        #expect(draft.caret == draft.text.utf16.count)
+        #expect(draft.images.map(\.attachment) == [second, first, first])
+    }
 }

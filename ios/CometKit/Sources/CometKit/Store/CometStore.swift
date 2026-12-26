@@ -746,9 +746,11 @@ public final class CometStore {
         if notice?.id == id { notice = nil }
     }
 
+    public var canSend: Bool { connectionState.isConnected || demoMode }
+
     // A follow-up left out takes the main choice.
     public func sendDraft(tabId: String, followUp: FollowUp? = nil) {
-        guard let draft = drafts[tabId], draft.hasContent else { return }
+        guard canSend, let draft = drafts[tabId], draft.hasContent else { return }
         drafts[tabId] = nil
         sendMessage(tabId: tabId, text: draft.text, images: draft.images.map(\.attachment), followUp: followUp)
     }
@@ -1517,6 +1519,11 @@ public final class CometStore {
 
         case .sessionEvent(let tabId, let event):
             applyThreadEvent(tabId: tabId, event: event)
+
+        case .sessionUnsent(let tabId, let text, let images, _):
+            if tabs.contains(where: { $0.id == tabId }) {
+                editDraft(.thread(tabId)) { $0.prepend(text: text, images: images) }
+            }
 
         case .queue(let tabId, let messages, let held):
             sessions.mutate(tabId) { s in

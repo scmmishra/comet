@@ -153,6 +153,31 @@ public struct ComposerDraft: Sendable, Equatable {
         self = ComposerDraft()
     }
 
+    public mutating func prepend(text: String, images: [ImageAttachment]) {
+        self.images.insert(contentsOf: images.map { DraftImage(attachment: $0) }, at: 0)
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if isBlank {
+            self.text = text
+            self.caret = text.utf16.count
+        } else {
+            let prefix = "\(text)\n\n"
+            self.text = prefix + self.text
+            self.caret += prefix.utf16.count
+        }
+    }
+
+    public mutating func append(text: String, images: [ImageAttachment]) {
+        self.images.append(contentsOf: images.map { DraftImage(attachment: $0) })
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if isBlank {
+            self.text = text
+            self.caret = text.utf16.count
+        } else {
+            self.text += "\n\n\(text)"
+            self.caret = self.text.utf16.count
+        }
+    }
+
     // The skill just picked at the end of the message, so its argument hint shows until anything follows it.
     public func pickedSkill(in skills: [Skill]) -> Skill? {
         guard text.hasSuffix(" "), let last = text.dropLast().split(whereSeparator: \.isWhitespace).last,

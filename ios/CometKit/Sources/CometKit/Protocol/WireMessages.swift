@@ -977,6 +977,7 @@ public enum IncomingMessage: Sendable, Decodable {
     case sessionRows(tabId: String, rows: [ThreadRow])
     case sessionRowsPatch(tabId: String, from: Int, rows: [ThreadRow])
     case sessionEvent(tabId: String, event: ThreadEvent)
+    case sessionUnsent(tabId: String, text: String, images: [ImageAttachment], newWorktree: Bool)
     case queue(tabId: String, messages: [QueuedMessage], held: Bool)
     case tabTitle(tabId: String, title: String)
     case tabMoved(tabId: String, project: String)
@@ -996,6 +997,7 @@ public enum IncomingMessage: Sendable, Decodable {
         case id, state
         case project, part, value
         case tabId, items, context, event, messages, held, title, permissionMode, branch
+        case text, images, newWorktree
         case path, parent, entries, error, reqId, message, detail, query, paths, sessionId, agent
         case scope, files, rev, unchanged, rows, from, older, before
         case setups, layout, plugin, ops, reset
@@ -1122,6 +1124,13 @@ public enum IncomingMessage: Sendable, Decodable {
             self = .sessionEvent(
                 tabId: try c.decode(String.self, forKey: .tabId),
                 event: try c.decode(ThreadEvent.self, forKey: .event)
+            )
+        case "session.unsent":
+            self = .sessionUnsent(
+                tabId: try c.decode(String.self, forKey: .tabId),
+                text: try c.decodeIfPresent(String.self, forKey: .text) ?? "",
+                images: ImageAttachment.decodeList(from: c, forKey: .images),
+                newWorktree: try c.decodeIfPresent(Bool.self, forKey: .newWorktree) ?? false
             )
         case "queue":
             self = .queue(

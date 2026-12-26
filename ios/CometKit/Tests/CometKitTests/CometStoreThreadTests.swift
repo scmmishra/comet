@@ -272,4 +272,26 @@ struct CometStoreThreadTests {
         #expect(store.tabs[0].fast == nil)
         #expect(!store.isFast(for: store.tabs[0]))
     }
+
+    @Test func `sendDraft keeps text and images while reconnecting and session.unsent restores before existing draft`() throws {
+        let store = try store()
+        let img = ImageAttachment(mediaType: "image/png", data: "YQ==")
+        store.drafts["t1"] = ComposerDraft(text: "Keep me", images: [DraftImage(attachment: img)])
+        store.sentForTesting = []
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        #expect(!store.canSend)
+        store.sendDraft(tabId: "t1")
+        #expect(store.drafts["t1"]?.text == "Keep me")
+        #expect(store.drafts["t1"]?.images.map(\.attachment) == [img])
+        #expect(store.sentForTesting?.isEmpty == true)
+
+        let returned = ImageAttachment(mediaType: "image/png", data: "Yg==")
+        store.handleIncoming(.sessionUnsent(tabId: "t1", text: "Unsent", images: [returned], newWorktree: false))
+        #expect(store.drafts["t1"]?.text == "Unsent\n\nKeep me")
+        #expect(store.drafts["t1"]?.images.map(\.attachment) == [returned, img])
+
+        store.drafts["t2"] = nil
+        store.handleIncoming(.sessionUnsent(tabId: "t2", text: "First", images: [], newWorktree: false))
+        #expect(store.drafts["t2"]?.text == "First")
+    }
 }
