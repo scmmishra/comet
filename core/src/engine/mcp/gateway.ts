@@ -153,10 +153,10 @@ export class McpGateway {
     if (typeof user !== "string" && this.released.has(user)) throw new Error("The session that asked for this MCP server is closed.")
     const dir = folderOf(user), key = poolKey(dir, server), existing = this.pool.get(key)
     existing?.users.add(user)
+    for (const other of [...this.pool.values()]) if (other.key !== key && other.name === server.name) this.drop(other, user)
     if (existing?.kind === "connected") return existing.client
     if (existing?.kind === "pending") return existing.promise
     if (existing?.kind === "failed" && !options.retryFailed) throw new Error(existing.error)
-    for (const other of [...this.pool.values()]) if (other.key !== key && other.name === server.name) this.drop(other, user)
     const base: PoolBase = { key, name: server.name, users: existing ? existing.users : new Set([user]) }
     const set = (state: PoolState, users = base.users) => this.pool.set(key, { ...base, users, ...state })
     const abort = new AbortController()

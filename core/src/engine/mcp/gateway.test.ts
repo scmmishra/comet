@@ -464,3 +464,36 @@ test("releasing a lease closes what only it held, and it can start nothing after
     gateway.close()
   }
 })
+
+test("a changed server's old connection closes for a user, also when the new one is already there", async () => {
+  for (const now of ["connected", "pending", "failed"] as const) {
+    const [dirA, dirB] = [tempFolder("gw-stale-a"), tempFolder("gw-stale-b")], closed: string[] = []
+    const configure = (path: string) => writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { remote: { url: `https://remote.example/${path}` } } }))
+    const started = Promise.withResolvers<UpstreamClient>()
+    const client = (url: string) => fakeClient([{ name: "ping", description: "Ping." }], { close: () => void closed.push(url) })
+    const gateway = new McpGateway({
+      autoImport: false,
+      connect: async (entry) => {
+        const url = isHttpServer(entry) ? entry.url : ""
+        if (url.endsWith("old") || now === "connected") return client(url)
+        if (now === "failed") throw new Error("No route.")
+        return started.promise
+      },
+    })
+    try {
+      configure("old")
+      await gateway.search(dirA)
+      configure("new-version")
+      const other = gateway.search(dirB)
+      if (now !== "pending") await other
+      expect(closed).toEqual([])
+      const own = gateway.search(dirA)
+      if (now !== "pending") await own
+      expect({ now, closed }).toEqual({ now, closed: ["https://remote.example/old"] })
+      started.resolve(client("new"))
+      await Promise.all([other, own])
+    } finally {
+      gateway.close()
+    }
+  }
+})
