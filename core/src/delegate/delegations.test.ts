@@ -2535,3 +2535,46 @@ test("a task that goes on while its own task still stops hears of that stop in t
     expect(wakes).toHaveLength(1)
   }
 })
+
+test("a message kept for the next run brings the stop note once, also when that run is steered", async () => {
+  const { ids, session, use, codex, handoffs, result } = await nested(2, { features: ["steer"] })
+  codex.slowInterrupt = true
+  handoffs.stop(false)
+  session(1).emit({ kind: "status", busy: false })
+  expect(await use("task_send", { task: ids[0], message: "Go on." })).toMatchObject({ delivery: "queued", run: 2 })
+  session(0).emit({ kind: "status", busy: false })
+  await Bun.sleep(0)
+  expect(codex.calls.at(-1)).toBe(`send ${noted(ids[1]!, "Task 1.", "Go on.")}`)
+  await use("task_send", { task: ids[0], message: "Also this.", mode: "steer" })
+  expect(codex.calls.at(-1)).toBe("steer Also this.")
+  say(session(0), "x0", "Done.")
+  expect(result(1)!.delivered).toBe(true)
+})
+
+test("a message to a task that is stopping brings the stop note again, since the stop cut the message that had it", async () => {
+  const { ids, session, use, codex, handoffs } = await nested(2, { features: ["steer"] })
+  handoffs.stop(false)
+  await use("task_send", { task: ids[0], message: "Go on." })
+  codex.slowInterrupt = true
+  await use("task_cancel", { task: ids[0] })
+  await use("task_send", { task: ids[0], message: "Once more." })
+  session(0).emit({ kind: "status", busy: false })
+  await Bun.sleep(0)
+  expect(codex.calls.at(-1)).toBe(`send ${noted(ids[1]!, "Task 1.", "Once more.")}`)
+})
+
+test("a stop note or notice the agent could not take comes with the next message", async () => {
+  for (const lost of ["note", "notice"] as const) {
+    const { ids, use, codex, handoffs, refusal } = await nested(2, { features: ["steer"] })
+    if (lost === "note") {
+      handoffs.stop(false)
+      await use("task_send", { task: ids[0], message: "/compact" })
+    }
+    codex.failSend = true
+    if (lost === "note") expect(await refusal("task_send", { task: ids[0], message: "Go on.", mode: "steer" })).toBe("the agent broke")
+    else handoffs.stopTask(ids[1]!)
+    codex.failSend = false
+    await use("task_send", { task: ids[0], message: "Go on.", mode: "steer" })
+    expect({ lost, call: codex.calls.at(-1) }).toEqual({ lost, call: `steer ${noted(ids[1]!, "Task 1.", "Go on.")}` })
+  }
+})

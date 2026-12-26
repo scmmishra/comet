@@ -76,8 +76,8 @@ export class DelegatedTask implements LiveTask {
   // The data the open run was asked for, and what it submitted.
   private owed?: { readonly ask: OutputAsk; readonly output?: unknown }
   private quiet = false
-  // The runs of its tasks that a message of the open run tells it the user stopped.
-  private readonly named = new Set<string>()
+  // The runs of its tasks that a message of the open run, or one kept for the next, tells it the user stopped.
+  private named: ReadonlySet<string> = new Set()
   private over = false
   private following: Promise<void> = Promise.resolve()
   private idleTimer?: ReturnType<typeof setTimeout>
@@ -118,7 +118,14 @@ export class DelegatedTask implements LiveTask {
     const delivery = this.deliver(ask ? { text, starts: () => { this.owed = { ask } } } : { text }, ask ? "queue" : mode)
     return { delivery, run: this.run + (delivery === "queued" ? this.runs.nextRuns : 0) }
   }
-  private deliver(message: Message, mode: SendMode): Delivery {
+  /** `about` is the run of a task that the message itself tells of. */
+  private deliver(message: Message, mode: SendMode, about: readonly string[] = []): Delivery {
+    const { named } = this
+    this.named = new Set([...named, ...about])
+    // A message the session could not take has named nothing.
+    try { return this.give(message, mode) } catch (error) { this.named = named; throw error }
+  }
+  private give(message: Message, mode: SendMode): Delivery {
     const { text } = message
     const { runs, spec: { id, driver } } = this, turnRuns = runs.turnRuns && !this.quiet, steers = canSteer(driver, runs.session)
     if ((mode === "steer" || mode === "restart") && !turnRuns) throw new Error(`Task ${id} has no running turn that can be ${mode}ed. Send with mode "auto" or "queue" to start a new turn there.`)
@@ -141,7 +148,7 @@ export class DelegatedTask implements LiveTask {
   }
   private noted(message: Message): Message {
     const note = this.tasks.stopNote(this.named), noted = withStopNote(message, note)
-    if (noted.text !== message.text) for (const run of note!.runs) this.named.add(run)
+    if (noted.text !== message.text) this.named = new Set([...this.named, ...note!.runs])
     return { ...message, ...noted }
   }
   submitOutput(json: string) {
@@ -167,10 +174,9 @@ export class DelegatedTask implements LiveTask {
   /** Takes news of a task it delegated. News must not start a task again that was stopped, unless a message to go on already waits. */
   wake({ id, text }: TaskNews) {
     if (this.stopped && !this.runs.holdsNextRun) return
-    const about = newsAbout(id)
-    if (about?.run !== undefined) this.named.add(runKey(about.task, about.run))
+    const about = newsAbout(id), runs = about?.run === undefined ? [] : [runKey(about.task, about.run)]
     // A message cannot be steered into a turn that waits on a question. News the session cannot take stays untold.
-    try { this.deliver({ text, told: (reached) => this.tasks.told(id, reached) }, this.pending.some((asked) => asked.type === "question") ? "queue" : "auto") } catch {}
+    try { this.deliver({ text, told: (reached) => this.tasks.told(id, reached) }, this.pending.some((asked) => asked.type === "question") ? "queue" : "auto", runs) } catch {}
   }
   /** A task under this one ended. The halt of a stopped run ends it, not this. */
   taskEnded() { this.waitIdle(); if (!this.stopped) this.runs.settle() }
@@ -183,6 +189,8 @@ export class DelegatedTask implements LiveTask {
     this.tasks.stopAll(cause?.by === "user" ? { by: "user" } : undefined, true)
     if (!running) return
     this.runs.dropNextRun()
+    // The agent reads none of the messages that this stop cuts or drops.
+    this.named = new Set()
     this.halt()
   }
   private clearStop() { this.stopped = undefined; this.tasks.stopOver() }
@@ -222,10 +230,9 @@ export class DelegatedTask implements LiveTask {
   }
   private ended(ending: RunOutcome, unread: readonly string[]) {
     this.waitIdle()
-    this.named.clear()
     // A message sent while the task was stopping clears the stop, but the run it stopped still reads as stopped.
     const goesOn = this.runs.holdsNextRun, { stopped } = this
-    if (goesOn) this.clearStop()
+    if (goesOn) this.clearStop(); else this.named = new Set()
     if (this.quiet) { this.quiet = false; if (!goesOn) this.endWaits(); return }
     const { id } = this.spec, { run, owed } = this, output = owed?.output, hasOutput = output !== undefined, at = Date.now()
     this.owed = undefined

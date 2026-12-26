@@ -126,6 +126,7 @@ export function fakeAgent(
         origEmit(event)
       }
       const turn = (verb: string, text: string) => {
+        if (fake.failSend && verb !== "begin") throw new Error("the agent broke")
         calls.push(`${verb} ${text}`)
         if (!busy) {
           assignedId ??= mirrorBacked ? `${id}-session-${++sessionSeq}` : `${id}-session`
@@ -159,10 +160,7 @@ export function fakeAgent(
           return busy
         },
         owedTurn: () => owed?.promise,
-        send: (text) => {
-          if (fake.failSend) throw new Error("the agent broke")
-          turn("send", text)
-        },
+        send: (text) => turn("send", text),
         ...(has("steer") ? { steer: (text: string) => turn("steer", text) } : {}),
         interrupt: async () => {
           calls.push("interrupt")
