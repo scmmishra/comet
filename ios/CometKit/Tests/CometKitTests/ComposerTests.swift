@@ -227,4 +227,52 @@ struct ComposerTests {
         #expect(draft.caret == draft.text.utf16.count)
         #expect(draft.images.map(\.attachment) == [second, first, first])
     }
+
+    @Test(arguments: [false, true])
+    func `restored text gets its mentions and known skills back`(appending: Bool) {
+        var draft = ComposerDraft()
+        let text = "look at @src/main.rs in /tmp with /review"
+        if appending {
+            draft.append(text: text, images: [], skills: ["review"])
+        } else {
+            draft.prepend(text: text, images: [], skills: ["review"])
+        }
+        #expect(draft.tokenRanges == [NSRange(location: 8, length: 12), NSRange(location: 34, length: 7)], "/tmp is a path")
+        #expect(draft.trigger == nil, "the caret ends on a picked skill")
+
+        draft.replace(NSRange(location: 40, length: 1), with: "")
+        #expect(draft.text == "look at @src/main.rs in /tmp with ", "a backspace takes the whole skill")
+        draft.replace(NSRange(location: 19, length: 1), with: "")
+        #expect(draft.text == "look at  in /tmp with ", "and the whole mention")
+    }
+
+    @Test func `text restored after a draft keeps its tokens, and its last mention opens no list`() {
+        var draft = ComposerDraft(text: "First")
+        draft.append(text: "see @a.swift", images: [])
+        #expect(draft.tokenRanges == [NSRange(location: 11, length: 8)])
+        #expect(draft.trigger == nil)
+    }
+
+    @Test func `restored text that ends in an unknown command opens no list until the caret leaves it`() {
+        var blank = ComposerDraft()
+        blank.prepend(text: "look in /tmp", images: [])
+        #expect(blank.trigger == nil)
+        #expect(blank.tokenRanges.isEmpty)
+
+        var appended = ComposerDraft(text: "First")
+        appended.append(text: "look in /tmp", images: [])
+        #expect(appended.trigger == nil)
+
+        appended.replace(NSRange(location: appended.caret, length: 0), with: " /re")
+        #expect(appended.trigger?.query == "re", "a new command still opens its list")
+    }
+
+    @Test func `text restored before a draft leaves the caret and the list where the user types`() {
+        var draft = ComposerDraft(text: "then /re now", caret: 8)
+        draft.prepend(text: "/review @a.swift", images: [], skills: ["review"])
+        #expect(draft.text == "/review @a.swift\n\nthen /re now")
+        #expect(draft.caret == 26)
+        #expect(draft.trigger == ComposerTrigger(kind: .command, start: 23, query: "re"))
+        #expect(draft.tokenRanges == [NSRange(location: 0, length: 7), NSRange(location: 8, length: 8)])
+    }
 }

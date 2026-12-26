@@ -408,4 +408,260 @@ struct CometStoreThreadTests {
         #expect(CometStore.normalizedAssetPath("/tmp/My%20Shot.png") == "/tmp/My Shot.png")
         #expect(CometStore.normalizedAssetPath("file:///tmp/My%20Shot.png") == "/tmp/My Shot.png")
     }
+
+    private let mac = PairedMac(deviceId: "d", deviceName: "iPhone", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s")
+    private let image = ImageAttachment(mediaType: "image/png", data: "YQ==")
+
+    private func connect(_ store: CometStore) {
+        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1", home: "/Users/me"))
+    }
+
+    private func connected() throws -> CometStore {
+        let store = try store()
+        store.sentForTesting = []
+        connect(store)
+        store.sentForTesting = []
+        return store
+    }
+
+    private func sent(_ store: CometStore, _ type: String) throws -> [[String: Any]] {
+        try (store.sentForTesting ?? [])
+            .map { try #require(JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]) }
+            .filter { $0["type"] as? String == type }
+    }
+
+    private func user(_ text: String, images: [ImageAttachment] = []) -> ThreadEvent {
+        .item(.user(id: "u-\(text)", text: text, images: images, at: nil, steered: nil, waiting: nil))
+    }
+
+    private let question = Question(id: "q", header: "Theme", question: "Which theme?", options: [], multiSelect: false)
+
+    private func ask(_ requestId: String, answered: Bool? = nil) -> ThreadEvent {
+        .item(.question(id: "item-\(requestId)", requestId: requestId, questions: [question], answered: answered))
+    }
+
+    private func draftAnswer(_ store: CometStore, _ requestId: String) {
+        var draft = store.questionDraft(for: requestId)
+        draft.setCustomText("Dark", for: question)
+        store.setQuestionDraft(draft, for: requestId)
+    }
+
+    @Test func `a half-written answer stays until its question is answered or gone`() throws {
+        let store = try connected()
+        #expect(store.questionDraft(for: "r1") == QuestionDraft())
+        for id in ["r1", "r2", "r3", "r4"] {
+            store.handleIncoming(.sessionEvent(tabId: "t1", event: ask(id)))
+            draftAnswer(store, id)
+        }
+        store.handleIncoming(.sessionEvent(tabId: "t2", event: .item(.text(id: "a", text: "Hi", done: true, at: nil, interrupted: nil))))
+        #expect(store.questionDraft(for: "r1").customText(for: question) == "Dark")
+        #expect(store.questionDrafts.count == 4)
+
+        store.answerQuestion(tabId: "t1", requestId: "r1", answers: ["q": "Dark"])
+        #expect(Set(store.questionDrafts.keys) == ["r2", "r3", "r4"])
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: ask("r2", answered: true)))
+        #expect(Set(store.questionDrafts.keys) == ["r3", "r4"])
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .itemsRemove(ids: ["item-r3"])))
+        #expect(Set(store.questionDrafts.keys) == ["r4"])
+        store.handleIncoming(.sessionHistory(tabId: "t1", items: [], context: nil, rows: nil))
+        #expect(store.questionDrafts.isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func `a half-written answer goes with its tab`(closedHere: Bool) throws {
+        let store = try connected()
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: ask("r1")))
+        store.handleIncoming(.sessionEvent(tabId: "t2", event: ask("r2")))
+        draftAnswer(store, "r1")
+        draftAnswer(store, "r2")
+        if closedHere {
+            store.closeTab("t1")
+        } else {
+            store.handleIncoming(.tabs(tabs: store.tabs.filter { $0.id != "t1" }, active: "t2"))
+        }
+        #expect(Set(store.questionDrafts.keys) == ["r2"])
+    }
+
+    @Test func `a half-written answer in a background tab outlives a reconnect, until the core settles its question`() throws {
+        let store = try connected()
+        for id in ["r1", "r2"] {
+            store.handleIncoming(.sessionEvent(tabId: "t1", event: ask(id)))
+            draftAnswer(store, id)
+        }
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        connect(store)
+        #expect(store.session(for: "t1").pendingQuestion == nil)
+        store.handleIncoming(.tabs(tabs: store.tabs, active: "t1"))
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: ask("r1")))
+        #expect(Set(store.questionDrafts.keys) == ["r1", "r2"])
+
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: ask("r1", answered: true)))
+        #expect(Set(store.questionDrafts.keys) == ["r2"])
+        store.handleIncoming(.sessionHistory(tabId: "t1", items: [], context: nil, rows: nil))
+        #expect(store.questionDrafts.isEmpty)
+    }
+
+    private func assetPaths(_ store: CometStore) throws -> [String] {
+        try sent(store, "asset.get").compactMap { $0["path"] as? String }
+    }
+
+    private func asset(_ path: String, data: String?) -> IncomingMessage {
+        .asset(key: AssetStore.imageKey(project: desk, path: path), mediaType: data == nil ? nil : "image/png", data: data, missing: data == nil, reqId: nil)
+    }
+
+    @Test func `images load one at a time, and one no view shows any more is skipped`() throws {
+        let store = try connected()
+        store.retainImageAsset(project: desk, path: "a%20b.png")
+        store.retainImageAsset(project: desk, path: "b.png")
+        store.retainImageAsset(project: desk, path: "c.png")
+        #expect(try assetPaths(store) == ["a b.png"])
+        store.releaseImageAsset(project: desk, path: "b.png")
+        store.handleIncoming(asset("a b.png", data: "YQ=="))
+        #expect(try assetPaths(store) == ["a b.png", "c.png"])
+        #expect(store.imageAsset(project: desk, path: "a%20b.png") == image)
+        #expect(store.imageAssetGeneration(project: desk, path: "a%20b.png") != nil)
+
+        store.markImageAssetUndecodable(project: desk, path: "a%20b.png")
+        #expect(store.isImageAssetMissing(project: desk, path: "a%20b.png"))
+        #expect(store.imageAssetGeneration(project: desk, path: "a%20b.png") == nil)
+    }
+
+    @Test func `a missing image is asked for again when the turn ends`() throws {
+        let store = try connected()
+        store.retainImageAsset(project: desk, path: "a.png")
+        store.handleIncoming(asset("a.png", data: nil))
+        #expect(store.isImageAssetMissing(project: desk, path: "a.png"))
+        store.sentForTesting = []
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .item(.result(id: "r", durationMs: 1, isError: false, stopped: nil))))
+        #expect(try assetPaths(store) == ["a.png"])
+    }
+
+    @Test func `an unanswered image, and one first shown while away, are asked for on the next connection`() throws {
+        let store = try connected()
+        store.retainImageAsset(project: desk, path: "a.png")
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        store.retainImageAsset(project: desk, path: "b.png")
+        store.sentForTesting = []
+        connect(store)
+        #expect(try assetPaths(store) == ["a.png"])
+        store.handleIncoming(asset("a.png", data: "YQ=="))
+        #expect(try assetPaths(store) == ["a.png", "b.png"])
+    }
+
+    private func send(_ store: CometStore, _ text: String, images: [ImageAttachment] = [], tabId: String = "t1") {
+        store.drafts[tabId] = ComposerDraft(text: text, images: images.map { DraftImage(attachment: $0) })
+        store.sendDraft(tabId: tabId)
+    }
+
+    @Test func `a message the socket refuses goes back to its draft, once`() throws {
+        let store = try connected()
+        store.failNextSendForTesting = true
+        send(store, "Ship it", images: [image])
+        #expect(try sent(store, "session.send").isEmpty)
+        #expect(store.drafts["t1"]?.text == "Ship it")
+        #expect(store.drafts["t1"]?.images.map(\.attachment) == [image])
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        #expect(store.drafts["t1"]?.text == "Ship it")
+    }
+
+    private var drops: [ConnectionEvent] {
+        [.reconnecting(reason: "Lost"), .disconnected(reason: "Lost", revoked: false), .connecting(host: "mac")]
+    }
+
+    @Test func `messages the core never showed go back in order when the connection goes`() throws {
+        for drop in drops {
+            let store = try connected()
+            send(store, "First", images: [image])
+            send(store, "Second")
+            store.drafts["t1"] = ComposerDraft(text: "Third")
+            store.handleConnectionEvent(drop)
+            #expect(store.drafts["t1"]?.text == "First\n\nSecond\n\nThird")
+            #expect(store.drafts["t1"]?.images.map(\.attachment) == [image])
+        }
+    }
+
+    @Test func `a message the core showed does not come back when the connection goes`() throws {
+        let echoes: [IncomingMessage] = [
+            .sessionEvent(tabId: "t1", event: user("Ship it", images: [image])),
+            .queue(tabId: "t1", messages: [QueuedMessage(id: "q", text: "Ship it", images: [image])], held: false),
+            .sessionHistory(tabId: "t1", items: [], context: nil, rows: nil),
+        ]
+        for echo in echoes {
+            let store = try connected()
+            send(store, "Ship it", images: [image])
+            store.handleIncoming(echo)
+            store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+            #expect(store.drafts["t1"] == nil)
+        }
+    }
+
+    @Test func `only the same message in the same thread settles a send, and one echo settles one`() throws {
+        let store = try connected()
+        send(store, "Go")
+        send(store, "Go")
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: user("Earlier")))
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: user("Go", images: [image])))
+        store.handleIncoming(.sessionEvent(tabId: "t2", event: user("Go")))
+        store.handleIncoming(.queue(tabId: "t1", messages: [QueuedMessage(id: "q", text: "Go")], held: false))
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        #expect(store.drafts["t1"]?.text == "Go")
+    }
+
+    @Test func `a message the core returns comes back once, with its skills as tokens`() throws {
+        let store = try connected()
+        store.handleIncoming(.projectSkills(project: desk, skills: [.claude: [Skill(name: "pdf", description: "Reads PDFs", group: "User")]]))
+        send(store, "Read it with /pdf not /tmp")
+        store.handleIncoming(.sessionUnsent(tabId: "t1", text: "Read it with /pdf not /tmp", images: [], newWorktree: false))
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        let draft = try #require(store.drafts["t1"])
+        #expect(draft.text == "Read it with /pdf not /tmp")
+        #expect(draft.picked == ["/pdf"])
+    }
+
+    @Test(arguments: [true, false])
+    func `a message whose thread closed on the way is kept in New Thread`(returned: Bool) throws {
+        let store = try connected()
+        store.startNewThread(in: desk)
+        store.editNewThread(ComposerDraft(text: "Later"))
+        send(store, "Ship it", images: [image])
+        store.closeTab("t1")
+        if returned {
+            store.handleIncoming(.sessionUnsent(tabId: "t1", text: "Ship it", images: [image], newWorktree: false))
+        }
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        #expect(store.newThread?.message.text == "Ship it\n\nLater")
+        #expect(store.newThread?.message.images.map(\.attachment) == [image])
+        #expect(store.drafts["t1"] == nil)
+        #expect(store.notice?.message == "That thread was closed. Your message was kept in New Thread.")
+    }
+
+    @Test func `a message whose thread closed opens a new-thread draft when there is none`() throws {
+        let store = try connected()
+        store.handleIncoming(.sessionUnsent(tabId: "gone", text: "Ship it", images: [], newWorktree: false))
+        #expect(store.newThread?.message.text == "Ship it")
+    }
+
+    @Test func `a new thread with no socket to send on keeps its draft and opens no tab`() throws {
+        let store = try connected()
+        store.startNewThread(in: desk)
+        store.editNewThread(ComposerDraft(text: "Go"))
+        store.sentForTesting = nil
+        #expect(store.sendNewThread() == nil)
+        #expect(store.newThread?.message.text == "Go")
+        #expect(store.tabs.map(\.id) == ["t1", "t2", "t3"])
+        #expect(store.notice?.message == CometStore.unreachable)
+    }
+
+    @Test func `a thread on another branch has no part in its project's Space`() throws {
+        let store = try connected()
+        let tab = store.tabs[0]
+        #expect(store.spaceForBranch(of: tab) == nil)
+        store.spaces[desk] = Space(name: "desk", root: desk, branch: "main", upstream: nil, changes: SpaceChanges(files: 1, additions: 2, deletions: 0), pr: nil)
+        #expect(store.spaceForBranch(of: tab)?.branch == "main")
+        store.tabBranches["t1"] = "main"
+        #expect(store.spaceForBranch(of: tab)?.branch == "main")
+        store.tabBranches["t1"] = "feature"
+        #expect(store.spaceForBranch(of: tab) == nil)
+        #expect(store.status(for: tab) == .idle(branch: "feature", changes: nil))
+    }
 }

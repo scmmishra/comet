@@ -361,13 +361,13 @@ struct CometStorePastThreadsTests {
         answer(store, desk, [withPR])
         answer(store, api, [])
 
-        #expect(store.searchPastThreads("42").threads.map(\.id) == ["s-pr"])
-        #expect(store.searchPastThreads("#42").threads.map(\.id) == ["s-pr"])
-        #expect(store.searchPastThreads("Safari").threads.map(\.id) == ["s-pr"])
-        #expect(store.searchPastThreads("pull/42").threads.map(\.id) == ["s-pr"])
-
-        #expect(store.searchPastThreads("#42", project: desk).map(\.id) == ["s-pr"])
-        #expect(store.searchPastThreads("Safari", project: desk).map(\.id) == ["s-pr"])
-        #expect(store.searchPastThreads("pull/42", project: desk).map(\.id) == ["s-pr"])
+        for query in ["42", "#42", "#42 Fix", "Safari", "https://github.com/org/repo/pull/42", "github.com/org/repo/pull/42/files"] {
+            #expect(store.searchPastThreads(query).threads.map(\.id) == ["s-pr"], "\(query)")
+            #expect(store.searchPastThreads(query, project: desk).map(\.id) == ["s-pr"], "\(query)")
+        }
+        for query in ["github", "https", "com", "pull", "pull/42", "github.com/org/repo/pull/421"] {
+            #expect(store.searchPastThreads(query).threads.isEmpty, "\(query)")
+            #expect(store.searchPastThreads(query, project: desk).isEmpty, "\(query)")
+        }
     }
 }

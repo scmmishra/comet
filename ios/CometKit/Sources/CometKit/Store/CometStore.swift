@@ -354,6 +354,9 @@ public final class CometStore {
     public private(set) var projectSkills: [String: [AgentId: [Skill]]] = [:]
     public private(set) var projectCommands: [String: [CommandInfo]] = [:]
     public private(set) var reviews: [String: ReviewState] = [:]
+    public private(set) var reviewScopes: [String: ReviewScope] = [:]
+    // By request id, so a half-written answer outlives the view that shows it.
+    public var questionDrafts: [String: QuestionDraft] = [:]
     // By the project the list was asked for. A thread's own `project` may be another worktree of it.
     private var pastThreadLists: [String: PastThreads] = [:]
     // The list each project asked for last, by its reqId.
@@ -386,6 +389,14 @@ public final class CometStore {
     static let unreachable = "Can’t reach your Mac. Check that it is awake and on Tailscale."
     // The viewed thread asks for its history again once the new connection's tabs say it is still open.
     private var reloadViewedOnTabs = false
+    // By the token of the view that shows the review, so a view that goes away late does not end its successor's watch.
+    private var watchedReviews: [UUID: (tabId: String, scope: ReviewScope)] = [:]
+    private var reloadWatchedReviewsOnTabs = false
+    // The tab of each half-answered question a reconnect dropped. The core sends a background tab's open questions
+    // again only after its tabs, so until then these drafts have no question to belong to.
+    private var awaitedQuestions: [String: String] = [:]
+    // Messages the core has not shown it holds, oldest first. A lost connection gives them back to their drafts.
+    private var pendingSends: [PendingSend] = []
     private var fetchedSpaces = Set<String>()
     private var fetchedLayouts: Set<String> = []
     private var fetchedProjectPlugins: Set<String> = []
@@ -406,6 +417,14 @@ public final class CometStore {
     private var demoPastThreadsAnswer: DemoPastThreads = .listed
     // Tests read the messages the store sends here, in order, instead of over a connection.
     var sentForTesting: [String]?
+    var failNextSendForTesting = false
+
+    private struct PendingSend {
+        let id: UUID
+        let tabId: String
+        let text: String
+        let images: [ImageAttachment]
+    }
 
     // A saved new-thread draft, until the new-thread card first opens.
     private var savedNewThread: SavedNewThread?
@@ -435,7 +454,10 @@ public final class CometStore {
     public func handleForeground() {
         guard !demoMode else { return }
         if case .connected = connectionState {
-            Task { await transport?.checkAlive() }
+            Task {
+                await transport?.checkAlive()
+                if connectionState.isConnected { sendAssetRequests(assets.retryMissing(force: false)) }
+            }
         } else if case .reconnecting = connectionState {
             Task { await transport?.reconnectNow() }
         } else if case .disconnected(let mac, _) = connectionState {
@@ -540,7 +562,7 @@ public final class CometStore {
             }
             if !q.isEmpty {
                 let branch = branchFor(tab: tab)
-                let pr = spaces[tab.project].flatMap { branch == nil || branch == $0.branch ? $0.pr : nil }
+                let pr = spaceForBranch(of: tab)?.pr
                 if !ThreadMatch.matches(
                     q,
                     title: tab.title,
@@ -610,6 +632,13 @@ public final class CometStore {
         tabBranches[tab.id] ?? spaces[tab.project]?.branch
     }
 
+    // A Space's changes and PR belong to its branch. A thread in a worktree on another branch has its own.
+    public func spaceForBranch(of tab: TabInfo) -> Space? {
+        guard let space = spaces[tab.project] else { return nil }
+        let branch = branchFor(tab: tab)
+        return branch == nil || branch == space.branch ? space : nil
+    }
+
     // The project and the branch a thread works on, as the line under its title.
     public func place(of tab: TabInfo) -> String {
         guard let branch = branchFor(tab: tab), !branch.isEmpty else { return tab.projectName }
@@ -630,11 +659,7 @@ public final class CometStore {
             default: return .working(nil)
             }
         }
-        let space = spaces[tab.project]
-        let branch = branchFor(tab: tab)
-        // The Space's changes belong to its branch. A thread in a worktree on another branch has its own.
-        let changes = space.flatMap { branch == nil || branch == $0.branch ? $0.changes : nil }
-        return .idle(branch: branch, changes: changes.flatMap { $0.additions + $0.deletions > 0 ? $0 : nil })
+        return .idle(branch: branchFor(tab: tab), changes: spaceForBranch(of: tab)?.changes.flatMap { $0.additions + $0.deletions > 0 ? $0 : nil })
     }
 
     public func lastActivity(for tabId: String) -> Date? {
@@ -751,21 +776,59 @@ public final class CometStore {
         guard canSendNewThread, let draft = newThread, let tab = draft.thread(id: UUID().uuidString.lowercased()) else { return nil }
         let text = draft.message.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let images = draft.message.images.map(\.attachment)
+        if demoMode {
+            showNewThread(tab)
+            sendMessage(tabId: tab.id, text: text, images: images)
+            return tab.id
+        }
+        let save: String, send: String
+        do {
+            save = try OutboundMessage.tabsSave(tabs: tabs + [tab], active: coreActiveTabId)
+            send = try OutboundMessage.sessionSend(tabId: tab.id, text: text, images: images)
+        } catch {
+            report(error.localizedDescription)
+            return nil
+        }
+        if sentForTesting != nil {
+            showNewThread(tab)
+            sentForTesting?.append(contentsOf: [save, send])
+        } else if let transport {
+            showNewThread(tab)
+            Task { [weak self] in
+                guard await transport.send(save) else {
+                    self?.takeBackNewThread(draft, unsaved: tab.id)
+                    return
+                }
+                if await !transport.send(send) { self?.takeBackNewThread(draft) }
+            }
+        } else {
+            report(Self.unreachable)
+            return nil
+        }
+        return tab.id
+    }
+
+    private func showNewThread(_ tab: TabInfo) {
         newThread = nil
         tabs.append(tab)
         var s = TabSessionState()
         s.history = .loaded
         sessions[tab.id] = s
-        if demoMode {
-            sendMessage(tabId: tab.id, text: text, images: images)
-        } else {
-            let snapshot = tabs, active = coreActiveTabId
-            sendOutbound(
-                { try OutboundMessage.tabsSave(tabs: snapshot, active: active) },
-                { try OutboundMessage.sessionSend(tabId: tab.id, text: text, images: images) }
-            )
+    }
+
+    // The write may fail only after the user left this Mac for the demo or unpaired it, and then the draft goes too.
+    private func takeBackNewThread(_ draft: NewThreadDraft, unsaved tabId: String? = nil) {
+        guard !demoMode, connectionState != .unpaired else { return }
+        if let tabId {
+            tabs.removeAll { $0.id == tabId }
+            sessions[tabId] = nil
         }
-        return tab.id
+        if newThread == nil {
+            newThread = draft
+        } else {
+            editDraft(.newThread) { $0.prepend(text: draft.message.text, images: draft.message.images.map(\.attachment)) }
+        }
+        report(Self.unreachable)
     }
 
     // The folder list opens beside the draft's project, else in the Mac's home folder.
@@ -808,7 +871,10 @@ public final class CometStore {
             tabBranches.removeValue(forKey: id)
             tabSessions.removeValue(forKey: id)
             resumes.removeValue(forKey: id)
+            reviewScopes.removeValue(forKey: id)
         }
+        watchedReviews = watchedReviews.filter { !ids.contains($0.value.tabId) }
+        pruneQuestionDrafts()
         plugins.prune(keepingTabIds: Set(tabs.map(\.id)))
         fetchedLayouts.subtract(ids)
         if let active = coreActiveTabId, ids.contains(active) {
@@ -875,8 +941,62 @@ public final class CometStore {
             return
         }
 
+        guard connectionState.isConnected else { return }
         let chosen = followUpChoice(tabId: tabId, text: trimmed).map { followUp ?? $0.main }
-        sendOutbound { try OutboundMessage.sessionSend(tabId: tabId, text: trimmed, images: images, followUp: chosen) }
+        let payload: String
+        do {
+            payload = try OutboundMessage.sessionSend(tabId: tabId, text: trimmed, images: images, followUp: chosen)
+        } catch {
+            restoreUnsent(tabId: tabId, text: trimmed, images: images)
+            report(error.localizedDescription)
+            return
+        }
+        let pending = PendingSend(id: UUID(), tabId: tabId, text: trimmed, images: images)
+        pendingSends.append(pending)
+        if sentForTesting != nil {
+            if failNextSendForTesting {
+                failNextSendForTesting = false
+                failPendingSend(pending.id)
+            } else {
+                sentForTesting?.append(payload)
+            }
+        } else if let transport {
+            Task { [weak self] in
+                if await !transport.send(payload) { self?.failPendingSend(pending.id) }
+            }
+        } else {
+            failPendingSend(pending.id)
+        }
+    }
+
+    private func failPendingSend(_ id: UUID) {
+        guard let index = pendingSends.firstIndex(where: { $0.id == id }) else { return }
+        let failed = pendingSends.remove(at: index)
+        restoreUnsent(tabId: failed.tabId, text: failed.text, images: failed.images)
+    }
+
+    // Only the same message counts, so an older one does not settle a newer send.
+    private func settlePendingSend(tabId: String, text: String, images: [ImageAttachment]) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let index = pendingSends.firstIndex(where: { $0.tabId == tabId && $0.text == trimmed && $0.images == images }) else { return }
+        pendingSends.remove(at: index)
+    }
+
+    // Each goes before the draft, so the newest goes first to leave them in the order they were sent.
+    private func restorePendingSends() {
+        let lost = pendingSends
+        pendingSends = []
+        for send in lost.reversed() { restoreUnsent(tabId: send.tabId, text: send.text, images: send.images) }
+    }
+
+    private func restoreUnsent(tabId: String, text: String, images: [ImageAttachment]) {
+        if tabs.contains(where: { $0.id == tabId }) {
+            editDraft(.thread(tabId)) { $0.prepend(text: text, images: images, skills: skillNames(for: tabId)) }
+        } else {
+            if newThread == nil { startNewThread() }
+            editDraft(.newThread) { $0.prepend(text: text, images: images) }
+            report("That thread was closed. Your message was kept in New Thread.")
+        }
     }
 
     public func draft(_ target: DraftTarget) -> ComposerDraft {
@@ -1021,7 +1141,32 @@ public final class CometStore {
         sendOutbound { try OutboundMessage.permissionAnswer(tabId: tabId, requestId: requestId, answer: answer) }
     }
 
+    public func questionDraft(for requestId: String) -> QuestionDraft {
+        questionDrafts[requestId] ?? QuestionDraft()
+    }
+
+    public func setQuestionDraft(_ draft: QuestionDraft, for requestId: String) {
+        questionDrafts[requestId] = draft
+    }
+
+    private func pruneQuestionDrafts() {
+        guard !questionDrafts.isEmpty else { return }
+        let ids = Set(tabs.map(\.id))
+        awaitedQuestions = awaitedQuestions.filter { ids.contains($0.value) }
+        let kept = ids.reduce(into: Set(awaitedQuestions.keys)) { $0.formUnion(openQuestions(tabId: $1)) }
+        if questionDrafts.keys.contains(where: { !kept.contains($0) }) {
+            questionDrafts = questionDrafts.filter { kept.contains($0.key) }
+        }
+    }
+
+    private func openQuestions(tabId: String) -> [String] {
+        (sessions[tabId]?.items ?? []).compactMap { item in
+            if case .question(_, let requestId, _, let answered) = item, answered != true { requestId } else { nil }
+        }
+    }
+
     public func answerQuestion(tabId: String, requestId: String, answers: [String: String]?) {
+        questionDrafts.removeValue(forKey: requestId)
         if sessions[tabId] != nil {
             sessions.mutate(tabId) { s in
                 for idx in s.items.indices {
@@ -1108,6 +1253,11 @@ public final class CometStore {
         projectSkills[project]?[agent] ?? []
     }
 
+    private func skillNames(for tabId: String) -> Set<String> {
+        guard let tab = tabs.first(where: { $0.id == tabId }) else { return [] }
+        return Set(skills(project: tab.project, agent: tab.agent).map(\.name))
+    }
+
     public func searchFiles(project: String, query: String) {
         guard let reqId = fileSearch.ask(project: project, query: query) else { return }
         if demoMode {
@@ -1136,7 +1286,7 @@ public final class CometStore {
     public func editQueued(tabId: String, message: QueuedMessage) {
         guard canSend, !message.task else { return }
         removeQueued(tabId: tabId, id: message.id)
-        editDraft(.thread(tabId)) { $0.append(text: message.text, images: message.images) }
+        editDraft(.thread(tabId)) { $0.append(text: message.text, images: message.images, skills: skillNames(for: tabId)) }
     }
 
     public func resumeQueue(tabId: String) {
@@ -1193,6 +1343,30 @@ public final class CometStore {
         reviews[tabId] = review
         if demoMode { return answerDemoReview(tabId: tabId) }
         sendOutbound { try OutboundMessage.reviewGet(tabId: tabId, scope: scope, rev: shown?.rev, reqId: reqId) }
+    }
+
+    public func reviewScope(for tabId: String, default fallback: ReviewScope) -> ReviewScope {
+        reviewScopes[tabId] ?? fallback
+    }
+
+    public func setReviewScope(_ scope: ReviewScope, for tabId: String) {
+        reviewScopes[tabId] = scope
+    }
+
+    // A watched review loads again when its thread moves and after a reconnect.
+    public func watchReview(token: UUID, tabId: String, scope: ReviewScope) {
+        watchedReviews[token] = (tabId, scope)
+        requestReview(tabId: tabId, scope: scope)
+    }
+
+    public func unwatchReview(token: UUID) {
+        watchedReviews.removeValue(forKey: token)
+    }
+
+    // Two views can watch one tab while one replaces the other. The scope last asked for is the one on screen.
+    private func watchedScope(tabId: String) -> ReviewScope? {
+        let scopes = watchedReviews.values.filter { $0.tabId == tabId }.map(\.scope)
+        return scopes.first { $0 == reviews[tabId]?.scope } ?? scopes.first
     }
 
     private func answerDemoReview(tabId: String) {
@@ -1496,13 +1670,32 @@ public final class CometStore {
         assets.isMissing(forKey: AssetStore.imageKey(project: project, path: Self.normalizedAssetPath(path)))
     }
 
-    public func requestImageAsset(project: String?, path: String) {
-        guard !demoMode, connectionState.isConnected else { return }
+    public func retainImageAsset(project: String?, path: String) {
+        guard !demoMode else { return }
         let normalized = Self.normalizedAssetPath(path)
-        let key = AssetStore.imageKey(project: project, path: normalized)
-        guard assets.needsFetch(key: key) else { return }
-        assets.markPending(key: key)
-        sendOutbound { try OutboundMessage.assetGet(key: key, kind: "image", project: project, path: normalized) }
+        let request = AssetRequest(key: AssetStore.imageKey(project: project, path: normalized), project: project, path: normalized)
+        sendAssetRequests(assets.retain(request: request))
+    }
+
+    public func releaseImageAsset(project: String?, path: String) {
+        assets.release(key: AssetStore.imageKey(project: project, path: Self.normalizedAssetPath(path)))
+    }
+
+    public func imageAssetGeneration(project: String?, path: String) -> Int? {
+        assets.generation(forKey: AssetStore.imageKey(project: project, path: Self.normalizedAssetPath(path)))
+    }
+
+    public func markImageAssetUndecodable(project: String?, path: String) {
+        assets.markUndecodable(key: AssetStore.imageKey(project: project, path: Self.normalizedAssetPath(path)))
+    }
+
+    // Every request the asset store hands out must come here. It holds the one in-flight slot until its reply, or
+    // until the next connection resets it.
+    private func sendAssetRequests(_ requests: [AssetRequest]) {
+        guard !demoMode, connectionState.isConnected, !requests.isEmpty else { return }
+        for request in requests {
+            sendOutbound { try OutboundMessage.assetGet(key: request.key, kind: "image", project: request.project, path: request.path) }
+        }
     }
 
     // MARK: - Demo Mode
@@ -1571,11 +1764,22 @@ public final class CometStore {
             if drafts.keys.contains(where: { !ids.contains($0) }) {
                 drafts = drafts.filter { ids.contains($0.key) }
             }
+            watchedReviews = watchedReviews.filter { ids.contains($0.value.tabId) }
+            reviewScopes = reviewScopes.filter { ids.contains($0.key) }
+            pruneQuestionDrafts()
             // The thread on screen loads before the rest is asked for.
             if reloadViewedOnTabs {
                 reloadViewedOnTabs = false
                 if let viewed = viewedTabId, nextTabs.contains(where: { $0.id == viewed }), session(for: viewed).history != .loaded {
                     requestHistory(viewed)
+                }
+            }
+            if reloadWatchedReviewsOnTabs {
+                reloadWatchedReviewsOnTabs = false
+                for tabId in Set(watchedReviews.values.map(\.tabId)) {
+                    guard let scope = watchedScope(tabId: tabId) else { continue }
+                    reviews[tabId]?.rev = nil
+                    requestReview(tabId: tabId, scope: scope)
                 }
             }
             for tab in nextTabs {
@@ -1649,6 +1853,9 @@ public final class CometStore {
                 s.olderRequest = nil
             }
             resumes.removeValue(forKey: tabId)
+            pendingSends.removeAll { $0.tabId == tabId }
+            awaitedQuestions = awaitedQuestions.filter { $0.value != tabId }
+            pruneQuestionDrafts()
             requestOlder(tabId)
 
         case .sessionOlder(let tabId, let before, let older, let items):
@@ -1676,15 +1883,15 @@ public final class CometStore {
             applyThreadEvent(tabId: tabId, event: event)
 
         case .sessionUnsent(let tabId, let text, let images, _):
-            if tabs.contains(where: { $0.id == tabId }) {
-                editDraft(.thread(tabId)) { $0.prepend(text: text, images: images) }
-            }
+            settlePendingSend(tabId: tabId, text: text, images: images)
+            restoreUnsent(tabId: tabId, text: text, images: images)
 
         case .queue(let tabId, let messages, let held):
             sessions.mutate(tabId) { s in
                 s.queued = messages
                 s.queueHeld = held
             }
+            for message in messages { settlePendingSend(tabId: tabId, text: message.text, images: message.images) }
 
         case .tabTitle(let tabId, let title):
             if let idx = tabs.firstIndex(where: { $0.id == tabId }) {
@@ -1695,7 +1902,9 @@ public final class CometStore {
             if let idx = tabs.firstIndex(where: { $0.id == tabId }) {
                 tabs[idx].project = project
                 tabBranches.removeValue(forKey: tabId)
+                let watched = watchedScope(tabId: tabId)
                 reviews.removeValue(forKey: tabId)
+                if let watched { requestReview(tabId: tabId, scope: watched) }
                 requestSpaceIfNeeded(project)
                 requestProjectPluginsIfNeeded(project)
             }
@@ -1731,7 +1940,7 @@ public final class CometStore {
             fsError = error
 
         case .asset(let key, let mediaType, let data, let missing, _):
-            assets.receive(key: key, mediaType: mediaType, data: data, missing: missing)
+            sendAssetRequests(assets.receive(key: key, mediaType: mediaType, data: data, missing: missing))
 
         case .error(let message, _, let reqId):
             if let reqId, fileSearch.fail(reqId: reqId) { break }
@@ -1836,6 +2045,18 @@ public final class CometStore {
                 break
             }
         }
+        switch event {
+        case .item(let item):
+            if case .user(_, let text, let images, _, _, _) = item { settlePendingSend(tabId: tabId, text: text, images: images) }
+            // The turn may have written an image that was missing before.
+            if case .result = item { sendAssetRequests(assets.retryMissing(force: true)) }
+            if case .question(_, let requestId, _, _) = item { awaitedQuestions.removeValue(forKey: requestId) }
+            pruneQuestionDrafts()
+        case .itemsRemove:
+            pruneQuestionDrafts()
+        default:
+            break
+        }
     }
 
     // MARK: - Helpers
@@ -1867,6 +2088,8 @@ public final class CometStore {
             } else {
                 connectionState = .connecting(host: host)
             }
+            // A dead socket the app itself replaces reports no drop, only this.
+            restorePendingSends()
 
         case .pairingPending(let confirmCode, let hostname, _):
             connectionState = .pairingPending(confirmCode: confirmCode, hostname: hostname)
@@ -1878,11 +2101,11 @@ public final class CometStore {
             fetchedSpaces.removeAll()
             fetchedLayouts.removeAll()
             fetchedProjectPlugins.removeAll()
-            assets.resetPending()
             lastPluginVisible = nil
             let failedResumes = Set(resumes.keys.filter { sessions[$0]?.historyError != nil })
             // The core sends a thread's state to each connection afresh, and what it no longer holds it does not send.
             for id in sessions.ids {
+                for question in openQuestions(tabId: id) where questionDrafts[question] != nil { awaitedQuestions[question] = id }
                 sessions.mutate(id) { $0.forgetConnection(keepRequests: id == viewedTabId) }
             }
             tabBranches = [:]
@@ -1896,7 +2119,9 @@ public final class CometStore {
             let unanswered = pastThreadRequests.keys
             pastThreadRequests = [:]
             reloadViewedOnTabs = true
+            reloadWatchedReviewsOnTabs = true
             connectionState = .connected(mac)
+            sendAssetRequests(assets.resetPending())
             for project in unanswered { loadPastThreads(project: project) }
 
         case .message(let msg):
@@ -1923,6 +2148,7 @@ public final class CometStore {
             } else if let mac = credentials.loadPairedMac() ?? connectionState.pairedMac {
                 connectionState = .reconnecting(mac, reason: reason)
             }
+            restorePendingSends()
 
         case .disconnected(let reason, let revoked):
             if isPairing {
@@ -1938,6 +2164,7 @@ public final class CometStore {
                 report(reason)
                 connectionState = .unpaired
             }
+            restorePendingSends()
         }
     }
 
@@ -2045,6 +2272,12 @@ public final class CometStore {
         projectSkills = [:]
         projectCommands = [:]
         reviews = [:]
+        watchedReviews = [:]
+        reviewScopes = [:]
+        reloadWatchedReviewsOnTabs = false
+        questionDrafts = [:]
+        awaitedQuestions = [:]
+        pendingSends = []
         fileSearch = FileSearch()
         demoFiles = [:]
         demoFolders = [:]

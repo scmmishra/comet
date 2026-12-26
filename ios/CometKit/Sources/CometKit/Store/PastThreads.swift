@@ -130,9 +130,24 @@ enum ThreadMatch {
         {
             return true
         }
-        if let prNumber, ("#\(prNumber)").localizedCaseInsensitiveContains(query) { return true }
-        if let prTitle, prTitle.localizedCaseInsensitiveContains(query) { return true }
-        if let prURL, prURL.localizedCaseInsensitiveContains(query) { return true }
-        return false
+        if let prNumber {
+            if "#\(prNumber) \(prTitle ?? "")".localizedCaseInsensitiveContains(query) { return true }
+        } else if let prTitle, prTitle.localizedCaseInsensitiveContains(query) {
+            return true
+        }
+        return prURL.map { namesLink(query, link: $0) } ?? false
+    }
+
+    // `search::names_link` from the Mac app: the link itself or a page under it, not a part of the link.
+    private static func namesLink(_ word: String, link: String) -> Bool {
+        func bare(_ url: String) -> Substring {
+            let url = url.lowercased()
+            let scheme = ["https://", "http://"].first(where: url.hasPrefix)
+            return url.dropFirst(scheme?.count ?? 0)
+        }
+        let target = bare(link), candidate = bare(word)
+        guard !target.isEmpty, candidate.hasPrefix(target) else { return false }
+        let next = candidate.dropFirst(target.count).first
+        return next.map { "/?#".contains($0) } ?? true
     }
 }

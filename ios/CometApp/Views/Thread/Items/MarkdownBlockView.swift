@@ -11,6 +11,41 @@ extension EnvironmentValues {
     @Entry var assetContext: AssetContext? = nil
 }
 
+// Keeps an image wanted while its view shows, so the store fetches it, retries it and does not evict it.
+// Attach it to a view that always draws something, since SwiftUI may skip onAppear and onDisappear on an empty one.
+struct AssetDemand: ViewModifier {
+    let store: CometStore
+    let project: String?
+    let path: String
+    // What was retained, since the project or path may have changed by the time it is released.
+    @State private var held: (project: String?, path: String, key: String)?
+
+    private var key: String {
+        AssetStore.imageKey(project: project, path: CometStore.normalizedAssetPath(path))
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { sync() }
+            .onChange(of: key) { sync() }
+            .onDisappear { release() }
+    }
+
+    private func sync() {
+        let current = key
+        guard held?.key != current else { return }
+        release()
+        store.retainImageAsset(project: project, path: path)
+        held = (project, path, current)
+    }
+
+    private func release() {
+        guard let held else { return }
+        store.releaseImageAsset(project: held.project, path: held.path)
+        self.held = nil
+    }
+}
+
 struct MarkdownBlockView: View {
     let block: MarkdownBlock
 
@@ -24,13 +59,19 @@ struct MarkdownBlockView: View {
         case .list(let items):
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    // An image has no text baseline, so a bullet with only images would sit at the bottom of the first one.
+                    HStack(alignment: item.text.characters.isEmpty ? .top : .firstTextBaseline, spacing: 8) {
                         Text(item.ordinal.map { "\($0)." } ?? "•")
                             .cometFont(ThreadMetrics.bodySize)
                             .monospacedDigit()
                             .foregroundStyle(CometTheme.fg3)
                             .frame(minWidth: 12, alignment: .leading)
-                        BodyText(text: item.text)
+                        VStack(alignment: .leading, spacing: 6) {
+                            if !item.text.characters.isEmpty { BodyText(text: item.text) }
+                            ForEach(Array(item.images.enumerated()), id: \.offset) { _, image in
+                                MarkdownImage(alt: image.alt, source: image.source)
+                            }
+                        }
                     }
                     .padding(.leading, 6 + CGFloat(item.depth) * 18)
                 }
@@ -85,14 +126,18 @@ private struct MarkdownImage: View {
         }
     }
 
-    @ViewBuilder
     private func localImage(ctx: AssetContext) -> some View {
         let attachment = ctx.store.imageAsset(project: ctx.project, path: source)
+        let generation = ctx.store.imageAssetGeneration(project: ctx.project, path: source)
         let missing = ctx.store.isImageAssetMissing(project: ctx.project, path: source)
         let key = AssetStore.imageKey(project: ctx.project, path: CometStore.normalizedAssetPath(source))
-        Group {
+        return ZStack(alignment: .leading) {
             if missing {
-                fallback
+                if alt.isEmpty {
+                    Color.clear.frame(width: 0, height: 0)
+                } else {
+                    fallback
+                }
             } else if let decoded, decoded.key == key {
                 framed(Image(uiImage: decoded.image).resizable().scaledToFit())
             } else {
@@ -101,18 +146,18 @@ private struct MarkdownImage: View {
                     .frame(height: 120)
             }
         }
-        .task(id: "\(key):\(ctx.store.connectionState.isConnected)") {
-            ctx.store.requestImageAsset(project: ctx.project, path: source)
-        }
-        .task(id: "\(key):\(attachment?.data.hashValue ?? -1)") {
+        .modifier(AssetDemand(store: ctx.store, project: ctx.project, path: source))
+        .task(id: "\(key):\(generation ?? -1)") {
             guard let attachment else {
-                if decoded?.key == key { decoded = nil }
+                decoded = nil
                 return
             }
             let maxPixel = Int(Self.maxPixelWidth * displayScale)
-            if let cg = await AttachmentImages.shared.image(attachment, key: key, maxPixel: maxPixel) {
-                decoded = (key, UIImage(cgImage: cg))
-            }
+            let cacheKey = generation.map { "\(key)#\($0)" } ?? key
+            let picture = await AttachmentImages.shared.image(attachment, key: cacheKey, maxPixel: maxPixel)
+            guard !Task.isCancelled else { return }
+            decoded = picture.map { (key, UIImage(cgImage: $0)) }
+            if picture == nil { ctx.store.markImageAssetUndecodable(project: ctx.project, path: source) }
         }
     }
 

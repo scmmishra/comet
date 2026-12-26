@@ -33,7 +33,11 @@ struct ComposerDock: View {
                         store.answerPermission(tabId: tab.id, requestId: permission.requestId, answer: answer)
                     }
                 } else if let question = session.pendingQuestion {
-                    QuestionCard(agent: tab.agent, questions: question.questions) { answers in
+                    let questionDraft = Binding(
+                        get: { store.questionDraft(for: question.requestId) },
+                        set: { store.setQuestionDraft($0, for: question.requestId) }
+                    )
+                    QuestionCard(agent: tab.agent, questions: question.questions, draft: questionDraft) { answers in
                         store.answerQuestion(tabId: tab.id, requestId: question.requestId, answers: answers)
                     }
                     .id(question.requestId)

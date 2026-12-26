@@ -129,6 +129,7 @@ struct SubagentSteps: View {
     let subagentId: String
     var top: CGFloat = 12
 
+    private var project: String? { store.tabs.first { $0.id == tabId }?.project }
     private var subagent: Subagent? { store.session(for: tabId).subagent(subagentId) }
 
     var body: some View {
@@ -161,6 +162,7 @@ struct SubagentSteps: View {
             .padding(.bottom, 24)
         }
         .environment(\.stepsEnded, subagent.state != .running)
+        .environment(\.assetContext, AssetContext(store: store, project: project))
         // Follows the newest step while the subagent runs, as the Mac app's popover does.
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(.bottom, for: .sizeChanges)

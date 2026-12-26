@@ -9,6 +9,8 @@ struct AttachmentImage: View {
     // The longer side, in points.
     let size: CGFloat
     var fit = false
+    var generation: Int? = nil
+    var onFailed: (() -> Void)? = nil
     @State private var image: CGImage?
 
     var body: some View {
@@ -21,8 +23,12 @@ struct AttachmentImage: View {
                 Rectangle().fill(CometTheme.fill2)
             }
         }
-        .task(id: key) {
-            image = await AttachmentImages.shared.image(attachment, key: key, maxPixel: Int(size * displayScale))
+        .task(id: "\(key):\(generation ?? 0)") {
+            let cacheKey = generation.map { "\(key)#\($0)" } ?? key
+            let next = await AttachmentImages.shared.image(attachment, key: cacheKey, maxPixel: Int(size * displayScale))
+            guard !Task.isCancelled else { return }
+            image = next
+            if next == nil { onFailed?() }
         }
     }
 }

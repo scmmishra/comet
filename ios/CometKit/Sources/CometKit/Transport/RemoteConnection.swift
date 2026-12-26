@@ -39,6 +39,8 @@ public final actor RemoteConnection {
     private var candidateIndex = 0
     private var candidates: [String] = []
     private var phase: SocketPhase = .idle
+    private var aliveProbe: Task<Bool, Never>?
+    private var sendTail: Task<Void, Never>?
 
     private var activeServerId = ""
     private var activeHostname = ""
@@ -114,36 +116,76 @@ public final actor RemoteConnection {
         teardownSocket()
     }
 
-    public func send(_ text: String) {
-        guard phase == .live, let connection else { return }
-        sendRaw(text, on: connection)
+    // True once the socket took the text. Texts go out in the order of the calls, and one meant for a socket that has
+    // gone never goes out on the next.
+    @discardableResult
+    public func send(_ text: String) async -> Bool {
+        let previous = sendTail
+        let gen = generation
+        let task = Task {
+            await previous?.value
+            return await performSend(text, gen: gen)
+        }
+        sendTail = Task { _ = await task.value }
+        return await task.value
+    }
+
+    private func performSend(_ text: String, gen: UInt64) async -> Bool {
+        if let aliveProbe, await !aliveProbe.value { return false }
+        guard gen == generation, phase == .live, let conn = connection else { return false }
+        let answer = FirstAnswer<NWError?>()
+        let error = await withCheckedContinuation { continuation in
+            answer.wait(continuation)
+            sendRaw(text, on: conn) { answer.give($0) }
+        }
+        guard let error else { return true }
+        if connection === conn { handleDrop(reason: friendlyNetworkReason(error), closeCode: nil) }
+        return false
     }
 
     // A socket can die while the app is suspended and report nothing until the app writes to it. The core answers a
     // WebSocket ping, so a ping with no pong in time means the socket is gone.
     public func checkAlive(within timeout: Duration = .seconds(3)) async {
-        guard phase == .live, let connection else { return }
-        let gen = generation
-        let answered = await Self.ping(connection, within: timeout)
-        guard !answered, gen == generation, !stopped else { return }
-        Self.log.notice("The Mac did not answer a ping, so the app connects again")
-        reconnectNow()
+        if let aliveProbe {
+            _ = await aliveProbe.value
+            return
+        }
+        guard phase == .live, let conn = connection else { return }
+        let probe = Task {
+            let answered = await Self.ping(conn, within: timeout)
+            // Only `teardownSocket` cancels a probe, and by then `aliveProbe` may be the next socket's.
+            guard !Task.isCancelled else { return false }
+            aliveProbe = nil
+            if !answered {
+                Self.log.notice("The Mac did not answer a ping, so the app connects again")
+                reconnectNow()
+            }
+            return answered
+        }
+        aliveProbe = probe
+        _ = await probe.value
     }
 
     private static func ping(_ conn: NWConnection, within timeout: Duration) async -> Bool {
-        let answer = PingAnswer()
-        return await withCheckedContinuation { continuation in
-            answer.wait(continuation)
-            let meta = NWProtocolWebSocket.Metadata(opcode: .ping)
-            meta.setPongHandler(.global()) { error in answer.give(error == nil) }
-            let context = NWConnection.ContentContext(identifier: "comet-ping", metadata: [meta])
-            conn.send(content: Data(), contentContext: context, isComplete: true, completion: .contentProcessed { error in
-                if error != nil { answer.give(false) }
-            })
-            Task {
-                try? await Task.sleep(for: timeout)
-                answer.give(false)
+        let answer = FirstAnswer<Bool>()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                answer.wait(continuation)
+                // A cancel before `wait` found no one to answer.
+                if Task.isCancelled { answer.give(false) }
+                let meta = NWProtocolWebSocket.Metadata(opcode: .ping)
+                meta.setPongHandler(.global()) { error in answer.give(error == nil) }
+                let context = NWConnection.ContentContext(identifier: "comet-ping", metadata: [meta])
+                conn.send(content: Data(), contentContext: context, isComplete: true, completion: .contentProcessed { error in
+                    if error != nil { answer.give(false) }
+                })
+                Task {
+                    try? await Task.sleep(for: timeout)
+                    answer.give(false)
+                }
             }
+        } onCancel: {
+            answer.give(false)
         }
     }
 
@@ -190,6 +232,8 @@ public final actor RemoteConnection {
         let old = connection
         connection = nil
         phase = .idle
+        aliveProbe?.cancel()
+        aliveProbe = nil
         old?.stateUpdateHandler = nil
         old?.cancel()
     }
@@ -226,7 +270,8 @@ public final actor RemoteConnection {
         conn: NWConnection,
         gen: UInt64
     ) {
-        guard gen == generation, !stopped else { return }
+        // Closing a socket ends its open receive with an error, which must not count as a second drop.
+        guard gen == generation, connection === conn, !stopped else { return }
 
         if let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata,
            metadata.opcode == .close
@@ -437,10 +482,10 @@ public final actor RemoteConnection {
         dialCurrentCandidate()
     }
 
-    private func sendRaw(_ text: String, on conn: NWConnection) {
+    private func sendRaw(_ text: String, on conn: NWConnection, done: @escaping @Sendable (NWError?) -> Void = { _ in }) {
         let meta = NWProtocolWebSocket.Metadata(opcode: .text)
         let context = NWConnection.ContentContext(identifier: "comet-text", metadata: [meta])
-        conn.send(content: Data(text.utf8), contentContext: context, isComplete: true, completion: .contentProcessed { _ in })
+        conn.send(content: Data(text.utf8), contentContext: context, isComplete: true, completion: .contentProcessed(done))
     }
 
     private func emit(_ event: ConnectionEvent) {
@@ -496,15 +541,15 @@ public final actor RemoteConnection {
     }
 }
 
-// The pong, a failed send and the timeout race, and only the first of them answers.
-private final class PingAnswer: Sendable {
-    private let continuation = Mutex<CheckedContinuation<Bool, Never>?>(nil)
+// Several callbacks may answer one wait, as a pong, a failed send and a timeout do for a ping. Only the first counts.
+private final class FirstAnswer<Value: Sendable>: Sendable {
+    private let continuation = Mutex<CheckedContinuation<Value, Never>?>(nil)
 
-    func wait(_ waiting: CheckedContinuation<Bool, Never>) {
+    func wait(_ waiting: CheckedContinuation<Value, Never>) {
         continuation.withLock { $0 = waiting }
     }
 
-    func give(_ answered: Bool) {
-        continuation.withLock { $0.take() }?.resume(returning: answered)
+    func give(_ value: Value) {
+        continuation.withLock { $0.take() }?.resume(returning: value)
     }
 }

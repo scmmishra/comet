@@ -69,6 +69,15 @@ struct MacSheet: View {
                             .buttonStyle(.plain)
                     }
                 }
+            } else {
+                MacHero(title: "No Mac Paired") {
+                    Text("Pair from Comet on your Mac to see your threads here.")
+                        .cometFont(14.5)
+                        .foregroundStyle(CometTheme.fg2)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(.top, 26)
+                .padding(.bottom, 12)
             }
         }
         .padding(.horizontal, 16)

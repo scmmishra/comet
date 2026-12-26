@@ -1,17 +1,31 @@
 import Foundation
 import Observation
 
+public struct AssetRequest: Sendable, Equatable, Hashable {
+    public let key: String
+    public let project: String?
+    public let path: String
+
+    public init(key: String, project: String?, path: String) {
+        self.key = key
+        self.project = project
+        self.path = path
+    }
+}
+
 @MainActor
 @Observable
 public final class AssetStore {
     static let maxReady = 64
     static let maxBytes = 64 * 1024 * 1024
     static let missingTTL: TimeInterval = 3
+    // A 12 MB image is about 16 MB as base64, and RemoteBridge drops a client with 32 MB buffered. So ask for one at a time.
+    static let maxInFlight = 1
     static let displayTypes: Set<String> = ImageAttachment.types.union(["image/bmp", "image/x-icon"])
 
     private enum Entry {
         case pending
-        case ready(ImageAttachment)
+        case ready(ImageAttachment, generation: Int)
         case missing(Date)
     }
 
@@ -19,6 +33,11 @@ public final class AssetStore {
     // Kept outside Observation so reading an image records recency without invalidating SwiftUI views.
     @ObservationIgnored private var order: [String] = []
     @ObservationIgnored private var totalBytes = 0
+    @ObservationIgnored private var nextGeneration = 0
+    @ObservationIgnored private var wantedCounts: [String: Int] = [:]
+    @ObservationIgnored private var wantedRequests: [String: AssetRequest] = [:]
+    @ObservationIgnored private var queue: [String] = []
+    @ObservationIgnored private var inFlight: Set<String> = []
 
     nonisolated public init() {}
 
@@ -27,14 +46,24 @@ public final class AssetStore {
     }
 
     public func attachment(forKey key: String) -> ImageAttachment? {
-        guard case .ready(let attachment) = entries[key] else { return nil }
+        guard case .ready(let attachment, _) = entries[key] else { return nil }
         touch(key)
         return attachment
+    }
+
+    public func generation(forKey key: String) -> Int? {
+        guard case .ready(_, let generation) = entries[key] else { return nil }
+        return generation
     }
 
     public func isMissing(forKey key: String) -> Bool {
         if case .missing = entries[key] { return true }
         return false
+    }
+
+    public func markUndecodable(key: String, now: Date = Date()) {
+        removeAccounting(forKey: key)
+        entries[key] = .missing(now)
     }
 
     func needsFetch(key: String, now: Date = Date()) -> Bool {
@@ -49,35 +78,103 @@ public final class AssetStore {
         entries[key] = .pending
     }
 
-    func receive(key: String, mediaType: String?, data: String?, missing: Bool, now: Date = Date()) {
+    func retain(request: AssetRequest, now: Date = Date()) -> [AssetRequest] {
+        wantedCounts[request.key, default: 0] += 1
+        wantedRequests[request.key] = request
+        enqueue(request.key, now: now)
+        return drain(now: now)
+    }
+
+    func release(key: String) {
+        guard let count = wantedCounts[key] else { return }
+        guard count <= 1 else {
+            wantedCounts[key] = count - 1
+            return
+        }
+        wantedCounts[key] = nil
+        wantedRequests[key] = nil
+        queue.removeAll { $0 == key }
+        evictIfNeeded()
+    }
+
+    @discardableResult
+    func receive(key: String, mediaType: String?, data: String?, missing: Bool, now: Date = Date()) -> [AssetRequest] {
+        inFlight.remove(key)
+        queue.removeAll { $0 == key }
         removeAccounting(forKey: key)
         if !missing, let mediaType, Self.displayTypes.contains(mediaType), let data, !data.isEmpty {
-            let attachment = ImageAttachment(mediaType: mediaType, data: data)
-            entries[key] = .ready(attachment)
+            nextGeneration &+= 1
+            entries[key] = .ready(ImageAttachment(mediaType: mediaType, data: data), generation: nextGeneration)
             order.append(key)
             totalBytes += data.utf8.count
-            while order.count > 1, (order.count > Self.maxReady || totalBytes > Self.maxBytes) {
-                let evicted = order.removeFirst()
-                if case .ready(let dropped) = entries.removeValue(forKey: evicted) {
-                    totalBytes -= dropped.data.utf8.count
-                }
-            }
+            evictIfNeeded()
         } else {
             entries[key] = .missing(now)
         }
+        return drain(now: now)
     }
 
-    func resetPending() {
-        entries = entries.filter { _, entry in
-            if case .pending = entry { return false }
-            return true
+    func retryMissing(force: Bool, now: Date = Date()) -> [AssetRequest] {
+        for (key, entry) in entries {
+            if case .missing(let at) = entry, force || now.timeIntervalSince(at) >= Self.missingTTL {
+                entries[key] = nil
+            }
         }
+        return enqueueWanted(now: now)
+    }
+
+    @discardableResult
+    func resetPending(now: Date = Date()) -> [AssetRequest] {
+        inFlight = []
+        queue = []
+        entries = entries.filter { _, entry in
+            if case .ready = entry { true } else { false }
+        }
+        return enqueueWanted(now: now)
     }
 
     func clear() {
         entries = [:]
         order = []
         totalBytes = 0
+        // nextGeneration keeps counting, so a decoded image cached before the clear never matches a new one.
+        wantedCounts = [:]
+        wantedRequests = [:]
+        queue = []
+        inFlight = []
+    }
+
+    private func enqueueWanted(now: Date) -> [AssetRequest] {
+        for key in wantedRequests.keys.sorted() { enqueue(key, now: now) }
+        return drain(now: now)
+    }
+
+    private func enqueue(_ key: String, now: Date) {
+        guard needsFetch(key: key, now: now), !queue.contains(key), !inFlight.contains(key) else { return }
+        queue.append(key)
+    }
+
+    private func drain(now: Date) -> [AssetRequest] {
+        var requests: [AssetRequest] = []
+        while inFlight.count < Self.maxInFlight, !queue.isEmpty {
+            let key = queue.removeFirst()
+            guard let request = wantedRequests[key], needsFetch(key: key, now: now), !inFlight.contains(key) else { continue }
+            entries[key] = .pending
+            inFlight.insert(key)
+            requests.append(request)
+        }
+        return requests
+    }
+
+    // An image a view still shows is never evicted, even over the caps. Its release evicts it.
+    private func evictIfNeeded() {
+        while order.count > 1, order.count > Self.maxReady || totalBytes > Self.maxBytes {
+            guard let index = order.firstIndex(where: { wantedCounts[$0, default: 0] == 0 }) else { break }
+            let evicted = order.remove(at: index)
+            if case .ready(let dropped, _) = entries.removeValue(forKey: evicted) {
+                totalBytes -= dropped.data.utf8.count
+            }
+        }
     }
 
     private func touch(_ key: String) {
@@ -88,7 +185,7 @@ public final class AssetStore {
 
     private func removeAccounting(forKey key: String) {
         guard let previous = entries[key] else { return }
-        if case .ready(let old) = previous {
+        if case .ready(let old, _) = previous {
             totalBytes -= old.data.utf8.count
         }
         order.removeAll { $0 == key }

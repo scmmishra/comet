@@ -4,9 +4,9 @@ import SwiftUI
 struct QuestionCard: View {
     let agent: AgentId
     let questions: [Question]
+    @Binding var draft: QuestionDraft
     let onAnswer: ([String: String]?) -> Void
 
-    @State private var draft = QuestionDraft()
     @FocusState private var customFocused: Bool
 
     var body: some View {

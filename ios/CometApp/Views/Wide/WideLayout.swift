@@ -119,6 +119,9 @@ struct WideLayout: View {
         }
         .background(CometTheme.ground.ignoresSafeArea())
         .background { WindowActionsPublisher { actions } }
+        .onChange(of: store.lastReopened?.id) {
+            if let id = store.lastReopened?.tabId { open(id) }
+        }
         // Search shows at the foot of the sidebar, so ⇧⌘O brings the sidebar back.
         .onChange(of: nav.searching) { _, searching in
             if searching && !sidebarShown { showSidebar() }
@@ -199,6 +202,7 @@ struct WideLayout: View {
     private func space(_ tab: TabInfo) -> some View {
         let onClose: (() -> Void)? = spaceColumn ? nil : { setSpace(false) }
         return SpaceSheet(store: store, tab: tab, presentation: .panel(onClose: onClose)) {
+            store.setReviewScope(.git, for: tab.id)
             nav.path.append(.review(tabId: tab.id, scope: .git))
         }
         .environment(\.wideLayout, true)

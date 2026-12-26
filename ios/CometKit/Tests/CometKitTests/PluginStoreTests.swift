@@ -539,4 +539,114 @@ struct PluginDemoTests {
         #expect(store.attachment(forKey: "big1") == nil)
         #expect(store.attachment(forKey: "big2") != nil)
     }
+
+    private func request(_ key: String) -> AssetRequest {
+        AssetRequest(key: key, project: "/p", path: "\(key).png")
+    }
+
+    private func fill(_ store: AssetStore, _ key: String, data: String = "YQ==") {
+        store.receive(key: key, mediaType: "image/png", data: data, missing: false)
+    }
+
+    @Test func `an asset's generation grows with each image received`() throws {
+        let store = AssetStore()
+        #expect(store.generation(forKey: "a") == nil)
+        store.markPending(key: "a")
+        #expect(store.generation(forKey: "a") == nil)
+        fill(store, "a")
+        let first = try #require(store.generation(forKey: "a"))
+        fill(store, "a")
+        #expect(try #require(store.generation(forKey: "a")) > first)
+        store.receive(key: "m", mediaType: nil, data: nil, missing: true)
+        #expect(store.generation(forKey: "m") == nil)
+        for i in 0..<AssetStore.maxReady { fill(store, "k\(i)") }
+        #expect(store.generation(forKey: "a") == nil)
+    }
+
+    @Test func `an image that does not decode turns missing and gives its bytes back`() {
+        let store = AssetStore()
+        let t0 = Date(timeIntervalSince1970: 100)
+        let half = String(repeating: "A", count: AssetStore.maxBytes / 2)
+        fill(store, "bad", data: half)
+        store.markUndecodable(key: "bad", now: t0)
+        #expect(store.isMissing(forKey: "bad"))
+        #expect(!store.needsFetch(key: "bad", now: t0.addingTimeInterval(1)))
+        #expect(store.needsFetch(key: "bad", now: t0.addingTimeInterval(AssetStore.missingTTL)))
+        fill(store, "b", data: half)
+        fill(store, "c", data: half)
+        #expect(store.attachment(forKey: "b") != nil)
+        #expect(store.attachment(forKey: "c") != nil)
+    }
+
+    @Test func `a retained image outlives the count cap until its last release`() {
+        let store = AssetStore()
+        #expect(store.retain(request: request("live")) == [request("live")])
+        #expect(store.retain(request: request("live")).isEmpty)
+        fill(store, "live")
+        for i in 0..<AssetStore.maxReady { fill(store, "k\(i)") }
+        #expect(store.generation(forKey: "live") != nil)
+        #expect(store.generation(forKey: "k0") == nil)
+
+        store.release(key: "live")
+        fill(store, "next")
+        #expect(store.generation(forKey: "live") != nil)
+        store.release(key: "live")
+        fill(store, "last")
+        #expect(store.generation(forKey: "live") == nil)
+        store.release(key: "live")
+    }
+
+    @Test func `retained images pass the byte cap until one is released`() {
+        let store = AssetStore()
+        let big = String(repeating: "A", count: AssetStore.maxBytes / 2 + 1)
+        for key in ["a", "b"] {
+            _ = store.retain(request: request(key))
+            fill(store, key, data: big)
+        }
+        #expect(store.generation(forKey: "a") != nil)
+        #expect(store.generation(forKey: "b") != nil)
+        store.release(key: "b")
+        #expect(store.generation(forKey: "a") != nil)
+        #expect(store.generation(forKey: "b") == nil)
+    }
+
+    @Test func `asset requests go out one at a time and skip a released one`() {
+        let store = AssetStore()
+        #expect(AssetStore.maxInFlight == 1)
+        #expect(store.retain(request: request("a")) == [request("a")])
+        for key in ["b", "c", "d"] { #expect(store.retain(request: request(key)).isEmpty) }
+        store.release(key: "b")
+        #expect(store.receive(key: "a", mediaType: "image/png", data: "YQ==", missing: false) == [request("c")])
+        #expect(store.receive(key: "c", mediaType: nil, data: nil, missing: true) == [request("d")])
+        #expect(store.receive(key: "d", mediaType: "image/png", data: "YQ==", missing: false).isEmpty)
+    }
+
+    @Test func `a missing asset is asked for again after its wait, or at once when forced`() {
+        let store = AssetStore()
+        let t0 = Date(timeIntervalSince1970: 100)
+        _ = store.retain(request: request("a"), now: t0)
+        store.receive(key: "a", mediaType: nil, data: nil, missing: true, now: t0)
+        store.receive(key: "unwanted", mediaType: nil, data: nil, missing: true, now: t0)
+        #expect(store.retryMissing(force: false, now: t0.addingTimeInterval(1)).isEmpty)
+        #expect(store.isMissing(forKey: "a"))
+        let later = t0.addingTimeInterval(AssetStore.missingTTL)
+        #expect(store.retryMissing(force: false, now: later) == [request("a")])
+        #expect(!store.isMissing(forKey: "a"))
+        store.receive(key: "a", mediaType: nil, data: nil, missing: true, now: later)
+        #expect(store.retryMissing(force: true, now: later) == [request("a")])
+    }
+
+    @Test func `a reset asks again for each wanted asset that has no image`() {
+        let store = AssetStore()
+        let t0 = Date(timeIntervalSince1970: 100)
+        for key in ["ready", "gone", "c", "b"] { _ = store.retain(request: request(key), now: t0) }
+        store.receive(key: "ready", mediaType: "image/png", data: "YQ==", missing: false, now: t0)
+        #expect(store.receive(key: "gone", mediaType: nil, data: nil, missing: true, now: t0) == [request("c")])
+
+        #expect(store.resetPending(now: t0) == [request("b")])
+        #expect(!store.isMissing(forKey: "gone"))
+        #expect(store.generation(forKey: "ready") != nil)
+        #expect(store.receive(key: "b", mediaType: "image/png", data: "YQ==", missing: false, now: t0) == [request("c")])
+        #expect(store.receive(key: "c", mediaType: "image/png", data: "YQ==", missing: false, now: t0) == [request("gone")])
+    }
 }

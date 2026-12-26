@@ -13,7 +13,8 @@ struct ReviewView: View {
     @Bindable var store: CometStore
     let tabId: String
     let onBack: () -> Void
-    @State private var scope: ReviewScope
+    private let initialScope: ReviewScope
+    @State private var watchToken = UUID()
     @State private var folds = ReviewFolds()
     @State private var picked: String?
     @State private var position = ScrollPosition(idType: String.self)
@@ -27,10 +28,11 @@ struct ReviewView: View {
         self.store = store
         self.tabId = tabId
         self.onBack = onBack
-        _scope = State(initialValue: scope)
+        initialScope = scope
     }
 
     private var tab: TabInfo? { store.tabs.first { $0.id == tabId } }
+    private var scope: ReviewScope { store.reviewScope(for: tabId, default: initialScope) }
     private var review: ReviewState? { store.reviews[tabId].flatMap { $0.scope == scope ? $0 : nil } }
 
     var body: some View {
@@ -66,7 +68,8 @@ struct ReviewView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .background { EdgeSwipeBack().frame(width: 0, height: 0) }
-        .task(id: scope) { store.requestReview(tabId: tabId, scope: scope) }
+        .task(id: scope) { store.watchReview(token: watchToken, tabId: tabId, scope: scope) }
+        .onDisappear { store.unwatchReview(token: watchToken) }
         .onChange(of: scope) {
             folds = ReviewFolds()
             picked = nil
@@ -216,7 +219,7 @@ struct ReviewView: View {
     private func scopeMenu(fills: Bool) -> some View {
         Menu {
             ForEach(ReviewScope.allCases, id: \.self) { option in
-                Toggle(option.displayName, isOn: Binding(get: { scope == option }, set: { if $0 { scope = option } }))
+                Toggle(option.displayName, isOn: Binding(get: { scope == option }, set: { if $0 { store.setReviewScope(option, for: tabId) } }))
             }
         } label: {
             VStack(spacing: 0) {

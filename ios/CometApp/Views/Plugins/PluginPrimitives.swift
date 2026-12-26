@@ -247,6 +247,16 @@ private struct PluginItemRow: View {
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .background(selected ? CometTheme.selectedRow : .clear)
+        // The row asks for the image, since the icon draws no view when its image is missing.
+        .background {
+            if let local = localImagePath {
+                Color.clear.modifier(AssetDemand(store: store, project: project, path: local))
+            }
+        }
+    }
+
+    private var localImagePath: String? {
+        node.string("image").flatMap(PluginItemIcon.localPath)
     }
 
     private func titleLine(opensLink: Bool) -> some View {
@@ -286,8 +296,8 @@ private struct PluginItemIcon: View {
             framed(Image(uiImage: picture).resizable().scaledToFill())
         } else if let url = image.flatMap(Self.remoteURL) {
             framed(AsyncImage(url: url) { $0.resizable().scaledToFill() } placeholder: { CometTheme.fill2 })
-        } else if let image, !image.isEmpty {
-            localImage(image)
+        } else if let path = image.flatMap(Self.localPath) {
+            localImage(path)
         } else if let icon {
             symbol(icon)
         }
@@ -298,17 +308,18 @@ private struct PluginItemIcon: View {
         let attachment = store.imageAsset(project: project, path: source)
         let missing = store.isImageAssetMissing(project: project, path: source)
         let key = AssetStore.imageKey(project: project, path: CometStore.normalizedAssetPath(source))
-        Group {
-            if let attachment {
-                framed(AttachmentImage(attachment: attachment, key: key, size: 20))
-            } else if missing {
-                if let icon { symbol(icon) }
-            } else {
-                framed(CometTheme.fill2)
-            }
-        }
-        .task(id: "\(key):\(store.connectionState.isConnected)") {
-            store.requestImageAsset(project: project, path: source)
+        if let attachment {
+            framed(AttachmentImage(
+                attachment: attachment,
+                key: key,
+                size: 20,
+                generation: store.imageAssetGeneration(project: project, path: source),
+                onFailed: { store.markImageAssetUndecodable(project: project, path: source) }
+            ))
+        } else if missing {
+            if let icon { symbol(icon) }
+        } else {
+            framed(CometTheme.fill2)
         }
     }
 
@@ -333,6 +344,11 @@ private struct PluginItemIcon: View {
               let data = Data(base64Encoded: String(source[source.index(after: comma)...]))
         else { return nil }
         return UIImage(data: data)
+    }
+
+    static func localPath(_ source: String) -> String? {
+        guard !source.isEmpty, !source.hasPrefix("data:"), remoteURL(source) == nil else { return nil }
+        return source
     }
 
     private static func remoteURL(_ source: String) -> URL? {

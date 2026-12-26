@@ -62,10 +62,11 @@ struct SpaceSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 let branch = store.branchFor(tab: tab)
+                let matched = store.spaceForBranch(of: tab)
                 SpaceHeader(
                     name: space?.name ?? tab.projectName,
                     branch: branch,
-                    upstream: space.flatMap { branch == nil || branch == $0.branch ? $0.upstream : nil },
+                    upstream: matched?.upstream,
                     path: store.displayPath(space?.root ?? tab.project)
                 )
                 .padding(.trailing, closes ? Self.closeSize + 12 : 0)
@@ -74,7 +75,7 @@ struct SpaceSheet: View {
                 if let space {
                     SheetGroup {
                         ChangesRow(changes: space.changes, onReview: onReview)
-                        if let pr = space.pr {
+                        if let pr = matched?.pr {
                             SheetDivider()
                             PullRequestRow(pr: pr)
                         }

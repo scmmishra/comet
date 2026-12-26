@@ -153,12 +153,14 @@ public struct ComposerDraft: Sendable, Equatable {
         self = ComposerDraft()
     }
 
-    public mutating func prepend(text: String, images: [ImageAttachment]) {
+    public mutating func prepend(text: String, images: [ImageAttachment], skills: Set<String> = []) {
         self.images.insert(contentsOf: images.map { DraftImage(attachment: $0) }, at: 0)
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        pickTokens(in: text, skills: skills)
         if isBlank {
             self.text = text
             self.caret = text.utf16.count
+            closeList()
         } else {
             let prefix = "\(text)\n\n"
             self.text = prefix + self.text
@@ -166,16 +168,18 @@ public struct ComposerDraft: Sendable, Equatable {
         }
     }
 
-    public mutating func append(text: String, images: [ImageAttachment]) {
+    public mutating func append(text: String, images: [ImageAttachment], skills: Set<String> = []) {
         self.images.append(contentsOf: images.map { DraftImage(attachment: $0) })
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        if isBlank {
-            self.text = text
-            self.caret = text.utf16.count
-        } else {
-            self.text += "\n\n\(text)"
-            self.caret = self.text.utf16.count
-        }
+        pickTokens(in: text, skills: skills)
+        self.text = isBlank ? text : "\(self.text)\n\n\(text)"
+        self.caret = self.text.utf16.count
+        closeList()
+    }
+
+    private mutating func pickTokens(in restored: String, skills: Set<String>) {
+        let ns = restored as NSString
+        picked.formUnion(Self.marks(in: restored, skills: skills).map { ns.substring(with: $0) })
     }
 
     // The skill just picked at the end of the message, so its argument hint shows until anything follows it.

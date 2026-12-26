@@ -158,4 +158,117 @@ struct ThreadContentTests {
         let styledAlt = MarkdownBlocks.parse("![a *b* c](shots/alt.png)")
         #expect(styledAlt == [.image(alt: "a b c", source: "shots/alt.png")])
     }
+
+    @Test func `an image with no alt text still shows`() {
+        #expect(MarkdownBlocks.parse("![](shots/home.png)") == [.image(alt: "", source: "shots/home.png")])
+        #expect(MarkdownBlocks.parse("One\r\n\r\n![](a.png)\r\n") == [.paragraph(AttributedString("One")), .image(alt: "", source: "a.png")])
+        #expect(MarkdownBlocks.parse("An open ` here ![](a.png)").contains(.image(alt: "", source: "a.png")))
+        #expect(MarkdownBlocks.parse("```\ncode `\n```\n![](a.png)") == [.code(language: nil, text: "code `"), .image(alt: "", source: "a.png")])
+        #expect(MarkdownBlocks.parse("\\[![](a.png)").contains(.image(alt: "", source: "a.png")))
+    }
+
+    @Test(arguments: [
+        ("`![](a.png)`", "![](a.png)"),
+        ("`` `![](a.png)` ``", "`![](a.png)`"),
+        ("`a\n![](a.png)`", "a ![](a.png)"),
+        ("\\![](a.png)", "!"),
+        ("!\\[\\](a.png)", "![](a.png)"),
+        ("![](a b.png)", "![](a b.png)"),
+        ("See [x ![](badge.png)](https://example.com)", "See x "),
+    ])
+    func `text that is not an image stays text`(markdown: String, shown: String) {
+        let blocks = MarkdownBlocks.parse(markdown)
+        guard blocks.count == 1, case .paragraph(let text) = blocks[0] else { Issue.record("one paragraph, got \(blocks)"); return }
+        #expect(String(text.characters) == shown)
+    }
+
+    @Test(arguments: [
+        "```\n![](a.png)\n```",
+        "~~~\n![](a.png)\n~~~",
+        "  ````\n  ![](a.png)\n  ````",
+        "    ![](a.png)",
+    ])
+    func `a code block keeps an image's source`(markdown: String) {
+        #expect(MarkdownBlocks.parse(markdown) == [.code(language: nil, text: "![](a.png)")])
+    }
+
+    @Test func `only a matching fence closes a code block`() {
+        #expect(MarkdownBlocks.parse("````\n```\n~~~~\n![](a.png)\n````\n\n![](b.png)") == [
+            .code(language: nil, text: "```\n~~~~\n![](a.png)"),
+            .image(alt: "", source: "b.png"),
+        ])
+    }
+
+    @Test func `a linked badge with no alt text leaves nothing behind`() {
+        let blocks = MarkdownBlocks.parse("Build [![](badge.png)](https://example.com) passes")
+        guard blocks.count == 1, case .paragraph(let text) = blocks[0] else { Issue.record("one paragraph, got \(blocks)"); return }
+        #expect(String(text.characters) == "Build  passes")
+        #expect(MarkdownBlocks.parse("[![](badge.png)](https://example.com)").isEmpty)
+    }
+
+    @Test func `a list item holds its images beside its text`() {
+        let blocks = MarkdownBlocks.parse("""
+        - Home ![home](a.png) screen
+        - ![](b.png)
+        - One
+
+          ![x](c.png)
+
+          two
+        - plain
+
+        1. First ![n](d.png)
+        """)
+        guard blocks.count == 2, case .list(let bullets) = blocks[0], case .list(let numbers) = blocks[1] else {
+            Issue.record("two lists, got \(blocks)")
+            return
+        }
+        #expect(bullets.map { String($0.text.characters) } == ["Home screen", "", "One\ntwo", "plain"])
+        #expect(bullets.map(\.images) == [
+            [MarkdownImageRef(alt: "home", source: "a.png")],
+            [MarkdownImageRef(alt: "", source: "b.png")],
+            [MarkdownImageRef(alt: "x", source: "c.png")],
+            [],
+        ])
+        #expect(numbers.map(\.ordinal) == [1])
+        #expect(numbers.map { String($0.text.characters) } == ["First"])
+        #expect(numbers.map(\.images) == [[MarkdownImageRef(alt: "n", source: "d.png")]])
+
+        guard case .list(let linked) = MarkdownBlocks.parse("- [![CI](b.svg)](https://ci.example)").first else { Issue.record("a list"); return }
+        #expect(linked[0].images.isEmpty)
+        #expect(String(linked[0].text.characters) == "CI")
+    }
+
+    @Test func `headings and quotes split around their images`() {
+        #expect(MarkdownBlocks.parse("## Home ![](a.png) screen") == [
+            .heading(level: 2, AttributedString("Home")),
+            .image(alt: "", source: "a.png"),
+            .heading(level: 2, AttributedString("screen")),
+        ])
+        #expect(MarkdownBlocks.parse("# ![logo](a.png)") == [.image(alt: "logo", source: "a.png")])
+        #expect(MarkdownBlocks.parse("> Before\n>\n> ![](a.png)\n>\n> after") == [
+            .quote(AttributedString("Before")),
+            .image(alt: "", source: "a.png"),
+            .quote(AttributedString("after")),
+        ])
+        #expect(MarkdownBlocks.parse("> ![shot](a.png)") == [.image(alt: "shot", source: "a.png")])
+    }
+
+    @Test func `a table's images follow it in reading order`() throws {
+        let blocks = MarkdownBlocks.parse("""
+        | ![logo](h.png) | After |
+        | --- | --- |
+        | ![before](a.png) | ![](b.png) |
+        | text | ![c](c.png) |
+        """)
+        guard case .table(let header, let rows) = try #require(blocks.first) else { Issue.record("a table comes first"); return }
+        #expect(header.map { String($0.characters) } == ["logo", "After"])
+        #expect(rows.map { $0.map { String($0.characters) } } == [["before", ""], ["text", "c"]])
+        #expect(Array(blocks.dropFirst()) == [
+            .image(alt: "logo", source: "h.png"),
+            .image(alt: "before", source: "a.png"),
+            .image(alt: "", source: "b.png"),
+            .image(alt: "c", source: "c.png"),
+        ])
+    }
 }
