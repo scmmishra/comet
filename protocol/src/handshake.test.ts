@@ -5,9 +5,10 @@ const range = (min: number, max: number) => ({ min, max })
 const tooOld = (clientMax: number, serverMin: number) => `Comet app (protocol v${clientMax}) is too old for the running core (requires v${serverMin}+). Update Comet.`
 const tooNew = (clientMin: number, serverMax: number) => `Comet app (requires protocol v${clientMin}+) is newer than the running core (supports up to v${serverMax}). Restart or update the core.`
 
-test("this build speaks protocol 1 with its remote features", () => {
-  expect(PROTOCOL_VERSION).toBe(1)
+test("this build speaks protocol 2 with its remote features, and still takes a version 1 client", () => {
+  expect(PROTOCOL_VERSION).toBe(2)
   expect(MIN_PROTOCOL_VERSION).toBe(1)
+  expect(negotiateProtocol(range(MIN_PROTOCOL_VERSION, PROTOCOL_VERSION), range(1, 1))).toEqual({ ok: true, protocol: 1 })
   expect(PROTOCOL_FEATURES).toEqual(["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", "terminal-answers", "thread-load", "thread-pages", "send-client-id"])
 })
 

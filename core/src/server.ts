@@ -46,7 +46,7 @@ import { SHOW } from "./visuals/show"
 
 const MCP_PATH = "/mcp"
 const MAKERS: Record<AgentId, (host: DriverHost) => Driver> = { claude: claudeAgent, codex: codexAgent, antigravity: antigravityAgent }
-const CORRELATED = new Set<CoreMessage["type"]>(["review", "file", "asset", "file.found", "files.found", "worktree.losses", "setups", "error", "fs.entries", "file.checked", "launch.consumed", "devices.state"])
+const CORRELATED = new Set<CoreMessage["type"]>(["review", "file", "asset", "file.found", "files.found", "worktree.losses", "setups", "error", "fs.entries", "file.checked", "launch.consumed", "subagent.loaded", "devices.state"])
 
 const STOP_DELAY_MS = 20
 // Exhaustive classification so every existing and future ClientMessage must choose whether remote devices may invoke it.
@@ -65,7 +65,7 @@ const REMOTE_ALLOW = [
   "file.find", "file.read", "asset.get", "fs.list", "file.check", "core.status",
   "session.send", "queue.send", "queue.remove", "queue.resume", "files.search",
   "session.interrupt", "session.forceStop", "branch.restore", "tab.move",
-  "worktree.check", "worktree.remove", "tasks.stop", "setups.get",
+  "worktree.check", "worktree.remove", "tasks.stop", "subagent.load", "setups.get",
   "thread.clear", "thread.rename", "thread.fork", "thread.rewind", "thread.delete",
   "permission.answer", "question.answer",
   "layout.get", "layout.visible", "panel.open", "panel.close", "setup.open",

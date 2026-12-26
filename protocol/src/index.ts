@@ -8,7 +8,8 @@ export interface CoreReady {
   readonly pid: number
 }
 
-export const PROTOCOL_VERSION = 1
+// From version 2 the core says which subagents leave a thread's list. An older client drops them by its own rule.
+export const PROTOCOL_VERSION = 2
 export const MIN_PROTOCOL_VERSION = 1
 export const REMOTE_CLOSE_REJECTED = 4003
 export const REMOTE_CLOSE_AUTH_TIMEOUT = 4004
@@ -224,6 +225,10 @@ export type ThreadEvent =
   | { readonly kind: "subagent.meta"; readonly subagent: SubagentMeta }
   | { readonly kind: "subagent.items"; readonly id: string; readonly items: readonly ThreadItem[]; readonly toolUses?: number }
   | { readonly kind: "subagent.items.remove"; readonly id: string; readonly ids: readonly string[] }
+  /** These subagents leave this turn's list. */
+  | { readonly kind: "subagents.drop"; readonly ids: readonly string[] }
+  /** The saved record of the thread, newest first: the delegated tasks of every tree that ended before this turn. It replaces the one before. A tree that goes on leaves it, and each of its tasks comes back as a `subagent`. */
+  | { readonly kind: "subagents.earlier"; readonly subagents: readonly SubagentMeta[] }
   | { readonly kind: "background"; readonly tasks: readonly BackgroundTask[] }
   | { readonly kind: "stopping"; readonly since: number; readonly unresponsive: boolean }
   | { readonly kind: "retry"; readonly attempt: number; readonly maxRetries?: number; readonly delayMs: number; readonly error: string }
@@ -236,11 +241,20 @@ export interface BackgroundTask {
 
 export interface Subagent {
   readonly id: string
+  /** The subagent that started it. Absent for one the thread started. */
+  readonly parentId?: string
   readonly description: string
   readonly type?: string
   readonly agent?: AgentId
   readonly model?: string
+  readonly effort?: Effort
+  readonly role?: string
+  /** `dir` and `branch` are set only when the task works in a worktree of its own. */
+  readonly dir?: string
+  readonly branch?: string
   readonly status: "running" | "completed" | "failed" | "stopped"
+  /** Set while it waits for the user: the words of its question, or the tool it asks to run. */
+  readonly asks?: string
   readonly background: boolean
   readonly startedAt: number
   readonly endedAt?: number
@@ -802,6 +816,8 @@ export type ClientMessage =
   | { readonly type: "worktree.check"; readonly tabId: string; readonly reqId?: string }
   | { readonly type: "worktree.remove"; readonly tabId: string }
   | { readonly type: "tasks.stop"; readonly tabId: string; readonly ids: readonly string[] }
+  // Answered with `subagent.loaded`, to the asking client alone. `id` is a delegated task under the tab's thread.
+  | { readonly type: "subagent.load"; readonly tabId: string; readonly id: string; readonly reqId?: string }
   | { readonly type: "setups.get"; readonly project: string; readonly reqId?: string }
   | { readonly type: "cancel"; readonly reqId: string }
   | { readonly type: "thread.clear"; readonly tabId: string }
@@ -1011,6 +1027,7 @@ export type CoreMessage =
   // The items just above `before`, oldest first. Every field comes before `items`, so a client that cannot read the
   // frame still finds them in its head.
   | { readonly type: "session.older"; readonly tabId: string; readonly before: string; readonly older?: string; readonly items: readonly ThreadItem[] }
+  | { readonly type: "subagent.loaded"; readonly tabId: string; readonly id: string; readonly items: readonly ThreadItem[]; readonly reqId?: string }
   | { readonly type: "plugin.ops"; readonly plugin: string; readonly ops: readonly UiOp[]; readonly reset?: boolean }
   | { readonly type: "layout"; readonly tabId: string; readonly layout: TabLayout }
   | { readonly type: "panel.show"; readonly tabId: string; readonly id: string }

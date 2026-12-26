@@ -379,6 +379,24 @@ export const CORE_MESSAGES = [
   },
   { type: "session.event", tabId: "tab-1", event: { kind: "subagent.items.remove", id: "sa-1", ids: ["sa-t1"] } },
   {
+    type: "session.event",
+    tabId: "tab-1",
+    event: {
+      kind: "subagent.meta",
+      subagent: { id: "thr_2", parentId: "thr_1", description: "Check the form", agent: "codex", model: "GPT-6 Astra", effort: "high", role: "review", dir: "/Users/me/code/web-check", branch: "check-the-form", status: "running", asks: "Which form?", background: false, startedAt: 1_700_000_000_000, toolUses: 3, prompt: "Check it" },
+    },
+  },
+  { type: "session.event", tabId: "tab-1", event: { kind: "subagents.drop", ids: ["sa-1", "thr_0"] } },
+  {
+    type: "session.event",
+    tabId: "tab-1",
+    event: {
+      kind: "subagents.earlier",
+      subagents: [{ id: "thr_0", description: "Find the tests", agent: "claude", model: "Opus 5.5", status: "completed", background: false, startedAt: 1_700_000_000_000, endedAt: 1_700_000_060_000, summary: "Two files.", toolUses: 4, prompt: "Find them" }],
+    },
+  },
+  { type: "subagent.loaded", tabId: "tab-1", id: "thr_0", items: [{ type: "text", id: "t1", text: "Two files.", done: true }], reqId: "req-15" },
+  {
     type: "session.history",
     tabId: "tab-1",
     items: [],
@@ -448,6 +466,7 @@ export const CLIENT_MESSAGES = [
   { type: "queue.remove", tabId: "tab-1", id: "m1" },
   { type: "queue.resume", tabId: "tab-1" },
   { type: "tasks.stop", tabId: "tab-1", ids: ["b1"] },
+  { type: "subagent.load", tabId: "tab-1", id: "thr_0", reqId: "req-15" },
   { type: "project.get", project: "/Users/me/code/web", part: "threads" },
   { type: "thread.resume", tabId: "tab-2", agent: "claude", threadId: "s1" },
   {

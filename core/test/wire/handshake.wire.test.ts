@@ -38,14 +38,19 @@ describe("wire: handshake", () => {
 
   test("an app that also speaks a newer protocol agrees on the core's", async () => {
     world = await startWireWorld()
-    const client = await world.connect({ minProtocol: 1, protocol: 2 })
-    expect(client.welcome?.protocol).toBe(1)
+    const client = await world.connect({ minProtocol: 1, protocol: PROTOCOL_VERSION + 1 })
+    expect(client.welcome?.protocol).toBe(PROTOCOL_VERSION)
     client.send({ type: "agents.get" })
     await client.waitFor(() => client.agents.size > 0, 8000, "agents")
   })
 
+  test("an app that speaks only version 1 still connects", async () => {
+    world = await startWireWorld()
+    expect((await world.connect({ minProtocol: 1, protocol: 1 })).welcome?.protocol).toBe(1)
+  })
+
   test.each([
-    [2, 3],
+    [3, 4],
     [0, 0],
   ])("refuses an app that speaks v%i to v%i, and says why", async (min, max) => {
     const client = await firstFrame(hello(min, max))

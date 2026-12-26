@@ -435,7 +435,7 @@ impl Threads {
             }
             ThreadEvent::Retry(retry) => thread.retry = Some(retry),
             ThreadEvent::ItemsRemove { ids } => thread.remove(&ids, revision),
-            ThreadEvent::Other => {}
+            ThreadEvent::SubagentsDrop { .. } | ThreadEvent::SubagentsEarlier { .. } | ThreadEvent::Other => {}
         }
     }
 

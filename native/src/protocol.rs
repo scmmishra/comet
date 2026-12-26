@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
 pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id"];
 pub const TERMINAL_ANSWERS: &str = "terminal-answers";
@@ -969,6 +969,14 @@ pub enum ThreadEvent {
     },
     #[serde(rename = "subagent.items.remove")]
     SubagentItemsRemove { id: String, ids: Vec<String> },
+    // The app does not use it yet.
+    #[allow(dead_code)]
+    #[serde(rename = "subagents.drop")]
+    SubagentsDrop { ids: Vec<String> },
+    // The app does not use it yet.
+    #[allow(dead_code)]
+    #[serde(rename = "subagents.earlier")]
+    SubagentsEarlier { subagents: Vec<SubagentMeta> },
     #[serde(rename = "background")]
     Background { tasks: Vec<BackgroundTask> },
     #[serde(rename = "stopping")]
@@ -1283,6 +1291,16 @@ pub enum CoreMessage {
         query: String,
         paths: Vec<String>,
         #[serde(default, rename = "reqId")]
+        req_id: Option<String>,
+    },
+    // The app does not use it yet.
+    #[allow(dead_code)]
+    #[serde(rename = "subagent.loaded", rename_all = "camelCase")]
+    SubagentLoaded {
+        tab_id: String,
+        id: String,
+        items: Vec<ThreadItem>,
+        #[serde(default)]
         req_id: Option<String>,
     },
     #[serde(rename = "plugin.ops")]
@@ -1692,6 +1710,15 @@ pub enum ClientMessage {
     QueueResume { tab_id: String },
     #[serde(rename = "tasks.stop", rename_all = "camelCase")]
     TasksStop { tab_id: String, ids: Vec<String> },
+    // The app does not use it yet.
+    #[allow(dead_code)]
+    #[serde(rename = "subagent.load", rename_all = "camelCase")]
+    SubagentLoad {
+        tab_id: String,
+        id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        req_id: Option<String>,
+    },
     #[serde(rename = "window.focus")]
     WindowFocus { focused: bool },
     #[serde(rename = "tabs.save")]
@@ -1896,6 +1923,7 @@ mod tests {
             ClientMessage::QueueRemove { tab_id: "tab-1".into(), id: "m1".into() },
             ClientMessage::QueueResume { tab_id: "tab-1".into() },
             ClientMessage::TasksStop { tab_id: "tab-1".into(), ids: vec!["b1".into()] },
+            ClientMessage::SubagentLoad { tab_id: "tab-1".into(), id: "thr_0".into(), req_id: Some("req-15".into()) },
             ClientMessage::ProjectGet { project: "/Users/me/code/web".into(), part: "threads".into() },
             ClientMessage::ThreadResume { tab_id: "tab-2".into(), agent: "claude".into(), thread_id: "s1".into() },
             ClientMessage::CommandsSave {
