@@ -22,6 +22,7 @@ struct Colors {
     accent: &'static str,
     add: (&'static str, f32),
     del: (&'static str, f32),
+    amber: &'static str,
     ready: &'static str,
     tab: &'static str,
     tab_hover: (&'static str, f32),
@@ -54,6 +55,7 @@ const COMET: Flavours = Flavours {
         accent: "#6ea8fe",
         add: ("#62c28a", 0.09),
         del: ("#e8777e", 0.09),
+        amber: "#f5c542",
         ready: "#3d5fe0",
         tab: "#1c1d1f",
         tab_hover: ("#0f1011", 1.0),
@@ -79,6 +81,7 @@ const COMET: Flavours = Flavours {
         accent: "#2b6be0",
         add: ("#1f8a4c", 0.09),
         del: ("#cf3b45", 0.08),
+        amber: "#9a6a00",
         ready: "#3d5fe0",
         tab: "#ffffff",
         tab_hover: ("#000000", 0.04),
@@ -107,6 +110,7 @@ const VERDIGRIS: Flavours = Flavours {
         accent: "#82c3b4",
         add: ("#a3c18d", 0.09),
         del: ("#e38d86", 0.09),
+        amber: "#cabf7f",
         ready: "#2c6e64",
         tab: "#1e2524",
         tab_hover: ("#151a19", 1.0),
@@ -132,6 +136,7 @@ const VERDIGRIS: Flavours = Flavours {
         accent: "#2c6e64",
         add: ("#496c35", 0.09),
         del: ("#a8423f", 0.08),
+        amber: "#76611b",
         ready: "#2c6e64",
         tab: "#fbfbf8",
         tab_hover: ("#000000", 0.04),
@@ -160,6 +165,7 @@ const DRACULA: Flavours = Flavours {
         accent: "#bd93f9",
         add: ("#50fa7b", 0.09),
         del: ("#ff5555", 0.09),
+        amber: "#ffb86c",
         ready: "#815cd6",
         tab: "#20222f",
         tab_hover: ("#161722", 1.0),
@@ -185,6 +191,7 @@ const DRACULA: Flavours = Flavours {
         accent: "#644ac9",
         add: ("#14710a", 0.09),
         del: ("#cb3a2a", 0.08),
+        amber: "#846e15",
         ready: "#644ac9",
         tab: "#fbfbfe",
         tab_hover: ("#000000", 0.04),
@@ -300,6 +307,7 @@ fn build(dark: bool, d: &Colors) -> Kit {
     c.success.bg = color(d.add.0).alpha(d.add.1);
     c.danger.fg = color(d.del.0);
     c.danger.bg = color(d.del.0).alpha(d.del.1);
+    c.warning.fg = color(d.amber);
 
     c.surface_base = card;
     c.surface_hover = hover;
