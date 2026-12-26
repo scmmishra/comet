@@ -2,9 +2,6 @@ import type { BackgroundTask, ThreadEvent, ThreadItem } from "@comet/protocol"
 import { upsert } from "../engine/turn-items"
 import { SubagentList } from "./subagent-list"
 
-type Retry = Omit<Extract<ThreadEvent, { kind: "retry" }>, "kind">
-type Stopping = Omit<Extract<ThreadEvent, { kind: "stopping" }>, "kind">
-
 // The store mirrors a turn's items only when it ends, so a client that connects mid-turn reads the rest from here.
 export class LiveState {
   busy = false
@@ -12,8 +9,8 @@ export class LiveState {
   private items: ThreadItem[] = []
   private readonly removed = new Set<string>()
   private background: readonly BackgroundTask[] = []
-  private stopping?: Stopping
-  private retry?: Retry
+  private stopping?: ThreadEvent
+  private retry?: ThreadEvent
 
   constructor(readonly subagents = new SubagentList()) {}
 
@@ -62,10 +59,10 @@ export class LiveState {
         this.background = [...event.tasks]
         break
       case "stopping":
-        this.stopping = { since: event.since, unresponsive: event.unresponsive }
+        this.stopping = event
         break
       case "retry":
-        this.retry = { attempt: event.attempt, ...(event.maxRetries !== undefined ? { maxRetries: event.maxRetries } : {}), delayMs: event.delayMs, error: event.error }
+        this.retry = event
         break
     }
     return [event]
@@ -99,8 +96,8 @@ export class LiveState {
     if (this.busy || this.canStop) events.push({ kind: "status", busy: this.busy, ...(this.canStop ? { canStop: true } : {}) })
     events.push(...this.subagents.catchUpEvents())
     if (this.background.length) events.push({ kind: "background", tasks: this.background })
-    if (this.stopping) events.push({ kind: "stopping", ...this.stopping })
-    if (this.retry) events.push({ kind: "retry", ...this.retry })
+    if (this.stopping) events.push(this.stopping)
+    if (this.retry) events.push(this.retry)
     const emitted = new Set<string>()
     if (includeRequests) {
       for (const item of this.items) {
