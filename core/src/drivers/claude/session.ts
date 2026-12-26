@@ -207,6 +207,7 @@ export class ClaudeSession implements DriverSession {
       }
       if (this.state.closed || this.query !== running) return
       if (this.state.running) return this.fail(new Error("Claude Code exited before it finished the turn."))
+      this.options.onExit?.("Claude Code exited.")
       if (this.rt.subagents.running) this.emit({ kind: "item", item: errorItem(new Error("Claude Code exited before its subagents finished.")) })
       this.release()
     } catch (error) { if (!this.state.closed && this.query === running) this.fail(error) }
@@ -245,13 +246,13 @@ export class ClaudeSession implements DriverSession {
   private settleOpen(end: "failed" | "stopped") { for (const item of this.rt.mapper.settleOpen(end)) this.emit({ kind: "item", item }) }
   private endWork() { this.state.scheduled = false; this.rt.subagents.stopRunning(); this.rt.bg.clear(); this.rt.owed.reset() }
   private release() { clearTimeout(this.idleTimer); this.rt.unanswered.clear(); this.endWork(); this.inbox?.close(); this.query = undefined; this.state.started = false }
-  // The work ends first, so a run that fails does not report commands that are gone as still running.
   private finishFailure() { this.rt.steers.returnToQueue(); this.endWork(); this.endTurn(); this.release() }
   private get policyTools() { return this.options.tools ?? { name: this.rt.presenter.serverName, autoApprovedTools: [] } }
   private get idle() { return !!this.query && !this.options.ephemeral && !(this.state.running || this.rt.stop.pending || this.rt.requests.waiting || this.rt.subagents.running || this.rt.bg.running || this.state.scheduled) }
   private waitIdle() { clearTimeout(this.idleTimer); if (this.idle) this.idleTimer = setTimeout(() => { const r = this.query; if (r && this.idle) { this.release(); r.close() } }, this.rt.deps.idleMs ?? IDLE_CLOSE_MS) }
   private async reportContext(running: Query) { try { this.emit({ kind: "context", reading: await readContext(running, this.meta.total) }) } catch {} }
   private fail(error: unknown) {
+    this.options.onExit?.(errorMessage(error))
     this.rt.requests.settleAll(() => ({ behavior: "deny", message: "The session failed." })); this.settleOpen(this.rt.stop.pending ? "stopped" : "failed")
     if (!this.state.lost && errorMessage(error).includes(CONVERSATION_NOT_FOUND)) this.forget()
     else if (!this.state.lost) this.emit({ kind: "item", item: errorItem(error) })

@@ -1,4 +1,5 @@
 import type { AgentId, CoreMessage, ImageAttachment, PluginLayout, QueuedMessage, TabInfo } from "@comet/protocol"
+import { newsAbout } from "../delegate/news"
 import { LoopStore, type MirroredThreadMeta, type UpdateThreadPatch } from "../engine/store"
 import { isTaskMessage, stripPromptWrappers } from "../engine/handoff"
 import { checkoutRoot, mainCheckout, samePath } from "../engine/git/worktrees"
@@ -15,6 +16,9 @@ export interface StoreHooks {
 }
 export const publicSessionId = (row: Pick<MirroredThreadMeta, "id" | "nativeSessionId" | "replayReason">): string | undefined =>
   row.nativeSessionId ?? (row.replayReason ? row.id : undefined)
+
+/** The row whose tasks a thread takes once its agent's session opens. A fork copies its source's handoff, but not its tasks. */
+export const tasksFrom = (row: MirroredThreadMeta): string | undefined => (row.handoff && !row.forkedFrom && !publicSessionId(row) ? row.handoff.from : undefined)
 
 const TAB_FIELDS = ["agent", "threadStart", "turnFrom", "turnTo", "context", "branch", "pluginKey", "rewind", "movedAt", "handoff"] as const
 
@@ -174,6 +178,7 @@ export class Store {
     const before = this.thread(tabId), tabThreads = { ...this.state.tabThreads }
     if (threadId) tabThreads[tabId] = threadId; else delete tabThreads[tabId]
     this.update({ tabThreads })
+    this.dropStrayNews(tabId)
     this.emitThreadNews(tabId, before, this.thread(tabId))
   }
 
@@ -189,8 +194,20 @@ export class Store {
     if (messages.length) this.loopStore.setQueue(owner, messages, queueHeld); else this.loopStore.deleteQueue(owner)
     return queueHeld
   }
-  setQueue(tabId: string, messages: readonly WaitingMessage[], held = this.loopStore.isQueueHeld(tabQueueOwner(tabId))) {
-    if (this.findTab(tabId)) this.broadcastQueue(tabId, { messages, held: this.writeQueue(tabQueueOwner(tabId), messages, held) })
+  setQueue(tabId: string, waiting: readonly WaitingMessage[], held = this.loopStore.isQueueHeld(tabQueueOwner(tabId))) {
+    if (!this.findTab(tabId)) return
+    const messages = waiting.filter((m) => !this.isStrayNews(tabId, m))
+    this.broadcastQueue(tabId, { messages, held: this.writeQueue(tabQueueOwner(tabId), messages, held) })
+  }
+  // The queue is the tab's, but news of a task is only for the thread that delegated it. Its result stays unread there.
+  private isStrayNews(tabId: string, { id, text }: WaitingMessage): boolean {
+    if (!isTaskMessage(text)) return false
+    const row = this.threadRow(tabId), task = newsAbout(id)?.task, parent = task && this.loopStore.getThreadById(task)?.parentThreadId
+    return !row || !parent || (parent !== row.id && parent !== tasksFrom(row))
+  }
+  dropStrayNews(tabId: string) {
+    const { messages } = this.queue(tabId)
+    if (messages.some((m) => this.isStrayNews(tabId, m))) this.setQueue(tabId, messages)
   }
   addQueue(tabId: string, text: string, images: readonly ImageAttachment[], newWorktree: boolean, first = false): WaitingMessage {
     const msg: WaitingMessage = { id: crypto.randomUUID(), text, ...(images.length ? { images } : {}), ...(newWorktree ? { newWorktree } : {}) }

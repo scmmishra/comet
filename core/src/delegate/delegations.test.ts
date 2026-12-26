@@ -9,7 +9,8 @@ import { Agents } from "../engine/registry"
 import { LoopStore, type StoredTask } from "../engine/store"
 import { fakeAgent, gitRepo, tempFolder, useTempHome } from "../test-support"
 import { Delegations, narrowed, type Handoffs } from "./delegations"
-import { DEFAULT_WAIT_MS, MAX_WAIT_MS } from "./tools"
+import type { TaskNews } from "./news"
+import { DEFAULT_WAIT_MS, MAX_EARLIER_RESULTS, MAX_WAIT_MS } from "./tools"
 
 useTempHome()
 const APP = tempFolder("app"), OTHER = tempFolder("other")
@@ -50,10 +51,10 @@ async function delegations(mode: PermissionMode = "acceptEdits", codexReading: P
   await Bun.sleep(0)
   const events: ThreadEvent[] = []
   const service = new Delegations(agents, options)
-  const wakes: string[] = [], parentThread = { takes: true }
+  const wakes: string[] = [], news: TaskNews[] = [], parentThread = { takes: true }
   const own = { agent: "claude" as const, model: "default", permissionMode: mode, ...parent }
-  const host = { threadId, project, ...(inert ? { escapesMidPromptSlashCommands: true } : {}), settings: () => own, emit: (event: ThreadEvent) => void events.push(event), wake: (text: string) => parentThread.takes && wakes.push(text) > 0, taskEnded: () => {} }
-  const handoffs = service.open(host)
+  const host = { threadId, project, ...(inert ? { escapesMidPromptSlashCommands: true } : {}), settings: () => own, emit: (event: ThreadEvent) => void events.push(event), wake: (told: TaskNews) => { news.push(told); if (parentThread.takes) { wakes.push(told.text); handoffs.told(told.id, true) } }, taskEnded: () => {} }
+  const handoffs: Handoffs = service.open(host)
   opened.push(handoffs)
   const tools = handoffs.tools
   const subagents = () => {
@@ -94,7 +95,7 @@ async function delegations(mode: PermissionMode = "acceptEdits", codexReading: P
     return { answer, id: answer.task as string }
   }
   const refusal = (tool: string, input: Record<string, unknown>) => use(tool, input).then(() => "ran", (error: Error) => error.message)
-  return { service, host, own, parentThread, store, threadId, saved: () => store.listTasks(threadId)[0]!, handoffs, tools, codex, claude, events, use, call, detached, refusal, wakes, last: (): Subagent => subagents().at(-1)!, latest: (id: string): Subagent => subagents().findLast((found) => found.id === id)! }
+  return { service, host, own, parentThread, store, threadId, saved: () => store.listTasks(threadId)[0]!, handoffs, tools, codex, claude, events, use, call, detached, refusal, wakes, news, last: (): Subagent => subagents().at(-1)!, latest: (id: string): Subagent => subagents().findLast((found) => found.id === id)! }
 }
 
 test("offers the tools that hand a task off, and tells the agent when to use them", async () => {
@@ -552,7 +553,7 @@ test("only the thread that delegated a task can use the task tools on it, and a 
 
 test("a thread open twice shares one live task, which only the host that launched it can message, and which closes with that host", async () => {
   const { store, service, host, codex, handoffs, detached, wakes } = await delegations()
-  const second: string[] = [], other = service.open({ ...host, wake: (text: string) => second.push(text) > 0 })
+  const second: string[] = [], other = service.open({ ...host, wake: ({ text }) => void second.push(text) })
   opened.push(other)
   const useThere = async (tool: string, input: Record<string, unknown>) => JSON.parse((await other.tools.call(tool, input, new AbortController().signal)).text)
   const { id } = await detached({ agent: "codex", task: "Fix it." }), session = codex.sessions[0]!
@@ -695,7 +696,7 @@ test("a result over 16,000 bytes is named in the wake and read with task_status"
     const { codex, detached, use, wakes } = await delegations()
     const { id } = await detached({ agent: "codex", task: "Explain it.", title: "Explain" })
     answered(codex.sessions[0]!, text)
-    expect(wakes[0]).toContain(`Task ${id} (Explain) ended [completed].\n\n${sent ? text : `The result is too long to send here. Read it with task_status, task ${id}.`}\n</comet-task>`)
+    expect(wakes[0]).toContain(`Task ${id} (Explain) ended [completed].\n\n${sent ? text : `The result is too long to send here. Read it with task_status, task ${id}, run 1.`}\n</comet-task>`)
     expect((await use("task_status", { task: id })).summary).toBe(text)
   }
 })
@@ -785,7 +786,7 @@ test("the note names the tasks Stop stopped until it is sent, and no finished, c
   expect([noteOf(...lines), noteOf(...lines.toReversed())]).toContain(handoffs.stopNote()!.text)
   await use("task_send", { task: second, message: "Go on." })
   expect(handoffs.stopNote()!.text).toBe(noteOf(lines[0]!))
-  handoffs.stopNote()!.sent()
+  handoffs.stopNote()!.told(true)
   expect(handoffs.stopNote()).toBeUndefined()
 })
 
@@ -821,12 +822,12 @@ test("the note outlives the session it was made in, and is owed again when its m
   const again = service.open(host), text = noteOf(`- ${id} (Stopped)`), note = again.stopNote()!
   opened.push(again)
   expect(note.text).toBe(text)
-  note.sent()
+  note.told(true)
   expect(again.stopNote()).toBeUndefined()
-  note.unread()
+  note.told(false)
   expect(again.stopNote()!.text).toBe(text)
   await again.tools.call("task_send", { task: id, message: "Go on." }, new AbortController().signal)
-  note.unread()
+  note.told(false)
   expect(again.stopNote()).toBeUndefined()
 })
 
@@ -1152,7 +1153,7 @@ test("a message sent while a cancelled task still stops waits, then starts a new
   const { id } = await detached({ agent: "codex", task: "Fix it." }), session = codex.sessions[0]!
   codex.slowInterrupt = true
   await use("task_cancel", { task: id, reason: "Wrong branch." })
-  expect(await use("task_send", { task: id, message: "Go on." })).toEqual({ task: id, run: 1, delivery: "queued", status: "running" })
+  expect(await use("task_send", { task: id, message: "Go on." })).toEqual({ task: id, run: 2, delivery: "queued", status: "running" })
   const waiting = use("task_wait", { task: id })
   session.emit({ kind: "status", busy: false })
   expect(saved().task!.result).toMatchObject({ run: 1, status: "cancelled", summary: "Stopped by the agent that delegated it: Wrong branch.\n\nThe task was stopped before it finished." })
@@ -1168,7 +1169,7 @@ test("a message sent while a cancelled task still stops waits, then starts a new
   session.emit({ kind: "status", busy: false })
   session.emit({ kind: "status", busy: true })
   expect(handoffs.running()).toBe(false)
-  expect(await use("task_send", { task: id, message: "Once more." })).toEqual({ task: id, run: 3, delivery: "queued", status: "running" })
+  expect(await use("task_send", { task: id, message: "Once more." })).toEqual({ task: id, run: 4, delivery: "queued", status: "running" })
   expect(handoffs.running()).toBe(true)
   session.emit({ kind: "status", busy: false })
   await Bun.sleep(0)
@@ -1840,8 +1841,8 @@ test("a task whose own task the user stops is told so, and reports only after it
     expect(handoffs.stopTask(ids[1]!)).toBe(true)
     if (slow) session(1).emit({ kind: "status", busy: false })
     if (busy) say(session(0), "early", "I wait.")
-    expect([result(0), result(1)]).toMatchObject([undefined, { status: "cancelled", stoppedBy: "user", delivered: true }] as never)
     await Bun.sleep(0)
+    expect([result(0), result(1)]).toMatchObject([undefined, { status: "cancelled", stoppedBy: "user", delivered: true }] as never)
     expect(sent(stopNotice(ids[1]!, "Task 1."))).toBe(1)
     expect(codex.calls.at(-1)).toEndWith("\n</comet-task>\n\nComet: The Fake codex subagent “Task 1.” was stopped.")
     expect(wakes).toEqual([])
@@ -2132,7 +2133,7 @@ test("a task asked for data gets the schema, and its output is in the status and
   expect(await status()).not.toHaveProperty("output")
   answered(session, "Counted.")
   expect(wakes).toHaveLength(1)
-  expect(wakes[0]).toContain(`Task ${id} (Count) ended [completed].\n\nThe run returned an output. Read it with task_status, task ${id}.\n\nCounted.\n</comet-task>`)
+  expect(wakes[0]).toContain(`Task ${id} (Count) ended [completed].\n\nThe run returned an output. Read it with task_status, task ${id}, run 1.\n\nCounted.\n</comet-task>`)
   expect(await status()).toMatchObject({ status: "completed", summary: "Counted.", output: { count: 4, more: true } })
   expect(await submit('{"count":5}')).toBe(NOT_ASKED)
 })
@@ -2170,13 +2171,13 @@ test("a stopped or failed run keeps the output it submitted", async () => {
   expect(await failed.status()).toMatchObject({ status: "failed", summary: "The task failed: Rate limited", output: { count: 3 } })
 })
 
-test("a message that asks for data always starts a turn of its own, whose data is the run's", async () => {
+test("a message that asks for data always starts a run of its own, whose data is that run's", async () => {
   for (const mode of ["auto", "queue", "steer", "restart"]) {
     const { codex, use, id, submit, session, status } = await withOutput()
     await submit('{"count":3}')
-    expect(await use("task_send", { task: id, message: "Name them.", mode, outputSchema: LIST })).toMatchObject({ delivery: "queued", run: 1 })
+    expect(await use("task_send", { task: id, message: "Name them.", mode, outputSchema: LIST })).toMatchObject({ delivery: "queued", run: 2 })
     expect(codex.calls).toHaveLength(1)
-    // The first turn still owes its own data.
+    // The first run still owes its own data.
     expect(await submit('{"count":4}')).toBe("The output is saved.")
     answered(session, "Counted.")
     await Bun.sleep(0)
@@ -2184,8 +2185,8 @@ test("a message that asks for data always starts a turn of its own, whose data i
     expect(await submit('{"count":4}')).toStartWith("The output does not match")
     expect(await submit('["a"]')).toBe("The output is saved.")
     answered(session, "Named.")
-    expect(await status()).toMatchObject({ run: 1, output: ["a"] })
-    expect(await use("task_send", { task: id, message: "Again.", mode, outputSchema: LIST })).toMatchObject({ delivery: "started", run: 2 })
+    expect(await status()).toMatchObject({ run: 2, output: ["a"] })
+    expect(await use("task_send", { task: id, message: "Again.", mode, outputSchema: LIST })).toMatchObject({ delivery: "started", run: 3 })
   }
 })
 
@@ -2213,4 +2214,142 @@ test("refuses a schema it cannot use before anything starts", async () => {
   expect(codex.calls).toHaveLength(1)
   expect(store.listTasks(threadId)).toHaveLength(1)
   expect(await use("delegate", { agent: "codex", task: "x", outputSchema: big(32_000) })).toMatchObject({ status: "running" })
+})
+
+test("two messages that ask for data are two runs, each with its own output and report, and a wait returns the last", async () => {
+  const { codex, use, id, submit, session, status, wakes, refusal } = await withOutput({})
+  const ask = (message: string, outputSchema: object) => use("task_send", { task: id, message, outputSchema })
+  expect([await ask("Count.", COUNT), await ask("Name.", LIST)]).toMatchObject([{ delivery: "queued", run: 2 }, { delivery: "queued", run: 3 }])
+  expect(await use("task_send", { task: id, message: "Sort them.", mode: "queue" })).toMatchObject({ delivery: "queued", run: 3 })
+  answered(session, "Looked.")
+  await Bun.sleep(0)
+  const waited = use("task_wait", { task: id })
+  await submit('{"count":3}')
+  answered(session, "Counted.")
+  await Bun.sleep(0)
+  expect(codex.calls.at(-1)).toBe(`send ${askedText("Name.", LIST)}`)
+  expect(await use("task_status", { task: id, run: 2 })).toMatchObject({ run: 2, status: "completed", summary: "Counted.", output: { count: 3 } })
+  expect(await status()).toMatchObject({ run: 3, status: "running", summary: null })
+  await submit('["a"]')
+  answered(session, "Named.")
+  await Bun.sleep(0)
+  expect(codex.calls.at(-1)).toBe("send Sort them.")
+  answered(session, "Sorted.")
+  expect(await waited).toMatchObject({ run: 3, output: ["a"], summary: "Sorted." })
+  expect(wakes.map((wake) => /ended( run \d)? \[(\w+)\]/.exec(wake)?.[0])).toEqual(["ended [completed]", "ended run 2 [completed]"])
+  expect(wakes[1]).toContain(`Read it with task_status, task ${id}, run 2.`)
+  expect(await use("task_status", { task: id, run: 2 })).toMatchObject({ output: { count: 3 } })
+  expect(await refusal("task_status", { task: id, run: 9 })).toBe(`Run 9 of task ${id} has not started. Its latest run is 3.`)
+})
+
+test("news of a task's own task goes to its open run, ahead of a message that asks for data", async () => {
+  const { ids, session, use, sent, result, codex } = await nested()
+  say(session(0), "early", "I wait.")
+  expect(await use("task_send", { task: ids[0], message: "Count.", outputSchema: COUNT })).toMatchObject({ delivery: "queued", run: 2 })
+  say(session(1), "x1", "Two bugs.")
+  await Bun.sleep(0)
+  expect(sent("Two bugs.")).toBe(1)
+  say(session(0), "x2", "Read both.")
+  expect(result(0)).toMatchObject({ run: 1, summary: "Read both." })
+  await Bun.sleep(0)
+  expect(codex.calls.at(-1)).toStartWith("send Count.")
+})
+
+test("an earlier run's result stays unread until it is read, also after later runs", async () => {
+  const { parentThread, codex, detached, use, saved } = await delegations()
+  const { id } = await detached({ agent: "codex", task: "Fix it." }), session = codex.sessions[0]!, listed = async () => (await use("task_status")).tasks[0]
+  parentThread.takes = false
+  answered(session, "First.")
+  parentThread.takes = true
+  await use("task_send", { task: id, message: "Go on." })
+  expect(await listed()).toMatchObject({ status: "running", unread: true })
+  answered(session, "Second.")
+  expect(saved().task).toMatchObject({ earlier: [{ run: 1, summary: "First." }], result: { run: 2, delivered: true } })
+  expect(await use("task_status", { task: id })).toMatchObject({ run: 2, unreadRuns: [1] })
+  expect(await use("task_status", { task: id, run: 1 })).toMatchObject({ run: 1, summary: "First." })
+  expect(await use("task_status", { task: id })).not.toHaveProperty("unreadRuns")
+  expect((await listed()).unread).toBeUndefined()
+})
+
+test("a task keeps an earlier result only while it is unread or has an output, and the newest few of those", async () => {
+  const { use, id, submit, session, saved, parentThread, refusal } = await withOutput({}), kept = () => saved().task!.earlier!.map(({ run }) => run)
+  const run = async (text: string, takes: boolean, count?: number) => {
+    await use("task_send", { task: id, message: "Go on.", ...(count === undefined ? {} : { outputSchema: COUNT }) })
+    if (count !== undefined) await submit(JSON.stringify({ count }))
+    parentThread.takes = takes
+    answered(session, text)
+    parentThread.takes = true
+  }
+  answered(session, "Read.")
+  await run("Unread.", false)
+  await run("With an output.", true, 3)
+  expect(kept()).toEqual([2])
+  await run("Last.", true)
+  expect(kept()).toEqual([2, 3])
+  expect(await use("task_status", { task: id, run: 3 })).toMatchObject({ run: 3, output: { count: 3 } })
+  expect(await refusal("task_status", { task: id, run: 1 })).toBe(`Comet keeps no result of run 1 of task ${id}. Read what the task said in it with task_read.`)
+  for (let count = 0; count <= MAX_EARLIER_RESULTS; count++) await run("Again.", true, count)
+  expect(kept()).toEqual(Array.from({ length: MAX_EARLIER_RESULTS }, (_, at) => at + 5))
+  expect((await use("task_status", { task: id })).unreadRuns).toBeUndefined()
+})
+
+test("a result and a question are unread until their news reaches the thread, and again if it comes back", async () => {
+  const { parentThread, handoffs, codex, detached, use, news, saved } = await delegations()
+  const { id } = await detached({ agent: "codex", task: "Fix it." }), session = codex.sessions[0]!, unread = async () => (await use("task_status")).tasks[0].unread
+  parentThread.takes = false
+  session.emit({ kind: "item", item: question })
+  expect(await unread()).toBe(true)
+  for (const reached of [true, false, true]) {
+    handoffs.told(news[0]!.id, reached)
+    expect(await unread()).toBe(reached ? undefined : true)
+  }
+  session.emit({ kind: "item", item: { ...question, answered: true } })
+  answered(session, "Fixed.")
+  for (const reached of [false, true, false]) {
+    handoffs.told(news[1]!.id, reached)
+    expect(await unread()).toBe(reached ? undefined : true)
+    expect(saved().task!.result!.delivered).toBe(reached || undefined)
+  }
+  session.emit({ kind: "status", busy: true })
+  session.emit({ kind: "item", item: { ...question, requestId: "q2" } })
+  handoffs.told(news[1]!.id, true)
+  expect(await unread()).toBe(true)
+  await use("task_status", { task: id })
+  expect(await unread()).toBeUndefined()
+})
+
+test("a nested result is delivered once the task above it gets it, and not if that task stops first or hands it back", async () => {
+  for (const end of ["read", "stopped", "back"] as const) {
+    const { ids, session, use, result, codex } = await nested(2, end === "back" ? { features: ["steer"] } : {})
+    say(session(1), "x1", "Two bugs.")
+    if (end === "back") {
+      expect(result(1)).toMatchObject({ delivered: true })
+      session(0).options.onUnsent!([{ id: "s1", text: codex.calls.at(-1)!.slice("steer ".length) }])
+    }
+    expect(result(1)!.delivered).toBeUndefined()
+    if (end === "stopped") await use("task_cancel", { task: ids[0] })
+    else say(session(0), "x0", "I wait.")
+    await Bun.sleep(0)
+    expect(result(1)!.delivered).toBe(end === "stopped" ? undefined : true)
+  }
+})
+
+test("a run whose agent exits with work it waited on fails, and names what was lost", async () => {
+  for (const crash of [false, true]) {
+    const { session, wait, id, wakes, use } = await withWait()
+    session.emit(running("bun test", "bun run dev"))
+    session.emit({ kind: "subagent.meta", subagent: { id: "s1", description: "Look", status: "running", background: true, startedAt: 1, toolUses: 0 } })
+    await wait({ taskIds: ["b1"] })
+    answered(session, "I will report when it finishes.")
+    expect(wakes).toEqual([])
+    session.options.onExit!(crash ? "Claude Code process exited with code 1" : "Claude Code exited.")
+    if (crash) session.emit({ kind: "item", item: { type: "error", id: "e1", message: "Claude Code process exited with code 1" } })
+    session.emit({ kind: "background", tasks: [] })
+    const lost = `The task failed: ${crash ? "Claude Code process exited with code 1." : "Claude Code exited."} This work was lost when its process exited, and will not report back: the subagent “Look”, the command “bun test”.\n\nIts last report before it failed:\n\nI will report when it finishes.`
+    expect(wakes).toHaveLength(1)
+    expect(wakes[0]).toContain(`[failed].\n\n${lost}\n</comet-task>`)
+    const status = await use("task_status", { task: id })
+    expect(status).toMatchObject({ run: 1, status: "failed", summary: lost })
+    expect(status).not.toHaveProperty("backgroundTasks")
+  }
 })

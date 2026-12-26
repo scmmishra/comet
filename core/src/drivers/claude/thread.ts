@@ -2,6 +2,7 @@ import type { SDKAPIRetryMessage, SDKAssistantMessage, SDKMessage, SDKMessageOri
 import { IMAGE_TYPES, type ImageAttachment, type Step, type StepKind, type TextEdit, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import { NULL_PRESENTER, type CometToolPresenter } from "../../engine/driver"
 import { commandLabel, cutOutput, cutSummary, editStep, PLAN_UPDATED, planText, relativeTo, thought, tool as makeTool, unfinishedResult, type BareStep, type FileChange, type PlanItem } from "../../engine/steps"
+import { startsWithWrapper } from "../../engine/prompt-wrappers"
 import { errorItem, resultId, selfStartedItem } from "../../engine/turn-items"
 import { isRecord, stringField, textStart, trimString } from "../../platform/text"
 import { modelLabel } from "./models"
@@ -218,7 +219,7 @@ export class ThreadMapper {
         const opener = stored.origin?.kind === "peer" ? (stored.origin.senderTaskId ? "A subagent reported back." : "Another Claude session sent a message.")
           : rawText.trimStart().startsWith("<task-notification>") ? /<summary>([\s\S]*?)<\/summary>/.exec(rawText)?.[1]?.trim() || "A background task finished." : undefined
         if (opener !== undefined) { openTurn(stored.uuid, at, { type: "user", id: stored.uuid, text: opener, selfStarted: true, ...(at !== undefined ? { at } : {}) }); continue }
-        const text = (typeof content !== "string" && !Array.isArray(content)) || (Array.isArray(content) && content.some((b) => b.type === "tool_result")) || (rawText.trimStart().startsWith("<") && !/^<comet-(?:skill|handoff|context|task)>\n/.test(rawText.trimStart())) ? undefined : rawText
+        const text = (typeof content !== "string" && !Array.isArray(content)) || (Array.isArray(content) && content.some((b) => b.type === "tool_result")) || (rawText.trimStart().startsWith("<") && !startsWithWrapper(rawText.trimStart())) ? undefined : rawText
         if (text === undefined) { this.mapToolResults(content).forEach(add); continue }
         if (/^This session is being continued from a previous conversation/.test(text)) { add({ type: "compaction", id: `compaction:${boundary ?? stored.uuid}`, status: "done" }); boundary = undefined; continue }
         if (text.startsWith("Stop hook feedback:\n")) continue

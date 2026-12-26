@@ -161,6 +161,7 @@ export class CodexSession implements DriverSession, ThreadOwner {
   lost(error: Error) {
     this.loading = this.release = undefined; this.loaded = false; this.children.clear()
     this.abandonedTurns.clear(); this.abandonedStarts.clear(); this.seenStarted.clear(); this.seenCompleted.clear(); this.inFlightStarts.clear()
+    this.options.onExit?.(error.message)
     const hadSubagents = this.subagents.running
     this.subagents.stopRunning(); this.settleCommands([...this.commands.keys()], "failed")
     if (this.turn) return this.fail(error)

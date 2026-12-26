@@ -40,7 +40,10 @@ export function readDelegate(input: Input) {
     isolation: oneOf(input, "isolation", ISOLATIONS) ?? "shared", outputSchema: readOutputSchema(input.outputSchema),
   }
 }
-export const readStatus = (input: Input) => ({ task: text(input, "task") })
+export function readStatus(input: Input) {
+  const run = whole(input, "run")
+  return run === undefined ? { task: text(input, "task") } : { task: taskId(input), run }
+}
 export const readWait = (input: Input) => ({ task: taskId(input), timeoutMs: waitMs(input) })
 export function readSend(input: Input) {
   if (!text(input, "message")) throw new Error("`message` says what to tell the task. It cannot be empty.")

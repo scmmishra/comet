@@ -182,9 +182,9 @@ export class Threads {
     if (rewound.empty) {
       const h = row.handoff, needsRow = Boolean(thread.pluginKey || h || threadStart || turnTo)
       const next = needsRow ? ls.createThread({ project, ...(thread.pluginKey ? { pluginKey: thread.pluginKey } : {}), ...(threadStart ? { threadStart } : {}), ...(turnTo ? { turnTo } : {}), ...(h ? { handoff: handOffAgain(h), forkedFrom: row.forkedFrom } : {}) }) : undefined
-      this.store.bindThread(tabId, next)
       // The thread is back at its handoff, and so are the tasks it had then.
       if (h && next) ls.moveTasks(row.id, this.transcripts.resolveHandoffSource(h.from)?.id ?? next, { earlier: true })
+      this.store.bindThread(tabId, next)
     } else this.store.updateThread(tabId, { threadStart, turnFrom: undefined, turnTo, rewind: rewound.resumeAt ? { at: rewound.resumeAt, from: messageId } : undefined, context: undefined })
     reply({ type: "thread.rewound", tabId, messageId })
     this.hooks.broadcast(this.transcripts.message(tabId, await this.transcripts.read(tabId)))

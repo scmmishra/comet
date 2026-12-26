@@ -1,5 +1,4 @@
 import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionMode, type Question, type RunSettings, type ThreadEvent } from "@comet/protocol"
-import { taskNoticePrompt, taskReportPrompt } from "../engine/handoff"
 import { currentBranch } from "../engine/git/space"
 import { createWorktree } from "../engine/git/worktrees"
 import type { McpGateway, McpLease } from "../engine/mcp/gateway"
@@ -14,9 +13,10 @@ import type { MirroredThreadMeta } from "../engine/store"
 import { SubagentTracker } from "../engine/subagents"
 import { errorMessage } from "../platform/errors"
 import { readAnswer, readBackgroundWait, readCancel, readDelegate, readRead, readSend, readStatus, readSubmit, readWait, type DelegateInput, type ReadInput } from "./input"
+import { newsAbout, questionNews, reportNews, stopNews, type TaskNews } from "./news"
 import { withOutputAsk, type OutputAsk } from "./output"
 import { resultText, threadPage } from "./page"
-import { latestResult, taskEntry, taskStatus, type TaskStatus } from "./status"
+import { latestResult, reports, resultOf, taskEntry, taskStatus, type TaskStatus } from "./status"
 import { DelegatedTask, markDelivered, type RunReport, type StopCause, type TaskSpec, type TasksUnder } from "./task"
 import { BACKGROUND_WAIT, CHILD_INSTRUCTION, DELEGATE, DELEGATE_TOOLS, INSTRUCTIONS, LIST_AGENTS, NO_COMMAND_MATCHED, SUBMIT_INSTRUCTIONS, SUBMIT_OUTPUT, TASK_ANSWER, TASK_CANCEL, TASK_READ, TASK_SEND, TASK_STATUS, TASK_WAIT, WAIT_INSTRUCTIONS } from "./tools"
 
@@ -33,8 +33,8 @@ export interface DelegationHost {
   settings(): RunSettings; emit(event: ThreadEvent): void
   /** A task at any depth under the thread ended a run. */
   taskEnded(): void
-  /** Says whether the thread took the message. */
-  wake(text: string): boolean
+  /** Passes the news to the thread's agent. The host calls `told` when the agent gets it, and again if it comes back unread. */
+  wake(news: TaskNews): void
 }
 export interface Handoffs extends TasksUnder {
   readonly tools: ToolGroup
@@ -43,8 +43,8 @@ export interface Handoffs extends TasksUnder {
   /** What the thread's agent must know of the tasks the user stopped. */
   stopNote(): StopNote | undefined
 }
-/** The note is owed until it is `sent`, and again if its message comes back `unread`. */
-export interface StopNote { readonly text: string; sent(): void; unread(): void }
+/** The note is owed until it is `told`, and again if its message comes back unread. */
+export interface StopNote { readonly text: string; told(reached: boolean): void }
 export interface DelegationOptions {
   /** Without it, a task's session opens with no Comet tools. */
   readonly tools?: Pick<ToolSessions, "open">
@@ -92,6 +92,7 @@ export class Delegations {
       stop: (turnRuns) => stopAll({ by: "user" }, turnRuns),
       stopOver: () => { thread.refusal = undefined },
       stopNote: () => this.stopNote(thread),
+      told: (id, reached) => this.told(id, reached),
       followMode: async () => { await Promise.all(all().map((t) => t.followParent().finally(() => t.tasks.followMode()))) },
       stopTask: (id) => (thread.launched.has(id) && this.stopLive(id, { by: "user", alone: true })) || all().some((t) => t.tasks.stopTask(id)),
       close: () => { thread.halts++; for (const t of all()) t.close() },
@@ -105,7 +106,7 @@ export class Delegations {
     switch (name) {
       case LIST_AGENTS.name: return { agents: this.agents.all().flatMap((a) => listed(this.agents.info(a.id))) }
       case DELEGATE.name: return this.delegate(thread, readDelegate(input), signal)
-      case TASK_STATUS.name: return this.status(thread, readStatus(input).task)
+      case TASK_STATUS.name: return this.status(thread, readStatus(input))
       case TASK_WAIT.name: return this.wait(thread, readWait(input), signal)
       case TASK_SEND.name: return this.send(thread, readSend(input))
       case TASK_READ.name: return this.page(thread, readRead(input))
@@ -118,8 +119,14 @@ export class Delegations {
   private stopNote(thread: ThreadTasks): StopNote | undefined {
     const stopped = this.tasks(thread).filter((row) => { const result = latestResult(row); return result?.stoppedBy === "user" && !result.delivered })
     if (!stopped.length) return undefined
-    const mark = (told: boolean) => { for (const { id, task } of stopped) markDelivered(this.agents.store, id, task!.run, told) }
-    return { text: writtenFor(thread.host, stoppedNote(stopped)), sent: () => mark(true), unread: () => mark(false) }
+    return { text: writtenFor(thread.host, stoppedNote(stopped)), told: (reached) => { for (const { id, task } of stopped) markDelivered(this.agents.store, id, task!.run, reached) } }
+  }
+
+  private told(newsId: string, reached: boolean) {
+    const about = newsAbout(newsId)
+    if (!about) return
+    if ("run" in about) markDelivered(this.agents.store, about.task, about.run, reached)
+    else this.live.get(about.task)?.hear(about.question, reached)
   }
 
   private delegate(thread: ThreadTasks, asked: DelegateInput, signal: AbortSignal): TaskStatus | Promise<TaskStatus> {
@@ -180,8 +187,8 @@ export class Delegations {
       await task.followParent()
       if (live.get(id) !== task) throw new Error(`Nothing was sent: the session of task ${id} closed first.`)
       if (thread.halts !== halts) throw new Error(`Nothing was sent: the thread that delegated task ${id} was stopped first.`)
-      const delivery = task.send(messageFor(this.agents.get(row.agent!), message, outputSchema), mode, outputSchema)
-      return { task: id, delivery, ...state() }
+      const sent = task.send(messageFor(this.agents.get(row.agent!), message, outputSchema), mode, outputSchema)
+      return { task: id, ...state(), ...sent }
     } catch (error) {
       if (requestId) task.taken.delete(requestId)
       if (!found && !task.running) task.close()
@@ -196,27 +203,27 @@ export class Delegations {
 
   private launch({ host, tracker, launched }: ThreadTasks, { driver, info, settings, modelName, permissionMode }: ReturnType<Delegations["target"]>, about: Pick<TaskSpec, "id" | "run" | "project" | "title" | "prompt" | "resume">): DelegatedTask {
     if (!isProjectFolder(about.project)) throw new Error(`The message was not sent, since the task’s folder ${about.project} is gone.`)
-    const { store } = this.agents, { live } = this, { gateway, idleMs = IDLE_CLOSE_MS } = this.options, { id, title } = about, mcpProject = host.mcpProject ?? host.project, lease: McpLease = { settings: mcpProject, dir: about.project }, tell = (prompt: string) => host.wake(writtenFor(host, prompt))
+    const { store } = this.agents, { live } = this, { gateway, idleMs = IDLE_CLOSE_MS } = this.options, { id, title } = about, mcpProject = host.mcpProject ?? host.project, lease: McpLease = { settings: mcpProject, dir: about.project }, tell = ({ id, text }: TaskNews) => host.wake({ id, text: writtenFor(host, text) })
     const shownLine = (what: string) => `Comet: The ${info.name} subagent “${title}” ${what}.`
     const tasks = this.open({
       threadId: id, project: about.project, isTask: true, mcpProject, escapesMidPromptSlashCommands: driver.escapesMidPromptSlashCommands, emit: host.emit,
       settings: () => ({ ...task.settings, permissionMode: lower(task.settings.permissionMode, permissionMode()) }),
-      wake: (text) => task.wake(text), taskEnded: () => { task.taskEnded(); host.taskEnded() },
+      wake: (news) => task.wake(news), taskEnded: () => { task.taskEnded(); host.taskEnded() },
     })
-    const endMessage = (report: RunReport) => {
-      const { status, cause } = report
-      if (status === "completed" || status === "failed") return taskReportPrompt(wakeReport(id, title, report), shownLine(status === "completed" ? "finished" : "failed"))
-      return host.isTask && cause?.by === "user" && cause.alone ? taskNoticePrompt(stopNotice(id, title), shownLine("was stopped")) : undefined
+    const endNews = (report: RunReport) => {
+      const { run, status, cause } = report
+      if (reports(status)) return reportNews(id, run, wakeReport(id, title, report), shownLine(status === "completed" ? "finished" : "failed"))
+      return host.isTask && cause?.by === "user" && cause.alone ? stopNews(id, run, stopNotice(id, title), shownLine("was stopped")) : undefined
     }
     // A task gets none of the tools that need a tab.
     const groups = [{ ...tasks.tools, instructions: `${tasks.tools.instructions}\n${CHILD_INSTRUCTION}` }, ...(gateway ? [mcpGatewayTools(gateway, lease)] : []), ...(driver.features.includes("background-wake") ? [waitTools(() => task)] : []), submitTools(() => task)]
     const tools = this.options.tools?.open(groups)
     const task: DelegatedTask = new DelegatedTask({ ...about, driver, settings, modelName, tasks, idleMs, ...(tools ? { tools: tools.server } : {}) }, store, tracker, {
       permissionMode, closed: () => { live.delete(id); launched.delete(id); tools?.close(); gateway?.release(lease) }, request: (item) => host.emit({ kind: "item", item }),
-      asked: () => void tell(taskNoticePrompt(questionNotice(id, title), shownLine("asked a question"))),
+      asked: (requestId) => tell(questionNews(id, requestId, questionNotice(id, title), shownLine("asked a question"))),
       ended: (report) => {
-        const message = report.returned ? undefined : endMessage(report)
-        if (message && tell(message)) markDelivered(store, id, report.run)
+        const news = report.returned ? undefined : endNews(report)
+        if (news) tell(news)
         host.taskEnded()
       },
     })
@@ -236,8 +243,8 @@ export class Delegations {
     return { driver, info, settings, permissionMode, modelName: model.runs ?? model.label }
   }
 
-  private status(thread: ThreadTasks, id: string | undefined) {
-    return id ? this.read(thread, id) : { tasks: this.tasks(thread).map((row) => taskEntry(row, this.live.get(row.id))) }
+  private status(thread: ThreadTasks, { task: id, run }: ReturnType<typeof readStatus>) {
+    return id ? (run ? this.readRun(thread, id, run) : this.read(thread, id)) : { tasks: this.tasks(thread).map((row) => taskEntry(row, this.live.get(row.id))) }
   }
 
   private wait(thread: ThreadTasks, { task: id, timeoutMs }: ReturnType<typeof readWait>, signal: AbortSignal): TaskStatus | Promise<TaskStatus> {
@@ -285,8 +292,20 @@ export class Delegations {
   /** The status a tool returns. The agent has then seen the result in it. */
   private read(thread: ThreadTasks, id: string, waitTimedOut = false): TaskStatus {
     const row = this.find(thread, id), task = this.live.get(id), elsewhere = this.elsewhere(thread, id)
-    if (!task?.running && !elsewhere) markDelivered(this.agents.store, id, row.task!.run)
+    if (!elsewhere) {
+      if (!task?.running) markDelivered(this.agents.store, id, row.task!.run)
+      else for (const { type, requestId } of task.pending) if (type === "question") task.hear(requestId, true)
+    }
     return taskStatus(row, task, { waitTimedOut, elsewhere })
+  }
+  private readRun(thread: ThreadTasks, id: string, run: number): TaskStatus {
+    const row = this.find(thread, id), task = row.task!
+    if (run === task.run) return this.read(thread, id)
+    const result = resultOf(task, run)
+    if (run > task.run) throw new Error(`Run ${run} of task ${id} has not started. Its latest run is ${task.run}.`)
+    if (!result) throw new Error(`Comet keeps no result of run ${run} of task ${id}. Read what the task said in it with task_read.`)
+    if (!this.elsewhere(thread, id)) markDelivered(this.agents.store, id, run)
+    return taskStatus({ ...row, task: { ...task, run, result, earlier: [] } }, undefined)
   }
   private nextResult(thread: ThreadTasks, task: DelegatedTask, id: string, ms: number, signal: AbortSignal) { return task.wait(ms, signal, (timedOut) => this.read(thread, id, timedOut), !this.elsewhere(thread, id)) }
 }
@@ -316,8 +335,8 @@ function stoppedNote(stopped: readonly MirroredThreadMeta[]): string {
 }
 
 function wakeReport(id: string, title: string, { run, status, text, hasOutput, leftRunning }: RunReport): string {
-  const body = Buffer.byteLength(text) > WAKE_BYTES ? `The result is too long to send here. Read it with task_status, task ${id}.` : text
-  return `Task ${id} (${title}) ended${run > 1 ? ` run ${run}` : ""} [${status}].${hasOutput ? `\n\nThe run returned an output. Read it with task_status, task ${id}.` : ""}\n\n${body}${leftRunning.length ? `\n\nStill running in the task: ${leftRunning.join(", ")}.` : ""}`
+  const body = Buffer.byteLength(text) > WAKE_BYTES ? `The result is too long to send here. Read it with task_status, task ${id}, run ${run}.` : text
+  return `Task ${id} (${title}) ended${run > 1 ? ` run ${run}` : ""} [${status}].${hasOutput ? `\n\nThe run returned an output. Read it with task_status, task ${id}, run ${run}.` : ""}\n\n${body}${leftRunning.length ? `\n\nStill running in the task: ${leftRunning.join(", ")}.` : ""}`
 }
 
 const questionNotice = (id: string, title: string) =>

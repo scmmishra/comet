@@ -229,6 +229,7 @@ export class AntigravitySession implements DriverSession {
   private ended(process: Process, error: Error) {
     if (this.process !== process) return
     this.live = this.starting = this.commands = undefined; this.metaInstructed = false
+    this.options.onExit?.(error.message)
     this.requests.settleAll((r) => r.cancelled); this.subagents.stopRunning()
     if (this.turn && !this.turn.prompting) this.fail(this.turn, error)
   }

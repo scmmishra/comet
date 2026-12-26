@@ -20,7 +20,7 @@ export interface StoredHandoff { readonly from: string; readonly fromModel?: str
 export type TaskRunStatus = "completed" | "failed" | "cancelled" | "interrupted"
 /** `stoppedBy` says that the user stopped the run, and not the agent that delegated the task. */
 export interface StoredTaskResult { readonly run: number; readonly status: TaskRunStatus; readonly summary: string; readonly at: number; readonly output?: unknown; readonly stoppedBy?: "user"; readonly delivered?: true }
-export interface StoredTask { readonly model: string; readonly effort?: string; readonly role?: string; readonly run: number; readonly result?: StoredTaskResult; readonly requestId?: string }
+export interface StoredTask { readonly model: string; readonly effort?: string; readonly role?: string; readonly run: number; readonly result?: StoredTaskResult; /** Results of runs before that one that something still needs, oldest first. */ readonly earlier?: readonly StoredTaskResult[]; readonly requestId?: string }
 
 export interface MirroredThreadMeta {
   readonly id: string; readonly agent?: AgentId; readonly nativeSessionId?: string; readonly project: string; readonly originProject: string; readonly title: string

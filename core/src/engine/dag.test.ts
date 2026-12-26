@@ -17,6 +17,7 @@ const CLAUDE_SDK = "@anthropic-ai/claude-agent-sdk"
 const LEAF_PLATFORM = new Set(["errors", "text", "environment", "data-files", "shell", "handlers", "clients", "images"])
 const ALLOWED_ENGINE_PROD = new Set([
   "driver",
+  "prompt-wrappers",
   "requests",
   "steers",
   "stopping",

@@ -1529,8 +1529,8 @@ async function runWithCommand() {
   let running!: FakeQuery
   const query = ({ options }: { options?: Options }) => (running = new FakeQuery(options ?? {})) as unknown as Query
   const open = (dir: string, emit: (event: ThreadEvent) => void, options: DriverSessionConfig) => new ClaudeSession(dir, emit, { ...options, onRateLimit: () => {}, compactIdle: () => false }, query as never)
-  const ended: string[] = [], runs: SessionRuns = new SessionRuns({ open }, DIR, { settings: SETTINGS, onSessionId: () => {}, reportsIdle: true }, { request: () => {}, ended: (outcome) => ended.push(outcome.status === "completed" ? outcome.answer : `${outcome.status}, running: ${runs.background.length}`) })
-  runs.send("Run the tests.")
+  const ended: string[] = [], runs: SessionRuns = new SessionRuns({ open }, DIR, { settings: SETTINGS, onSessionId: () => {}, reportsIdle: true }, { request: () => {}, ended: (outcome) => ended.push(outcome.status === "completed" ? outcome.answer : `${outcome.status}, running: ${runs.background.length}${"error" in outcome ? `, ${outcome.error}` : ""}`) })
+  runs.send({ text: "Run the tests." })
   await until(() => running !== undefined)
   const push = (...messages: object[]) => messages.forEach((message) => running.push({ session_id: "s1", ...message }))
   push(commandList("b1"), { type: "system", subtype: "task_started", task_id: "b1", tool_use_id: "call", task_type: "local_bash", description: "run b1", is_backgrounded: true, uuid: "ts" }, toolResult)
@@ -1558,5 +1558,38 @@ test("a run that fails as Claude Code exits lists no command as still running", 
   const s = await runWithCommand()
   s.running.end()
   await until(() => s.ended.length > 0)
-  expect(s.ended).toEqual(["failed, running: 0"])
+  expect(s.ended).toEqual(["failed, running: 0, Claude Code exited before it finished the turn. This work was lost when its process exited, and will not report back: the command “run b1”."])
+})
+
+test("a run held by an awaited command fails when Claude Code exits or dies, and names the command", async () => {
+  for (const dies of [false, true]) {
+    const s = await runWithCommand()
+    s.push(said("a1", "I will report when it finishes."), result("r1"), idle)
+    await until(() => !s.runs.session.busy)
+    if (dies) s.running.fail(new Error("Claude Code process exited with code 1")); else s.running.end()
+    await until(() => s.ended.length > 0)
+    expect(s.ended).toEqual([`failed, running: 0, ${dies ? "Claude Code process exited with code 1." : "Claude Code exited."} This work was lost when its process exited, and will not report back: the command “run b1”.`])
+  }
+})
+
+test("a run whose awaited command ended fails when Claude Code exits before the turn it owes", async () => {
+  const s = await runWithCommand()
+  s.push(said("a1", "I will report when it finishes."), result("r1"), idle)
+  await until(() => !s.runs.session.busy)
+  s.push(commandList())
+  await until(() => s.runs.background.length === 0)
+  expect(s.ended).toEqual([])
+  s.running.end()
+  await until(() => s.ended.length > 0)
+  expect(s.ended).toEqual(["failed, running: 0, Claude Code exited. Its process exited before it replied to the work it waited on."])
+})
+
+test("a thread shows nothing when Claude Code exits while idle with a background command", async () => {
+  const s = setup(), running = await started(s)
+  running.push({ session_id: "s1", ...commandList("b1") })
+  running.push(result("r1"))
+  await until(() => !s.session.busy)
+  running.end()
+  await until(() => { const last = s.events.at(-1); return last?.kind === "background" && !last.tasks.length })
+  expect(s.items().some((item) => item.type === "error")).toBe(false)
 })

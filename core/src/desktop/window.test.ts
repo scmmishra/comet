@@ -1928,6 +1928,9 @@ test("a task's report that starts the next turn carries the note about stopped t
   const sentText = claude.calls.at(-1)!.slice("send ".length), note = stopNote(JSON.parse(other.text).task, "Other")
   expect(sentText).toStartWith(note)
   expect(sentText.slice(note.length)).toMatch(report())
+  claude.sessions[0]!.options.onUnsent!([{ id: "driver-id", text: sentText }])
+  expect(tabQueue(window, "a").messages.map(({ text }) => text)).toEqual([sentText.slice(note.length)])
+  expect(window.loopStore.listTasks(window.store.threadIdOf("a")!).map(({ task }) => task!.result!.delivered)).toEqual([undefined, undefined])
   expect(window.sessions.mergeLiveItems("a", []).findLast((item) => item.type === "user")).toMatchObject({ text: "Comet: The Fake codex subagent “Look” finished.", task: true })
 })
 
@@ -1986,15 +1989,99 @@ test("a task that ends while its thread's agent works is steered into the turn, 
   expect(delegating.claude.calls[1]!.slice("steer ".length)).toMatch(report("/\u2060clear"))
 })
 
-test("a task's answer that the agent hands back waits in the queue with its report, without the context Comet adds again", async () => {
+test("a task's answer that the agent hands back waits in the queue with its report", async () => {
   const delegating = await openDelegating()
   const { window, claude } = delegating
   const end = await handOff(delegating)
   end()
   await until(() => claude.calls.length === 2)
   const steered = claude.calls[1]!.slice("steer ".length)
-  claude.sessions[0]!.options.onUnsent!([{ id: "steer", text: `<comet-context>\nEarlier turns\n</comet-context>\n\n${steered}` }])
+  claude.sessions[0]!.options.onUnsent!([{ id: "steer", text: steered }])
   expect(tabQueue(window, "a").messages.map((message) => message.text)).toEqual([steered])
+})
+
+const taskResult = (window: Desktop, threadId: string) => window.loopStore.listTasks(threadId)[0]!.task!.result!
+async function queuedReport() {
+  const delegating = await openDelegating({}, []), { window, claude, sent } = delegating
+  const end = await handOff(delegating)
+  end()
+  await until(() => tabQueue(window, "a").messages.length === 1)
+  const threadId = window.store.threadIdOf("a")!, listed = async (session = claude.sessions.at(-1)!) => JSON.parse((await delegating.tools.toolsFor(session.options.tools!.authorization)!.call("task_status", {}, new AbortController().signal)).text).tasks[0]
+  return { ...delegating, window, claude, sent, threadId, listed, delivered: () => taskResult(window, threadId).delivered }
+}
+
+test("a report in the queue is delivered only when it goes to the parent, and is unread again if the agent hands it back", async () => {
+  const { window, claude, delivered, listed } = await queuedReport()
+  expect(delivered()).toBeUndefined()
+  expect(await listed()).toMatchObject({ status: "completed", unread: true })
+  const { id, text } = tabQueue(window, "a").messages[0]!
+  claude.sessions[0]!.finish()
+  await until(() => claude.calls.length === 2)
+  expect(delivered()).toBe(true)
+  claude.sessions[0]!.options.onUnsent!([{ id: "driver-id", text }])
+  expect(delivered()).toBeUndefined()
+  expect(tabQueue(window, "a").messages).toEqual([{ id, text }])
+  claude.sessions[0]!.finish()
+  await until(() => claude.calls.length === 3)
+  expect(delivered()).toBe(true)
+})
+
+test("a report the user removes from the queue stays unread", async () => {
+  const { window, delivered, listed } = await queuedReport()
+  await ask(window, { type: "queue.remove", tabId: "a", id: tabQueue(window, "a").messages[0]!.id })
+  expect(delivered()).toBeUndefined()
+  expect((await listed()).unread).toBe(true)
+})
+
+for (const change of ["thread.clear", "thread.resume", "openKey"] as const) {
+  test(`a report in the queue leaves it on ${change}, and never reaches the next thread's agent`, async () => {
+    const { window, claude, sent, delivered } = await queuedReport()
+    await send(window, "a", "Mine")
+    expect(tabQueue(window, "a").messages).toHaveLength(2)
+    if (change === "thread.clear") await ask(window, { type: "thread.clear", tabId: "a" })
+    else if (change === "thread.resume") await ask(window, { type: "thread.resume", tabId: "a", agent: "claude", threadId: "other" })
+    else await window.sessions.openKey("a", { key: "x.one" })
+    expect(tabQueue(window, "a").messages.map(({ text }) => text)).toEqual(change === "openKey" ? [] : ["Mine"])
+    expect(sent.flatMap((message) => (message.type === "session.unsent" ? [message.text] : []))).toEqual(change === "openKey" ? ["Mine"] : [])
+    expect(delivered()).toBeUndefined()
+    await ask(window, { type: "queue.resume", tabId: "a" })
+    await send(window, "a", "Next")
+    await until(() => claude.calls.some((call) => call.startsWith("send Mine") || call.startsWith("send Next")))
+    expect(claude.calls.some((call) => call.includes("<comet-task>"))).toBe(false)
+  })
+}
+
+test("a report in the queue goes with its thread when the user picks another agent", async () => {
+  const { window, claude, codex, threadId } = await queuedReport()
+  await ask(window, { type: "session.interrupt", tabId: "a" })
+  await settled(window, "a")
+  await saveTabs(window, [{ ...window.store.tab("a"), agent: "codex" }], "a")
+  const next = window.store.threadIdOf("a")!
+  expect(next).not.toBe(threadId)
+  expect(tabQueue(window, "a").messages).toHaveLength(1)
+  await ask(window, { type: "queue.resume", tabId: "a" })
+  await until(() => codex.calls.some((call) => call.includes("<comet-task>")))
+  expect(claude.calls.some((call) => call.includes("<comet-task>"))).toBe(false)
+  expect(taskResult(window, next).delivered).toBe(true)
+})
+
+test("a question's notice in the queue is unread until it goes to the parent, and leaves with the thread", async () => {
+  const delegating = await openDelegating({}, []), { window, claude, tools } = delegating
+  const { answer, task } = await delegate(delegating)
+  await answer
+  const unread = async () => JSON.parse((await tools.toolsFor(claude.sessions[0]!.options.tools!.authorization)!.call("task_status", {}, new AbortController().signal)).text).tasks[0].unread
+  const asks = (requestId: string) => task.emit({ kind: "item", item: { type: "question", id: requestId, requestId, questions: [] } })
+  asks("q1")
+  await until(() => tabQueue(window, "a").messages.length === 1)
+  expect(await unread()).toBe(true)
+  claude.sessions[0]!.finish()
+  await until(() => claude.calls.length === 2)
+  expect(await unread()).toBeUndefined()
+  claude.sessions[0]!.options.onUnsent!([{ id: "driver-id", text: claude.calls[1]!.slice("send ".length) }])
+  expect(await unread()).toBe(true)
+  expect(tabQueue(window, "a").messages).toHaveLength(1)
+  await ask(window, { type: "thread.clear", tabId: "a" })
+  expect(tabQueue(window, "a").messages).toEqual([])
 })
 
 test("a task that ends while its thread's agent works, and takes no steer, waits in the queue as a task answer until the turn ends", async () => {

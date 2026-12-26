@@ -2,6 +2,7 @@ import { expect, jest, test } from "bun:test"
 import type { PermissionAnswer, RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
 import { until } from "../../test-support"
 import type { DriverSessionConfig } from "../../engine/driver"
+import { SessionRuns, type RunOutcome } from "../../engine/run"
 import { RpcError } from "../../platform/json-rpc"
 import { ENCRYPTED_HISTORY, REQUEST_TOO_LARGE } from "./history"
 import { fakeAppServer, MODELS } from "./test-app-server"
@@ -2708,4 +2709,38 @@ test("user interrupt propagates turn/interrupt errors while still terminating te
   await expect(s.session.interrupt()).rejects.toThrow("interrupt RPC failed")
   expect(s.codex.sent("thread/backgroundTerminals/terminate")).toEqual([{ threadId: THREAD, processId: "p-1" }])
   expect(commandResults(s, "cmd-1")).toEqual([expect.objectContaining({ result: expect.objectContaining({ stopped: true }) })])
+})
+
+const spawned = (child: string) => item("item/completed", { type: "collabAgentToolCall", id: `call-${child}`, tool: "spawnAgent", status: "completed", senderThreadId: THREAD, receiverThreadIds: [child], prompt: "Find the bugs", model: null, reasoningEffort: null, agentsStates: { [child]: { status: "running", message: null } } })
+
+test("a run that waits on a subagent, or whose turn runs, fails when the app-server goes away, and names the subagent", async () => {
+  for (const idle of [true, false]) {
+    const { codex, server } = setup(), ended: RunOutcome[] = []
+    const runs = new SessionRuns({ open: (dir, emit, options) => new CodexSession(dir, emit, options, server, new ModelCatalog(server)) }, DIR, { settings: SETTINGS, onSessionId: () => {} }, { request: () => {}, ended: (outcome) => void ended.push(outcome) })
+    runs.send({ text: "Go" })
+    await until(() => codex.sent("turn/start").length > 0)
+    codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress") })
+    codex.notify(...spawned("child"))
+    codex.notify(...item("item/completed", { type: "agentMessage", id: "m1", text: "I will report later.", phase: null }))
+    await until(() => runs.subagentIds.length === 1)
+    if (idle) codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+    await until(() => runs.session.busy !== idle)
+    expect(ended).toEqual([])
+    codex.hangUp()
+    await until(() => ended.length > 0)
+    expect(ended).toEqual([{ status: "failed", error: "The agent's process ended. This work was lost when its process exited, and will not report back: the subagent “Find the bugs”.", lastAnswer: "I will report later." }])
+    runs.close()
+  }
+})
+
+test("a tab's thread shows an error, as before, when the app-server goes away while its subagent runs", async () => {
+  const s = setup()
+  await started(s)
+  s.codex.notify(...spawned("child"))
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => !s.session.busy)
+  s.codex.hangUp()
+  await until(() => s.last("error") !== undefined)
+  expect(s.last("error")).toMatchObject({ message: "Codex exited while its subagents were still running." })
+  expect(s.events.findLast((event) => event.kind === "subagent.meta")).toMatchObject({ subagent: { id: "child", status: "stopped" } })
 })

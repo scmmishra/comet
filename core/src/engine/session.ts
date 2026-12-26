@@ -75,6 +75,7 @@ export class SessionRunner implements DriverSession {
       onResumedAt: guard(config.onResumedAt),
       onModeChanged: guard(config.onModeChanged),
       onMoved: guard(config.onMoved),
+      onExit: guard(config.onExit),
       onUnsent: guard(config.onUnsent, true),
       onSessionId: (id) => { if (active()) { this.mirror?.bind(id); config.onSessionId(id) } },
       ...(config.onSessionLost || this.mirror ? { onSessionLost: () => { if (active()) { this.mirror?.lost(); config.onSessionLost?.() } } } : {}),

@@ -18,6 +18,8 @@ export const MAX_READ_CHARS = 20_000
 export const MAX_AWAITED_IDS = 20
 export const ISOLATIONS = ["shared", "worktree"] as const
 export const MAX_SCHEMA_CHARS = 32_000
+// A task's row is read on every message to its thread, so the outputs of a task that is continued many times must not pile up in it.
+export const MAX_EARLIER_RESULTS = 10
 
 export const INSTRUCTIONS = `Comet, the app you run in, can hand a task to another coding agent on this Mac, such as Claude Code, Codex or Antigravity, or to a new session of your own agent.\nUse the \`${SERVER_NAME}\` tools for that when the user asks for another agent or one of its models, asks for a second opinion from one, or asks you to delegate a task. Use your own subagent tool for other work your own models can do.\nCall \`list_agents\` once before the first \`delegate\`, to see which agents are ready and what their models are called. If the agent or model the user asked for is not there, say so. Do not pick another one unasked.\n\`delegate\` starts the task in the background and returns its status. When the task ends, Comet sends you its result in a message. Do not wait on it or poll it. Continue other work, and end your turn when none is left. Set \`mode\` to \`wait\` only for a short task whose result you need before you can go on.\n\`task_status\` shows one task, or lists all the tasks of this thread. \`task_wait\` waits up to ${MAX_WAIT_MS / 1000} seconds for a task's result. \`task_send\` sends a message to a task, to correct it while it runs or to continue it after it ended. The task keeps its full context, so follow up with \`task_send\` instead of a new task. \`task_read\` shows what a task said and did, when its result does not tell you enough. \`task_cancel\` stops a task you no longer need. Only the thread that delegated a task can use them on it. The user's Stop on this thread also stops its tasks. If a task asks a question, answer it with \`task_answer\` when the answer follows from the task or the user's instructions. Otherwise ask the user, then answer it. The user can also answer it in Comet. Only the user can answer a pending approval.\nThe other agent works in the same folder, unless you set \`isolation\` to \`worktree\`. That gives the task a checkout and a branch of its own, so tasks that run at once do not edit the same files. It sees only the task and the messages you write, not this conversation. So write a task that stands on its own: the goal, the files that matter, and what to report back.\nA task can leave commands running in the background after it ends, such as a dev server. Its result names them, and \`task_status\` lists them in \`backgroundTasks\`. If one ends, the task may go on by itself and send you another result.\nSet \`outputSchema\` when you need a result as data. The status then has it in \`output\`.`
 /** What a task reads after `INSTRUCTIONS`. */
@@ -65,15 +67,15 @@ export const DELEGATE: CometTool = {
 
 export const TASK_STATUS: CometTool = {
   name: "task_status", autoApproved: true,
-  description: "Shows the status of a task this thread delegated, with its result once it has one, the data it returned in `output` if you asked for some, and the background commands it still runs in `backgroundTasks`. The task does not end before a command with `awaited: true` does. Without `task`, lists all of this thread's tasks, newest first. A listed task with `unread: true` has a result you have not received, so read that task by its id. Do not use it to poll a running task: Comet sends its result in a message.",
-  inputSchema: { type: "object", additionalProperties: false, properties: { task: str("The task's id. Leave it out to list this thread's tasks.") } },
+  description: "Shows the status of a task this thread delegated, with its result once it has one, the data it returned in `output` if you asked for some, and the background commands it still runs in `backgroundTasks`. The task does not end before a command with `awaited: true` does. Without `task`, lists all of this thread's tasks, newest first. A listed task with `unread: true` has a result or a question you have not received, so read that task by its id. `unreadRuns` names its earlier runs whose results you have not received, so read each with `run`. Do not use it to poll a running task: Comet sends its result in a message.",
+  inputSchema: { type: "object", additionalProperties: false, properties: { task: str("The task's id. Leave it out to list this thread's tasks."), run: { type: "integer", minimum: 1, description: `The run to show, such as the \`run\` that \`task_send\` returned. Leave it out for the latest run. An earlier result is kept only if you have not received it or it has an \`output\`, and only the newest ${MAX_EARLIER_RESULTS} of them. Read what the task said in any other run with \`task_read\`.` } } },
   summary: (input) => (trimString(input.task) ? "a task" : "the tasks"),
   label: (summary, done) => `${done ? "Checked" : "Checking"} ${summary}`,
 }
 
 export const TASK_WAIT: CometTool = {
   name: "task_wait", autoApproved: true,
-  description: "Waits for the result of a task this thread delegated, and returns its status. Ends early when the task asks a question or for permission. If the time runs out, the task goes on, and Comet sends its result in a message. Use it only when you cannot go on without the result.",
+  description: "Waits for the result of a task this thread delegated, and returns its status. If messages wait to start runs of their own, it waits for the last of them, and Comet sends the results of the runs before it in messages. Ends early when the task asks a question or for permission. If the time runs out, the task goes on, and Comet sends its result in a message. Use it only when you cannot go on without the result.",
   inputSchema: { type: "object", required: ["task"], additionalProperties: false, properties: { task: taskId, timeoutMs: timeoutMs("") } },
   summary: () => "a task",
   label: (summary, done) => `${done ? "Waited for" : "Waiting for"} ${summary}`,
@@ -81,7 +83,7 @@ export const TASK_WAIT: CometTool = {
 
 export const TASK_SEND: CometTool = {
   name: "task_send", autoApproved: true,
-  description: "Sends a message to a task this thread delegated, to correct it while it runs or to continue it after it ended or was stopped. The task keeps the full context of its earlier work. The call returns at once with `delivery`, which says what became of the message: `started`, `steered`, `queued` or `restarted`. Comet sends the task's result to this thread in a message when it ends, so do not poll for it.",
+  description: "Sends a message to a task this thread delegated, to correct it while it runs or to continue it after it ended or was stopped. The task keeps the full context of its earlier work. The call returns at once with `delivery`, which says what became of the message: `started`, `steered`, `queued` or `restarted`. `run` in it is the run the message belongs to. Comet sends the task's result to this thread in a message when it ends, so do not poll for it.",
   inputSchema: {
     type: "object", required: ["task", "message"], additionalProperties: false,
     properties: {
@@ -89,7 +91,7 @@ export const TASK_SEND: CometTool = {
       message: str("What to tell the task. It reaches the task as written."),
       mode: { type: "string", enum: SEND_MODES, description: "`auto`, the default, starts a turn in a task that ended, steers the message into a running turn, or queues it if the agent cannot take it now. `queue` runs the message as a new turn after the current work. `steer` puts it into the running turn, or fails. `restart` interrupts the running turn and runs the message next." },
       clientRequestId: str("An id you choose for this message. A repeat of the call with the same id sends nothing and returns the task's state."),
-      outputSchema: outputSchema("the run", " Such a message always starts a turn of its own, so `steer` and `restart` act as `queue`."),
+      outputSchema: outputSchema("the run", " Such a message always starts a run of its own, with its own result. If a run is open, the message waits until that run ends, so `steer` and `restart` act as `queue`."),
     },
   },
   summary: (input) => { const message = trimString(input.message); return `a task${message ? `: ${taskWords(message)}` : ""}` },

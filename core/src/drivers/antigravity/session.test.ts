@@ -3,7 +3,8 @@ import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import type { RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
 import { until, useTempHome } from "../../test-support"
-import type { DriverSessionConfig } from "../../engine/driver"
+import type { DriverSessionConfig, Emit } from "../../engine/driver"
+import { SessionRuns, type RunOutcome } from "../../engine/run"
 import { SessionRunner } from "../../engine/session"
 import { unfinishedResult } from "../../engine/steps"
 import { LoopStore } from "../../engine/store"
@@ -26,7 +27,7 @@ afterEach(() => {
   for (const store of stores.splice(0)) store.close()
 })
 
-function start(options: Partial<DriverSessionConfig> = {}, handlers: Parameters<typeof fakeAcpAgent>[0] = {}, check?: PromptCheck, background?: BackgroundWork, silence?: SilenceWatch, parts: Partial<AntigravityHooks> = {}) {
+function start(options: Partial<DriverSessionConfig> = {}, handlers: Parameters<typeof fakeAcpAgent>[0] = {}, check?: PromptCheck, background?: BackgroundWork, silence?: SilenceWatch, parts: Partial<AntigravityHooks> = {}, emit?: Emit) {
   const agents = [fakeAcpAgent(handlers)]
   const events: ThreadEvent[] = []
   const ids: string[] = []
@@ -55,7 +56,7 @@ function start(options: Partial<DriverSessionConfig> = {}, handlers: Parameters<
   }
   const config: DriverSessionConfig = { settings: SETTINGS, onSessionId: (id) => void ids.push(id), ...options }
   const recorder = store.recorder("antigravity", "/repo", config)
-  const session = new SessionRunner((emit, cfg) => new AntigravitySession("/repo", emit, cfg, hooks), (event) => void events.push(event), config, recorder)
+  const session = new SessionRunner((emit, cfg) => new AntigravitySession("/repo", emit, cfg, hooks), (event) => { events.push(event); emit?.(event) }, config, recorder)
   const threads = {
     list: async (dir: string) => store.list("antigravity", dir),
     history: async (_dir: string, id: string) => {
@@ -2084,4 +2085,26 @@ test("still emits base context reading when transcript.jsonl is unreadable witho
     process.off("unhandledRejection", onUnhandled)
     chmodSync(transcriptPath, 0o644)
   }
+})
+
+test("a run that waits on a subagent after its turn fails when agy exits, and names the subagent", async () => {
+  const childId = "0b1f8d3e-dddd-4a5b-8c7d-000000000002", ended: RunOutcome[] = []
+  let run!: ReturnType<typeof start>
+  const open = (_dir: string, emit: Emit, options: DriverSessionConfig) => {
+    run = start(options, {}, undefined, undefined, undefined, { readChildren: () => [{ id: childId, description: "Auditor", status: "running" }], readChildTranscript: () => ({ items: [] }) }, emit)
+    return run.session
+  }
+  const runs = new SessionRuns({ open }, "/repo", { settings: SETTINGS, onSessionId: () => {} }, { request: () => {}, ended: (outcome) => void ended.push(outcome) })
+  runs.send({ text: "Audit" })
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "I will report later." } })
+  run.agent().update({ sessionUpdate: "tool_call", toolCallId: "inv-1", title: "Run invoke_subagent", kind: "other", status: "completed", rawInput: { Role: "Auditor", Prompt: "Audit it" }, rawOutput: { conversationId: childId } })
+  run.agent().endTurn()
+  await until(() => !runs.session.busy)
+  expect(ended).toEqual([])
+  run.agent().die("crashed", 2)
+  await until(() => ended.length > 0)
+  expect(ended).toEqual([{ status: "failed", error: expect.stringContaining("This work was lost when its process exited, and will not report back: the subagent “Auditor”."), lastAnswer: "I will report later." }])
+  expect(run.items().some((item) => item.type === "error")).toBe(false)
+  runs.close()
 })

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
 import { testToolPresenter } from "../../test-support"
+import { WRAPPERS } from "../../engine/prompt-wrappers"
 import { ThreadMapper, toolItem } from "./thread"
 
 const sdk = (message: object) => message as SDKMessage
@@ -660,4 +661,11 @@ test("settleOpen finishes open tools, active compaction, and streaming reply and
   expect((emptyMapper as unknown as { settleOpen: (end: "failed" | "stopped", at?: number) => unknown[] }).settleOpen("failed", 555)).toEqual([
     { type: "text", id: "s2", text: "", done: true, at: 555 },
   ])
+})
+
+test("history keeps a message in every wrapper Comet writes", () => {
+  for (const [name, { open, close }] of Object.entries(WRAPPERS)) {
+    const text = `${open}Body${close}Hello`
+    expect([name, new ThreadMapper(DIR).history([{ type: "user", uuid: "u1", session_id: "s", parent_tool_use_id: null, message: { role: "user", content: text } }] as never)]).toEqual([name, [{ type: "user", id: "u1", text }]])
+  }
 })

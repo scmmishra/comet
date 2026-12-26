@@ -1,11 +1,12 @@
 import { followUpFor, PERMISSION_MODES, type PermissionAnswer, type PermissionMode, type RunSettings, type Subagent, type ThreadItem } from "@comet/protocol"
 import { canSteer, type Driver, type McpEndpoint } from "../engine/driver"
 import { stripPromptWrappers } from "../engine/handoff"
-import { SessionRuns, type RunOutcome, type RunRequest } from "../engine/run"
+import { SessionRuns, type Message, type RunOutcome, type RunRequest } from "../engine/run"
 import type { LoopStore, StoredTask, TaskRunStatus } from "../engine/store"
 import type { SubagentTracker } from "../engine/subagents"
 import { firstLine } from "../platform/text"
-import type { LiveTask } from "./status"
+import type { TaskNews } from "./news"
+import { earlierResults, resultOf, type LiveTask } from "./status"
 import { readOutput, type OutputAsk } from "./output"
 import { taskWords, type SendMode } from "./tools"
 
@@ -21,6 +22,8 @@ export interface TasksUnder {
   stopOver(): void
   /** The user's Stop on one task. */
   stopTask(id: string): boolean
+  /** News of a task reached the agent above it, or came back unread. */
+  told(newsId: string, reached: boolean): void
   /** Brings every live task to the permission mode of the thread above it, from the top down. */
   followMode(): Promise<void>
 }
@@ -35,7 +38,7 @@ export interface TaskSpec {
 export interface RunReport { readonly run: number; readonly status: TaskRunStatus; readonly text: string; readonly hasOutput: boolean; readonly returned: boolean; readonly cause?: StopCause; readonly leftRunning: readonly string[] }
 export interface TaskHooks {
   /** The task asked a question that no wait took. */
-  readonly asked: () => void
+  readonly asked: (requestId: string) => void
   readonly request: (item: ThreadItem) => void; readonly ended: (report: RunReport) => void; readonly closed: () => void
   /** The most the task may have now. */
   readonly permissionMode: () => PermissionMode
@@ -51,10 +54,11 @@ function saveTask(store: TaskStore, id: string, patch: (task: StoredTask) => Par
   if (task) store.updateThreadById(id, { task: { ...task, ...patch(task) } })
 }
 /** Says whether the parent's agent was told how the run ended. */
-export const markDelivered = (store: TaskStore, id: string, run: number, told = true) => saveTask(store, id, ({ result }) => {
-  if (result?.run !== run) return {}
-  const { delivered: _, ...rest } = result
-  return { result: { ...rest, ...(told ? { delivered: true } : {}) } }
+export const markDelivered = (store: TaskStore, id: string, run: number, told = true) => saveTask(store, id, (task) => {
+  const found = resultOf(task, run)
+  if (!found) return {}
+  const { delivered: _, ...rest } = found, marked = { ...rest, ...(told ? { delivered: true as const } : {}) }
+  return found === task.result ? { result: marked } : { earlier: task.earlier!.map((result) => (result === found ? marked : result)) }
 })
 
 export class DelegatedTask implements LiveTask {
@@ -62,6 +66,8 @@ export class DelegatedTask implements LiveTask {
   /** The `clientRequestId`s of the messages it took. */
   readonly taken = new Set<string>()
   private readonly requests = new Map<string, RunRequest>()
+  // The questions the parent's agent knows of.
+  private readonly heard = new Set<string>()
   private readonly waits = new Map<() => void, boolean>()
   private run: number
   settings: RunSettings
@@ -86,9 +92,9 @@ export class DelegatedTask implements LiveTask {
       item: (item) => tracker.addItems(id, [item], true), removeItems: (ids) => tracker.removeItems(id, ids),
       request: (item) => {
         const asks = item.type === "question" && !item.answered && !this.requests.has(item.requestId)
-        if (item.answered) this.requests.delete(item.requestId); else this.requests.set(item.requestId, item)
+        if (item.answered) { this.requests.delete(item.requestId); this.heard.delete(item.requestId) } else this.requests.set(item.requestId, item)
         hooks.request(item)
-        if (!item.answered && !this.endWaits() && asks && !this.stopped) hooks.asked()
+        if (!item.answered && !this.endWaits() && asks && !this.stopped) hooks.asked(item.requestId)
       },
     })
   }
@@ -97,14 +103,21 @@ export class DelegatedTask implements LiveTask {
   get working() { return this.running && this.runs.session.busy }
   get stopping() { return this.running && this.stopped !== undefined && !this.runs.holdsNextRun }
   get pending() { return [...this.requests.values()] }
+  get unheard() { return !this.stopped && this.pending.some(({ type, requestId }) => type === "question" && !this.heard.has(requestId)) }
+  hear(requestId: string, reached: boolean) { if (reached && this.requests.has(requestId)) this.heard.add(requestId); else this.heard.delete(requestId) }
   get tasks() { return this.spec.tasks }
   get idle() { return this.sessionIdle && this.tasks.idle() }
   get background() { return this.runs.background }
   setAwaited(ids: readonly string[], waiting: boolean) { return this.runs.setAwaited(ids, waiting) }
 
-  send(text: string, wanted: SendMode = "auto", ask?: OutputAsk): Delivery {
-    // The data is the result of a turn of its own.
-    const mode = ask ? "queue" : wanted, starts = ask && (() => { this.owed = { ask } })
+  /** `run` is the run the message belongs to. */
+  send(text: string, mode: SendMode = "auto", ask?: OutputAsk): { readonly delivery: Delivery; readonly run: number } {
+    // A run has one result, so the data is the result of a run of its own.
+    const delivery = this.deliver(ask ? { text, starts: () => { this.owed = { ask } } } : { text }, ask ? "queue" : mode)
+    return { delivery, run: this.run + (delivery === "queued" ? this.runs.nextRuns : 0) }
+  }
+  private deliver(message: Message, mode: SendMode): Delivery {
+    const { text } = message
     const { runs, spec: { id, driver } } = this, turnRuns = runs.turnRuns && !this.quiet, steers = canSteer(driver, runs.session)
     if ((mode === "steer" || mode === "restart") && !turnRuns) throw new Error(`Task ${id} has no running turn that can be ${mode}ed. Send with mode "auto" or "queue" to start a new turn there.`)
     if (mode === "restart") { runs.restart(text); return "restarted" }
@@ -112,14 +125,16 @@ export class DelegatedTask implements LiveTask {
     if (mode === "steer" || (mode === "auto" && turnRuns && steers && followUpFor(text, "steer") === "steer")) {
       if (this.pending.some((asked) => asked.type === "question")) throw new Error(`Nothing was sent: task ${id} is waiting on a question, and a message cannot reach it. Read the question with task_status. Answer it with task_answer, or let the user answer it in Comet.`)
       if (!steers) throw new Error(`${driver.name} cannot take a message into the running turn of task ${id} now. Send with mode "queue" to run it after that turn.`)
-      runs.steer(text)
+      runs.steer(message)
       return "steered"
     }
-    if (runs.holdsNextRun || (runs.running && (this.quiet || this.stopped))) { runs.sendNextRun(text, starts); return "queued" }
-    if (runs.running) { runs.send(text, starts); return "queued" }
+    const open = runs.running && !this.quiet && !this.stopped
+    // The open run waits for the tasks under it, so it reads their news itself.
+    if (open ? message.starts || (runs.holdsNextRun && !message.told) : runs.running || runs.holdsNextRun) { runs.sendNextRun(message); return "queued" }
+    if (open) { runs.send(message); return "queued" }
     this.clearStop()
     // A session that could not take the message must not be used again.
-    try { runs.send(text, starts) } catch (error) { this.close(); throw error }
+    try { runs.send(message) } catch (error) { this.close(); throw error }
     return "started"
   }
   submitOutput(json: string) {
@@ -142,11 +157,11 @@ export class DelegatedTask implements LiveTask {
       if (!this.over && PERMISSION_MODES.indexOf(now) > PERMISSION_MODES.indexOf(next)) throw error
     }
   }
-  /** Takes a message from a task it delegated. Such a message must not start a task again that was stopped. */
-  wake(text: string): boolean {
-    if (this.stopped) return false
-    // A message cannot be steered into a turn that waits on a question.
-    try { this.send(text, this.pending.some((asked) => asked.type === "question") ? "queue" : "auto"); return true } catch { return false }
+  /** Takes news of a task it delegated. News must not start a task again that was stopped. */
+  wake({ id, text }: TaskNews) {
+    if (this.stopped) return
+    // A message cannot be steered into a turn that waits on a question. News the session cannot take stays untold.
+    try { this.deliver({ text, told: (reached) => this.tasks.told(id, reached) }, this.pending.some((asked) => asked.type === "question") ? "queue" : "auto") } catch {}
   }
   /** A task under this one ended. The halt of a stopped run ends it, not this. */
   taskEnded() { this.waitIdle(); if (!this.stopped) this.runs.settle() }
@@ -211,7 +226,7 @@ export class DelegatedTask implements LiveTask {
       ...(stopped?.cause ? [stopLine(stopped.cause)] : []), taskText(outcome),
       ...(unread.length ? [`Messages the task did not read before it stopped:\n${unread.map((message) => `- ${firstLine(stripPromptWrappers(message))}`).join("\n")}`] : []),
     ].join("\n\n")
-    saveTask(this.store, id, () => ({ result: { run, status, summary: text, at, ...(hasOutput ? { output } : {}), ...(stopped?.cause?.by === "user" ? { stoppedBy: "user" } : {}) } }))
+    saveTask(this.store, id, (task) => ({ ...earlierResults(task), result: { run, status, summary: text, at, ...(hasOutput ? { output } : {}), ...(stopped?.cause?.by === "user" ? { stoppedBy: "user" } : {}) } }))
     this.tracker.end(id, SHOWN[status], at, { summary: taskWords(text) })
     this.hooks.ended({ run, status, text, hasOutput, returned: !goesOn && this.endWaits(), ...(stopped?.cause && !goesOn ? { cause: stopped.cause } : {}), leftRunning: this.background.map(({ label }) => label) })
   }

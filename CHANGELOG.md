@@ -39,14 +39,14 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - An agent can check on a subagent, read what it said and did, and stop it. It can also send it a message, to correct it while it works or to continue it later. The subagent keeps its full context, also after Comet restarts.
 - An agent can start a subagent on its own agent, with the same model and effort, and give it a role, such as review or research.
 - An agent can give a subagent a Git worktree and a branch of its own, so subagents that work at once do not edit the same files. Uncommitted changes stay out of it. Comet never removes the worktree. In Supervised mode an agent cannot do this, since it makes a branch without asking you.
-- An agent can ask a subagent for its result as data, with a JSON Schema the result must match.
+- An agent can ask a subagent for its result as data, with a JSON Schema the result must match. Each such request gets a result of its own, which the agent can read again later.
 - A subagent can use your MCP servers, whichever agent it runs on. A call that needs your approval asks you in the thread. In a worktree of its own it has the servers you approved and turned on for the project. Its servers stop when its session closes, unless something else uses them.
 - A subagent can start subagents of its own, when its instructions say so. They show in the same thread, with their prompts and questions. It reports only after they have reported to it.
 - When a subagent asks a question, the agent that started it can answer it. You see the question in the thread too, and the first answer counts. Only you can answer a permission prompt.
-- When a subagent finishes, fails or asks a question, the thread shows one quiet line that names its agent and its task. It does not look like a message you wrote, and it cannot be edited in the queue.
+- When a subagent finishes, fails or asks a question, the thread shows one quiet line that names its agent and its task. It does not look like a message you wrote, and it cannot be edited in the queue. If the tab gets another thread first, the line leaves the queue, and the agent can still read the result.
 - Stop on a thread now stops all its subagents, and the ones under them. It is there while only subagents work. Before, Stop ended only a subagent the agent was waiting for. The agent learns with your next message which ones were stopped, also when you stopped one by itself. A subagent whose own subagent you stop is told at once.
 - When you change a thread's permission mode, its running subagents follow, and so do the ones under them.
-- A Claude Code subagent can wait for a background command, such as a test run, before it reports. A command it does not wait for, such as a dev server, keeps running, and the result names it.
+- A Claude Code subagent can wait for a background command, such as a test run, before it reports. A command it does not wait for, such as a dev server, keeps running, and the result names it. If Claude Code exits during the wait, the subagent fails, and its result names the lost command.
 - Comet closes a subagent's session after 20 minutes with no work and no command running, which frees its process. A later message opens it again with its full context.
 
 ### Fixed

@@ -103,7 +103,9 @@ export interface DriverSessionConfig {
   readonly threadId?: string; readonly resume?: string; readonly resumeAt?: string; readonly onResumedAt?: () => void
   readonly settings: RunSettings; readonly onSessionId: (id: string) => void; readonly onSessionLost?: () => void
   readonly onRenamed?: (title: string) => void; readonly onModeChanged?: (mode: PermissionMode) => void
-  readonly onMoved?: (dir: string) => void; readonly onUnsent?: (messages: readonly QueuedMessage[]) => void
+  readonly onMoved?: (dir: string) => void
+  /** The agent's process is gone, with every subagent and command in it. The driver calls it before it reports any of that, and says what happened. */
+  readonly onExit?: (why: string) => void; readonly onUnsent?: (messages: readonly QueuedMessage[]) => void
   readonly tools?: McpEndpoint; readonly ephemeral?: boolean; readonly reportsIdle?: boolean; readonly outputSchema?: Readonly<Record<string, unknown>>
 }
 

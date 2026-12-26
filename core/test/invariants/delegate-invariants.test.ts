@@ -52,7 +52,7 @@ async function world() {
     project: APP,
     settings: () => ({ agent: "codex", model: "default", permissionMode: "default" }),
     emit: (event) => void (event.kind === "subagent.meta" && !opened.includes(event.subagent.id) && opened.push(event.subagent.id)),
-    wake: (text) => wakes.push(text) > 0,
+    wake: ({ text }) => void wakes.push(text),
     taskEnded: () => void ended.count++,
   })
   return { codex, handoffs, wakes, opened, ended }

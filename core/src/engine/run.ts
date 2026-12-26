@@ -1,6 +1,7 @@
 import { DEFAULT_MODEL, type AgentId, type AgentInfo, type ModelOption, type QueuedMessage, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import { errorMessage } from "../platform/errors"
 import type { Driver, DriverSession, DriverSessionConfig } from "./driver"
+import { Receipts, type Receipted } from "./receipts"
 import type { Agents } from "./registry"
 import { WorkWatch } from "./work"
 
@@ -12,8 +13,8 @@ export type RunOutcome =
   | { readonly status: "completed"; readonly answer: string; readonly stopReasons: readonly string[]; readonly output?: unknown }
   | { readonly status: "failed"; readonly error?: string; readonly lastAnswer?: string }
   | { readonly status: "stopped"; readonly lastAnswer?: string }
-/** `starts` is called right before the message starts a turn. */
-interface Message { readonly text: string; readonly starts?: (() => void) | undefined }
+/** `starts` marks a message that needs a run of its own, and is called right before that run's first turn. */
+export interface Message extends Receipted { readonly text: string; readonly starts?: (() => void) | undefined }
 export interface Run { readonly session: DriverSession; readonly done: Promise<RunOutcome>; stop(): void; close(): void }
 
 export class SessionRuns {
@@ -22,46 +23,51 @@ export class SessionRuns {
   private readonly work = new WorkWatch({ turnEnded: () => this.turnEnded(), holdEnded: () => this.settle() }, () => this.watch.held?.() ?? false)
   // What the session emits before its first message, held until that message begins a run.
   private early?: ThreadEvent[] = []
-  // `cut` says that a stop ended the last turn. `restart` holds the message that waits for the interrupted turn to end.
-  private run?: { failed: boolean; stopping: boolean; cut: boolean; restart?: string }
+  // `cut` says that a stop ended the last turn. `restart` holds the message that waits for the interrupted turn to end. `owed` says that the agent still owes a turn. `lost` says how its process went away with work the run waited on.
+  private run?: { failed: boolean; stopping: boolean; cut: boolean; owed: boolean; restart?: string; lost?: string }
   private readonly queue: (Message & Pick<QueuedMessage, "id">)[] = []
   private readonly forNextRun: Message[] = []
+  private readonly receipts = new Receipts<Message>()
   private steering = false
   private closed = false
 
-  constructor(agent: Pick<Driver, "open">, dir: string, config: Omit<DriverSessionConfig, "onUnsent">, private readonly watch: RunsWatch) {
-    this.session = agent.open(dir, (event) => this.take(event), { ...config, onUnsent: (messages) => this.unread(messages) })
+  constructor(agent: Pick<Driver, "open">, dir: string, config: Omit<DriverSessionConfig, "onUnsent" | "onExit">, private readonly watch: RunsWatch) {
+    this.session = agent.open(dir, (event) => this.take(event), {
+      ...config, onUnsent: (messages) => this.unread(messages),
+      // A one-shot run awaits no command, and the driver's own error ends it.
+      ...(config.ephemeral ? {} : { onExit: (why: string) => this.exited(why) }),
+    })
   }
 
   get running() { return this.run !== undefined }
   /** A turn runs, and nothing is ending it. */
   get turnRuns() { return this.running && !this.halting && this.session.busy }
   get holdsNextRun() { return this.forNextRun.length > 0 }
+  /** How many runs the messages kept for later start. */
+  get nextRuns() { return this.forNextRun.filter(({ starts }, at) => !at || starts).length }
   get subagentIds() { return this.work.subagentIds }
   get background() { return this.work.background }
   setAwaited(ids: readonly string[], waiting: boolean) { return this.work.setAwaited(ids, waiting) }
 
   /** Starts a run. A message to an open run waits for the session to settle, and is then its next turn. */
-  send(prompt: string, starts?: () => void) {
-    if (this.run) { this.queue.push({ id: crypto.randomUUID(), text: prompt, starts }); return this.settle() }
+  send(message: Message) {
+    if (this.run) { this.queue.push({ id: crypto.randomUUID(), ...message }); return this.settle() }
     this.begin()
     const early = this.early ?? []
     this.early = undefined
     for (const event of early) this.take(event)
-    if (this.run) { starts?.(); this.session.send(prompt) }
+    if (this.run) this.startTurn(message)
   }
   /** Goes on with the open run if nothing in the session holds it: starts its next turn, or ends it. */
   settle() { if (this.work.sessionSettled) this.turnEnded() }
-  /** Keeps the message until the run that is stopping has ended. It then starts the next one. */
-  sendNextRun(prompt: string, starts?: () => void) { this.forNextRun.push({ text: prompt, starts }) }
-  dropNextRun() {
-    const dropped = this.forNextRun.splice(0)
-    if (this.run) for (const { text, starts } of dropped) this.send(text, starts)
-  }
-  steer(prompt: string) {
+  /** Keeps the message until the open run has ended. */
+  sendNextRun(message: Message) { this.forNextRun.push(message) }
+  /** Leaves the messages kept for later unread in the open run, whose owner ends it next. */
+  dropNextRun() { for (const message of this.forNextRun.splice(0)) if (this.run) this.queue.push({ id: crypto.randomUUID(), ...message }) }
+  steer(message: Message) {
     // Antigravity ends a turn that only waits on background work, and takes the steer as the next turn. The run goes on through both.
     this.steering = true
-    try { this.session.steer!(prompt) } finally { this.steering = false }
+    try { this.receipts.deliver(message.text, message, () => this.session.steer!(message.text)) } finally { this.steering = false }
     if (!this.session.busy) this.turnEnded()
   }
   restart(prompt: string) {
@@ -89,21 +95,41 @@ export class SessionRuns {
   private interrupt() { void this.session.interrupt().catch(() => undefined) }
   private addError(message: string) { this.items.set("run-failed", { type: "error", id: "run-failed", message }) }
   private unread(messages: readonly Pick<QueuedMessage, "id" | "text">[]) {
-    if (this.run) this.queue.unshift(...messages.filter(({ id }) => !this.queue.some((queued) => queued.id === id)))
+    const back = messages.map(({ id, text }) => ({ ...this.receipts.returned(text), id, text }))
+    if (this.run) this.queue.unshift(...back.filter(({ id }) => !this.queue.some((queued) => queued.id === id)))
+  }
+  private exited(why: string) {
+    const lost = this.work.lose(), { run } = this
+    if (!run || !(lost.length || run.owed)) return
+    run.failed = true
+    run.lost = `${why.replace(/\.?$/, ".")} ${lost.length ? `This work was lost when its process exited, and will not report back: ${lost.join(", ")}.` : "Its process exited before it replied to the work it waited on."}`
+    if (!this.session.busy) this.end()
   }
   private begin() {
     if (this.run) return
     this.items.clear()
-    this.run = { failed: false, stopping: false, cut: false }
+    this.run = { failed: false, stopping: false, cut: false, owed: false }
     this.watch.began?.()
   }
   private end(stopped = false) {
     if (!this.run) return
-    const { restart } = this.run, unread = [...(restart !== undefined ? [restart] : []), ...this.queue.splice(0).map(({ text }) => text)]
+    const { restart, lost } = this.run, unread = [...(restart !== undefined ? [restart] : []), ...this.queue.splice(0).map(({ text }) => text)]
     this.run = undefined
     this.work.clearAwaited()
+    if (lost) this.addError(lost)
     this.watch.ended(outcomeOf([...this.items.values()], stopped), unread)
-    if (this.holdsNextRun) this.onceTurnIsOver(() => { if (!this.run?.stopping) for (const { text, starts } of this.forNextRun.splice(0)) this.send(text, starts) })
+    if (this.holdsNextRun) this.onceTurnIsOver(() => this.startNextRun())
+  }
+  // Takes the messages up to the next one that needs a run of its own.
+  private startNextRun() {
+    // The agent may have started a run by itself since.
+    if (this.run && (this.run.stopping || this.forNextRun[0]?.starts)) return
+    const next = this.forNextRun.findIndex(({ starts }, at) => at > 0 && starts)
+    for (const message of this.forNextRun.splice(0, next < 0 ? this.forNextRun.length : next)) this.send(message)
+  }
+  private startTurn(message: Message) {
+    message.starts?.()
+    this.receipts.deliver(message.text, message, () => this.session.send(message.text))
   }
   // A driver may still be tidying up after the turn whose end it reports, and would take a message sent right then down with it.
   private onceTurnIsOver(send: () => void) {
@@ -118,7 +144,8 @@ export class SessionRuns {
     if (!this.work.sessionSettled) return
     const goOn = () => { if (!run.cut && this.queue.length) this.nextTurn(); else if (run.cut || this.work.settled) this.end() }, owed = this.session.owedTurn?.()
     if (!owed) return goOn()
-    void owed.then(() => { if (this.run === run && !this.session.busy) goOn() })
+    run.owed = true
+    void owed.then(() => { run.owed = false; if (this.run === run && !this.session.busy) goOn() })
   }
   private nextTurn() {
     const run = this.run!
@@ -127,11 +154,9 @@ export class SessionRuns {
       const { restart } = run
       if (restart === undefined) {
         if (!this.work.sessionSettled || !this.queue.length) return
-        const { text, starts } = this.queue.shift()!
-        starts?.()
-        return this.session.send(text)
+        return this.startTurn(this.queue.shift()!)
       }
-      run.restart = undefined
+      run.restart = run.lost = undefined
       // The interrupted turn's answer or error is not the run's.
       this.items.clear()
       this.session.send(restart)
@@ -169,7 +194,7 @@ export class SessionRuns {
 export function startRun(agent: Pick<Driver, "open">, dir: string, run: Pick<DriverSessionConfig, "settings" | "outputSchema">, prompt: string, watch: RunWatch): Run {
   const { promise: done, resolve } = Promise.withResolvers<RunOutcome>()
   const runs: SessionRuns = new SessionRuns(agent, dir, { ...run, onSessionId: () => {}, ephemeral: true, reportsIdle: true }, { ...watch, ended: (outcome) => { runs.close(); resolve(outcome) } })
-  runs.send(prompt)
+  runs.send({ text: prompt })
   return { session: runs.session, done, stop: () => runs.stop(), close: () => runs.close() }
 }
 

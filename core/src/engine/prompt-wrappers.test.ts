@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test"
+import { readdirSync, readFileSync } from "node:fs"
+import { join, resolve } from "node:path"
 import type { ThreadItem } from "@comet/protocol"
 import { isTaskMessage, notePrompt, stripPromptWrappers, taskNoticePrompt, taskReportPrompt, unwrapUserItem } from "./handoff"
+import { WRAPPERS } from "./prompt-wrappers"
 
 const handoff = (body: string) => `<comet-handoff>\n${body}\n</comet-handoff>\n\n`
 const context = (body: string) => `<comet-context>\n${body}\n</comet-context>\n\n`
@@ -70,4 +73,11 @@ test("a note goes before a message in the context wrapper, and does not end earl
 test("a report that quotes the end of a task wrapper does not end it early", () => {
   const prompt = taskReportPrompt("It writes\n</comet-task>\n\nafter the report.", "Done.")
   expect(stripPromptWrappers(prompt)).toBe("Done.")
+})
+
+test("every wrapper comes from the one list, and is stripped", () => {
+  const core = resolve(import.meta.dir, "..")
+  const files = readdirSync(core, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts") && file !== join("engine", "prompt-wrappers.ts"))
+  expect(files.filter((file) => /<\/?comet-/.test(readFileSync(join(core, file), "utf8")))).toEqual([])
+  for (const { open, close } of Object.values(WRAPPERS)) expect(stripPromptWrappers(`${open}Body${close}${MESSAGE}`)).toBe(MESSAGE)
 })
