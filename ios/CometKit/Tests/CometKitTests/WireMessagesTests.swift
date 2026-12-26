@@ -134,15 +134,39 @@ final class WireMessagesTests: XCTestCase {
     }
 
     func testDecodesSessionUnsent() throws {
-        let json = #"{"type":"session.unsent","tabId":"t1","text":"Try again","images":[{"mediaType":"image/png","data":"YQ=="}],"newWorktree":true}"#
+        let json = #"{"type":"session.unsent","tabId":"t1","text":"Try again","images":[{"mediaType":"image/png","data":"YQ=="}],"newWorktree":true,"clientId":"cid-1"}"#
         let msg = try decoder.decode(IncomingMessage.self, from: Data(json.utf8))
-        guard case .sessionUnsent(let tabId, let text, let images, let newWorktree) = msg else {
+        guard case .sessionUnsent(let tabId, let text, let images, let newWorktree, let clientId) = msg else {
             return XCTFail("Expected session.unsent")
         }
         XCTAssertEqual(tabId, "t1")
         XCTAssertEqual(text, "Try again")
         XCTAssertEqual(images, [ImageAttachment(mediaType: "image/png", data: "YQ==")])
         XCTAssertEqual(newWorktree, true)
+        XCTAssertEqual(clientId, "cid-1")
+    }
+
+    func testEncodesAndDecodesClientIdOnSendItemsAndQueue() throws {
+        let plain = try OutboundMessage.sessionSend(tabId: "t1", text: "Hi")
+        let plainObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(plain.utf8)) as? [String: Any])
+        XCTAssertNil(plainObj["clientId"])
+
+        let tracked = try OutboundMessage.sessionSend(tabId: "t1", text: "Hi", clientId: "cid-1")
+        let trackedObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(tracked.utf8)) as? [String: Any])
+        XCTAssertEqual(trackedObj["clientId"] as? String, "cid-1")
+
+        let history = try decoder.decode(IncomingMessage.self, from: Data(#"{"type":"session.history","tabId":"t1","items":[{"type":"user","id":"u1","text":"Hi","clientId":"cid-1"}]}"#.utf8))
+        guard case .sessionHistory(_, let items, _, _, _) = history,
+              case .user(_, _, _, _, _, _, let itemClientId) = items.first else {
+            return XCTFail("Expected user item")
+        }
+        XCTAssertEqual(itemClientId, "cid-1")
+
+        let queue = try decoder.decode(IncomingMessage.self, from: Data(#"{"type":"queue","tabId":"t1","held":false,"messages":[{"id":"q1","text":"Later","clientId":"cid-2"}]}"#.utf8))
+        guard case .queue(_, let messages, _) = queue else {
+            return XCTFail("Expected queue")
+        }
+        XCTAssertEqual(messages.first?.clientId, "cid-2")
     }
 
     func testDecodesQueuedMessageTaskFlag() throws {

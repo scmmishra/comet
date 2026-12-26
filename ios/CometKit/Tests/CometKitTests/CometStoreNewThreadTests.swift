@@ -11,7 +11,7 @@ struct CometStoreNewThreadTests {
     private func store(recent: [String]? = nil) throws -> CometStore {
         let store = CometStore(credentials: InMemoryCredentialStore())
         store.sentForTesting = []
-        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me"))
+        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me", features: [CometProtocol.sendClientId]))
         store.handleIncoming(.recent(projects: recent ?? [desk, api]))
         store.handleIncoming(try JSONDecoder().decode(IncomingMessage.self, from: Data("""
         {"type": "agents", "agents": [
@@ -108,6 +108,7 @@ struct CometStoreNewThreadTests {
         #expect(messages[1]["tabId"] as? String == id)
         #expect(messages[1]["text"] as? String == "Add image support to the iOS thread, and show pasted screenshots\nThen test it")
         #expect(messages[1]["followUp"] == nil)
+        #expect((messages[1]["clientId"] as? String)?.isEmpty == false)
     }
 
     @Test func `Send waits for a message, a project and a connection`() throws {
@@ -139,30 +140,31 @@ struct CometStoreNewThreadTests {
         #expect(store.newThread?.message.images.map(\.attachment) == [image])
     }
 
-    private func droppedNewThread() throws -> (store: CometStore, tab: TabInfo) {
+    private func droppedNewThread() throws -> (store: CometStore, tab: TabInfo, clientId: String) {
         let store = try store()
         store.startNewThread()
         store.editNewThread(ComposerDraft(text: "Ship it "))
         let id = try #require(store.sendNewThread())
+        let clientId = try #require(try sent(store).last?["clientId"] as? String)
         let tab = try #require(store.tabs.first { $0.id == id })
         store.handleConnectionEvent(.reconnecting(reason: "Lost"))
         #expect(store.newThread?.message.text == "Ship it ")
-        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me", features: [CometProtocol.threadLoad]))
+        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me", features: [CometProtocol.threadLoad, CometProtocol.sendClientId]))
         store.sentForTesting = []
-        return (store, tab)
+        return (store, tab, clientId)
     }
 
     @Test func `a new thread the Mac saved leaves the draft once its history shows the message`() throws {
-        let (store, tab) = try droppedNewThread()
+        let (store, tab, clientId) = try droppedNewThread()
         store.handleIncoming(.tabs(tabs: [tab], active: nil))
         #expect(try sent(store).filter { $0["type"] as? String == "thread.load" }.map { $0["tabId"] as? String } == [tab.id])
         #expect(store.newThread != nil, "the tab alone does not show that the message came")
-        store.handleIncoming(.sessionHistory(tabId: tab.id, items: [.user(id: "u1", text: "Ship it", images: [], at: nil, steered: nil, waiting: nil)], context: nil, rows: nil))
+        store.handleIncoming(.sessionHistory(tabId: tab.id, items: [.user(id: "u1", text: "Ship it", images: [], at: nil, steered: nil, waiting: nil, clientId: clientId)], context: nil, rows: nil))
         #expect(store.newThread == nil)
     }
 
     @Test func `a new thread the Mac never saved keeps its draft`() throws {
-        let (store, _) = try droppedNewThread()
+        let (store, _, _) = try droppedNewThread()
         store.handleIncoming(.tabs(tabs: [], active: nil))
         #expect(try sent(store).allSatisfy { $0["type"] as? String != "thread.load" })
         #expect(store.newThread?.message.text == "Ship it ")
@@ -174,8 +176,9 @@ struct CometStoreNewThreadTests {
         store.startNewThread()
         store.editNewThread(ComposerDraft(text: "Ship it"))
         let id = try #require(store.sendNewThread())
+        let clientId = try #require(try sent(store).last?["clientId"] as? String)
 
-        store.handleIncoming(.sessionEvent(tabId: id, event: .item(.user(id: "u1", text: "Ship it", images: [], at: 1, steered: nil, waiting: nil))))
+        store.handleIncoming(.sessionEvent(tabId: id, event: .item(.user(id: "u1", text: "Ship it", images: [], at: 1, steered: nil, waiting: nil, clientId: clientId))))
         store.handleConnectionEvent(.reconnecting(reason: "Lost"))
         #expect(store.tabs.contains { $0.id == id })
         #expect(store.newThread == nil)

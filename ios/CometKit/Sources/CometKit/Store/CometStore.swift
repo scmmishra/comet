@@ -657,7 +657,7 @@ public final class CometStore {
     public func lastActivity(for tabId: String) -> Date? {
         let stamps = session(for: tabId).items.compactMap { item -> Double? in
             switch item {
-            case .user(_, _, _, let at, _, _), .text(_, _, _, let at, _): return at
+            case .user(_, _, _, let at, _, _, _), .text(_, _, _, let at, _): return at
             default: return nil
             }
         }
@@ -773,31 +773,35 @@ public final class CometStore {
             sendMessage(tabId: tab.id, text: text, images: images)
             return tab.id
         }
+        let clientId = UUID().uuidString.lowercased()
+        let tracksEcho = supportsSendClientId
         let save: String, send: String
         do {
             save = try OutboundMessage.tabsSave(tabs: tabs + [tab], active: coreActiveTabId)
-            send = try OutboundMessage.sessionSend(tabId: tab.id, text: text, images: images)
+            send = try OutboundMessage.sessionSend(tabId: tab.id, text: text, images: images, clientId: tracksEcho ? clientId : nil)
         } catch {
             report(error.localizedDescription)
             return nil
         }
         if sentForTesting != nil {
             showNewThread(tab)
-            let id = outboundSends.track(tabId: tab.id, text: text, images: images, newThread: draft)
+            outboundSends.track(clientId: clientId, tabId: tab.id, text: text, images: images, newThread: draft)
             if failNextSendForTesting {
                 failNextSendForTesting = false
-                failPendingSend(id)
+                failPendingSend(clientId)
             } else {
                 sentForTesting?.append(contentsOf: [save, send])
+                if !tracksEcho { outboundSends.settle(clientId) }
             }
         } else if let transport {
             showNewThread(tab)
-            let id = outboundSends.track(tabId: tab.id, text: text, images: images, newThread: draft)
+            outboundSends.track(clientId: clientId, tabId: tab.id, text: text, images: images, newThread: draft)
             Task { [weak self] in
                 guard await transport.send(save), await transport.send(send) else {
-                    self?.failPendingSend(id)
+                    self?.failPendingSend(clientId)
                     return
                 }
+                if !tracksEcho { self?.outboundSends.settle(clientId) }
             }
         } else {
             report(Self.unreachable)
@@ -942,69 +946,61 @@ public final class CometStore {
 
         guard connectionState.isConnected else { return }
         let chosen = followUpChoice(tabId: tabId, text: trimmed).map { followUp ?? $0.main }
+        let clientId = UUID().uuidString.lowercased()
+        let tracksEcho = supportsSendClientId
         let payload: String
         do {
-            payload = try OutboundMessage.sessionSend(tabId: tabId, text: trimmed, images: images, followUp: chosen)
+            payload = try OutboundMessage.sessionSend(tabId: tabId, text: trimmed, images: images, followUp: chosen, clientId: tracksEcho ? clientId : nil)
         } catch {
             restoreUnsent(tabId: tabId, text: trimmed, images: images)
             report(error.localizedDescription)
             return
         }
-        let held = sendSnapshot(tabId: tabId)
-        let id = outboundSends.track(
-            tabId: tabId, text: trimmed, images: images, priorUserIds: held.userIds, priorQueueIds: held.queueIds
-        )
+        outboundSends.track(clientId: clientId, tabId: tabId, text: trimmed, images: images)
         if sentForTesting != nil {
             if failNextSendForTesting {
                 failNextSendForTesting = false
-                failPendingSend(id)
+                failPendingSend(clientId)
             } else {
                 sentForTesting?.append(payload)
+                if !tracksEcho { outboundSends.settle(clientId) }
             }
         } else if let transport {
             Task { [weak self] in
-                if await !transport.send(payload) { self?.failPendingSend(id) }
+                if await !transport.send(payload) {
+                    self?.failPendingSend(clientId)
+                } else if !tracksEcho {
+                    self?.outboundSends.settle(clientId)
+                }
             }
         } else {
-            failPendingSend(id)
+            failPendingSend(clientId)
         }
     }
 
-    private func failPendingSend(_ id: UUID) {
-        guard let entry = outboundSends.fail(id) else { return }
+    private var supportsSendClientId: Bool {
+        coreFeatures.contains(CometProtocol.sendClientId)
+    }
+
+    private func failPendingSend(_ clientId: String) {
+        guard let entry = outboundSends.fail(clientId) else { return }
         restore(entry)
     }
 
     // Each goes before the draft, so the newest goes first to leave them in the order they were sent.
     private func restorePendingSends() {
-        let lost = outboundSends.dropConnection { sendSnapshot(tabId: $0) }
+        let lost = outboundSends.dropConnection(keepForReconnect: supportsSendClientId)
         for entry in lost.reversed() { restore(entry) }
     }
 
-    private func sendSnapshot(tabId: String) -> OutboundSends.Snapshot {
-        let held = session(for: tabId)
-        return OutboundSends.Snapshot(
-            historyLoaded: held.history == .loaded,
-            userIds: Set(Self.userMessages(in: held.items).map(\.id)),
-            queueIds: Set(held.queued.map(\.id))
-        )
+    private static func userClientIds(in items: [ThreadItem]) -> Set<String> {
+        Set(items.compactMap { item in
+            if case .user(_, _, _, _, _, _, let clientId) = item { clientId } else { nil }
+        })
     }
 
-    private static func userMessages(in items: [ThreadItem]) -> [(id: String, text: String, images: [ImageAttachment])] {
-        items.compactMap { item in
-            if case .user(let id, let text, let images, _, _, _) = item { (id, text, images) } else { nil }
-        }
-    }
-
-    private func reconcileSends(
-        tabId: String,
-        arrivedUsers: [(id: String, text: String, images: [ImageAttachment])],
-        arrivedQueue: [QueuedMessage],
-        historyComplete: Bool
-    ) {
-        let arrived = outboundSends.reconcile(
-            tabId: tabId, arrivedUsers: arrivedUsers, arrivedQueue: arrivedQueue, historyComplete: historyComplete
-        )
+    private func reconcileSends(tabId: String, arrivedClientIds: Set<String>, historyComplete: Bool) {
+        let arrived = outboundSends.reconcile(tabId: tabId, arrivedClientIds: arrivedClientIds, historyComplete: historyComplete)
         for entry in arrived { stripRestored(entry) }
     }
 
@@ -1897,7 +1893,7 @@ public final class CometStore {
                 s.olderRequest = nil
             }
             resumes.removeValue(forKey: tabId)
-            reconcileSends(tabId: tabId, arrivedUsers: Self.userMessages(in: items), arrivedQueue: session(for: tabId).queued, historyComplete: true)
+            reconcileSends(tabId: tabId, arrivedClientIds: Self.userClientIds(in: items).union(session(for: tabId).queued.compactMap(\.clientId)), historyComplete: true)
             awaitedQuestions = awaitedQuestions.filter { $0.value != tabId }
             pruneQuestionDrafts()
             requestOlder(tabId)
@@ -1926,8 +1922,8 @@ public final class CometStore {
         case .sessionEvent(let tabId, let event):
             applyThreadEvent(tabId: tabId, event: event)
 
-        case .sessionUnsent(let tabId, let text, let images, _):
-            outboundSends.settleUnsent(tabId: tabId, text: text, images: images)
+        case .sessionUnsent(let tabId, let text, let images, _, let clientId):
+            if let clientId, outboundSends.settleUnsent(clientId) { break }
             restoreUnsent(tabId: tabId, text: text, images: images)
 
         case .queue(let tabId, let messages, let held):
@@ -1935,7 +1931,7 @@ public final class CometStore {
                 s.queued = messages
                 s.queueHeld = held
             }
-            reconcileSends(tabId: tabId, arrivedUsers: [], arrivedQueue: messages, historyComplete: false)
+            reconcileSends(tabId: tabId, arrivedClientIds: Set(messages.compactMap(\.clientId)), historyComplete: false)
 
         case .tabTitle(let tabId, let title):
             if let idx = tabs.firstIndex(where: { $0.id == tabId }) {
@@ -2091,8 +2087,8 @@ public final class CometStore {
         }
         switch event {
         case .item(let item):
-            if case .user(let id, let text, let images, _, _, _) = item {
-                reconcileSends(tabId: tabId, arrivedUsers: [(id, text, images)], arrivedQueue: [], historyComplete: false)
+            if case .user(_, _, _, _, _, _, let clientId) = item, let clientId {
+                reconcileSends(tabId: tabId, arrivedClientIds: [clientId], historyComplete: false)
             }
             // The turn may have written an image that was missing before.
             if case .result = item { sendAssetRequests(assets.retryMissing(force: true)) }

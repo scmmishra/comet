@@ -190,7 +190,7 @@ struct CometStoreThreadTests {
         store.drafts["redesign"] = ComposerDraft(text: "Ship it")
         store.sendDraft(tabId: "redesign")
         #expect(store.drafts["redesign"] == nil)
-        guard case .user(_, "Ship it", _, _, _, _) = store.session(for: "redesign").items.last else {
+        guard case .user(_, "Ship it", _, _, _, _, _) = store.session(for: "redesign").items.last else {
             Issue.record("the draft went out as a message")
             return
         }
@@ -412,14 +412,14 @@ struct CometStoreThreadTests {
     private let mac = PairedMac(deviceId: "d", deviceName: "iPhone", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s")
     private let image = ImageAttachment(mediaType: "image/png", data: "YQ==")
 
-    private func connect(_ store: CometStore) {
-        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1", home: "/Users/me"))
+    private func connect(_ store: CometStore, features: Set<String> = [CometProtocol.sendClientId]) {
+        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1", home: "/Users/me", features: features))
     }
 
-    private func connected() throws -> CometStore {
+    private func connected(features: Set<String> = [CometProtocol.sendClientId]) throws -> CometStore {
         let store = try store()
         store.sentForTesting = []
-        connect(store)
+        connect(store, features: features)
         store.sentForTesting = []
         return store
     }
@@ -430,8 +430,12 @@ struct CometStoreThreadTests {
             .filter { $0["type"] as? String == type }
     }
 
-    private func user(_ text: String, images: [ImageAttachment] = []) -> ThreadEvent {
-        .item(.user(id: "u-\(text)", text: text, images: images, at: nil, steered: nil, waiting: nil))
+    private func lastClientId(_ store: CometStore) throws -> String {
+        try #require(try sent(store, "session.send").last?["clientId"] as? String)
+    }
+
+    private func user(_ text: String, images: [ImageAttachment] = [], clientId: String? = nil) -> ThreadEvent {
+        .item(.user(id: "u-\(text)", text: text, images: images, at: nil, steered: nil, waiting: nil, clientId: clientId))
     }
 
     private let question = Question(id: "q", header: "Theme", question: "Which theme?", options: [], multiSelect: false)
@@ -581,28 +585,33 @@ struct CometStoreThreadTests {
     }
 
     @Test func `a message the core showed does not come back when the connection goes`() throws {
-        let echoes: [IncomingMessage] = [
-            .sessionEvent(tabId: "t1", event: user("Ship it", images: [image])),
-            .queue(tabId: "t1", messages: [QueuedMessage(id: "q", text: "Ship it", images: [image])], held: false),
-            .sessionHistory(tabId: "t1", items: [item("u1", "Ship it", images: [image])], context: nil, rows: nil),
-        ]
-        for echo in echoes {
+        let makeEchoes: (String) -> [IncomingMessage] = { cid in
+            [
+                .sessionEvent(tabId: "t1", event: user("Ship it", images: [image], clientId: cid)),
+                .queue(tabId: "t1", messages: [QueuedMessage(id: "q", text: "Ship it", images: [image], clientId: cid)], held: false),
+                .sessionHistory(tabId: "t1", items: [item("u1", "Ship it", images: [image], clientId: cid)], context: nil, rows: nil),
+            ]
+        }
+        for index in 0..<3 {
             let store = try connected()
             send(store, "Ship it", images: [image])
-            store.handleIncoming(echo)
+            let cid = try lastClientId(store)
+            store.handleIncoming(makeEchoes(cid)[index])
             store.handleConnectionEvent(.reconnecting(reason: "Lost"))
             #expect(store.drafts["t1"] == nil)
         }
     }
 
-    @Test func `only the same message in the same thread settles a send, and one echo settles one`() throws {
+    @Test func `only the matching clientId in the same thread settles a send`() throws {
         let store = try connected()
         send(store, "Go")
+        let first = try lastClientId(store)
         send(store, "Go")
-        store.handleIncoming(.sessionEvent(tabId: "t1", event: user("Earlier")))
-        store.handleIncoming(.sessionEvent(tabId: "t1", event: user("Go", images: [image])))
-        store.handleIncoming(.sessionEvent(tabId: "t2", event: user("Go")))
-        store.handleIncoming(.queue(tabId: "t1", messages: [QueuedMessage(id: "q", text: "Go")], held: false))
+        let second = try lastClientId(store)
+        #expect(first != second)
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: user("Go")))
+        store.handleIncoming(.sessionEvent(tabId: "t2", event: user("Go", clientId: second)))
+        store.handleIncoming(.queue(tabId: "t1", messages: [QueuedMessage(id: "q", text: "Go", clientId: first)], held: false))
         store.handleConnectionEvent(.reconnecting(reason: "Lost"))
         #expect(store.drafts["t1"]?.text == "Go")
     }
@@ -611,15 +620,16 @@ struct CometStoreThreadTests {
         let store = try connected()
         store.handleIncoming(.projectSkills(project: desk, skills: [.claude: [Skill(name: "pdf", description: "Reads PDFs", group: "User")]]))
         send(store, "Read it with /pdf not /tmp")
-        store.handleIncoming(.sessionUnsent(tabId: "t1", text: "Read it with /pdf not /tmp", images: [], newWorktree: false))
+        let cid = try lastClientId(store)
+        store.handleIncoming(.sessionUnsent(tabId: "t1", text: "Read it with /pdf not /tmp", images: [], newWorktree: false, clientId: cid))
         store.handleConnectionEvent(.reconnecting(reason: "Lost"))
         let draft = try #require(store.drafts["t1"])
         #expect(draft.text == "Read it with /pdf not /tmp")
         #expect(draft.picked == ["/pdf"])
     }
 
-    private func item(_ id: String, _ text: String, images: [ImageAttachment] = []) -> ThreadItem {
-        .user(id: id, text: text, images: images, at: nil, steered: nil, waiting: nil)
+    private func item(_ id: String, _ text: String, images: [ImageAttachment] = [], clientId: String? = nil) -> ThreadItem {
+        .user(id: id, text: text, images: images, at: nil, steered: nil, waiting: nil, clientId: clientId)
     }
 
     private func load(_ store: CometStore, _ items: [ThreadItem]) {
@@ -640,55 +650,69 @@ struct CometStoreThreadTests {
     @Test func `a restored message leaves the draft once the history shows the core had it`() throws {
         let store = try loaded()
         send(store, "Ship it", images: [image])
+        let cid = try lastClientId(store)
         store.handleConnectionEvent(.reconnecting(reason: "Lost"))
         #expect(store.drafts["t1"]?.text == "Ship it")
         reconnect(store)
-        load(store, [item("u1", "Ship it", images: [image])])
+        load(store, [item("u1", "Ship it", images: [image], clientId: cid)])
         #expect(store.drafts["t1"] == nil)
     }
 
     @Test func `an older message with the same words does not take a restored one`() throws {
         let store = try loaded([item("old", "Go")])
         send(store, "Go")
+        let cid = try lastClientId(store)
         store.handleConnectionEvent(.reconnecting(reason: "Lost"))
         reconnect(store)
         load(store, [item("old", "Go")])
         #expect(store.drafts["t1"]?.text == "Go")
-        store.handleIncoming(.sessionEvent(tabId: "t1", event: .item(item("mac", "Go"))))
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .item(item("mac", "Go", clientId: cid))))
         #expect(store.drafts["t1"]?.text == "Go", "the history settled it, so nothing later takes it")
     }
 
     @Test func `an echo that settled one send does not take its lost twin`() throws {
         let store = try loaded()
         send(store, "Go")
+        let first = try lastClientId(store)
         send(store, "Go")
-        store.handleIncoming(.sessionEvent(tabId: "t1", event: .item(item("u1", "Go"))))
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .item(item("u1", "Go", clientId: first))))
         store.handleConnectionEvent(.reconnecting(reason: "Lost"))
         reconnect(store)
-        load(store, [item("u1", "Go")])
+        load(store, [item("u1", "Go", clientId: first)])
         #expect(store.drafts["t1"]?.text == "Go")
     }
 
     @Test func `one queued message takes one of two restored twins, however often it comes`() throws {
         let store = try loaded()
         send(store, "Go")
+        let first = try lastClientId(store)
         send(store, "Go")
         store.handleConnectionEvent(.reconnecting(reason: "Lost"))
         reconnect(store)
-        let queue = IncomingMessage.queue(tabId: "t1", messages: [QueuedMessage(id: "q1", text: "Go")], held: false)
+        let queue = IncomingMessage.queue(tabId: "t1", messages: [QueuedMessage(id: "q1", text: "Go", clientId: first)], held: false)
         store.handleIncoming(queue)
         store.handleIncoming(queue)
         load(store, [])
         #expect(store.drafts["t1"]?.text == "Go")
     }
 
-    @Test func `a message sent before the history came stays, since an old one may have the same words`() throws {
+    @Test func `a message sent before the history came is tracked by clientId`() throws {
         let store = try connected()
         send(store, "Go")
+        let cid = try lastClientId(store)
         store.handleConnectionEvent(.reconnecting(reason: "Lost"))
         reconnect(store)
         load(store, [item("old", "Go")])
         #expect(store.drafts["t1"]?.text == "Go")
+
+        let second = try connected()
+        send(second, "Go")
+        let secondCid = try lastClientId(second)
+        second.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        reconnect(second)
+        load(second, [item("old", "Go"), item("new", "Go", clientId: secondCid)])
+        #expect(second.drafts["t1"] == nil)
+        #expect(cid != secondCid)
     }
 
     @Test func `a history without a message in flight does not settle it`() throws {
@@ -702,9 +726,19 @@ struct CometStoreThreadTests {
         }
     }
 
+    @Test func `a queued same-text twin starting a turn with a new user item id does not settle the newer send`() throws {
+        let store = try loaded()
+        let queue = IncomingMessage.queue(tabId: "t1", messages: [QueuedMessage(id: "q1", text: "Go", clientId: "old")], held: false)
+        store.handleIncoming(queue)
+        send(store, "Go")
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .item(item("u-from-queue", "Go", clientId: "old"))))
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        #expect(store.drafts["t1"]?.text == "Go")
+    }
+
     @Test func `an older queued message with the same words does not settle a send`() throws {
         let store = try loaded()
-        let queue = IncomingMessage.queue(tabId: "t1", messages: [QueuedMessage(id: "q1", text: "Go")], held: false)
+        let queue = IncomingMessage.queue(tabId: "t1", messages: [QueuedMessage(id: "q1", text: "Go", clientId: "old")], held: false)
         store.handleIncoming(queue)
         send(store, "Go")
         store.handleIncoming(queue)
@@ -712,13 +746,40 @@ struct CometStoreThreadTests {
         #expect(store.drafts["t1"]?.text == "Go")
     }
 
+    @Test func `session.unsent after a drop does not duplicate an already-restored send`() throws {
+        let store = try loaded()
+        send(store, "Ship it")
+        let cid = try lastClientId(store)
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        #expect(store.drafts["t1"]?.text == "Ship it")
+        store.handleIncoming(.sessionUnsent(tabId: "t1", text: "Ship it", images: [], newWorktree: false, clientId: cid))
+        #expect(store.drafts["t1"]?.text == "Ship it")
+    }
+
+    @Test func `an older core without send-client-id omits clientId and does not re-restore written sends`() throws {
+        let store = try connected(features: [])
+        store.failNextSendForTesting = true
+        send(store, "Retry")
+        #expect(store.drafts["t1"]?.text == "Retry")
+
+        store.drafts["t1"] = nil
+        send(store, "Sent")
+        #expect(try sent(store, "session.send").last?["clientId"] == nil)
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        #expect(store.drafts["t1"] == nil)
+
+        store.handleIncoming(.sessionUnsent(tabId: "t1", text: "Bounced", images: [], newWorktree: false))
+        #expect(store.drafts["t1"]?.text == "Bounced")
+    }
+
     @Test func `text typed after a restored message stays when the message goes`() throws {
         let store = try loaded()
         send(store, "Ship it")
+        let cid = try lastClientId(store)
         store.handleConnectionEvent(.reconnecting(reason: "Lost"))
         store.drafts["t1"] = ComposerDraft(text: "Ship it\n\nThen test it")
         reconnect(store)
-        load(store, [item("u1", "Ship it")])
+        load(store, [item("u1", "Ship it", clientId: cid)])
         #expect(store.drafts["t1"]?.text == "Then test it")
         #expect(store.drafts["t1"]?.caret == 12)
     }
@@ -726,31 +787,36 @@ struct CometStoreThreadTests {
     @Test func `a restored message leaves the draft once the queue holds it`() throws {
         let store = try loaded()
         send(store, "Ship it")
+        let cid = try lastClientId(store)
         store.handleConnectionEvent(.reconnecting(reason: "Lost"))
         reconnect(store)
-        store.handleIncoming(.queue(tabId: "t1", messages: [QueuedMessage(id: "q1", text: "Ship it")], held: false))
+        store.handleIncoming(.queue(tabId: "t1", messages: [QueuedMessage(id: "q1", text: "Ship it", clientId: cid)], held: false))
         #expect(store.drafts["t1"] == nil)
     }
 
     @Test func `restored messages all leave when the queue shows the second before the history shows the first`() throws {
         let store = try loaded()
         send(store, "First")
+        let first = try lastClientId(store)
         send(store, "Second")
+        let second = try lastClientId(store)
         store.handleConnectionEvent(.reconnecting(reason: "Lost"))
         reconnect(store)
-        store.handleIncoming(.queue(tabId: "t1", messages: [QueuedMessage(id: "q1", text: "Second")], held: false))
-        load(store, [item("u1", "First")])
+        store.handleIncoming(.queue(tabId: "t1", messages: [QueuedMessage(id: "q1", text: "Second", clientId: second)], held: false))
+        load(store, [item("u1", "First", clientId: first)])
         #expect(store.drafts["t1"] == nil)
     }
 
     @Test func `a new send ends the wait for a restored message`() throws {
         let store = try loaded()
         send(store, "Ship it")
+        let first = try lastClientId(store)
         store.handleConnectionEvent(.reconnecting(reason: "Lost"))
         reconnect(store)
         send(store, "Something else")
+        let second = try lastClientId(store)
         store.drafts["t1"] = ComposerDraft(text: "Ship it")
-        load(store, [item("u1", "Ship it"), item("u2", "Something else")])
+        load(store, [item("u1", "Ship it", clientId: first), item("u2", "Something else", clientId: second)])
         #expect(store.drafts["t1"]?.text == "Ship it")
     }
 
@@ -760,9 +826,10 @@ struct CometStoreThreadTests {
         store.startNewThread(in: desk)
         store.editNewThread(ComposerDraft(text: "Later"))
         send(store, "Ship it", images: [image])
+        let cid = try lastClientId(store)
         store.closeTab("t1")
         if returned {
-            store.handleIncoming(.sessionUnsent(tabId: "t1", text: "Ship it", images: [image], newWorktree: false))
+            store.handleIncoming(.sessionUnsent(tabId: "t1", text: "Ship it", images: [image], newWorktree: false, clientId: cid))
         }
         store.handleConnectionEvent(.reconnecting(reason: "Lost"))
         #expect(store.newThread?.message.text == "Ship it\n\nLater")

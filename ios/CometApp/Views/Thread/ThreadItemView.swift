@@ -10,7 +10,7 @@ struct ThreadItemView: View {
 
     var body: some View {
         switch item {
-        case .user(let id, let text, let images, _, let steered, let waiting):
+        case .user(let id, let text, let images, _, let steered, let waiting, _):
             UserMessage(id: id, text: text, images: images, steered: steered == true, waiting: waiting == true) { onOpenImage(images, $0) }
         case .selfStarted(_, let text, _):
             SelfStartedLine(text: text)

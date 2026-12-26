@@ -1,7 +1,7 @@
 import Foundation
 
-// Messages the core has not shown it holds, oldest first. A lost connection gives them back to their drafts, and then
-// they wait here until the next one tells whether the core has them.
+// Messages the core has not echoed by `clientId`, oldest first. On a core that echoes `clientId`, a lost connection
+// returns them to their drafts and waits here until the next connection says whether the core holds them.
 struct OutboundSends {
     enum Phase {
         case inFlight
@@ -9,14 +9,11 @@ struct OutboundSends {
     }
 
     struct Entry {
-        let id: UUID
+        let clientId: String
         let tabId: String
         let text: String
         let images: [ImageAttachment]
         var newThread: NewThreadDraft? = nil
-        // What the phone already held, so an older message with the same words does not count as this one.
-        var priorUserIds: Set<String> = []
-        var priorQueueIds: Set<String> = []
         var phase: Phase = .inFlight
 
         var isInFlight: Bool {
@@ -26,66 +23,52 @@ struct OutboundSends {
         var hasArrived: Bool {
             if case .restored(arrived: true) = phase { true } else { false }
         }
-
-        func matches(_ text: String, _ images: [ImageAttachment]) -> Bool {
-            self.text == text.trimmingCharacters(in: .whitespacesAndNewlines) && self.images == images
-        }
-    }
-
-    struct Snapshot {
-        let historyLoaded: Bool
-        let userIds: Set<String>
-        let queueIds: Set<String>
     }
 
     private var entries: [Entry] = []
 
     mutating func track(
+        clientId: String,
         tabId: String,
         text: String,
         images: [ImageAttachment],
-        newThread: NewThreadDraft? = nil,
-        priorUserIds: Set<String> = [],
-        priorQueueIds: Set<String> = []
-    ) -> UUID {
+        newThread: NewThreadDraft? = nil
+    ) {
         // The user moved on, so a later history must not take text out of the next draft.
         entries.removeAll { entry in
             guard !entry.isInFlight else { return false }
             return newThread != nil ? entry.newThread != nil : entry.tabId == tabId && entry.newThread == nil
         }
-        let entry = Entry(
-            id: UUID(), tabId: tabId, text: text, images: images, newThread: newThread,
-            priorUserIds: priorUserIds, priorQueueIds: priorQueueIds
-        )
-        entries.append(entry)
-        return entry.id
+        entries.append(Entry(clientId: clientId, tabId: tabId, text: text, images: images, newThread: newThread))
     }
 
-    mutating func fail(_ id: UUID) -> Entry? {
-        guard let index = entries.firstIndex(where: { $0.id == id && $0.isInFlight }) else { return nil }
+    mutating func settle(_ clientId: String) {
+        entries.removeAll { $0.isInFlight && $0.clientId == clientId }
+    }
+
+    // Returns true if the message was already restored to its draft on a drop, so `session.unsent` does not duplicate it.
+    mutating func settleUnsent(_ clientId: String) -> Bool {
+        guard let index = entries.firstIndex(where: { $0.clientId == clientId }) else { return false }
+        return !entries.remove(at: index).isInFlight
+    }
+
+    mutating func fail(_ clientId: String) -> Entry? {
+        guard let index = entries.firstIndex(where: { $0.clientId == clientId && $0.isInFlight }) else { return nil }
         return entries.remove(at: index)
     }
 
-    // `session.unsent` names no message, so the words and images tell which one came back.
-    mutating func settleUnsent(tabId: String, text: String, images: [ImageAttachment]) {
-        guard let index = entries.firstIndex(where: { $0.isInFlight && $0.tabId == tabId && $0.matches(text, images) }) else { return }
-        entries.remove(at: index)
-    }
-
     // Returns every send the drop cut off, oldest first.
-    mutating func dropConnection(snapshot: (String) -> Snapshot) -> [Entry] {
+    mutating func dropConnection(keepForReconnect: Bool) -> [Entry] {
         let lost = entries.filter(\.isInFlight)
-        entries = entries.compactMap { entry in
-            guard entry.isInFlight else { return entry }
-            let held = snapshot(entry.tabId)
-            // Without the thread's history, an old message with the same words would look new.
-            guard held.historyLoaded else { return nil }
-            var restored = entry
-            // What came since the send was the echo of another message.
-            restored.priorUserIds.formUnion(held.userIds)
-            restored.priorQueueIds.formUnion(held.queueIds)
-            restored.phase = .restored(arrived: false)
-            return restored
+        if keepForReconnect {
+            entries = entries.map { entry in
+                guard entry.isInFlight else { return entry }
+                var restored = entry
+                restored.phase = .restored(arrived: false)
+                return restored
+            }
+        } else {
+            entries.removeAll(where: \.isInFlight)
         }
         return lost
     }
@@ -95,29 +78,18 @@ struct OutboundSends {
     // the draft. One in flight may still be on its way when the history comes, so only its own echo settles it.
     mutating func reconcile(
         tabId: String,
-        arrivedUsers: [(id: String, text: String, images: [ImageAttachment])],
-        arrivedQueue: [QueuedMessage],
+        arrivedClientIds: Set<String>,
         historyComplete: Bool
     ) -> [Entry] {
-        let indices = entries.indices.filter { entries[$0].tabId == tabId }
-        var settled = Set<UUID>()
-        for index in indices where !entries[index].hasArrived {
-            let entry = entries[index]
-            // One arrived message accounts for one entry, also when the core sends it again.
-            if let user = arrivedUsers.first(where: { !entry.priorUserIds.contains($0.id) && entry.matches($0.text, $0.images) }) {
-                for other in indices { entries[other].priorUserIds.insert(user.id) }
-            } else if let queued = arrivedQueue.first(where: { !entry.priorQueueIds.contains($0.id) && entry.matches($0.text, $0.images) }) {
-                for other in indices { entries[other].priorQueueIds.insert(queued.id) }
-            } else {
-                continue
-            }
-            if entry.isInFlight {
-                settled.insert(entry.id)
+        var settled = Set<String>()
+        for index in entries.indices where entries[index].tabId == tabId && !entries[index].hasArrived && arrivedClientIds.contains(entries[index].clientId) {
+            if entries[index].isInFlight {
+                settled.insert(entries[index].clientId)
             } else {
                 entries[index].phase = .restored(arrived: true)
             }
         }
-        entries.removeAll { settled.contains($0.id) }
+        entries.removeAll { settled.contains($0.clientId) }
 
         // The draft holds them oldest first, so one leaves only once those before it are settled.
         var arrived: [Entry] = []

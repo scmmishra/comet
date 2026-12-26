@@ -15,6 +15,8 @@ public enum CometProtocol {
     public static let threadLoad = "thread-load"
     // A core whose welcome lists this sends a thread in pages: its end first, then `session.older` on request.
     public static let threadPages = "thread-pages"
+    // A core whose welcome lists this echoes a client's `clientId` on `session.send` user items, queue entries, and `session.unsent`.
+    public static let sendClientId = "send-client-id"
     // Said in the hello, so the core sends a thread's history only when the phone asks for it.
     public static let historyOnRequest = "history-on-request"
 }
@@ -271,7 +273,7 @@ public struct ImageAttachment: Codable, Sendable, Equatable {
 }
 
 public enum ThreadItem: Identifiable, Sendable, Equatable {
-    case user(id: String, text: String, images: [ImageAttachment], at: Double?, steered: Bool?, waiting: Bool?)
+    case user(id: String, text: String, images: [ImageAttachment], at: Double?, steered: Bool?, waiting: Bool?, clientId: String? = nil)
     // The core's user item with `selfStarted`: what opened a turn the agent started itself, such as a subagent's
     // report. The user did not write it, so it is not a user message.
     case selfStarted(id: String, text: String, at: Double?)
@@ -293,7 +295,7 @@ public enum ThreadItem: Identifiable, Sendable, Equatable {
 
     public var id: String {
         switch self {
-        case .user(let id, _, _, _, _, _): return id
+        case .user(let id, _, _, _, _, _, _): return id
         case .selfStarted(let id, _, _): return id
         case .taskReport(let id, _): return id
         case .text(let id, _, _, _, _): return id
@@ -337,7 +339,7 @@ public enum VisualPart: Sendable, Equatable, Decodable {
 
 extension ThreadItem: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case type, id, text, images, at, steered, waiting, done, interrupted
+        case type, id, text, images, at, steered, waiting, done, interrupted, clientId
         case kind, label, name, summary, file, edits, result
         case requestId, tool, detail, reason, allowSession, answered
         case questions, status, preTokens, postTokens, error
@@ -366,7 +368,8 @@ extension ThreadItem: Decodable {
                 images: ImageAttachment.decodeList(from: c, forKey: .images),
                 at: try c.decodeIfPresent(Double.self, forKey: .at),
                 steered: try c.decodeIfPresent(Bool.self, forKey: .steered),
-                waiting: try c.decodeIfPresent(Bool.self, forKey: .waiting)
+                waiting: try c.decodeIfPresent(Bool.self, forKey: .waiting),
+                clientId: try c.decodeIfPresent(String.self, forKey: .clientId)
             )
         case "text":
             self = .text(
@@ -901,16 +904,18 @@ public struct QueuedMessage: Decodable, Sendable, Equatable, Identifiable {
     public let text: String
     public let images: [ImageAttachment]
     public let task: Bool
+    public let clientId: String?
 
-    public init(id: String, text: String, images: [ImageAttachment] = [], task: Bool = false) {
+    public init(id: String, text: String, images: [ImageAttachment] = [], task: Bool = false, clientId: String? = nil) {
         self.id = id
         self.text = text
         self.images = images
         self.task = task
+        self.clientId = clientId
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, text, images, task
+        case id, text, images, task, clientId
     }
 
     public init(from decoder: Decoder) throws {
@@ -919,6 +924,7 @@ public struct QueuedMessage: Decodable, Sendable, Equatable, Identifiable {
         text = try c.decode(String.self, forKey: .text)
         images = ImageAttachment.decodeList(from: c, forKey: .images)
         task = try c.decodeIfPresent(Bool.self, forKey: .task) ?? false
+        clientId = try c.decodeIfPresent(String.self, forKey: .clientId)
     }
 }
 
@@ -980,7 +986,7 @@ public enum IncomingMessage: Sendable, Decodable {
     case sessionRows(tabId: String, rows: [ThreadRow])
     case sessionRowsPatch(tabId: String, from: Int, rows: [ThreadRow])
     case sessionEvent(tabId: String, event: ThreadEvent)
-    case sessionUnsent(tabId: String, text: String, images: [ImageAttachment], newWorktree: Bool)
+    case sessionUnsent(tabId: String, text: String, images: [ImageAttachment], newWorktree: Bool, clientId: String? = nil)
     case queue(tabId: String, messages: [QueuedMessage], held: Bool)
     case tabTitle(tabId: String, title: String)
     case tabMoved(tabId: String, project: String)
@@ -1002,7 +1008,7 @@ public enum IncomingMessage: Sendable, Decodable {
         case id, state
         case project, part, value
         case tabId, items, context, event, messages, held, title, permissionMode, branch
-        case text, images, newWorktree
+        case text, images, newWorktree, clientId
         case path, parent, entries, error, reqId, message, detail, query, paths, sessionId, agent
         case scope, files, rev, unchanged, rows, from, older, before
         case setups, layout, plugin, ops, reset
@@ -1137,7 +1143,8 @@ public enum IncomingMessage: Sendable, Decodable {
                 tabId: try c.decode(String.self, forKey: .tabId),
                 text: try c.decodeIfPresent(String.self, forKey: .text) ?? "",
                 images: ImageAttachment.decodeList(from: c, forKey: .images),
-                newWorktree: try c.decodeIfPresent(Bool.self, forKey: .newWorktree) ?? false
+                newWorktree: try c.decodeIfPresent(Bool.self, forKey: .newWorktree) ?? false,
+                clientId: try c.decodeIfPresent(String.self, forKey: .clientId)
             )
         case "queue":
             self = .queue(
@@ -1264,15 +1271,16 @@ public enum OutboundMessage {
         try encodeJSON(["type": "tab.reopen"])
     }
 
-    public static func sessionSend(tabId: String, text: String, images: [ImageAttachment] = [], followUp: FollowUp? = nil) throws -> String {
+    public static func sessionSend(tabId: String, text: String, images: [ImageAttachment] = [], followUp: FollowUp? = nil, clientId: String? = nil) throws -> String {
         struct Payload: Encodable {
             let type = "session.send"
             let tabId: String
             let text: String
             let images: [ImageAttachment]?
             let followUp: FollowUp?
+            let clientId: String?
         }
-        return try encodeEncodable(Payload(tabId: tabId, text: text, images: images.isEmpty ? nil : images, followUp: followUp))
+        return try encodeEncodable(Payload(tabId: tabId, text: text, images: images.isEmpty ? nil : images, followUp: followUp, clientId: clientId))
     }
 
     public static func commandsRun(project: String, ids: [String]) throws -> String {

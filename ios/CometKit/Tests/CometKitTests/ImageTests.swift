@@ -39,7 +39,7 @@ struct ImageTests {
           ]}
         ]}
         """.utf8))
-        guard case .sessionHistory(_, let items, _, _, _) = message, case .user(_, _, let images, _, _, _) = items.first else { Issue.record("Expected a user item"); return }
+        guard case .sessionHistory(_, let items, _, _, _) = message, case .user(_, _, let images, _, _, _, _) = items.first else { Issue.record("Expected a user item"); return }
         #expect(images == [ImageAttachment(mediaType: "image/png", data: "iVBORw0KGgo=")])
         #expect(images[0].measuredBytes == 9)
 
