@@ -21,7 +21,8 @@ public struct ThreadLine: Identifiable, Sendable, Equatable {
         let seconds = Int(max(0, (ms / 1000).rounded()))
         if seconds < 60 { return "\(seconds) s" }
         let (minutes, rest) = seconds.quotientAndRemainder(dividingBy: 60)
-        return rest == 0 ? "\(minutes) min" : "\(minutes) min \(rest) s"
+        if minutes < 60 { return rest == 0 ? "\(minutes) min" : "\(minutes) min \(rest) s" }
+        return minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min"
     }
 
     public static func foldLabel(durationMs: Double?, stopped: Bool) -> String {

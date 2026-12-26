@@ -141,7 +141,7 @@ struct ThreadRowsTests {
         #expect(lines[5].content == .fold(label: "You stopped this response", open: false))
     }
 
-    @Test(arguments: [(44_600.0, "45 s"), (120_000, "2 min"), (125_000, "2 min 5 s"), (0, "0 s"), (3_600_000, "60 min")])
+    @Test(arguments: [(44_600.0, "45 s"), (120_000, "2 min"), (125_000, "2 min 5 s"), (0, "0 s"), (3_599_400, "59 min 59 s"), (3_599_600, "1 h"), (7_477_000, "2 h 4 min")])
     func `durations read as the Mac app writes them`(ms: Double, expected: String) {
         #expect(ThreadLine.duration(ms: ms) == expected)
     }
