@@ -19,14 +19,14 @@ import { moveTools } from "../engine/git/move-tool"
 import type { SessionTools, ToolSessions } from "../engine/mcp/sessions"
 import type { ToolGroup } from "../engine/mcp/tool"
 import { SHOW_TOOLS } from "../visuals/show"
-import { createWorktree, matchingFolder, samePath } from "../engine/git/worktrees"
+import { createWorktree, isInside, matchingFolder, samePath } from "../engine/git/worktrees"
 import { DeltaCoalescer } from "./coalescer"
 import { LiveState } from "./live-state"
 import { handOffAgain, refAgent, refSession, sameRunSettings, type WaitingMessage } from "./state"
 import { publicSessionId, tasksFrom, type Store } from "./store"
 import type { Transcripts } from "./transcripts"
 import { TurnWatch } from "./turn"
-import type { Turns } from "./turns"
+import { reviewFolderFor, type Turns } from "./turns"
 import { viewPaneTools } from "./view-pane"
 
 /** The one open session of a thread, which every tab that shows the thread shares. */
@@ -137,10 +137,17 @@ export class Sessions {
   /** Ends the session of the tab's thread, unless another tab shows the thread. */
   closeSession(tabId: string) {
     const live = this.liveOf(tabId)
-    if (live && this.store.tabsShowing(live.threadId).some((t) => t.id !== tabId)) this.coalescer.flush(tabId); else this.endSession(tabId)
+    if (live && this.store.shownElsewhere(live.threadId, tabId)) this.coalescer.flush(tabId); else this.endSession(tabId)
   }
   /** Ends the session of the tab's thread, also for the other tabs that show it. */
   endSession(tabId: string) { this.coalescer.flush(tabId); this.end(this.liveOf(tabId)) }
+  /** Lets the tab go before its worktree does. A session that works in the worktree ends, also for the tabs in other folders that show its thread. What waits there waits for the user. */
+  closeWorktreeTab(tabId: string, root: string) {
+    const live = this.liveOf(tabId)
+    // An agent already works in the folder its thread is to move to.
+    if (live && (isInside(root, live.project) || (live.move && isInside(root, live.move)))) { this.store.setQueueHeldFor(live.threadId, true); this.end(live) }
+    this.close(tabId)
+  }
   private end(live: Live | undefined) {
     if (!live || live.closing) return
     for (const { id } of this.store.tabsShowing(live.threadId)) this.coalescer.flush(id)
@@ -309,7 +316,7 @@ export class Sessions {
   }
   /** Puts the tab on the next row of its thread. The queue goes along, unless another tab still shows the row the tab leaves. */
   private handOver(tabId: string, from: string, to: string) {
-    if (this.store.tabsShowing(from).every((t) => t.id === tabId)) this.store.loopStore.moveQueue(from, to)
+    if (!this.store.shownElsewhere(from, tabId)) this.store.loopStore.moveQueue(from, to)
     this.store.bindThread(tabId, to)
   }
   configure(tab: TabInfo) {
@@ -332,7 +339,7 @@ export class Sessions {
     this.notifyActiveTurns()
     if (left && busy(left) && leaving?.pluginKey) { left.lastTab = tabId; this.coalescer.flush(tabId) } else this.closeSession(tabId)
     if (leaving?.pluginKey) ls.setKeyedThread(project, leaving.pluginKey, leaving.id)
-    const waited = leaving && !leaving.pluginKey ? this.store.queue(tabId).messages : []
+    const waited = leaving && !leaving.pluginKey && !this.store.shownElsewhere(leaving.id, tabId) ? this.store.queue(tabId).messages : []
     const shownIn = this.store.findTabShowingKey(project, key)
     this.store.bindThread(tabId, ls.takeKeyedThread(project, key)?.id ?? (shownIn ? this.store.threadIdOf(shownIn.id) : undefined) ?? ls.createThread({ project, pluginKey: key }))
     if (leaving && waited.length) this.returnToComposer(tabId, leaving, waited, starting)
@@ -350,12 +357,12 @@ export class Sessions {
     if (!working && !this.store.thread(tabId).sessionId && prompt) await this.send(tabId, { text: prompt }).catch((e) => { if (!(e instanceof Unsent && e.cause === THREAD_GONE)) throw e })
   }
 
-  /** Gives the user back what waited in a thread the tab left. Reports of its tasks stay there. */
+  /** Gives the user back what waited in a thread that no tab shows any more. Reports of its tasks stay there. */
   private returnToComposer(tabId: string, left: MirroredThreadMeta, waited: readonly WaitingMessage[], starting: Starting | undefined) {
     const own = waited.filter((m) => !isTaskMessage(m.text))
     if (starting && own.some((m) => m.id === starting.id)) starting.settled = "returned"
     for (const { text, images = [] } of own.toReversed()) this.hooks.broadcast({ type: "session.unsent", tabId, text, images, newWorktree: false })
-    this.store.setQueueFor(left.id, waited.filter((m) => !own.includes(m)), !this.store.tabsShowing(left.id).length || undefined)
+    this.store.setQueueFor(left.id, waited.filter((m) => !own.includes(m)), true)
   }
 
   private askMove(live: Live, dir: string): string {
@@ -492,7 +499,8 @@ export class Sessions {
       ...(movable(agent, key) ? [moveTools((dir) => this.askMove(live(), dir))] : []),
       ...(agent.drawsVisuals ? [SHOW_TOOLS] : []),
       viewPaneTools({
-        project: () => project, reviewFolder: (scope) => this.turns.reviewFolder(shownIn(), scope), changes: async (scope) => this.turns.review(shownIn(), scope),
+        project: () => project, reviewFolder: (scope) => reviewFolderFor(project, live().move, scope),
+        changes: async (scope) => (await this.turns.reviewFor(live().threadId, project, live().move, scope)).files,
         showFile: (path, line) => this.hooks.broadcast({ type: "file.show", tabId: shownIn(), path, ...(line ? { line } : {}) }),
         showReview: (scope, path) => this.hooks.broadcast({ type: "review.show", tabId: shownIn(), scope, ...(path ? { path } : {}) }),
       }),

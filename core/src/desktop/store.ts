@@ -84,6 +84,7 @@ export class Store {
   threadKeyOf(tabId: string) { return this.threadRow(tabId)?.pluginKey }
   findTabShowingKey(project: string, key: string) { return this.state.tabs.find((t) => t.project === project && this.threadKeyOf(t.id) === key) }
   tabsShowing(threadId: string) { return this.state.tabs.filter((t) => this.state.tabThreads[t.id] === threadId) }
+  shownElsewhere(threadId: string, tabId: string) { return this.tabsShowing(threadId).some((t) => t.id !== tabId) }
   /** The tab that acts for a thread: the active one if it shows the thread, else the first that does. */
   primaryTab(threadId: string): TabInfo | undefined { const tabs = this.tabsShowing(threadId); return tabs.find((t) => t.id === this.state.active) ?? tabs[0] }
   queue(tabId: string): { readonly messages: readonly WaitingMessage[]; readonly held: boolean } { const id = this.threadIdOf(tabId); return id ? this.loopStore.getQueue(id) : NO_QUEUE }

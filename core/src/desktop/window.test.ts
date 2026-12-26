@@ -4967,3 +4967,71 @@ test("a thread whose first turn has saved nothing yet opens in a second tab", as
   expect(await ask(window, { type: "thread.resume", tabId: "b", agent: "claude", threadId: "claude-session" })).toEqual([])
   expect(sent.flatMap((m) => (m.type === "session.history" && m.tabId === "b" ? [m.items.at(-1)] : []))).toMatchObject([{ text: "Hello" }])
 })
+
+test("a tab that leaves a shared thread for a plugin's leaves the queue to the tab that still shows it", async () => {
+  const project = tempFolder("shared-leave")
+  const { window, claude, sent } = openWithAgents({ tabs: [tab("a", project), tab("b", project)], threads: {}, recent: [] })
+  await send(window, "a", "Go")
+  await ask(window, { type: "thread.resume", tabId: "b", agent: "claude", threadId: "claude-session" })
+  await send(window, "b", "Later", "queue")
+  await window.sessions.openKey("a", { key: "x.one" })
+  expect(sent.filter((message) => message.type === "session.unsent")).toEqual([])
+  expect(tabQueue(window, "a").messages).toEqual([])
+  expect(tabQueue(window, "b")).toMatchObject({ messages: [{ text: "Later" }], held: false })
+  claude.sessions[0]!.finish()
+  await until(() => claude.calls.includes("send Later"))
+  expect(claude.calls).toEqual(["send Go", "send Later"])
+})
+
+test("open_diff reads the checkout the session works in, and shows it in the tab in front", async () => {
+  const { repo, worktree, agent, window, sent, tools: sessions, tabIn } = openInRepo()
+  await send(window, "a", "Go")
+  const tabs = [tabIn(repo.dir), { ...tabIn(worktree), id: "b" }]
+  await saveTabs(window, tabs, "a")
+  await ask(window, { type: "thread.resume", tabId: "b", agent: "claude", threadId: "claude-session" })
+  await saveTabs(window, tabs, "b")
+  repo.write("a.txt", "main\n")
+  writeFileSync(join(worktree, "fix.txt"), "fix\n")
+  const tools = sessions.toolsFor(agent.sessions[0]!.options.tools!.authorization)!, signal = new AbortController().signal
+  const shows = async (path: string) => {
+    await tools.call("open_diff", { path }, signal)
+    expect(sent.findLast((message) => message.type === "review.show")).toEqual({ type: "review.show", tabId: "b", scope: "git", path: basename(path) })
+  }
+  await shows(join(repo.dir, "a.txt"))
+  await expect(tools.call("open_diff", { path: "fix.txt" }, signal)).rejects.toThrow("Those are, from the repo's root: a.txt.")
+  await tools.call("open_file", { path: "a.txt" }, signal)
+  expect(sent.findLast((message) => message.type === "file.show")).toEqual({ type: "file.show", tabId: "b", path: join(repo.dir, "a.txt") })
+
+  await tools.call("move_to_worktree", { path: worktree }, signal)
+  await shows(join(worktree, "fix.txt"))
+})
+
+test("removing a worktree leaves a session in another checkout and its queue alone", async () => {
+  const repo = gitRepo({ "a.txt": "one\n" }), side = join(tempFolder("shared-stays"), "side")
+  repo.git("worktree", "add", "-q", "-b", "side", side)
+  const { window, claude } = openWithAgents({ tabs: [tab("a", side), tab("b", repo.dir)], active: "a", threads: {}, recent: [] })
+  await send(window, "b", "Go")
+  await ask(window, { type: "thread.resume", tabId: "a", agent: "claude", threadId: "claude-session" })
+  await send(window, "b", "Later", "queue")
+  await ask(window, { type: "worktree.remove", tabId: "a" })
+  expect(existsSync(side)).toBe(false)
+  expect(claude.calls).toEqual(["send Go"])
+  expect(tabQueue(window, "b")).toMatchObject({ messages: [{ text: "Later" }], held: false })
+  await saveTabs(window, [tab("b", repo.dir)], "b")
+  claude.sessions[0]!.finish()
+  await until(() => claude.calls.includes("send Later"))
+  expect(claude.sessions).toHaveLength(1)
+})
+
+test("removing the worktree a session is to move to ends the session, since its agent already works there", async () => {
+  const repo = gitRepo({ "a.txt": "one\n" }), side = join(tempFolder("shared-moving"), "side")
+  repo.git("worktree", "add", "-q", "-b", "side", side)
+  const { window, agent } = openHandingBack({ tabs: [tab("a", side), tab("b", repo.dir)], threads: {}, recent: [] })
+  await send(window, "b", "Go")
+  await ask(window, { type: "thread.resume", tabId: "a", agent: "claude", threadId: "claude-session" })
+  await send(window, "b", "Later", "queue")
+  agent.sessions[0]!.options.onMoved!(side)
+  await ask(window, { type: "worktree.remove", tabId: "a" })
+  expect(agent.calls).toEqual(["send Go", "close"])
+  expect(tabQueue(window, "b")).toMatchObject({ messages: [{ text: "Later" }], held: true })
+})

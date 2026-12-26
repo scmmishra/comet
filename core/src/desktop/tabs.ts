@@ -38,8 +38,7 @@ export class Tabs {
     "worktree.check": async ({ tabId }, reply) => reply({ type: "worktree.losses", tabId, ...(await worktreeLosses((await this.requireRemovable(tabId)).project)) }),
     "worktree.remove": async ({ tabId }, reply) => {
       const { project, root } = await this.requireRemovable(tabId)
-      // The folder goes, so its session ends even if a tab in another folder shows the thread. What waits there waits for the user.
-      this.store.setQueueHeld(tabId, true); this.sessions.endSession(tabId); this.sessions.close(tabId); this.sessions.closeUnshownFor(project); this.retainTerminals(tabId); this.hooks.worktreeGoing(root); this.hooks.projectClosed?.(project)
+      this.sessions.closeWorktreeTab(tabId, root); this.sessions.closeUnshownFor(project); this.retainTerminals(tabId); this.hooks.worktreeGoing(root); this.hooks.projectClosed?.(project)
       await removeWorktree(project); reply({ type: "worktree.removed", tabId })
     },
   }

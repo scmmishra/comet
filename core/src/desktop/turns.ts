@@ -1,4 +1,4 @@
-import { REVIEW_SCOPES, type ChangedFile, type FileChange, type ReviewScope, type ThreadItem } from "@comet/protocol"
+import { REVIEW_SCOPES, type ChangedFile, type ReviewScope, type ThreadItem } from "@comet/protocol"
 import { resultMessage } from "../engine/turn-items"
 import { branchBase, capture, captureWithin, changesSinceWithRev, checkpointChanges, checkpointSummary, headTree, releaseCheckpoints, type ChangesWithRev } from "../engine/git/checkpoints"
 import { errorMessage } from "../platform/errors"
@@ -10,6 +10,8 @@ import type { Store } from "./store"
 
 const reviewAborted = () => Object.assign(new Error("Review was aborted."), { name: "AbortError" })
 const changesItem = (message: string, files: readonly ChangedFile[]): ThreadItem => ({ type: "changes", id: `changes:${message}`, files })
+// Until a thread moves, its agent already works in the folder it moves to. The turns behind it ran in the folder it leaves.
+export const reviewFolderFor = (project: string, movingTo: string | undefined, scope: ReviewScope) => (scope === "git" || scope === "branch" ? (movingTo ?? project) : project)
 
 export class Turns {
   // Each by thread id. A turn is recorded in its session's folder, since a tab in another folder may show the thread.
@@ -20,7 +22,7 @@ export class Turns {
   readonly handlers: Handlers<"review.get"> = {
     "review.get": async ({ tabId, scope, rev }, reply, signal) => {
       if (!REVIEW_SCOPES.includes(scope)) throw new Error(`Review has no scope called “${scope}”.`)
-      const { dir, rev: nextRev, unchanged, files } = await this.reviewWithRev(tabId, scope, rev, signal)
+      const { dir, rev: nextRev, unchanged, files } = await this.reviewFor(this.store.threadIdOf(tabId) ?? "", this.store.projectOf(tabId), this.movingTo(tabId), scope, rev, signal)
       return reply({ type: "review", tabId, scope, dir, ...(nextRev !== undefined ? { rev: nextRev } : {}), ...(unchanged ? { unchanged: true } : {}), files })
     },
   }
@@ -56,13 +58,6 @@ export class Turns {
         clearTimeout(timer)
       }
     }
-  }
-  /** A Git failure, such as a diff too large to read, reaches the user and never reads as no changes. */
-  async review(tabId: string, scope: ReviewScope): Promise<FileChange[]> { return (await this.reviewWithRev(tabId, scope)).files }
-  // Until a thread moves, its agent already works in the folder it moves to. The turns behind it ran in the folder it leaves.
-  reviewFolder(tabId: string, scope: ReviewScope): string {
-    const project = this.store.projectOf(tabId)
-    return scope === "git" || scope === "branch" ? (this.movingTo(tabId) ?? project) : project
   }
   begin(tabId: string): Promise<void> | undefined {
     if (this.store.threadRow(tabId)?.threadStart) return undefined
@@ -132,21 +127,21 @@ export class Turns {
     })
   }
 
-  async reviewWithRev(tabId: string, scope: ReviewScope, knownRev?: string, signal?: AbortSignal): Promise<ChangesWithRev & { readonly dir: string }> {
+  /** A Git failure, such as a diff too large to read, reaches the user and never reads as no changes. */
+  async reviewFor(threadId: string, project: string, movingTo: string | undefined, scope: ReviewScope, knownRev?: string, signal?: AbortSignal): Promise<ChangesWithRev & { readonly dir: string }> {
     if (signal?.aborted) throw reviewAborted()
-    const project = this.reviewFolder(tabId, scope), dir = checkoutRoot(project) ?? project
+    const folder = reviewFolderFor(project, movingTo, scope), dir = checkoutRoot(folder) ?? folder
     const read = <T>(p: Promise<T>) => p.catch((e) => { if (signal?.aborted) throw e; throw new Error(`Review could not read the changes. ${errorMessage(e)}`) })
     if (scope === "thread" || scope === "turn") {
-      const threadId = this.store.threadIdOf(tabId) ?? ""
       await this.ends.get(threadId)
       if (signal?.aborted) throw reviewAborted()
       const failure = this.failures.get(threadId)
       if (failure?.current()) throw new Error(`Review could not read the changes. ${failure.why}`)
-      const row = this.store.threadRow(tabId), from = scope === "thread" ? row?.threadStart : row?.turnFrom, to = row?.turnTo
+      const row = this.store.loopStore.getThreadById(threadId), from = scope === "thread" ? row?.threadStart : row?.turnFrom, to = row?.turnTo
       const rev = from && to ? `${from}:${to}` : "empty"
       if (knownRev && knownRev === rev) return { dir, rev, unchanged: true, files: [] }
-      return { dir, rev, unchanged: false, files: from && to ? await read(checkpointChanges(project, from, to, signal)) : [] }
+      return { dir, rev, unchanged: false, files: from && to ? await read(checkpointChanges(folder, from, to, signal)) : [] }
     }
-    return { dir, ...(await read(changesSinceWithRev(project, scope === "git" ? headTree : branchBase, knownRev, signal))) }
+    return { dir, ...(await read(changesSinceWithRev(folder, scope === "git" ? headTree : branchBase, knownRev, signal))) }
   }
 }
