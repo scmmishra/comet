@@ -11,10 +11,10 @@ import {
   type CometSettings,
   type CoreMessage,
   type DevicesState,
+  type EarlierSubagent,
   type McpServer,
   type QueuedMessage,
   type Subagent,
-  type SubagentMeta,
   type TabInfo,
   type ThreadEvent,
   type Welcome,
@@ -34,7 +34,7 @@ export interface TabView {
   rowPatches: number
   sessionUpdates: Extract<CoreMessage, { type: "thread.session" }>[]
   subagents: Map<string, Subagent>
-  earlier: readonly SubagentMeta[]
+  earlier: readonly EarlierSubagent[]
   queue: QueuedMessage[]
   queueHeld: boolean
 }

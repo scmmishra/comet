@@ -37,7 +37,7 @@ describe("SubagentList.take", () => {
 
 describe("a new turn", () => {
   test("moves the tasks of a tree that ended to the record, and drops an agent's own subagent", () => {
-    const list = listOf(task("a", { startedAt: 1 }), task("b", { parentId: "a", status: "failed", startedAt: 2 }), meta("own"))
+    const list = listOf(task("a", { startedAt: 1, prompt: "Look" }), task("b", { parentId: "a", status: "failed", startedAt: 2 }), meta("own"))
     list.take({ kind: "subagent.items", id: "a", items: [text("x")] })
     const record = { kind: "subagents.earlier", subagents: [task("b", { parentId: "a", status: "failed", startedAt: 2 }), task("a", { startedAt: 1 })] } as const
     expect(list.newTurn()).toEqual([{ kind: "subagents.drop", ids: ["a", "b", "own"] }, record])
@@ -63,14 +63,17 @@ describe("a new turn", () => {
 
 test("a saved task that goes on brings its whole tree back with its items, and leaves the rest of the record", () => {
   const saved = [task("a"), task("b", { parentId: "a" }), task("c", { parentId: "b" }), task("other")]
-  const list = new SubagentList(saved, (id) => [text(`${id}-1`)])
+  const full = (id: string) => ({ ...saved.find((s) => s.id === id)!, prompt: `Do ${id}`, items: [text(`${id}-1`)] })
+  const list = new SubagentList(saved, (ids) => ids.map(full))
+  expect([list.find("a"), list.find("none")]).toEqual([full("a"), undefined])
   const goes = { kind: "subagent.meta", subagent: task("b", { parentId: "a", status: "running" }) } as const
   expect(list.take(goes)).toEqual([
-    ...saved.slice(0, 3).map((s) => ({ kind: "subagent" as const, subagent: { ...s, items: [text(`${s.id}-1`)] } })),
+    ...saved.slice(0, 3).map((s) => ({ kind: "subagent" as const, subagent: full(s.id) })),
     { kind: "subagents.earlier", subagents: [task("other")] },
     goes,
   ])
   expect(shown(list)[1]).toEqual({ ...goes.subagent, items: [text("b-1")] })
+  expect(list.find("b")).toEqual(shown(list)[1])
   expect(list.newTurn()).toEqual([])
   list.take({ kind: "subagent.meta", subagent: saved[1]! })
   expect(earlier(list.newTurn())).toEqual([["other", "a", "b", "c"]])

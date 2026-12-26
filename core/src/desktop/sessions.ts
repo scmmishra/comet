@@ -46,7 +46,7 @@ interface Starting extends Message { newWorktree?: boolean; settled?: "removed" 
 class Unsent extends Error { constructor(override readonly cause: unknown, readonly settled?: "waits" | Starting["settled"]) { super(errorMessage(cause)) } }
 export interface SessionHooks {
   readonly broadcast: Send; readonly agents: Pick<Agents, "get" | "all"> & { readonly store?: LoopStore }
-  readonly delegations: Pick<Delegations, "open" | "closeUnder" | "saved" | "savedItems">; readonly tools: Pick<ToolSessions, "open">; readonly mcpGateway?: McpGateway
+  readonly delegations: Pick<Delegations, "open" | "closeUnder" | "saved" | "savedInFull">; readonly tools: Pick<ToolSessions, "open">; readonly mcpGateway?: McpGateway
   readonly stale: (project: string, part: ProjectPart) => void; readonly turnEnded: (tabId: string, threadKey: string, outcome: TurnOutcome) => void
   readonly projectClosed?: (project: string) => void
   readonly onActiveTurnsChanged?: () => void
@@ -82,8 +82,9 @@ export class Sessions {
     "tasks.stop": async ({ tabId, ids }) => { const l = this.liveOf(tabId); if (!l) return; const rest = ids.filter((id) => !l.handoffs.stopTask(id)); this.syncCanStop(l); if (rest.length) await l.session.stopTasks?.(rest) },
     "subagent.load": ({ tabId, id }, reply) => {
       const threadId = this.store.threadIdOf(tabId)
-      if (!threadId || !this.store.loopStore.tasksUnder(threadId).some((task) => task.id === id)) throw new Error("Comet could not find that subagent in this thread.")
-      reply({ type: "subagent.loaded", tabId, id, items: this.hooks.delegations.savedItems(id) })
+      const subagent = threadId && (this.sessions.get(threadId)?.liveState.subagents ?? this.savedList(threadId)).find(id)
+      if (!subagent) throw new Error("Comet could not find that subagent in this thread.")
+      reply({ type: "subagent.loaded", tabId, subagent })
     },
     "permission.answer": ({ tabId, requestId, answer }) => { const l = this.liveOf(tabId); if (l && !l.handoffs.answerPermission(requestId, answer)) l.session.answerPermission(requestId, answer) },
     "question.answer": ({ tabId, requestId, answers }) => { const l = this.liveOf(tabId); if (l && !l.handoffs.answerQuestion(requestId, answers)) l.session.answerQuestion(requestId, answers) },
@@ -107,13 +108,19 @@ export class Sessions {
   liveItemIds(tabId: string): ReadonlySet<string> { return this.liveOf(tabId)?.liveState.itemIds() ?? new Set() }
   // Deltas still in the coalescer would reach a client twice: once in the merged items and again when they flush.
   mergeLiveItems(tabId: string, persisted: readonly ThreadItem[]): ThreadItem[] { this.flush(tabId); return this.liveOf(tabId)?.liveState.mergeItems(persisted) ?? [...persisted] }
-  // Sends the session's state that no item carries. A client drops that state with every `session.history`, so each one
+  /** The row whose tasks a thread takes once its next agent takes over, so one that goes back first still has them. A thread still open in another tab keeps them. */
+  private takesFrom(threadId: string) { const row = this.store.loopStore.getThreadById(threadId), from = row && tasksFrom(row); return from && !this.sessions.has(from) ? from : undefined }
+  private savedList(threadId: string) {
+    const { delegations } = this.hooks, owners = [this.takesFrom(threadId) ?? [], threadId].flat()
+    return new SubagentList(owners.flatMap((id) => delegations.saved(id)), (ids) => owners.flatMap((id) => delegations.savedInFull(id, ids)))
+  }
+  // Sends the session's state that no item carries, and the record of earlier turns also when no session is open. A client drops that state with every `session.history`, so each one
   // sent for a tab that may have a live session is followed by this.
   catchUp(tabId: string, send: Send, includeRequests = false) {
-    const l = this.liveOf(tabId)
-    if (!l) return
-    for (const event of l.liveState.catchUpEvents(l.handoffs.pending(), includeRequests)) send({ type: "session.event", tabId, event })
-    if (l.move) send({ type: "tab.moving", tabId, project: l.move })
+    const l = this.liveOf(tabId), threadId = this.store.threadIdOf(tabId)
+    const events = l ? l.liveState.catchUpEvents(l.handoffs.pending(), includeRequests) : threadId ? this.savedList(threadId).catchUpEvents() : []
+    for (const event of events) send({ type: "session.event", tabId, event })
+    if (l?.move) send({ type: "tab.moving", tabId, project: l.move })
   }
   // Tells when a task starts or ends between turns. A turn's own status carries the rest. A session that closes in a
   // turn may no longer be busy, and must not read as a turn that ended.
@@ -403,9 +410,8 @@ export class Sessions {
     const ls = this.store.loopStore, threadId = this.store.ensureThreadId(tab.id), found = this.sessions.get(threadId)
     if (found) return found
     const row = ls.getThreadById(threadId)!, { project } = tab
-    const { pluginKey: key, rewind, handoff } = row, agent = this.agent(tab.id), from = tasksFrom(row)
-    // The tasks go with a thread once its next agent takes over, so one that goes back first still has them. A thread still open in another tab keeps them.
-    if (from && !this.sessions.has(from)) ls.moveTasks(from, threadId)
+    const { pluginKey: key, rewind, handoff } = row, agent = this.agent(tab.id), from = this.takesFrom(threadId)
+    if (from) ls.moveTasks(from, threadId)
     let created: Live | undefined
     const early: (() => void)[] = []
     const onceReady = (run: (live: Live) => void) => (created ? run(created) : void early.push(() => run(created!)))
@@ -456,7 +462,7 @@ export class Sessions {
         this.store.prependQueueFor(threadId, restored, live.closing || undefined)
       }),
     })
-    created = { threadId, project, pluginKey: key, agent: agent.id, session, handoffs, tools, liveState: new LiveState(new SubagentList(this.hooks.delegations.saved(threadId), (id) => this.hooks.delegations.savedItems(id))), receipts: new Receipts(), settings: tab, lastTab: tab.id }
+    created = { threadId, project, pluginKey: key, agent: agent.id, session, handoffs, tools, liveState: new LiveState(this.savedList(threadId)), receipts: new Receipts(), settings: tab, lastTab: tab.id }
     this.sessions.set(threadId, created)
     this.push(threadId, created.liveState.subagents.catchUpEvents())
     for (const run of early.splice(0)) run()

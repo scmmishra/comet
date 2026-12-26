@@ -1,11 +1,10 @@
-import type { Subagent, SubagentMeta, ThreadEvent, ThreadItem } from "@comet/protocol"
-import { toMeta } from "../engine/subagents"
+import type { EarlierSubagent, Subagent, ThreadEvent } from "@comet/protocol"
 import { upsert } from "../engine/turn-items"
 
 type SubagentEvent = Extract<ThreadEvent, { kind: `subagent${"" | ".meta" | ".items" | ".items.remove"}` }>
 
 /** The first of a subagent and those above it whose parent is not in the list. */
-function rootOf(list: ReadonlyMap<string, SubagentMeta>, { id, parentId }: SubagentMeta): string {
+function rootOf(list: ReadonlyMap<string, EarlierSubagent>, { id, parentId }: EarlierSubagent): string {
   const parent = parentId === undefined ? undefined : list.get(parentId)
   return parent ? rootOf(list, parent) : id
 }
@@ -13,11 +12,14 @@ function rootOf(list: ReadonlyMap<string, SubagentMeta>, { id, parentId }: Subag
 /** The subagents of a live session: this turn's, and the saved tasks of the trees that ended before it. Each method returns what the clients are to hear. */
 export class SubagentList {
   private readonly now = new Map<string, Subagent>()
-  private readonly earlier: Map<string, SubagentMeta>
-  constructor(saved: readonly SubagentMeta[] = [], private readonly savedItems: (id: string) => readonly ThreadItem[] = () => []) { this.earlier = new Map(saved.map((task) => [task.id, task])) }
+  private readonly earlier: Map<string, EarlierSubagent>
+  constructor(saved: readonly EarlierSubagent[] = [], private readonly readSaved: (ids: readonly string[]) => readonly Subagent[] = () => []) { this.earlier = new Map(saved.map((task) => [task.id, task])) }
 
   get size() { return this.now.size }
   get running() { return [...this.now.values()].some(({ status }) => status === "running") }
+
+  /** One of either in full, as it is now. */
+  find(id: string): Subagent | undefined { return this.now.get(id) ?? (this.earlier.has(id) ? this.readSaved([id])[0] : undefined) }
 
   take(event: SubagentEvent): ThreadEvent[] {
     if (event.kind === "subagent" || event.kind === "subagent.meta") {
@@ -49,14 +51,14 @@ export class SubagentList {
     if (!gone.length) return []
     const tasks = gone.filter(({ agent }) => agent)
     for (const { id } of gone) this.now.delete(id)
-    for (const task of tasks) this.earlier.set(task.id, toMeta(task))
+    for (const { items: _, prompt: __, ...task } of tasks) this.earlier.set(task.id, task)
     return [{ kind: "subagents.drop", ids: gone.map(({ id }) => id) }, ...(tasks.length ? [this.record()] : [])]
   }
   // A task that goes on brings its whole tree along, so no task shows away from its parent.
   private bringBack(id: string): ThreadEvent[] {
     const task = this.earlier.get(id)
     if (!task) return []
-    const root = rootOf(this.earlier, task), tree = [...this.earlier.values()].filter((s) => rootOf(this.earlier, s) === root).map((s) => ({ ...s, items: this.savedItems(s.id) }))
+    const root = rootOf(this.earlier, task), tree = this.readSaved([...this.earlier.values()].flatMap((s) => (rootOf(this.earlier, s) === root ? [s.id] : [])))
     for (const s of tree) { this.earlier.delete(s.id); this.now.set(s.id, s) }
     return [...this.shown(tree), this.record()]
   }

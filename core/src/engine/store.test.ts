@@ -735,11 +735,9 @@ test("a version 6 database dates each task's latest run by the message that bega
   expect(upgraded.getThreadById("broken")!.task).toBeUndefined()
 })
 
-test("reads what each task was first asked and how often it used a tool", () => {
+test("counts how often each task used a tool", () => {
   const store = openStore(":memory:"), [a, none] = [store.createThread({ project: "/repo", task: TASK }), store.createThread({ project: "/repo", task: TASK })]
   store.upsertItemById(a, { type: "text", id: "t", text: "Early", done: true })
-  for (const id of ["u1", "u2"]) store.upsertItemById(a, { type: "user", id, text: `Ask ${id}` })
   for (const id of ["x1", "x2"]) store.upsertItemById(a, { type: "tool", id, name: "Read", summary: "a.ts", kind: "read", label: "Read a.ts" })
-  expect(store.taskWork([a, none])).toEqual(new Map([[a, { prompt: "Ask u1", toolUses: 2 }], [none, { prompt: null, toolUses: 0 }]]))
-  expect(store.taskWork([])).toEqual(new Map())
+  expect([store.toolUses([a, none]), store.toolUses([])]).toEqual([new Map([[a, 2]]), new Map()])
 })

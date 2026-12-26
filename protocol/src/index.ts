@@ -228,7 +228,7 @@ export type ThreadEvent =
   /** These subagents leave this turn's list. */
   | { readonly kind: "subagents.drop"; readonly ids: readonly string[] }
   /** The saved record of the thread, newest first: the delegated tasks of every tree that ended before this turn. It replaces the one before. A tree that goes on leaves it, and each of its tasks comes back as a `subagent`. */
-  | { readonly kind: "subagents.earlier"; readonly subagents: readonly SubagentMeta[] }
+  | { readonly kind: "subagents.earlier"; readonly subagents: readonly EarlierSubagent[] }
   | { readonly kind: "background"; readonly tasks: readonly BackgroundTask[] }
   | { readonly kind: "stopping"; readonly since: number; readonly unresponsive: boolean }
   | { readonly kind: "retry"; readonly attempt: number; readonly maxRetries?: number; readonly delayMs: number; readonly error: string }
@@ -265,6 +265,8 @@ export interface Subagent {
 }
 
 export type SubagentMeta = Omit<Subagent, "items">
+/** A task in the record of earlier turns. `subagent.load` gets the whole of it. */
+export type EarlierSubagent = Omit<SubagentMeta, "prompt">
 
 export interface Space {
   readonly name: string
@@ -1027,7 +1029,7 @@ export type CoreMessage =
   // The items just above `before`, oldest first. Every field comes before `items`, so a client that cannot read the
   // frame still finds them in its head.
   | { readonly type: "session.older"; readonly tabId: string; readonly before: string; readonly older?: string; readonly items: readonly ThreadItem[] }
-  | { readonly type: "subagent.loaded"; readonly tabId: string; readonly id: string; readonly items: readonly ThreadItem[]; readonly reqId?: string }
+  | { readonly type: "subagent.loaded"; readonly tabId: string; readonly subagent: Subagent; readonly reqId?: string }
   | { readonly type: "plugin.ops"; readonly plugin: string; readonly ops: readonly UiOp[]; readonly reset?: boolean }
   | { readonly type: "layout"; readonly tabId: string; readonly layout: TabLayout }
   | { readonly type: "panel.show"; readonly tabId: string; readonly id: string }

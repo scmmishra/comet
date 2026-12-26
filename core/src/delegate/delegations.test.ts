@@ -877,10 +877,10 @@ test("a task is a saved child of the thread that delegates, with its items and i
   const answer = call({ agent: "codex", task: "Review the login form.", effort: "high", title: "Review login" })
   const { id } = last()
   expect(saved()).toMatchObject({ id, parentThreadId: threadId, agent: "codex", title: "Review login", project: APP, nativeSessionId: "codex-session" })
-  expect(saved().task).toEqual({ model: "default", effort: "high", run: 1, startedAt: expect.any(Number) })
+  expect(saved().task).toEqual({ model: "default", modelName: "GPT-6 Astra", effort: "high", run: 1, startedAt: expect.any(Number) })
   answered(codex.sessions[0]!, "Two bugs.\nBoth in validate().")
   await answer
-  expect(saved().task).toEqual({ model: "default", effort: "high", run: 1, startedAt: expect.any(Number) })
+  expect(saved().task).toEqual({ model: "default", modelName: "GPT-6 Astra", effort: "high", run: 1, startedAt: expect.any(Number) })
   expect(savedRun()).toEqual({ run: 1, status: "completed", summary: "Two bugs.\nBoth in validate().", at: expect.any(Number), delivered: true })
   expect(store.getItemsById(id).map((item) => item.type)).toEqual(["user", "text", "result"])
   expect(store.list("codex", APP)).toEqual([])
@@ -1220,7 +1220,7 @@ test("a task that goes on in the thread's next session keeps its facts, items an
   expect(last().toolUses).toBe(2)
 })
 
-test("a task whose run was cut off with no result reads as stopped, on the model id once its agent does not list it", async () => {
+test("a task whose run was cut off with no result reads as stopped, on the model id when its name was never saved", async () => {
   const { store, threadId, service } = await delegations()
   store.createThread({ id: "cut", project: APP, agent: "codex", title: "Old", parentThreadId: threadId, task: { model: "gone-model", run: 2, startedAt: 7 } })
   store.saveTaskRun("cut", { run: 1, status: "completed", summary: "First.", at: 5 })
@@ -1704,12 +1704,12 @@ test("the store shows the tasks under a thread at any depth as they showed live,
   session(2).emit({ kind: "item", item: { type: "tool", id: "t1", name: "Bash", summary: "ls", kind: "command", label: "Ran ls" } })
   for (const at of [0, 1]) say(session(at), "early", "I wait.")
   for (const at of [2, 1, 0]) { say(session(at), `x${at}`, `Answer ${at}.`); await Bun.sleep(0) }
-  const saved = service.saved(threadId), live = ids.map((id) => { const { items: _, ...meta } = latest(id); return meta })
+  const saved = service.saved(threadId), live = ids.map((id) => { const { items: _, prompt: __, ...meta } = latest(id); return meta })
   expect(saved.toSorted((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id))).toEqual(live)
   expect(live.map(({ parentId, summary, toolUses }) => [parentId, summary, toolUses])).toEqual([[undefined, "Answer 0.", 0], [ids[0], "Answer 1.", 0], [ids[1], "Answer 2.", 1]])
-  expect(service.savedItems(ids[2]!).map(({ id }) => id)).toEqual(latest(ids[2]!).items.map(({ id }) => id))
+  expect(service.savedInFull(threadId, [...ids, "thr_none"])).toEqual(ids.map(latest))
   store.deleteById(threadId)
-  expect([service.saved(threadId), service.savedItems(ids[2]!)]).toEqual([[], []])
+  expect([service.saved(threadId), service.savedInFull(threadId, ids)]).toEqual([[], []])
 })
 
 test("a result is steered into the turn of the task that waits for it", async () => {

@@ -1298,8 +1298,7 @@ pub enum CoreMessage {
     #[serde(rename = "subagent.loaded", rename_all = "camelCase")]
     SubagentLoaded {
         tab_id: String,
-        id: String,
-        items: Vec<ThreadItem>,
+        subagent: Subagent,
         #[serde(default)]
         req_id: Option<String>,
     },

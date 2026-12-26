@@ -1,7 +1,7 @@
 import type { Subagent, SubagentMeta, ThreadItem } from "@comet/protocol"
 import type { Emit } from "./driver"
 
-export const toMeta = ({ items: _, ...meta }: Subagent): SubagentMeta => meta
+const toMeta = ({ items: _, ...meta }: Subagent): SubagentMeta => meta
 
 interface TrackedSubagent { subagent: Subagent; readonly items: Map<string, ThreadItem>; readonly tools: Set<string>; itemsDirty: boolean }
 

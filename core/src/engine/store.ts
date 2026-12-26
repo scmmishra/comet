@@ -20,8 +20,8 @@ export interface StoredHandoff { readonly from: string; readonly fromModel?: str
 export type TaskRunStatus = "completed" | "failed" | "cancelled" | "interrupted"
 /** `stoppedBy` says that the user stopped the run, and not the agent that delegated the task. */
 export interface StoredTaskResult { readonly run: number; readonly status: TaskRunStatus; readonly summary: string; readonly at: number; readonly output?: unknown; readonly stoppedBy?: "user"; readonly delivered?: true }
-/** `startedAt` is when its latest run began. */
-export interface StoredTask { readonly model: string; readonly effort?: string; readonly role?: string; readonly run: number; readonly startedAt: number; readonly requestId?: string }
+/** `startedAt` is when its latest run began, and `modelName` the name its model had then. A task last run before Comet kept the name has none. */
+export interface StoredTask { readonly model: string; readonly modelName?: string; readonly effort?: string; readonly role?: string; readonly run: number; readonly startedAt: number; readonly requestId?: string }
 
 export interface MirroredThreadMeta {
   readonly id: string; readonly agent?: AgentId; readonly nativeSessionId?: string; readonly project: string; readonly originProject: string; readonly title: string
@@ -117,6 +117,7 @@ export class LoopStore implements ThreadMirror {
       CREATE INDEX IF NOT EXISTS idx_threads_plugin_key ON threads(project, plugin_key) WHERE plugin_key IS NOT NULL AND deleted = 0;
       CREATE INDEX IF NOT EXISTS idx_threads_parent ON threads(parent_thread_id) WHERE parent_thread_id IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_items_thread_seq ON items(thread_id, seq);
+      CREATE INDEX IF NOT EXISTS idx_items_tools ON items(thread_id) WHERE kind = 'tool';
       CREATE INDEX IF NOT EXISTS idx_turn_changes_project_ended ON turn_changes(project, ended_at);
       CREATE INDEX IF NOT EXISTS idx_turn_checkpoints_project ON turn_checkpoints(project);
       CREATE INDEX IF NOT EXISTS idx_queue_owner_seq ON queue(owner_id, seq);
@@ -347,13 +348,10 @@ export class LoopStore implements ThreadMirror {
       (stmt) => new Map(stmt.all(...threadIds).map((row) => [row.thread_id, mapTaskRun(row)])),
     )
   }
-  /** What each task was first asked, and how often it used a tool. */
-  taskWork(threadIds: readonly string[]): Map<string, { readonly prompt: string | null; readonly toolUses: number }> {
+  /** How often each task used a tool. */
+  toolUses(threadIds: readonly string[]): Map<string, number> {
     if (this.closed || !threadIds.length) return new Map()
-    return this.withStmt<{ id: string; prompt: string | null; toolUses: number }, Map<string, { readonly prompt: string | null; readonly toolUses: number }>>(`
-      SELECT id, (SELECT payload_json ->> 'text' FROM items WHERE thread_id = threads.id AND kind = 'user' ORDER BY seq LIMIT 1) AS prompt, (SELECT COUNT(*) FROM items WHERE thread_id = threads.id AND kind = 'tool') AS toolUses
-      FROM threads WHERE id IN (${placeholders(threadIds)})
-    `, (stmt) => new Map(stmt.all(...threadIds).map(({ id, ...work }) => [id, work])))
+    return this.withStmt<{ thread_id: string; uses: number }, Map<string, number>>(`SELECT thread_id, COUNT(*) AS uses FROM items WHERE kind = 'tool' AND thread_id IN (${placeholders(threadIds)}) GROUP BY thread_id`, (stmt) => new Map(stmt.all(...threadIds).map((row) => [row.thread_id, row.uses])))
   }
   // Leaves out the summaries and outputs, which can be large and many.
   undeliveredTaskRuns(threadIds: readonly string[]): Map<string, Pick<StoredTaskResult, "run" | "status">[]> {

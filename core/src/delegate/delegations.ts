@@ -1,4 +1,4 @@
-import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionMode, type Question, type RunSettings, type SubagentMeta, type ThreadEvent, type ThreadItem } from "@comet/protocol"
+import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionMode, type Question, type RunSettings, type EarlierSubagent, type Subagent, type ThreadEvent } from "@comet/protocol"
 import { currentBranch } from "../engine/git/space"
 import { createWorktree } from "../engine/git/worktrees"
 import type { McpGateway, McpLease } from "../engine/mcp/gateway"
@@ -17,7 +17,7 @@ import { newsAbout, pointerNews, questionNews, reportNews, stopNews, type TaskNe
 import { withOutputAsk, type OutputAsk } from "./output"
 import { resultText, threadPage } from "./page"
 import { reports, taskEntry, taskResults, taskStatus, type LiveTask, type TaskStatus } from "./status"
-import { savedSubagents } from "./subagent"
+import { savedSubagent, savedSubagents } from "./subagent"
 import { DelegatedTask, runKey, type RunReport, type StopCause, type StopNote, type TasksUnder, type WaitEnd } from "./task"
 import { BACKGROUND_WAIT, CHILD_INSTRUCTION, DELEGATE, DELEGATE_TOOLS, INSTRUCTIONS, LIST_AGENTS, NO_COMMAND_MATCHED, SUBMIT_INSTRUCTIONS, SUBMIT_OUTPUT, TASK_ANSWER, TASK_CANCEL, TASK_READ, TASK_SEND, TASK_STATUS, TASK_WAIT, WAIT_INSTRUCTIONS } from "./tools"
 
@@ -100,9 +100,12 @@ export class Delegations {
   closeUnder(threadId: string) { for (const { id } of this.agents.store.tasksUnder(threadId)) this.live.get(id)?.close() }
 
   /** The tasks under a thread at any depth, as the store has them. */
-  saved(threadId: string): SubagentMeta[] { return savedSubagents(this.agents, this.agents.store.tasksUnder(threadId), threadId) }
-  /** The items a task showed while it was live. */
-  savedItems(id: string): ThreadItem[] { return this.agents.store.getItemsById(id).filter(({ type }) => type !== "user") }
+  saved(threadId: string): EarlierSubagent[] { return savedSubagents(this.agents.store, this.agents.store.tasksUnder(threadId), threadId) }
+  /** Those of them with these ids, in full. */
+  savedInFull(threadId: string, ids: readonly string[]): Subagent[] {
+    const rows = new Map(this.agents.store.tasksUnder(threadId).map((row) => [row.id, row]))
+    return ids.flatMap((id) => { const row = rows.get(id); return row ? [savedSubagent(this.agents.store, row, threadId)] : [] })
+  }
 
   private answer(thread: ThreadTasks, name: string, input: Record<string, unknown>, signal: AbortSignal): unknown {
     switch (name) {
@@ -205,7 +208,7 @@ export class Delegations {
   }
 
   /** `prompt` is what the task shows it was asked, unless the store has its first message. */
-  private launch({ host, tracker, launched }: ThreadTasks, { driver, info, settings, permissionMode }: ReturnType<Delegations["target"]>, row: MirroredThreadMeta, prompt: string): DelegatedTask {
+  private launch({ host, tracker, launched }: ThreadTasks, { driver, info, settings, modelName, permissionMode }: ReturnType<Delegations["target"]>, row: MirroredThreadMeta, prompt: string): DelegatedTask {
     const { id, title, project, nativeSessionId: resume, task: saved } = row
     if (!isProjectFolder(project)) throw new Error(`The message was not sent, since the task’s folder ${project} is gone.`)
     const { store } = this.agents, { live } = this, { gateway, idleMs = IDLE_CLOSE_MS } = this.options, mcpProject = host.mcpProject ?? host.project, lease: McpLease = { settings: mcpProject, dir: project }, tell = ({ id, text }: TaskNews) => host.wake({ id, text: writtenFor(host, text) })
@@ -223,8 +226,8 @@ export class Delegations {
     // A task gets none of the tools that need a tab.
     const groups = [{ ...tasks.tools, instructions: `${tasks.tools.instructions}\n${CHILD_INSTRUCTION}` }, ...(gateway ? [mcpGatewayTools(gateway, lease)] : []), ...(driver.features.includes("background-wake") ? [waitTools(() => task)] : []), submitTools(() => task)]
     const tools = this.options.tools?.open(groups)
-    if (!tracker.has(id)) tracker.restore({ prompt, ...savedSubagents(this.agents, [row], host.isTask ? undefined : host.threadId)[0]!, items: this.savedItems(id) })
-    const task: DelegatedTask = new DelegatedTask({ id, run: saved!.run, driver, project, settings, tasks, idleMs, ...(resume ? { resume } : {}), ...(tools ? { tools: tools.server } : {}) }, store, tracker, {
+    if (!tracker.has(id)) tracker.restore({ prompt, ...savedSubagent(store, row, host.isTask ? undefined : host.threadId) })
+    const task: DelegatedTask = new DelegatedTask({ id, run: saved!.run, driver, project, settings, modelName, tasks, idleMs, ...(resume ? { resume } : {}), ...(tools ? { tools: tools.server } : {}) }, store, tracker, {
       permissionMode, closed: () => { live.delete(id); launched.delete(id); tools?.close(); gateway?.release(lease) }, request: (item) => host.emit({ kind: "item", item }),
       asked: (requestId) => tell(questionNews(id, requestId, questionNotice(id, title), shownLine("asked a question"))),
       ended: (report) => {
@@ -246,7 +249,7 @@ export class Delegations {
     const effort = chosen ?? (own?.effort && model.efforts.includes(own.effort) ? own.effort : undefined)
     const permissionMode = () => narrowed(host.settings().permissionMode, model.permissionModes)
     const settings: RunSettings = { agent: info.id, model: model.value, ...(effort ? { effort } : {}), permissionMode: permissionMode() }
-    return { driver, info, settings, permissionMode }
+    return { driver, info, settings, permissionMode, modelName: model.runs ?? model.label }
   }
 
   private status(thread: ThreadTasks, { task: id, run }: ReturnType<typeof readStatus>) {

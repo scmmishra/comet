@@ -127,7 +127,7 @@ describe("delegate over the wire", () => {
     await client.waitFor(() => doneTexts(client.tab("t1").items).some((t) => t.includes('Elicitation:{"action":"accept"')), 10_000, "the task goes on with the answer")
   }, 20_000)
 
-  test("a task leaves the list on the next turn for the earlier record, whose items load on request, also after a restart of the client", async () => {
+  test("a task leaves the list on the next turn for the earlier record, whose items load on request, and a client hears it with no session open, also after the core restarts", async () => {
     world = await startWireWorld()
     const client = await world.connect(), old = await world.connect({ minProtocol: 1, protocol: 1 })
     client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir })], active: "t1" })
@@ -137,15 +137,24 @@ describe("delegate over the wire", () => {
 
     client.send({ type: "session.send", tabId: "t1", text: "Thanks" })
     await client.waitFor(() => client.tab("t1").earlier.length > 0, 8000, "the record")
-    const { items, ...meta } = ended
+    const { items: _, prompt, ...meta } = ended
+    expect(prompt).toBe("Quick one")
     expect(client.tab("t1").earlier).toEqual([meta])
     expect(client.tab("t1").subagents.size).toBe(0)
-    expect(await client.request({ type: "subagent.load", tabId: "t1", id: meta.id })).toMatchObject({ type: "subagent.loaded", tabId: "t1", id: meta.id, items })
+    expect(await client.request({ type: "subagent.load", tabId: "t1", id: meta.id })).toMatchObject({ type: "subagent.loaded", tabId: "t1", subagent: ended })
     await expect(client.request({ type: "subagent.load", tabId: "t1", id: "thr_none" })).rejects.toThrow("Comet could not find that subagent in this thread.")
     expect(old.closed).toBe(false)
 
-    const other = await world.connect()
-    await other.waitFor(() => other.tab("t1").earlier.length > 0, 8000, "the record in the catch-up")
-    expect([other.tab("t1").earlier, other.tab("t1").subagents.size]).toEqual([[meta], 0])
+    const attached = async (label: string) => {
+      const other = await world!.connect()
+      await other.waitFor(() => other.tab("t1").earlier.length > 0, 8000, label)
+      expect([other.tab("t1").earlier, other.tab("t1").subagents.size]).toEqual([[meta], 0])
+      return other
+    }
+    await attached("the record of the open session")
+    await client.waitFor(() => !client.tab("t1").busy, 8000, "the second turn ends")
+    await world.restart()
+    const later = await attached("the record with no session open")
+    expect(await later.request({ type: "subagent.load", tabId: "t1", id: meta.id })).toMatchObject({ type: "subagent.loaded", subagent: ended })
   }, 20_000)
 })

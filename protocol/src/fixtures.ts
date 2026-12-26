@@ -392,10 +392,15 @@ export const CORE_MESSAGES = [
     tabId: "tab-1",
     event: {
       kind: "subagents.earlier",
-      subagents: [{ id: "thr_0", description: "Find the tests", agent: "claude", model: "Opus 5.5", status: "completed", background: false, startedAt: 1_700_000_000_000, endedAt: 1_700_000_060_000, summary: "Two files.", toolUses: 4, prompt: "Find them" }],
+      subagents: [{ id: "thr_0", description: "Find the tests", agent: "claude", model: "Opus 5.5", status: "completed", background: false, startedAt: 1_700_000_000_000, endedAt: 1_700_000_060_000, summary: "Two files.", toolUses: 4 }],
     },
   },
-  { type: "subagent.loaded", tabId: "tab-1", id: "thr_0", items: [{ type: "text", id: "t1", text: "Two files.", done: true }], reqId: "req-15" },
+  {
+    type: "subagent.loaded",
+    tabId: "tab-1",
+    subagent: { id: "thr_0", description: "Find the tests", agent: "claude", model: "Opus 5.5", status: "completed", background: false, startedAt: 1_700_000_000_000, endedAt: 1_700_000_060_000, summary: "Two files.", toolUses: 4, prompt: "Find them", items: [{ type: "text", id: "t1", text: "Two files.", done: true }] },
+    reqId: "req-15",
+  },
   {
     type: "session.history",
     tabId: "tab-1",

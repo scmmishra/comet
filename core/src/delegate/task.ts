@@ -40,7 +40,7 @@ export interface TasksUnder {
 }
 export interface TaskSpec {
   readonly id: string; readonly run: number; readonly driver: Driver; readonly project: string; readonly settings: RunSettings
-  readonly resume?: string; readonly tools?: McpEndpoint
+  readonly modelName: string; readonly resume?: string; readonly tools?: McpEndpoint
   readonly tasks: TasksUnder
   /** How long the session stays open with no run and no background command, in this task and the tasks under it. */
   readonly idleMs: number
@@ -223,10 +223,10 @@ export class DelegatedTask implements LiveTask {
     this.waitIdle()
     // The session is still reporting that its turn began, so the stop waits until it is done.
     if (this.stopped) { this.quiet = true; return queueMicrotask(() => { if (this.quiet) this.halt() }) }
-    const { id } = this.spec, run = ++this.run, startedAt = Date.now()
+    const { id, modelName } = this.spec, run = ++this.run, startedAt = Date.now()
     const saved = this.store.getThreadById(id)?.task
-    if (saved) this.store.updateThreadById(id, { task: { ...saved, run, startedAt } })
-    this.tracker.reopen(id, { startedAt })
+    if (saved) this.store.updateThreadById(id, { task: { ...saved, modelName, run, startedAt } })
+    this.tracker.reopen(id, { model: modelName, startedAt })
   }
   private ended(ending: RunOutcome, unread: readonly string[]) {
     this.waitIdle()

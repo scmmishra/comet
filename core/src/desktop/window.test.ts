@@ -1937,7 +1937,7 @@ test("a new turn moves a finished task to the earlier record, and the thread's n
   expect(claude.sessions).toHaveLength(2)
   expect(subagentEvents(sent)).toEqual([record] as never)
   await tools.toolsFor(claude.sessions[1]!.options.tools!.authorization)!.call("task_send", { task: id, message: "Fix them." }, new AbortController().signal)
-  expect(subagentEvents(sent).slice(1, 4)).toMatchObject([{ kind: "subagent", subagent: { id, status: "completed", items: [{ id: "x1" }, { type: "result" }] } }, { kind: "subagents.earlier", subagents: [] }, { kind: "subagent.meta", subagent: { id, status: "running" } }])
+  expect(subagentEvents(sent).slice(1, 4)).toMatchObject([{ kind: "subagent", subagent: { id, prompt: "Look", items: [{ id: "x1" }, { type: "result" }] } }, { kind: "subagents.earlier", subagents: [] }, { kind: "subagent.meta", subagent: { id, status: "running" } }])
 })
 
 test("a session that closes under its tab empties the subagent list, and keeps its tasks in the record", async () => {
@@ -1948,14 +1948,27 @@ test("a session that closes under its tab empties the subagent list, and keeps i
   expect(subagentEvents(sent).slice(-2)).toMatchObject([{ kind: "subagents.drop", ids: [id, "own"] }, { kind: "subagents.earlier", subagents: [{ id, status: "stopped" }] }])
 })
 
-test("the items of a saved task go only to a tab that shows its thread, also with no session open", async () => {
+test("a thread that waits for its next agent shows the record of the row it was handed from", async () => {
+  const delegating = await openDelegating(), { window, claude } = delegating, { answer, task } = await delegate(delegating), id = JSON.parse((await answer).text).task as string
+  task.finish()
+  claude.sessions[0]!.finish()
+  await settled(window, "a")
+  await saveTabs(window, [{ ...window.store.tab("a"), agent: "codex" }], "a")
+  const caught: CoreMessage[] = []
+  window.sessions.catchUp("a", (message) => caught.push(message))
+  expect(subagentEvents(caught)).toMatchObject([{ kind: "subagents.earlier", subagents: [{ id }] }])
+  const [record] = subagentEvents(caught)
+  expect(record?.kind === "subagents.earlier" && record.subagents[0]).not.toHaveProperty("parentId")
+})
+
+test("a saved task goes in full only to a tab that shows its thread, also with no session open", async () => {
   const project = tempFolder("agents"), { window } = openWithAgents({ tabs: [tab("a", project), tab("b", project)], threads: { a: { sessionId: "c1", agent: "claude" }, b: { sessionId: "c2", agent: "claude" } }, recent: [] })
   const ls = window.loopStore, child = ls.createThread({ project, agent: "codex", parentThreadId: window.store.threadIdOf("a")!, task: TASK }), deep = ls.createThread({ project, agent: "codex", parentThreadId: child, task: TASK })
   const said = { type: "text", id: "t1", text: "Two bugs.", done: true } as const
   for (const item of [{ type: "user", id: "u1", text: "Look" } as const, said]) ls.upsertItemById(deep, item)
   const replies: CoreMessage[] = [], load = (tabId: string, id: string) => window.handlers["subagent.load"]({ type: "subagent.load", tabId, id }, (message) => replies.push(message))
   load("a", deep)
-  expect(replies).toEqual([{ type: "subagent.loaded", tabId: "a", id: deep, items: [said] }])
+  expect(replies).toMatchObject([{ type: "subagent.loaded", tabId: "a", subagent: { id: deep, parentId: child, prompt: "Look", items: [said] } }])
   for (const [tabId, id] of [["b", deep], ["a", window.store.threadIdOf("a")!], ["none", deep]] as const) expect(() => load(tabId, id)).toThrow("Comet could not find that subagent in this thread.")
 })
 
