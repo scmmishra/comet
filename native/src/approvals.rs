@@ -7,6 +7,8 @@ use rune_theme_opencode::icons as ic;
 
 /// How long the tick or the struck command shows before the request leaves.
 const SHOWN: f64 = 0.26;
+/// How long a request that takes the place of another waits before its buttons work.
+const SETTLES: f64 = 0.26;
 /// How long an answer waits for the core to take it. After that the request asks again.
 const TAKEN_WITHIN: f64 = 2.0;
 const TRAVEL: Spring = rune::tok::motion::GLIDE;
@@ -93,10 +95,20 @@ struct Answered {
     until: f64,
 }
 
+/// The request on screen. One that takes the place of another has no live buttons for a moment, whoever answered the
+/// other, so a click meant for that one cannot answer this one.
+struct Front {
+    tab: String,
+    request: String,
+    live_at: f64,
+    live: bool,
+}
+
 #[derive(Default)]
 pub struct Approvals {
     menu: Option<String>,
     answered: Option<Answered>,
+    front: Option<Front>,
 }
 
 impl Approvals {
@@ -126,6 +138,27 @@ impl Comet {
 }
 
 pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
+    answered_poll(s, clock, tx) | front_poll(s, clock, tx)
+}
+
+fn front_poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
+    let shown = s.workspace.active.clone().and_then(|tab| shown(s, &tab).map(|(approval, ..)| (tab, approval.request)));
+    let Some((tab, request)) = shown else { return s.approvals.front.take().is_some() };
+    let same = |f: &Front| f.tab == tab && f.request == request;
+    if !s.approvals.front.as_ref().is_some_and(same) {
+        let replaces = s.approvals.front.as_ref().is_some_and(|f| f.tab == tab);
+        let live_at = if replaces { clock + SETTLES } else { clock };
+        s.approvals.front = Some(Front { tab, request, live_at, live: false });
+    }
+    let Some(front) = s.approvals.front.as_mut().filter(|f| !f.live) else { return false };
+    front.live = clock >= front.live_at;
+    if !front.live {
+        tx.wake_at(front.live_at);
+    }
+    front.live
+}
+
+fn answered_poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     let Some(answered) = &mut s.approvals.answered else { return false };
     if clock < answered.until {
         tx.wake_at(answered.until);
@@ -153,17 +186,20 @@ pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     true
 }
 
-pub fn dock(s: &Comet, info: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
-    let tab = info.id.as_str();
-    let answered = s.approvals.answered.as_ref().filter(|a| a.tab == tab);
+/// The request the dock shows, how many wait with it, and the answer it was given.
+fn shown(s: &Comet, tab: &str) -> Option<(Approval, usize, Option<Answer>)> {
     let mut waiting = s.threads.get(tab).into_iter().flat_map(|t| t.approvals());
-    let shown = match answered {
+    match s.approvals.answered.as_ref().filter(|a| a.tab == tab) {
         // A new request takes the place of one that is on its way out.
         Some(a) if a.stage == Stage::Shown => Some((a.approval.clone(), a.waiting, Some(a.answer))),
         _ => waiting.next().map(|first| (first, 1 + waiting.count(), None)),
-    };
+    }
+}
+
+pub fn dock(s: &Comet, info: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
+    let shown = shown(s, &info.id);
     let open = shown.is_some();
-    let content = shown.or_else(|| answered.map(|a| (a.approval.clone(), a.waiting, Some(a.answer))));
+    let content = shown.or_else(|| s.approvals.answered.as_ref().filter(|a| a.tab == info.id).map(|a| (a.approval.clone(), a.waiting, Some(a.answer))));
     col()
         .key(DOCK)
         .w_full()
@@ -199,7 +235,8 @@ fn request(s: &Comet, info: &TabInfo, approval: &Approval, waiting: usize, answe
         .child(head)
         .child(detail(approval, answer, k))
         .child(foot);
-    if answer.is_some() { content.inert() } else { content }
+    let live = s.approvals.front.as_ref().is_some_and(|f| f.live && f.tab == info.id && f.request == approval.request);
+    if answer.is_some() || !live { content.inert() } else { content }
 }
 
 fn detail(approval: &Approval, answer: Option<Answer>, k: &Kit) -> El {
@@ -422,6 +459,22 @@ mod tests {
         assert!(rt.find("approval-b").is_some() && rt.find("approval-a").is_none(), "then the next one asks");
         click(&mut rt, "decline");
         assert_eq!(answers(&rt), [("b".to_owned(), "decline".to_owned())]);
+    }
+
+    #[test]
+    fn a_click_meant_for_a_request_answered_elsewhere_answers_no_other() {
+        let mut rt = window(&["a", "b"]);
+        let (x, y) = rt.find("allow").unwrap();
+        send(&mut rt, item("a", COMMAND, true));
+        for _ in 0..12 {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(FRAME);
+        }
+        assert!(answers(&rt).is_empty(), "the next request came under the pointer");
+        frames(&mut rt, 30);
+        click(&mut rt, "allow");
+        assert_eq!(answers(&rt), [("b".to_owned(), "allow".to_owned())]);
     }
 
     #[test]
