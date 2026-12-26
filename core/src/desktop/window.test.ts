@@ -869,7 +869,7 @@ test("a tab that follows its thread back to another agent keeps the turn that ru
   expect(codex.calls).toEqual(["send Go"])
 })
 
-test("a rewind the agent resumes before hides the rewound messages, and the next session resumes there until its turn ends", async () => {
+test("a rewind the agent resumes before hides the rewound messages, and the next session resumes there until its agent goes on from it", async () => {
   const project = tempFolder("agents")
   const { window, sent, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
   claude.rewound = { empty: false, resumeAt: "a0" }
