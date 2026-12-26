@@ -240,6 +240,17 @@ extension [Int: UiNode] {
         keepMatches(in: root)
         return found ? shown : nil
     }
+
+    public func containsType(_ type: String, under root: Int) -> Bool {
+        var visited: Set<Int> = []
+        var stack = [root]
+        while let id = stack.popLast() {
+            guard visited.insert(id).inserted, let node = self[id] else { continue }
+            if node.type == type { return true }
+            stack.append(contentsOf: node.children)
+        }
+        return false
+    }
 }
 
 // MARK: - Props

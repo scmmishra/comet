@@ -54,6 +54,7 @@ struct PluginSplitView: View {
                 .padding(.horizontal, ThreadMetrics.inset)
                 .padding(.vertical, 12)
         }
+        .defaultScrollAnchor(store.plugins.containsMessages(activePanel) ? .bottom : .top)
         // Each panel starts at its own top instead of the last one's scroll offset.
         .id(activePanel.id)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

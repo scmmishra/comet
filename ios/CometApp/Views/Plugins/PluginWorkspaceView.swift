@@ -138,6 +138,7 @@ struct PluginWorkspaceView: View {
                 .padding(.horizontal, ThreadMetrics.inset)
                 .padding(.vertical, 12)
         }
+        .defaultScrollAnchor(store.plugins.containsMessages(panel) ? .bottom : .top)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(CometTheme.ground)
     }

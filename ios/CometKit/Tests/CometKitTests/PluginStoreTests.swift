@@ -2,6 +2,9 @@ import Foundation
 import Observation
 import Synchronization
 import Testing
+#if canImport(AppKit)
+import AppKit
+#endif
 @testable import CometKit
 
 private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
@@ -450,5 +453,43 @@ struct PluginDemoTests {
             #expect(store.plugins.layouts[tab.id]?.panels.isEmpty == false)
             #expect(!store.plugins.visibleCards(for: tab.id).isEmpty)
         }
+    }
+
+    @Test func `every plugin icon name maps to a valid symbol and no extra names remain`() throws {
+        let catalog = URL(filePath: #filePath)
+            .deletingLastPathComponent()
+            .appending(path: "../../../../protocol/src/icon-names.ts")
+            .standardized
+        let source = try String(contentsOf: catalog, encoding: .utf8)
+        let names = source.matches(of: #/"([a-z0-9-]+)"/#).map { String($0.output.1) }
+        #expect(names.count == 165)
+        #expect(Set(PluginIcons.symbols.keys) == Set(names))
+        #if canImport(AppKit)
+        let invalid = PluginIcons.symbols.filter { NSImage(systemSymbolName: $0.value, accessibilityDescription: nil) == nil }
+        #expect(invalid.isEmpty, "Invalid SF Symbols: \(invalid)")
+        #endif
+    }
+
+    @Test func `containsMessages detects nested messages nodes and tolerates cycles`() {
+        let plugins = PluginStore()
+        plugins.applyOps(plugin: "p", ops: [
+            .create(id: 1, type: "stack"),
+            .create(id: 2, type: "messages"),
+            .insert(parent: 1, id: 2, before: nil),
+            .create(id: 3, type: "list"),
+            .create(id: 4, type: "item"),
+            .insert(parent: 3, id: 4, before: nil),
+        ], reset: true)
+        #expect(plugins.containsMessages(DrawnView(id: "a", title: "Chat", plugin: "p", root: 1)))
+        #expect(!plugins.containsMessages(DrawnView(id: "b", title: "List", plugin: "p", root: 3)))
+
+        var cyclic: [Int: UiNode] = [
+            1: UiNode(type: "stack", children: [2]),
+            2: UiNode(type: "stack", children: [1]),
+        ]
+        #expect(!cyclic.containsType("messages", under: 1))
+        cyclic[2]?.children.append(3)
+        cyclic[3] = UiNode(type: "messages")
+        #expect(cyclic.containsType("messages", under: 1))
     }
 }

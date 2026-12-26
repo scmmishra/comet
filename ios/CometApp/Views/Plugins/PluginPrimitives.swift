@@ -99,7 +99,7 @@ struct PluginNodeView: View {
 
     @ViewBuilder
     private func stack(_ node: UiNode) -> some View {
-        let gap = CGFloat(node.number("gap") ?? 8)
+        let gap = CGFloat((node.number("gap") ?? 2) * 4)
         let layout = node.string("direction") == "row" && !shouldCollapseRow(node)
             ? AnyLayout(HStackLayout(alignment: .center, spacing: gap))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: gap))
@@ -276,7 +276,7 @@ private struct PluginItemIcon: View {
         } else if let url = image.flatMap(Self.remoteURL) {
             framed(AsyncImage(url: url) { $0.resizable().scaledToFill() } placeholder: { CometTheme.fill2 })
         } else if let icon {
-            Image(systemName: PluginIcon.symbol(for: icon))
+            Image(systemName: PluginIcons.symbol(for: icon))
                 .cometFont(14)
                 .foregroundStyle(CometTheme.fg2)
                 .frame(width: 20)
@@ -441,50 +441,5 @@ struct PluginBadgeView: View {
         case "purple": CometTheme.purple
         default: nil
         }
-    }
-}
-
-enum PluginIcon {
-    private static let fallback = "square.grid.2x2"
-    private static let symbols = [
-        "inbox": "tray",
-        "mail": "envelope",
-        "message": "message",
-        "message-square": "text.bubble",
-        "chat": "bubble.left.and.bubble.right",
-        "github": "chevron.left.forwardslash.chevron.right",
-        "git-pull-request": "arrow.triangle.pull",
-        "pull-request": "arrow.triangle.pull",
-        "git-branch": "arrow.triangle.branch",
-        "branch": "arrow.triangle.branch",
-        "check": "checkmark",
-        "check-circle": "checkmark.circle",
-        "alert": "exclamationmark.triangle",
-        "alert-circle": "exclamationmark.circle",
-        "alert-triangle": "exclamationmark.triangle",
-        "x-circle": "xmark.circle",
-        "external-link": "arrow.up.right.square",
-        "link": "link",
-        "file": "doc",
-        "file-diff": "plus.forwardslash.minus",
-        "diff": "plus.forwardslash.minus",
-        "code": "chevron.left.forwardslash.chevron.right",
-        "book": "book.closed",
-        "book-open": "book",
-        "sparkles": "sparkles",
-        "refresh": "arrow.clockwise",
-        "refresh-cw": "arrow.clockwise",
-        "search": "magnifyingglass",
-        "user": "person",
-        "users": "person.2",
-        "tag": "tag",
-        "clock": "clock",
-        "folder": "folder",
-        "terminal": "terminal",
-        "settings": "gearshape",
-    ]
-
-    static func symbol(for name: String) -> String {
-        symbols[name] ?? fallback
     }
 }
