@@ -29,7 +29,6 @@ export interface MirroredThreadMeta {
   readonly context?: ContextReading; readonly replayReason?: ReplayReason; readonly updatedAt: number
   readonly parentThreadId?: string; readonly task?: StoredTask
 }
-export const isTask = (row: Pick<MirroredThreadMeta, "parentThreadId">) => row.parentThreadId !== undefined
 
 export type CreateThreadOptions = { readonly project: string } & Partial<Omit<MirroredThreadMeta, "project" | "handoffFrom">>
 type NullablePatchKeys = Exclude<keyof CreateThreadOptions, "id" | "project" | "originProject" | "title" | "updatedAt" | "parentThreadId">
@@ -202,6 +201,19 @@ export class LoopStore implements ThreadMirror {
 
   getThreadById = (threadId: string) => this.rowMeta("SELECT * FROM threads WHERE id = ? AND deleted = 0", threadId)
   findByNative = (driver: AgentId, nativeSessionId: string) => this.rowMeta("SELECT * FROM threads WHERE driver = ? AND native_session_id = ? AND deleted = 0", driver, nativeSessionId)
+  /** The threads of the native sessions that have one, by their `threadKey`. */
+  findByNatives(refs: readonly { readonly agent: AgentId; readonly nativeSessionId: string }[]): Map<string, MirroredThreadMeta> {
+    if (this.closed || !refs.length) return new Map()
+    // One JSON parameter holds every ref, so no list is too long for SQLite's limit on parameters. CROSS JOIN keeps the refs as the outer loop, so each is an index lookup.
+    const rows = this.q<ThreadRow>("SELECT t.* FROM json_each(?) ref CROSS JOIN threads t WHERE t.driver = ref.value ->> 0 AND t.native_session_id = ref.value ->> 1 AND t.deleted = 0").all(JSON.stringify(refs.map(({ agent, nativeSessionId }) => [agent, nativeSessionId])))
+    return new Map(rows.map((row) => [threadKey(row.driver as AgentId, row.native_session_id as string), mapThreadRow(row)]))
+  }
+  /** The `threadKey` of every task's native session. */
+  taskNativeRefs(): Set<string> {
+    if (this.closed) return new Set()
+    const rows = this.q<{ driver: AgentId; native_session_id: string }>("SELECT driver, native_session_id FROM threads WHERE parent_thread_id IS NOT NULL AND deleted = 0 AND driver IS NOT NULL AND native_session_id IS NOT NULL").all()
+    return new Set(rows.map((row) => threadKey(row.driver, row.native_session_id)))
+  }
   resolveThread = (driver: AgentId, idOrNative: string) => this.getThreadById(idOrNative) ?? this.findByNative(driver, idOrNative)
 
   private touchExisting(id: string, project: string, origin: string, title: string, updatedAt: number) {

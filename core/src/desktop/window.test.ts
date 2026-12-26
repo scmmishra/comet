@@ -587,6 +587,25 @@ test("the thread list leaves out a task whose session its agent lists", async ()
   expect((await window.threads.list(project)).map((thread) => thread.id)).toEqual(["c1"])
 })
 
+test("the thread list looks up the threads its agents list in one read, and shows moved and forked ones as they are", async () => {
+  const project = tempFolder("agents"), elsewhere = tempFolder("moved")
+  const { window, agents } = openWithAgents({ tabs: [tab("a", project)], threads: {}, recent: [] }), ls = window.loopStore
+  const native = (id: string) => ({ id, title: id, updatedAt: 1 })
+  agents.get("claude").threads.list = async () => ["moved", "forked", "plain", "task"].map(native)
+  const parent = ls.createThread({ project: elsewhere, agent: "claude", nativeSessionId: "source" })
+  ls.createThread({ project: elsewhere, agent: "claude", nativeSessionId: "moved" })
+  ls.createThread({ project: join(elsewhere, "gone"), agent: "claude", nativeSessionId: "forked", forkedFrom: parent })
+  ls.createThread({ project: elsewhere, agent: "claude", nativeSessionId: "task", parentThreadId: parent, task: TASK })
+  const one = spyOn(ls, "findByNative"), many = spyOn(ls, "findByNatives"), tasks = spyOn(ls, "taskNativeRefs")
+  const listed = await window.threads.list(project)
+  expect(listed.filter(({ agent }) => agent === "claude")).toEqual([
+    { ...native("moved"), agent: "claude", project: elsewhere },
+    { ...native("forked"), agent: "claude", project, forkedFrom: "source" },
+    { ...native("plain"), agent: "claude", project },
+  ])
+  expect([one, many, tasks].map((spy) => spy.mock.calls.length)).toEqual([0, 1, 1])
+})
+
 test("deleting a thread deletes its tasks' sessions, deepest first, and one that fails stops no other", async () => {
   const project = tempFolder("agents")
   const { window, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })

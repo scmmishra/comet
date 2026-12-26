@@ -672,3 +672,22 @@ test("itemsNewestFirst reads a thread backwards, and hydrates only what its read
   store.close()
   expect(read()).toEqual([])
 })
+
+test("finds the threads of many native sessions at once, and the sessions of every live task", () => {
+  const store = openStore(":memory:")
+  const parent = store.createThread({ project: "/repo", agent: "claude", nativeSessionId: "s1" })
+  const codex = store.createThread({ project: "/repo", agent: "codex", nativeSessionId: "s1" })
+  const task = store.createThread({ project: "/repo", agent: "codex", nativeSessionId: "t1", parentThreadId: parent, task: TASK })
+  store.createThread({ project: "/repo", agent: "codex", parentThreadId: parent, task: TASK })
+  const gone = store.createThread({ project: "/repo", agent: "codex", nativeSessionId: "t2", parentThreadId: task, task: TASK })
+  expect(store.taskNativeRefs()).toEqual(new Set([threadKey("codex", "t1"), threadKey("codex", "t2")]))
+  store.deleteById(gone)
+  expect(store.taskNativeRefs()).toEqual(new Set([threadKey("codex", "t1")]))
+
+  const refs = Array.from({ length: 40_000 }, (_, at) => ({ agent: "claude" as const, nativeSessionId: `none-${at}` }))
+  const found = store.findByNatives([...refs, { agent: "claude", nativeSessionId: "s1" }, { agent: "codex", nativeSessionId: "s1" }, { agent: "claude", nativeSessionId: "t1" }, { agent: "codex", nativeSessionId: "t2" }])
+  expect(found).toEqual(new Map([[threadKey("claude", "s1"), store.getThreadById(parent)!], [threadKey("codex", "s1"), store.getThreadById(codex)!]]))
+  expect(store.findByNatives([])).toEqual(new Map())
+  store.close()
+  expect([store.taskNativeRefs(), store.findByNatives([{ agent: "claude", nativeSessionId: "s1" }])]).toEqual([new Set(), new Map()] as never)
+})

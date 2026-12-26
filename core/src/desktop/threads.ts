@@ -2,7 +2,7 @@ import type { ThreadItem, ThreadSummary } from "@comet/protocol"
 import { requireFeature, type Rewound } from "../engine/driver"
 import type { Handlers, Send } from "../platform/handlers"
 import { capture, captureRestoreBackup, restoreCheckpoint } from "../engine/git/checkpoints"
-import { isTask, type MirroredThreadMeta } from "../engine/store"
+import type { MirroredThreadMeta } from "../engine/store"
 import { errorMessage } from "../platform/errors"
 import { CHECKOUT_TIMEOUT_MS, git } from "../engine/git/git"
 import { isProjectFolder } from "../engine/project/project-path"
@@ -202,10 +202,12 @@ export class Threads {
     const byAgent = await Promise.all(agents.map(async (agent) => ({
       agent, lists: await Promise.all((agent.listsRepoThreads ? [folders[0]!] : folders).map(async (folder) => ({ folder, threads: await agent.threads.list(folder).catch(() => []) }))),
     })))
-    for (const { agent, lists } of byAgent) for (const { folder, threads } of lists) for (const { dir, ...thread } of threads) {
-      const ref = threadRef(agent.id, thread.id); if (found.has(ref) || this.deleting.has(ref)) continue
-      const m = mirroredByRef.get(ref) ?? ls.findByNative(agent.id, thread.id)
-      if (m && isTask(m)) continue
+    const taskRefs = ls.taskNativeRefs()
+    const native = byAgent.flatMap(({ agent, lists }) => lists.flatMap(({ folder, threads }) => threads.map((thread) => ({ agent, folder, thread, ref: threadRef(agent.id, thread.id) })))).filter(({ ref }) => !taskRefs.has(ref) && !this.deleting.has(ref))
+    const elsewhere = ls.findByNatives(native.flatMap(({ agent, thread, ref }) => (mirroredByRef.has(ref) ? [] : [{ agent: agent.id, nativeSessionId: thread.id }])))
+    for (const { agent, folder, thread: { dir, ...thread }, ref } of native) {
+      if (found.has(ref)) continue
+      const m = mirroredByRef.get(ref) ?? elsewhere.get(ref)
       const moved = m?.project && isFolder(m.project) ? m.project : undefined, forkedFrom = m?.forkedFrom ? this.store.resolvePublicId(m.forkedFrom) : undefined
       found.set(ref, { ...thread, agent: agent.id, project: moved ?? ours(dir) ?? folder, ...(forkedFrom ? { forkedFrom } : {}) })
     }
