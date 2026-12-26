@@ -257,6 +257,8 @@ mod tests {
         assert!(!texts(&rt).iter().any(|t| t == "Subagents"), "none is of this turn");
         assert_eq!(tasks(&rt), ["Task a", "Task a1", "Task b", "Task c"]);
         assert!(texts(&rt).iter().any(|t| t == "Show all 5"));
+        let left = |words: &str| rt.elements().into_iter().find(|e| e.text.as_deref() == Some(words)).unwrap().rect[0];
+        assert_eq!(left("Task a1") - left("Task a"), 16.0);
         press(&mut rt, "lineage-earlier");
         assert_eq!(tasks(&rt), ["Task a", "Task a1", "Task b", "Task c", "Task d"]);
         assert!(rt.find("lineage-earlier").is_none());
@@ -274,6 +276,7 @@ mod tests {
         rt.frame(1.0);
         press(&mut rt, "lineage");
         assert!(texts(&rt).iter().any(|t| t == "Lineage · 1 needs you") && texts(&rt).iter().any(|t| t == "Needs you"));
+        assert!(rt.find("lineage-stop-d").is_none(), "Stop waits for the pointer");
         hover(&mut rt, "lineage-subagent-d");
         assert!(rt.find("lineage-stop-d").is_some());
     }
