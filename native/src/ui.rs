@@ -1,10 +1,11 @@
+use crate::format::grouped;
 use rune::{Color, El, Icon, TextStyle, col, el, icon, row, text};
 use std::sync::Mutex;
 use rune_kit::Kit;
 
 pub fn diff_changes(k: &Kit, added: u32, removed: u32) -> El {
     let font = TextStyle::new(11.0, 440.0).lh(11.0).tracking(0.05);
-    row().gap(8.0).items_center().child(text(format!("+{added}")).font(font).color(k.c.success.fg)).child(text(format!("-{removed}")).font(font).color(k.c.danger.fg))
+    row().gap(8.0).items_center().child(text(format!("+{}", grouped(added.into()))).font(font).color(k.c.success.fg)).child(text(format!("-{}", grouped(removed.into()))).font(font).color(k.c.danger.fg))
 }
 
 /// `@opencode/ui`'s ProgressCircle: a 2 point ring, its arc in the muted text colour on a `layer-04`
