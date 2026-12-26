@@ -5,11 +5,13 @@ pub fn one_line(text: &str) -> String {
 
 pub fn duration(ms: f64) -> String {
     let seconds = (ms / 1000.0).round().max(0.0) as u64;
-    if seconds < 60 {
-        return format!("{seconds} s");
+    match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
+        (0, 0, s) => format!("{s} s"),
+        (0, min, 0) => format!("{min} min"),
+        (0, min, s) => format!("{min} min {s} s"),
+        (h, 0, _) => format!("{h} h"),
+        (h, min, _) => format!("{h} h {min} min"),
     }
-    let (minutes, rest) = (seconds / 60, seconds % 60);
-    if rest == 0 { format!("{minutes} min") } else { format!("{minutes} min {rest} s") }
 }
 
 pub fn tokens(count: f64) -> String {
@@ -172,7 +174,7 @@ pub fn grouped(n: f64) -> String {
 }
 
 pub fn plural(count: usize, one: &str) -> String {
-    if count == 1 { format!("1 {one}") } else { format!("{count} {one}s") }
+    if count == 1 { format!("1 {one}") } else { format!("{} {one}s", grouped(count as f64)) }
 }
 
 pub fn project_name(project: &str) -> &str {
@@ -266,12 +268,16 @@ mod tests {
         assert_eq!(duration(44_600.0), "45 s");
         assert_eq!(duration(120_000.0), "2 min");
         assert_eq!(duration(125_000.0), "2 min 5 s");
+        assert_eq!(duration(3_599_400.0), "59 min 59 s");
+        assert_eq!(duration(3_599_600.0), "1 h");
+        assert_eq!(duration(7_477_000.0), "2 h 4 min");
         assert_eq!(tokens(820.0), "820");
         assert_eq!(tokens(32_400.0), "32k");
         assert_eq!(tokens(1_000_000.0), "1M");
         assert_eq!(tokens(1_230_000.0), "1.2M");
         assert_eq!(plural(1, "changed file"), "1 changed file");
         assert_eq!(plural(3, "changed file"), "3 changed files");
+        assert_eq!(plural(1284, "tool use"), "1,284 tool uses");
         assert_eq!(project_name("/Users/me/code/web/"), "web");
         assert_eq!(ago(0.0, 30_000.0), "now");
         assert_eq!(ago(0.0, 5.0 * 60_000.0), "5m");
