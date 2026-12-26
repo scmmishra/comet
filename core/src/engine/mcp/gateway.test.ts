@@ -497,3 +497,23 @@ test("a changed server's old connection closes for a user, also when the new one
     }
   }
 })
+
+test("showing a project's servers closes its old connection to a changed one that another project already runs", async () => {
+  const [dirA, dirB] = [tempFolder("gw-shown-a"), tempFolder("gw-shown-b")], closed: string[] = []
+  const configure = (path: string) => writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { remote: { url: `https://remote.example/${path}` } } }))
+  const gateway = new McpGateway({
+    autoImport: false,
+    connect: async (entry) => fakeClient([{ name: "ping", description: "Ping." }], { close: () => void closed.push(isHttpServer(entry) ? entry.url : "") }),
+  })
+  try {
+    configure("old")
+    await gateway.read(dirA, () => {})
+    configure("new-version")
+    await gateway.read(dirB, () => {})
+    expect(closed).toEqual([])
+    await gateway.read(dirA, () => {})
+    expect(closed).toEqual(["https://remote.example/old"])
+  } finally {
+    gateway.close()
+  }
+})

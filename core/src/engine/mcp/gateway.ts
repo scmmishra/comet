@@ -35,7 +35,7 @@ export class McpGateway {
   async read(dir: string, publish: (servers: McpServer[] | null) => void): Promise<void> {
     const servers = loadMcpServers(dir)
     // The project also holds what it only shows, or a server a task started would close under it with the task.
-    await this.connectAndPublish(dir, servers, servers.filter((s) => { if (!s.enabled) return false; const e = this.pool.get(poolKey(dir, s)); e?.users.add(dir); return !e || e.kind === "failed" }), publish)
+    await this.connectAndPublish(dir, servers, servers.filter((s) => { if (!s.enabled) return false; const e = this.join(dir, s); return !e || e.kind === "failed" }), publish)
   }
 
   async toggle(dir: string, name: string, enabled: boolean, publish: (servers: McpServer[] | null) => void, fingerprint?: string): Promise<void> {
@@ -151,9 +151,7 @@ export class McpGateway {
   private async ensureConnected(user: McpUser, server: ResolvedMcpServer, options: { readonly retryFailed?: boolean } = {}): Promise<UpstreamClient> {
     if (this.closed) throw new Error("Comet's MCP gateway is closed.")
     if (typeof user !== "string" && this.released.has(user)) throw new Error("The session that asked for this MCP server is closed.")
-    const dir = folderOf(user), key = poolKey(dir, server), existing = this.pool.get(key)
-    existing?.users.add(user)
-    for (const other of [...this.pool.values()]) if (other.key !== key && other.name === server.name) this.drop(other, user)
+    const dir = folderOf(user), key = poolKey(dir, server), existing = this.join(user, server)
     if (existing?.kind === "connected") return existing.client
     if (existing?.kind === "pending") return existing.promise
     if (existing?.kind === "failed" && !options.retryFailed) throw new Error(existing.error)
@@ -183,6 +181,14 @@ export class McpGateway {
     )
     this.pool.set(key, (pending = { ...base, kind: "pending", abort, promise }))
     return promise
+  }
+
+  /** Holds the server's entry for the user, if there is one, and lets go of the entries of its earlier configs. */
+  private join(user: McpUser, server: ResolvedMcpServer): PoolEntry | undefined {
+    const key = poolKey(folderOf(user), server), entry = this.pool.get(key)
+    entry?.users.add(user)
+    for (const other of [...this.pool.values()]) if (other.key !== key && other.name === server.name) this.drop(other, user)
+    return entry
   }
 
   private dropServer(name: string, whose: (user: McpUser) => boolean) {
