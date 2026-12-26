@@ -8,6 +8,7 @@ struct PermissionCard: View {
     let detail: String
     let reason: String?
     let allowSession: Bool
+    var canSend: Bool = true
     let onAnswer: (PermissionAnswer) -> Void
 
     var body: some View {
@@ -43,20 +44,24 @@ struct PermissionCard: View {
                 Button("Allow") { onAnswer(.allow) }
                     .buttonStyle(CapsuleButtonStyle(height: 46, fill: true))
             }
+            .disabled(!canSend)
+            .opacity(canSend ? 1 : 0.45)
             .padding(.top, 14)
             if allowSession {
                 Button("Allow for This Session") { onAnswer(.allowSession) }
                     .cometFont(15, weight: .medium)
-                    .foregroundStyle(CometTheme.accent)
+                    .foregroundStyle(canSend ? CometTheme.accent : CometTheme.fg3)
                     .buttonStyle(.plain)
+                    .disabled(!canSend)
                     .frame(maxWidth: .infinity)
                     .frame(minHeight: 40)
                     .padding(.top, 6)
             }
             Button("Cancel and Stop", role: .destructive) { onAnswer(.cancel) }
                 .cometFont(15, weight: .medium)
-                .foregroundStyle(CometTheme.red)
+                .foregroundStyle(canSend ? CometTheme.red : CometTheme.fg3)
                 .buttonStyle(.plain)
+                .disabled(!canSend)
                 .frame(maxWidth: .infinity)
                 .frame(minHeight: 40)
                 .padding(.top, allowSession ? 0 : 6)

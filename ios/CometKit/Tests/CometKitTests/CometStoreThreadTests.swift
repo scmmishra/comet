@@ -84,7 +84,7 @@ struct CometStoreThreadTests {
     }
 
     @Test func `effort and mode change on the tab, and a model drops what it lacks`() throws {
-        let store = try store()
+        let store = try connected()
         store.setEffort(tabId: "t1", "low")
         #expect(store.tabs[0].effort == "low")
         store.setEffort(tabId: "t1", nil)
@@ -97,7 +97,7 @@ struct CometStoreThreadTests {
     }
 
     @Test func `a model of another agent hands the thread over from that agent's defaults`() throws {
-        let store = try store()
+        let store = try connected()
         store.pickModel(tabId: "t1", agent: .codex, model: "gpt-5-codex")
         let tab = store.tabs[0]
         #expect((tab.agent, tab.model, tab.effort) == (.codex, "gpt-5-codex", "medium"))
@@ -107,7 +107,7 @@ struct CometStoreThreadTests {
     }
 
     @Test func `a busy thread keeps its agent`() throws {
-        let store = try store()
+        let store = try connected()
         store.handleIncoming(.sessionEvent(tabId: "t1", event: .status(busy: true)))
         store.pickModel(tabId: "t1", agent: .codex, model: "gpt-5-codex")
         #expect(store.tabs[0].agent == .claude)
@@ -117,7 +117,7 @@ struct CometStoreThreadTests {
 
     @Test(arguments: [("codex", "running", AgentId.claude), (nil, "running", .codex), ("codex", "completed", .codex)] as [(String?, String, AgentId)])
     func `an idle thread keeps its agent only while a delegated task runs`(agent: String?, status: String, kept: AgentId) throws {
-        let store = try store()
+        let store = try connected()
         let named = agent.map { #""agent": "\#($0)", "# } ?? ""
         let event = #"{"kind": "subagent", "subagent": {"id": "s1", "description": "Review", \#(named)"status": "\#(status)", "startedAt": 1, "toolUses": 0, "items": []}}"#
         store.handleIncoming(.sessionEvent(tabId: "t1", event: try JSONDecoder().decode(ThreadEvent.self, from: Data(event.utf8))))
@@ -520,21 +520,24 @@ struct CometStoreThreadTests {
         store.retainImageAsset(project: desk, path: "c.png")
         #expect(try assetPaths(store) == ["a b.png"])
         store.releaseImageAsset(project: desk, path: "b.png")
+        #expect(store.imageAssetState(project: desk, path: "a%20b.png") == .loading)
         store.handleIncoming(asset("a b.png", data: "YQ=="))
         #expect(try assetPaths(store) == ["a b.png", "c.png"])
-        #expect(store.imageAsset(project: desk, path: "a%20b.png") == image)
-        #expect(store.imageAssetGeneration(project: desk, path: "a%20b.png") != nil)
+        guard case .ready(let loaded, _) = store.imageAssetState(project: desk, path: "a%20b.png") else {
+            Issue.record("expected ready state")
+            return
+        }
+        #expect(loaded == image)
 
         store.markImageAssetUndecodable(project: desk, path: "a%20b.png")
-        #expect(store.isImageAssetMissing(project: desk, path: "a%20b.png"))
-        #expect(store.imageAssetGeneration(project: desk, path: "a%20b.png") == nil)
+        #expect(store.imageAssetState(project: desk, path: "a%20b.png") == .unavailable)
     }
 
     @Test func `a missing image is asked for again when the turn ends`() throws {
         let store = try connected()
         store.retainImageAsset(project: desk, path: "a.png")
         store.handleIncoming(asset("a.png", data: nil))
-        #expect(store.isImageAssetMissing(project: desk, path: "a.png"))
+        #expect(store.imageAssetState(project: desk, path: "a.png") == .unavailable)
         store.sentForTesting = []
         store.handleIncoming(.sessionEvent(tabId: "t1", event: .item(.result(id: "r", durationMs: 1, isError: false, stopped: nil))))
         #expect(try assetPaths(store) == ["a.png"])
@@ -543,13 +546,96 @@ struct CometStoreThreadTests {
     @Test func `an unanswered image, and one first shown while away, are asked for on the next connection`() throws {
         let store = try connected()
         store.retainImageAsset(project: desk, path: "a.png")
-        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        store.handleIncoming(asset("a.png", data: "YQ=="))
         store.retainImageAsset(project: desk, path: "b.png")
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        if case .ready = store.imageAssetState(project: desk, path: "a.png") {} else {
+            Issue.record("cached image should stay visible offline")
+        }
+        #expect(store.imageAssetState(project: desk, path: "b.png") == .unavailable)
+        store.retainImageAsset(project: desk, path: "c.png")
+        #expect(store.imageAssetState(project: desk, path: "c.png") == .unavailable)
         store.sentForTesting = []
         connect(store)
-        #expect(try assetPaths(store) == ["a.png"])
-        store.handleIncoming(asset("a.png", data: "YQ=="))
-        #expect(try assetPaths(store) == ["a.png", "b.png"])
+        #expect(try assetPaths(store) == ["b.png"])
+        store.handleIncoming(asset("b.png", data: "YQ=="))
+        #expect(try assetPaths(store) == ["b.png", "c.png"])
+
+        let demo = CometStore(credentials: InMemoryCredentialStore())
+        demo.enableDemoMode()
+        #expect(demo.imageAssetState(project: desk, path: "missing.png") == .unavailable)
+    }
+
+    @Test func `optimistic mutations wait for a connection and keep local state intact`() throws {
+        let store = try connected()
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .stopping(since: 10, unresponsive: true)))
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .item(.permission(id: "p1", requestId: "pr1", tool: "Bash", kind: "command", detail: "ls", reason: nil, allowSession: true, answered: false))))
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: ask("qr1")))
+        draftAnswer(store, "qr1")
+        store.handleIncoming(.queue(tabId: "t1", messages: [QueuedMessage(id: "q1", text: "Wait")], held: true))
+        let originalTabs = store.tabs
+
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        store.sentForTesting = []
+
+        store.forceStop(tabId: "t1")
+        #expect(store.session(for: "t1").stoppingState?.forcing == false)
+
+        store.answerPermission(tabId: "t1", requestId: "pr1", answer: .allow)
+        #expect(store.session(for: "t1").pendingPermission != nil)
+
+        store.answerQuestion(tabId: "t1", requestId: "qr1", answers: ["q": "Dark"])
+        #expect(store.session(for: "t1").pendingQuestion != nil)
+        #expect(store.questionDraft(for: "qr1").customText(for: question) == "Dark")
+
+        store.removeQueued(tabId: "t1", id: "q1")
+        #expect(store.session(for: "t1").queued.map(\.id) == ["q1"])
+        #expect(store.session(for: "t1").queueHeld)
+
+        store.pickModel(tabId: "t1", agent: .codex, model: "gpt-5-codex")
+        store.setEffort(tabId: "t1", "low")
+        store.setFast(tabId: "t1", true)
+        store.setPermissionMode(tabId: "t1", .default)
+        #expect(store.closeTab("t1") == false)
+        #expect(store.closeAllTabs(inProject: desk) == false)
+        #expect(store.tabs == originalTabs)
+        #expect(try sent(store, "session.forceStop").isEmpty)
+        #expect(try sent(store, "permission.answer").isEmpty)
+        #expect(try sent(store, "question.answer").isEmpty)
+        #expect(try sent(store, "queue.remove").isEmpty)
+        #expect(try sent(store, "tabs.save").isEmpty)
+    }
+
+    @Test func `images exceeding 12 MB together are refused locally on send and editQueued`() throws {
+        let store = try connected()
+        let big = ImageAttachment(mediaType: "image/png", data: String(repeating: "A", count: 10_000_000))
+        store.drafts["t1"] = ComposerDraft(text: "Draft", images: [DraftImage(attachment: big), DraftImage(attachment: big)])
+        store.sentForTesting = []
+
+        store.sendDraft(tabId: "t1")
+        #expect(store.drafts["t1"]?.text == "Draft")
+        #expect(store.drafts["t1"]?.images.count == 2)
+        #expect(try sent(store, "session.send").isEmpty)
+        #expect(store.notice?.kind == .error)
+        #expect(store.notice?.message == "The message’s images are larger than 12 MB together.")
+
+        store.dismissNotice(try #require(store.notice?.id))
+        store.sendMessage(tabId: "t1", text: "Direct", images: [big, big])
+        #expect(try sent(store, "session.send").isEmpty)
+        #expect(store.notice?.kind == .error)
+
+        store.dismissNotice(try #require(store.notice?.id))
+        store.drafts["t1"] = ComposerDraft(text: "Existing", images: [DraftImage(attachment: big)])
+        let queued = QueuedMessage(id: "q-big", text: "Queued", images: [big])
+        store.handleIncoming(.queue(tabId: "t1", messages: [queued], held: false))
+
+        store.editQueued(tabId: "t1", message: queued)
+        #expect(store.session(for: "t1").queued.map(\.id) == ["q-big"])
+        #expect(store.drafts["t1"]?.text == "Existing")
+        #expect(store.drafts["t1"]?.images.count == 1)
+        #expect(try sent(store, "queue.remove").isEmpty)
+        #expect(store.notice?.kind == .error)
+        #expect(store.notice?.message == "The message’s images are larger than 12 MB together.")
     }
 
     private func send(_ store: CometStore, _ text: String, images: [ImageAttachment] = [], tabId: String = "t1") {

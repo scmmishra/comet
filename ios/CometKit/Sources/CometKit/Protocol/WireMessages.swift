@@ -266,6 +266,10 @@ public struct ImageAttachment: Codable, Sendable, Equatable {
     // The size the core checks against the limits: three bytes for every four base64 characters.
     public var measuredBytes: Int { data.utf8.count * 3 / 4 }
 
+    public static func totalBytes(of images: some Sequence<ImageAttachment>) -> Int {
+        images.reduce(0) { $0 + $1.measuredBytes }
+    }
+
     // An image of a type the core does not send is dropped, and the message keeps the rest.
     static func decodeList<Key: CodingKey>(from c: KeyedDecodingContainer<Key>, forKey key: Key) -> [ImageAttachment] {
         ((try? c.decodeIfPresent([ImageAttachment].self, forKey: key)) ?? nil)?.filter { types.contains($0.mediaType) } ?? []

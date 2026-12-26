@@ -681,4 +681,16 @@ struct PluginDemoTests {
         #expect(store.receive(key: "b", mediaType: "image/png", data: "YQ==", missing: false, now: t0) == [request("c")])
         #expect(store.receive(key: "c", mediaType: "image/png", data: "YQ==", missing: false, now: t0) == [request("gone")])
     }
+
+    @Test func `retain while unable to fetch records demand without entering pending`() throws {
+        let store = AssetStore()
+        #expect(store.retain(request: request("offline"), canFetch: false).isEmpty)
+        #expect(store.needsFetch(key: "offline"))
+        #expect(store.ready(forKey: "offline") == nil)
+        #expect(store.resetPending() == [request("offline")])
+        store.receive(key: "offline", mediaType: "image/png", data: "YQ==", missing: false)
+        let ready = try #require(store.ready(forKey: "offline"))
+        #expect(ready.attachment == ImageAttachment(mediaType: "image/png", data: "YQ=="))
+        #expect(ready.generation == store.generation(forKey: "offline"))
+    }
 }

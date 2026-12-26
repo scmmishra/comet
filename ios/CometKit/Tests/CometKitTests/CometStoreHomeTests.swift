@@ -92,6 +92,8 @@ struct CometStoreHomeTests {
         store.handleIncoming(.sessionEvent(tabId: "t1", event: .item(.permission(id: "p", requestId: "r", tool: "Bash", kind: "command", detail: "bun test", reason: nil, allowSession: false, answered: false))))
         #expect(store.status(for: tab) == .asking("Allow bun test?"))
 
+        store.sentForTesting = []
+        store.handleConnectionEvent(.connected(mac: PairedMac(deviceId: "d", deviceName: "iPhone", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s"), coreVersion: "1", home: nil))
         store.answerPermission(tabId: "t1", requestId: "r", answer: .allow)
         store.handleIncoming(.sessionEvent(tabId: "t1", event: .status(busy: false)))
         #expect(store.status(for: tab) == .idle(branch: "main", changes: SpaceChanges(files: 2, additions: 5, deletions: 1)))
@@ -125,6 +127,8 @@ struct CometStoreHomeTests {
         #expect(store.tabs(inProject: desk).count == 1)
         #expect(store.openTabCount(inProject: desk) == 2)
 
+        store.sentForTesting = []
+        store.handleConnectionEvent(.connected(mac: PairedMac(deviceId: "d", deviceName: "iPhone", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s"), coreVersion: "1", home: nil))
         store.closeAllTabs(inProject: desk)
         #expect(store.tabs.map(\.id) == ["c"])
         #expect(store.coreActiveTabId == "c")

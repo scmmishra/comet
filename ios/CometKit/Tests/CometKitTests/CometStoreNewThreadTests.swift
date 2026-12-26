@@ -197,6 +197,22 @@ struct CometStoreNewThreadTests {
         #expect(store.sentForTesting?.isEmpty == true)
     }
 
+    @Test func `a new thread whose images exceed 12 MB is rejected locally without opening a tab`() throws {
+        let store = try store()
+        let big = ImageAttachment(mediaType: "image/png", data: String(repeating: "A", count: 10_000_000))
+        store.startNewThread()
+        store.sentForTesting = []
+        store.editNewThread(ComposerDraft(text: "Big", images: [DraftImage(attachment: big), DraftImage(attachment: big)]))
+
+        #expect(store.sendNewThread() == nil)
+        #expect(store.newThread?.message.text == "Big")
+        #expect(store.newThread?.message.images.count == 2)
+        #expect(store.tabs.isEmpty)
+        #expect(try sent(store).isEmpty)
+        #expect(store.notice?.kind == .error)
+        #expect(store.notice?.message == "The message’s images are larger than 12 MB together.")
+    }
+
     @Test func `paths under the Mac's home read from ~`() throws {
         let store = try store()
         #expect(store.displayPath(desk) == "~/code/desk")

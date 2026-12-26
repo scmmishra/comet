@@ -99,7 +99,7 @@ struct SpaceSheet: View {
                         SheetGroup(label: session.backgroundHeading) {
                             ForEach(Array(session.background.enumerated()), id: \.element.id) { index, command in
                                 if index > 0 { SheetDivider() }
-                                BackgroundRow(command: command) { store.stopBackgroundCommand(tabId: tab.id, id: command.id) }
+                                BackgroundRow(command: command, canSend: store.canSend) { store.stopBackgroundCommand(tabId: tab.id, id: command.id) }
                             }
                         }
                         if let note = store.backgroundNote(tab: tab) {
@@ -114,7 +114,7 @@ struct SpaceSheet: View {
                     SheetGroup(label: "Scripts") {
                         ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                             if index > 0 { SheetDivider() }
-                            ScriptRow(entry: entry) {
+                            ScriptRow(entry: entry, canSend: store.canSend) {
                                 store.runCommands(project: tab.project, ids: entry.ids)
                             } onStop: {
                                 store.stopCommands(project: tab.project, ids: entry.ids)
@@ -140,7 +140,7 @@ struct SpaceSheet: View {
 
     @ViewBuilder
     private func subagentRow(_ subagent: Subagent) -> some View {
-        let onStop: (() -> Void)? = store.canStopSubagent(subagent, in: tab) ? { store.stopSubagent(tabId: tab.id, id: subagent.id) } : nil
+        let onStop: (() -> Void)? = store.canSend && store.canStopSubagent(subagent, in: tab) ? { store.stopSubagent(tabId: tab.id, id: subagent.id) } : nil
         let row = SubagentRow(subagent: subagent, agent: subagent.agent ?? tab.agent, onStop: onStop) {
             switch presentation {
             case .sheet(let onSubagent): onSubagent(subagent.id)

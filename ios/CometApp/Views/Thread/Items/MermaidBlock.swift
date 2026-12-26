@@ -120,16 +120,20 @@ final class MermaidDrawings {
     }
 
     private nonisolated static func renderXYChart(_ xy: MermaidXYChart, theme: DiagramTheme, scale: CGFloat) -> MermaidDrawing {
-        guard let graph = try? MermaidParser.parse(xy.sanitizedSource),
-              var positioned = try? GraphLayout().layout(graph),
+        guard var graph = try? MermaidParser.parse(xy.sanitizedSource),
+              var parsed = graph.payload as? XYChart
+        else { return .failed }
+
+        // Restore real categories before layout so horizontal charts place them on the y-axis and size the left margin for them.
+        if let categories = xy.xCategories {
+            parsed.xAxis.categories = categories
+        }
+        graph.payload = parsed
+
+        guard var positioned = try? GraphLayout().layout(graph),
               case .xyChart(var chart) = positioned.content
         else { return .failed }
 
-        if let categories = xy.xCategories {
-            for idx in chart.xAxis.ticks.indices where idx < categories.count {
-                chart.xAxis.ticks[idx].label = categories[idx]
-            }
-        }
         if !chart.legend.isEmpty {
             for idx in chart.legend.indices where idx < xy.series.count {
                 if let name = xy.series[idx].name {

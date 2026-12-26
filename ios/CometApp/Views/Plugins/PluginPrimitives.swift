@@ -305,20 +305,19 @@ private struct PluginItemIcon: View {
 
     @ViewBuilder
     private func localImage(_ source: String) -> some View {
-        let attachment = store.imageAsset(project: project, path: source)
-        let missing = store.isImageAssetMissing(project: project, path: source)
-        let key = AssetStore.imageKey(project: project, path: CometStore.normalizedAssetPath(source))
-        if let attachment {
+        switch store.imageAssetState(project: project, path: source) {
+        case .ready(let attachment, let generation):
+            let key = AssetStore.imageKey(project: project, path: CometStore.normalizedAssetPath(source))
             framed(AttachmentImage(
                 attachment: attachment,
                 key: key,
                 size: 20,
-                generation: store.imageAssetGeneration(project: project, path: source),
+                generation: generation,
                 onFailed: { store.markImageAssetUndecodable(project: project, path: source) }
             ))
-        } else if missing {
+        case .unavailable:
             if let icon { symbol(icon) }
-        } else {
+        case .loading:
             framed(CometTheme.fill2)
         }
     }

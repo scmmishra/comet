@@ -129,6 +129,17 @@ struct ThreadContentTests {
             MermaidXYChart.Series(kind: .line, name: nil),
         ])
 
+        let horizontal = try #require(MermaidXYChart.parse("""
+        xychart-beta horizontal
+            x-axis ["Long Label, One", "Long Label Two"]
+            bar "Latency" [120, 85]
+        """))
+        #expect(horizontal.sanitizedSource.contains("xychart-beta horizontal"))
+        #expect(horizontal.sanitizedSource.contains("x-axis [c0, c1]"))
+        #expect(horizontal.sanitizedSource.contains("bar [120, 85]"))
+        #expect(horizontal.xCategories == ["Long Label, One", "Long Label Two"])
+        #expect(horizontal.series == [MermaidXYChart.Series(kind: .bar, name: "Latency")])
+
         #expect(MermaidXYChart.parse("flowchart LR\n    A --> B") == nil)
         #expect(MermaidXYChart.parse("sequenceDiagram\n    Alice->>Bob: Hi") == nil)
     }

@@ -114,34 +114,44 @@ private struct MarkdownImage: View {
     }
 
     private func localImage(ctx: AssetContext) -> some View {
-        let attachment = ctx.store.imageAsset(project: ctx.project, path: source)
-        let generation = ctx.store.imageAssetGeneration(project: ctx.project, path: source)
-        let missing = ctx.store.isImageAssetMissing(project: ctx.project, path: source)
+        let state = ctx.store.imageAssetState(project: ctx.project, path: source)
         let key = AssetStore.imageKey(project: ctx.project, path: CometStore.normalizedAssetPath(source))
+        let ready: (attachment: ImageAttachment, generation: Int)? = if case .ready(let attachment, let generation) = state {
+            (attachment, generation)
+        } else {
+            nil
+        }
         return ZStack(alignment: .leading) {
-            if missing {
+            switch state {
+            case .unavailable:
                 if alt.isEmpty {
                     Color.clear.frame(width: 0, height: 0)
                 } else {
                     fallback
                 }
-            } else if let decoded, decoded.key == key {
-                framed(Image(uiImage: decoded.image).resizable().scaledToFit())
-            } else {
+            case .ready:
+                if let decoded, decoded.key == key {
+                    framed(Image(uiImage: decoded.image).resizable().scaledToFit())
+                } else {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(CometTheme.fill)
+                        .frame(height: 120)
+                }
+            case .loading:
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(CometTheme.fill)
                     .frame(height: 120)
             }
         }
         .modifier(AssetDemand(store: ctx.store, project: ctx.project, path: source))
-        .task(id: "\(key):\(generation ?? -1)") {
-            guard let attachment else {
+        .task(id: "\(key):\(ready?.generation ?? -1)") {
+            guard let ready else {
                 decoded = nil
                 return
             }
             let maxPixel = Int(Self.maxPixelWidth * displayScale)
-            let cacheKey = generation.map { "\(key)#\($0)" } ?? key
-            let picture = await AttachmentImages.shared.image(attachment, key: cacheKey, maxPixel: maxPixel)
+            let cacheKey = "\(key)#\(ready.generation)"
+            let picture = await AttachmentImages.shared.image(ready.attachment, key: cacheKey, maxPixel: maxPixel)
             guard !Task.isCancelled else { return }
             decoded = picture.map { (key, UIImage(cgImage: $0)) }
             if picture == nil { ctx.store.markImageAssetUndecodable(project: ctx.project, path: source) }

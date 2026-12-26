@@ -3,6 +3,7 @@ import SwiftUI
 
 struct QueuedRow: View {
     let message: QueuedMessage
+    var canSend: Bool = true
     let onSendNow: () -> Void
     var onEdit: (() -> Void)? = nil
     let onRemove: () -> Void
@@ -22,8 +23,9 @@ struct QueuedRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button("Send Now", action: onSendNow)
                 .cometFont(13.5, weight: .semibold)
-                .foregroundStyle(CometTheme.accent)
+                .foregroundStyle(canSend ? CometTheme.accent : CometTheme.fg3)
                 .buttonStyle(.plain)
+                .disabled(!canSend)
                 .hoverEffect(.highlight)
             if let onEdit {
                 Button(action: onEdit) {
@@ -45,6 +47,8 @@ struct QueuedRow: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(!canSend)
+            .opacity(canSend ? 1 : 0.45)
             .hoverEffect(.highlight)
             .accessibilityLabel("Remove from Queue")
         }

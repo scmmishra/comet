@@ -405,6 +405,8 @@ struct HomeView: View {
                         Button("Allow") { store.answerPermission(tabId: tab.id, requestId: permission.requestId, answer: .allow) }
                             .buttonStyle(MiniButtonStyle(primary: true))
                     }
+                    .disabled(!store.canSend)
+                    .opacity(store.canSend ? 1 : 0.45)
                     .padding(.leading, 44)
                     .padding(.top, -2)
                     .padding(.bottom, 12)

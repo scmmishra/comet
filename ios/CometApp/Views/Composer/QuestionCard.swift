@@ -5,6 +5,7 @@ struct QuestionCard: View {
     let agent: AgentId
     let questions: [Question]
     @Binding var draft: QuestionDraft
+    var canSend: Bool = true
     let onAnswer: ([String: String]?) -> Void
 
     @FocusState private var customFocused: Bool
@@ -75,7 +76,7 @@ struct QuestionCard: View {
                         if case .answers(let answers) = draft.advance(questions) { onAnswer(answers) }
                     }
                     .buttonStyle(CapsuleButtonStyle(height: 46, fill: true))
-                    .disabled(draft.answer(of: question) == nil)
+                    .disabled(draft.answer(of: question) == nil || (draft.index + 1 == questions.count && !canSend))
                 }
                 .padding(.top, 10)
                 Button("Skip") {
@@ -83,8 +84,9 @@ struct QuestionCard: View {
                     onAnswer(nil)
                 }
                     .cometFont(15, weight: .medium)
-                    .foregroundStyle(CometTheme.fg2)
+                    .foregroundStyle(canSend ? CometTheme.fg2 : CometTheme.fg3)
                     .buttonStyle(.plain)
+                    .disabled(!canSend)
                     .frame(maxWidth: .infinity)
                     .frame(minHeight: 40)
                     .padding(.top, 6)

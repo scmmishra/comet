@@ -48,9 +48,13 @@ public final class AssetStore {
     }
 
     public func attachment(forKey key: String) -> ImageAttachment? {
-        guard case .ready(let attachment, _) = entries[key] else { return nil }
+        ready(forKey: key)?.attachment
+    }
+
+    public func ready(forKey key: String) -> (attachment: ImageAttachment, generation: Int)? {
+        guard case .ready(let attachment, let generation) = entries[key] else { return nil }
         touch(key)
-        return attachment
+        return (attachment, generation)
     }
 
     public func generation(forKey key: String) -> Int? {
@@ -78,9 +82,10 @@ public final class AssetStore {
         }
     }
 
-    func retain(request: AssetRequest, now: Date = Date()) -> [AssetRequest] {
+    func retain(request: AssetRequest, canFetch: Bool = true, now: Date = Date()) -> [AssetRequest] {
         wantedCounts[request.key, default: 0] += 1
         wantedRequests[request.key] = request
+        guard canFetch else { return [] }
         enqueue(request.key, now: now)
         return drain(now: now)
     }

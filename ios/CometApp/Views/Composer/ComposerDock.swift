@@ -29,7 +29,7 @@ struct ComposerDock: View {
         GlassEffectContainer(spacing: 8) {
             VStack(spacing: 8) {
                 if let permission = session.pendingPermission {
-                    PermissionCard(agent: tab.agent, kind: permission.kind, tool: permission.tool, detail: permission.detail, reason: permission.reason, allowSession: permission.allowSession) { answer in
+                    PermissionCard(agent: tab.agent, kind: permission.kind, tool: permission.tool, detail: permission.detail, reason: permission.reason, allowSession: permission.allowSession, canSend: store.canSend) { answer in
                         store.answerPermission(tabId: tab.id, requestId: permission.requestId, answer: answer)
                     }
                 } else if let question = session.pendingQuestion {
@@ -37,7 +37,7 @@ struct ComposerDock: View {
                         get: { store.questionDraft(for: question.requestId) },
                         set: { store.setQuestionDraft($0, for: question.requestId) }
                     )
-                    QuestionCard(agent: tab.agent, questions: question.questions, draft: questionDraft) { answers in
+                    QuestionCard(agent: tab.agent, questions: question.questions, draft: questionDraft, canSend: store.canSend) { answers in
                         store.answerQuestion(tabId: tab.id, requestId: question.requestId, answers: answers)
                     }
                     .id(question.requestId)
@@ -60,9 +60,9 @@ struct ComposerDock: View {
                             store.forceStop(tabId: tab.id)
                         }
                         .cometFont(13, weight: .semibold)
-                        .foregroundStyle(stop.forcing ? CometTheme.fg3 : CometTheme.red)
+                        .foregroundStyle(stop.forcing || !store.canSend ? CometTheme.fg3 : CometTheme.red)
                         .buttonStyle(.plain)
-                        .disabled(stop.forcing)
+                        .disabled(stop.forcing || !store.canSend)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
@@ -94,8 +94,9 @@ struct ComposerDock: View {
                             store.resumeQueue(tabId: tab.id)
                         }
                         .cometFont(13.5, weight: .semibold)
-                        .foregroundStyle(CometTheme.accent)
+                        .foregroundStyle(store.canSend ? CometTheme.accent : CometTheme.fg3)
                         .buttonStyle(.plain)
+                        .disabled(!store.canSend)
                         .hoverEffect(.highlight)
                     }
                     .padding(.horizontal, 14)
@@ -104,6 +105,7 @@ struct ComposerDock: View {
                 ForEach(session.queued) { message in
                     QueuedRow(
                         message: message,
+                        canSend: store.canSend,
                         onSendNow: { store.sendQueued(tabId: tab.id, id: message.id) },
                         onEdit: !store.canSend || message.task ? nil : {
                             store.editQueued(tabId: tab.id, message: message)

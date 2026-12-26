@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ScriptRow: View {
     let entry: CommandEntry
+    var canSend: Bool = true
     let onRun: () -> Void
     let onStop: () -> Void
 
@@ -25,6 +26,8 @@ struct ScriptRow: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .disabled(!canSend)
+            .opacity(canSend ? 1 : 0.45)
             .hoverEffect(.highlight)
             .accessibilityLabel("\(running ? "Stop" : "Run") \(entry.name)")
         }

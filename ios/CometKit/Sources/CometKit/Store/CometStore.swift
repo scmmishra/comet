@@ -763,11 +763,18 @@ public final class CometStore {
         newThread?.choice.permissionMode = mode
     }
 
+    public enum ImageAssetState: Sendable, Equatable {
+        case ready(ImageAttachment, generation: Int)
+        case loading
+        case unavailable
+    }
+
     // The core learns of the tab before its first message, as when the Mac app opens a folder with a prompt.
     public func sendNewThread() -> String? {
         guard canSendNewThread, let draft = newThread, let tab = draft.thread(id: UUID().uuidString.lowercased()) else { return nil }
         let text = draft.message.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let images = draft.message.images.map(\.attachment)
+        guard checkImageBudget(images) else { return nil }
         if demoMode {
             showNewThread(tab)
             sendMessage(tabId: tab.id, text: text, images: images)
@@ -848,7 +855,8 @@ public final class CometStore {
         return "~" + path.dropFirst(macHome.count)
     }
 
-    public func closeTab(_ tabId: String) {
+    @discardableResult
+    public func closeTab(_ tabId: String) -> Bool {
         closeTabs([tabId])
     }
 
@@ -861,13 +869,20 @@ public final class CometStore {
         tabs.count { $0.project == project && !plugins.isWorkspace($0.id) }
     }
 
-    public func closeAllTabs(inProject project: String) {
+    @discardableResult
+    public func closeAllTabs(inProject project: String) -> Bool {
         closeTabs(Set(tabs.filter { $0.project == project && !plugins.isWorkspace($0.id) }.map(\.id)))
     }
 
-    private func closeTabs(_ ids: Set<String>) {
-        guard !ids.isEmpty else { return }
-        tabs.removeAll { ids.contains($0.id) }
+    @discardableResult
+    private func closeTabs(_ ids: Set<String>) -> Bool {
+        guard !ids.isEmpty else { return false }
+        let nextTabs = tabs.filter { !ids.contains($0.id) }
+        let nextActive = coreActiveTabId.flatMap { ids.contains($0) ? nextTabs.first?.id : $0 }
+        if !demoMode {
+            guard sendOutbound({ try OutboundMessage.tabsSave(tabs: nextTabs, active: nextActive) }) else { return false }
+        }
+        tabs = nextTabs
         for id in ids {
             sessions[id] = nil
             tabBranches.removeValue(forKey: id)
@@ -880,12 +895,8 @@ public final class CometStore {
         pruneQuestionDrafts()
         plugins.prune(keepingTabIds: Set(tabs.map(\.id)))
         fetchedLayouts.subtract(ids)
-        if let active = coreActiveTabId, ids.contains(active) {
-            coreActiveTabId = tabs.first?.id
-        }
-        if !demoMode {
-            saveTabs()
-        }
+        coreActiveTabId = nextActive
+        return true
     }
 
     private func report(_ message: String) {
@@ -901,8 +912,19 @@ public final class CometStore {
     // A follow-up left out takes the main choice.
     public func sendDraft(tabId: String, followUp: FollowUp? = nil) {
         guard canSend, let draft = drafts[tabId], draft.hasContent else { return }
+        let images = draft.images.map(\.attachment)
+        guard checkImageBudget(images) else { return }
         drafts[tabId] = nil
-        sendMessage(tabId: tabId, text: draft.text, images: draft.images.map(\.attachment), followUp: followUp)
+        sendMessage(tabId: tabId, text: draft.text, images: images, followUp: followUp)
+    }
+
+    private func checkImageBudget(_ images: [ImageAttachment]) -> Bool {
+        guard ImageAttachment.totalBytes(of: images) <= ImageAttachment.maxMessageBytes else {
+            let megabytes = ImageAttachment.maxMessageBytes / 1024 / 1024
+            report("The message’s images are larger than \(megabytes) MB together.")
+            return false
+        }
+        return true
     }
 
     // What Send does with the draft while the agent works. Nil while the agent is idle, since a message then starts a turn.
@@ -922,6 +944,7 @@ public final class CometStore {
     public func sendMessage(tabId: String, text: String, images: [ImageAttachment] = [], followUp: FollowUp? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !images.isEmpty else { return }
+        guard checkImageBudget(images) else { return }
 
         if demoMode {
             var s = sessions[tabId] ?? TabSessionState()
@@ -1104,10 +1127,10 @@ public final class CometStore {
             return
         }
         guard sessions[tabId]?.stoppingState?.unresponsive == true,
-              sessions[tabId]?.stoppingState?.forcing == false
+              sessions[tabId]?.stoppingState?.forcing == false,
+              sendOutbound({ try OutboundMessage.sessionForceStop(tabId: tabId) })
         else { return }
         sessions.mutate(tabId) { $0.stoppingState?.forcing = true }
-        sendOutbound { try OutboundMessage.sessionForceStop(tabId: tabId) }
     }
 
     public func canStopSubagent(_ subagent: Subagent, in tab: TabInfo) -> Bool {
@@ -1145,6 +1168,9 @@ public final class CometStore {
     }
 
     public func answerPermission(tabId: String, requestId: String, answer: PermissionAnswer) {
+        if !demoMode {
+            guard sendOutbound({ try OutboundMessage.permissionAnswer(tabId: tabId, requestId: requestId, answer: answer) }) else { return }
+        }
         if sessions[tabId] != nil {
             sessions.mutate(tabId) { s in
                 for idx in s.items.indices {
@@ -1173,9 +1199,7 @@ public final class CometStore {
                 kind: "command",
                 label: label
             ))
-            return
         }
-        sendOutbound { try OutboundMessage.permissionAnswer(tabId: tabId, requestId: requestId, answer: answer) }
     }
 
     public func questionDraft(for requestId: String) -> QuestionDraft {
@@ -1203,6 +1227,9 @@ public final class CometStore {
     }
 
     public func answerQuestion(tabId: String, requestId: String, answers: [String: String]?) {
+        if !demoMode {
+            guard sendOutbound({ try OutboundMessage.questionAnswer(tabId: tabId, requestId: requestId, answers: answers) }) else { return }
+        }
         questionDrafts.removeValue(forKey: requestId)
         if sessions[tabId] != nil {
             sessions.mutate(tabId) { s in
@@ -1212,9 +1239,6 @@ public final class CometStore {
                     }
                 }
             }
-        }
-        if !demoMode {
-            sendOutbound { try OutboundMessage.questionAnswer(tabId: tabId, requestId: requestId, answers: answers) }
         }
     }
 
@@ -1264,14 +1288,17 @@ public final class CometStore {
 
     private func applyChoice(_ choice: ModelChoice, to tabId: String) {
         guard let idx = tabs.firstIndex(where: { $0.id == tabId }) else { return }
-        tabs[idx].agent = choice.agent
-        tabs[idx].model = choice.model
-        tabs[idx].effort = choice.effort
-        tabs[idx].fast = choice.fast
-        tabs[idx].permissionMode = choice.permissionMode
+        var nextTabs = tabs
+        nextTabs[idx].agent = choice.agent
+        nextTabs[idx].model = choice.model
+        nextTabs[idx].effort = choice.effort
+        nextTabs[idx].fast = choice.fast
+        nextTabs[idx].permissionMode = choice.permissionMode
         if !demoMode {
-            saveTabs()
+            let active = coreActiveTabId
+            guard sendOutbound({ try OutboundMessage.tabsSave(tabs: nextTabs, active: active) }) else { return }
         }
+        tabs = nextTabs
     }
 
     // Skills come from the agent, so they are asked for each time the list opens, as on the Mac.
@@ -1314,15 +1341,21 @@ public final class CometStore {
     }
 
     // The core answers a known id with the new queue, and an id it no longer holds with nothing. So the row goes now.
-    public func removeQueued(tabId: String, id: String) {
+    @discardableResult
+    public func removeQueued(tabId: String, id: String) -> Bool {
+        if !demoMode {
+            guard sendOutbound({ try OutboundMessage.queueRemove(tabId: tabId, id: id) }) else { return false }
+        }
         sessions[tabId]?.queued.removeAll { $0.id == id }
         if sessions[tabId]?.queued.isEmpty == true { sessions[tabId]?.queueHeld = false }
-        if !demoMode { sendOutbound { try OutboundMessage.queueRemove(tabId: tabId, id: id) } }
+        return true
     }
 
     public func editQueued(tabId: String, message: QueuedMessage) {
         guard canSend, !message.task else { return }
-        removeQueued(tabId: tabId, id: message.id)
+        let combined = draft(.thread(tabId)).images.map(\.attachment) + message.images
+        guard checkImageBudget(combined) else { return }
+        guard removeQueued(tabId: tabId, id: message.id) else { return }
         editDraft(.thread(tabId)) { $0.append(text: message.text, images: message.images, skills: skillNames(for: tabId)) }
     }
 
@@ -1699,27 +1732,26 @@ public final class CometStore {
         return source.removingPercentEncoding ?? source
     }
 
-    public func imageAsset(project: String?, path: String) -> ImageAttachment? {
-        assets.attachment(forKey: AssetStore.imageKey(project: project, path: Self.normalizedAssetPath(path)))
-    }
-
-    public func isImageAssetMissing(project: String?, path: String) -> Bool {
-        assets.isMissing(forKey: AssetStore.imageKey(project: project, path: Self.normalizedAssetPath(path)))
+    public func imageAssetState(project: String?, path: String) -> ImageAssetState {
+        let key = AssetStore.imageKey(project: project, path: Self.normalizedAssetPath(path))
+        if let (attachment, generation) = assets.ready(forKey: key) {
+            return .ready(attachment, generation: generation)
+        }
+        if assets.isMissing(forKey: key) || demoMode || !connectionState.isConnected {
+            return .unavailable
+        }
+        return .loading
     }
 
     public func retainImageAsset(project: String?, path: String) {
         guard !demoMode else { return }
         let normalized = Self.normalizedAssetPath(path)
         let request = AssetRequest(key: AssetStore.imageKey(project: project, path: normalized), project: project, path: normalized)
-        sendAssetRequests(assets.retain(request: request))
+        sendAssetRequests(assets.retain(request: request, canFetch: connectionState.isConnected))
     }
 
     public func releaseImageAsset(project: String?, path: String) {
         assets.release(key: AssetStore.imageKey(project: project, path: Self.normalizedAssetPath(path)))
-    }
-
-    public func imageAssetGeneration(project: String?, path: String) -> Int? {
-        assets.generation(forKey: AssetStore.imageKey(project: project, path: Self.normalizedAssetPath(path)))
     }
 
     public func markImageAssetUndecodable(project: String?, path: String) {
@@ -2280,23 +2312,29 @@ public final class CometStore {
     }
 
     // Messages built together go out in one task, so they reach the core in order.
-    private func sendOutbound(_ builders: (() throws -> String)...) {
+    @discardableResult
+    private func sendOutbound(_ builders: (() throws -> String)...) -> Bool {
         sendOutbound(builders)
     }
 
-    private func sendOutbound(_ builders: [() throws -> String]) {
-        guard connectionState.isConnected else { return }
+    @discardableResult
+    private func sendOutbound(_ builders: [() throws -> String]) -> Bool {
+        guard connectionState.isConnected else { return false }
         do {
             let texts = try builders.map { try $0() }
             if sentForTesting != nil {
                 sentForTesting?.append(contentsOf: texts)
+                return true
             } else if let transport {
                 Task {
                     for text in texts { await transport.send(text) }
                 }
+                return true
             }
+            return false
         } catch {
             report(error.localizedDescription)
+            return false
         }
     }
 
