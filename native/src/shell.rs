@@ -88,6 +88,7 @@ pub struct Comet {
     pub asked: Vec<crate::tabs::Asked>,
     pub threads: Threads,
     pub drafts: Drafts,
+    pub approvals: crate::approvals::Approvals,
     pub picker: crate::model_picker::Picker,
     pub projects: crate::projects::Projects,
     pub start: crate::start_screen::Start,
@@ -142,6 +143,7 @@ impl Comet {
             workspace: Default::default(),
             asked: Default::default(),
             threads: Default::default(),
+            approvals: Default::default(),
             picker: Default::default(),
             projects: Default::default(),
             start: Default::default(),
@@ -201,6 +203,7 @@ impl Comet {
         self.images.reset_pending();
         self.images.clear_missing();
         self.threads.reset_live();
+        self.approvals.forget();
         self.terminals.on_reconnect();
         self.panel.mark_stale();
         self.worktrees.forget_moves();
@@ -363,7 +366,7 @@ impl Comet {
         self.threads.keep(|id| workspace.tab(id).is_some());
     }
 
-    fn core_reachable(&self) -> bool {
+    pub fn core_reachable(&self) -> bool {
         !matches!(self.status, CoreState::Reconnecting { .. } | CoreState::Incompatible(_) | CoreState::Failed(_) | CoreState::Stopped)
     }
 
@@ -603,10 +606,6 @@ impl Comet {
         self.cmd_held
     }
 
-    pub fn answer_permission(&self, tab: &str, request_id: &str, answer: &str) {
-        self.tell(ClientMessage::PermissionAnswer { tab_id: tab.to_owned(), request_id: request_id.to_owned(), answer: answer.to_owned() });
-    }
-
     fn ticking(&self) -> bool {
         let thread = self.workspace.active.as_deref().and_then(|tab| self.threads.get(tab));
         thread.is_some_and(|t| {
@@ -715,7 +714,7 @@ pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     crate::window_frame::poll(s, tx);
     crate::appearance::poll(s, tx);
     crate::panes::poll(s, tx);
-    let composed = composer::poll(s, tx) | s.copied.state.poll(clock) | toasts_poll(s, tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | s.images.landed() | tab_numbers_poll(s, clock, tx);
+    let composed = composer::poll(s, tx) | s.copied.state.poll(clock) | toasts_poll(s, tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | crate::approvals::poll(s, clock, tx) | s.images.landed() | tab_numbers_poll(s, clock, tx);
     if s.status == CoreState::Ready {
         let next = s.refresh_usage();
         tx.wake_after(next);
@@ -1049,7 +1048,6 @@ fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window:
         (true, Some(lane), Some([_, height]), Some(thread)) => crate::minimap::minimap(s, &tab.id, thread, lane.left, height, k),
         _ => None,
     };
-    crate::thread_view::approval_menu(s, &tab.id, k, layer);
     let body = col().w_full().grow(1.0).min_h(0.0).child(body).children(rail).children(minimap);
     col().key(format!("session-{}", tab.id)).transition(rune::Transition::none()).w_full().grow(1.0).min_h(0.0).child(header).child(body)
 }

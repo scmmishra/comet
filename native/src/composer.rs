@@ -19,7 +19,7 @@ use std::time::Instant;
 const CARD_RADIUS: f32 = 12.0;
 const MAX_LINES: usize = 12;
 const STOP_AGAIN: std::time::Duration = std::time::Duration::from_millis(1500);
-const NOT_CONNECTED: &str = "Not connected to the core yet.";
+pub const NOT_CONNECTED: &str = "Not connected to the core yet.";
 const DRAFT_KEPT: &str = "Your draft is saved and will stay here until Comet reconnects.";
 const STOP_AFTER_SEND: f64 = 0.4;
 const PLACEHOLDER: &str = "Ask anything, @ to add files, / for commands";
@@ -600,6 +600,7 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, win
         .fill(k.c.layer_01)
         // An outline that takes no room, as a border in Rune does.
         .border(1.0, border)
+        .child(crate::approvals::dock(s, info, k, layer))
         .children(question.as_ref().map(|(request, questions)| question_panel(s, tab, request, questions, k)))
         .children(thumbs)
         .children(chips)

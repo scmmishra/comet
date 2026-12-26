@@ -512,8 +512,7 @@ fn thread(s: &mut Comet) {
             { "type": "item", "id": "u2" },
             { "type": "working", "id": "working:u2", "since": at(25.0) },
             { "type": "group", "id": "group:t4", "steps": ["t4"], "live": true, "summary": "Ran a command" },
-            { "type": "item", "id": "u3" },
-            { "type": "item", "id": "p1" }
+            { "type": "item", "id": "u3" }
         ] }
     ]);
     for message in serde_json::from_value::<Vec<CoreMessage>>(messages).expect("the scene's messages decode") {

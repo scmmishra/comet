@@ -34,8 +34,9 @@ const PHRASES: Partial<Record<StepKind, readonly [one: string, many: string]>> =
   search: ["searched code once", "searched code N times"], web: ["searched the web once", "searched the web N times"], other: ["used a tool", "used N tools"],
 }
 const STRUCTURE = /^#{1,6}\s+\S|^```|^\|.+\|\s*$/m, LIST_ITEM = /^\s*(?:[-*+]|\d+\.)\s+\S/gm
-const staysOut = (i: ThreadItem) => i.type === "error" || (i.type === "notice" && i.warning) || i.type === "compaction" || i.type === "permission" || i.type === "visual"
-const shown = (i: ThreadItem) => !(i.type === "question" || (i.type === "permission" && i.answered))
+const staysOut = (i: ThreadItem) => i.type === "error" || (i.type === "notice" && i.warning) || i.type === "compaction" || i.type === "visual"
+// The composer shows what waits for the user.
+const shown = (i: ThreadItem) => i.type !== "question" && i.type !== "permission"
 const isBoundary = (i: ThreadItem) => i.type === "user" || i.type === "handoff"
 const itemRow = (i: ThreadItem): ItemRow => ({ type: "item", id: i.id })
 const indexItems = (items: readonly ThreadItem[]) => new Map(items.map((item, i) => [item.id, i]))
@@ -54,7 +55,7 @@ function sameRow(a: ThreadRow, b: ThreadRow): boolean {
 }
 
 function sameLiveShape(prev: ThreadItem, next: ThreadItem): boolean {
-  if (prev.type !== next.type || prev.type === "user" || shown(prev) !== shown(next)) return false
+  if (prev.type !== next.type || prev.type === "user") return false
   if (prev.type !== "tool") return true
   const other = next as Extract<ThreadItem, { type: "tool" }>
   return prev.kind === other.kind && ((prev.kind !== "read" && prev.kind !== "edit") || (prev.file ?? prev.summary) === (other.file ?? other.summary))

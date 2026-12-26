@@ -95,14 +95,15 @@ test("keeps a turn's file summary under its answer, out of the fold", () => {
   expect(laidOut([user("u1"), tool("a"), text("answer"), { type: "result", id: "r", durationMs: 1000, isError: false }, changes], false)).toEqual(["user", "fold", "text", "changes"])
 })
 
-test("shows a permission request only while it waits, and Claude's questions never, as they show in the composer", () => {
+test("leaves requests out of the rows, waiting or answered, as they show in the composer", () => {
   const permission = (answered?: boolean): ThreadItem => ({ type: "permission", id: "p", requestId: "p", tool: "Bash", kind: "command", detail: "ls", allowSession: true, ...(answered ? { answered } : {}) })
   const question: ThreadItem = { type: "question", id: "q", requestId: "q", questions: [] }
-  const items = [user("u1"), tool("a"), permission(), question, text("answer")]
-  const rows = threadRows(items, false)
-  expect(kinds(rows, items)).toEqual(["user", "fold", "permission", "text"])
-  expect(kinds((rows[1] as Extract<ThreadRow, { type: "fold" }>).rows, items)).toEqual(["group"])
-  expect(laidOut([user("u1"), tool("a"), permission(true), question, text("answer")], false)).toEqual(["user", "fold", "text"])
+  for (const answered of [false, true]) {
+    const items = [user("u1"), tool("a"), permission(answered), question, tool("b"), text("answer")]
+    const rows = threadRows(items, false)
+    expect(kinds(rows, items)).toEqual(["user", "fold", "text"])
+    expect((rows[1] as Extract<ThreadRow, { type: "fold" }>).rows).toMatchObject([{ type: "group", steps: ["a", "b"] }])
+  }
 })
 
 test("keeps a compaction out of the fold, as a line in the thread", () => {

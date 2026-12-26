@@ -1,3 +1,4 @@
+use crate::approvals::Approval;
 use crate::images::Pictures;
 use crate::protocol::{ContextReading, Question, QueuedMessage, Retry, Subagent, SubagentMeta, ThreadEvent, ThreadItem, ThreadRow};
 use rune::Live;
@@ -109,6 +110,11 @@ impl Thread {
             ThreadItem::Question { request_id, questions, answered: false, .. } => Some((request_id.as_str(), questions.as_slice())),
             _ => None,
         })
+    }
+
+    /// The approvals that wait, the oldest first.
+    pub fn approvals(&self) -> impl Iterator<Item = Approval> + '_ {
+        self.items.iter().filter(|_| !self.requests.is_empty()).filter_map(Approval::waiting)
     }
 
     pub fn latest_changes(&self) -> Option<&str> {
@@ -323,7 +329,6 @@ fn keeps_ids(old: &[ThreadRow], new: &[ThreadRow]) -> bool {
 pub struct Threads {
     by_tab: HashMap<String, Thread>,
     revision: u64,
-    pub approval_menu: Option<(String, String)>,
     pub find: Option<crate::thread_find::ThreadFind>,
 }
 

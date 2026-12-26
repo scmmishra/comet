@@ -6,7 +6,7 @@ use crate::theme;
 use crate::cards::Lane;
 use crate::threads::Thread;
 use rune::{Color, El, GrowthSpec, Icon, Link, ScrollSpec, Span, Tx, col, el, icon, memo, row, text};
-use rune_kit::{ButtonVariant, CopyButton, Highlight, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement, Spinner};
+use rune_kit::{ButtonVariant, CopyButton, Highlight, IconButton, IconButtonVariant, Kit, Spinner};
 use rune_theme_opencode::icons as ic;
 use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -263,9 +263,6 @@ fn hash_item(c: &Ctx, item: &ThreadItem, h: &mut DefaultHasher) {
         ThreadItem::Changes { id, .. } => {
             (c.thread.latest_changes() == Some(id.as_str())).hash(h);
         }
-        ThreadItem::Permission { request_id, .. } => {
-            c.s.threads.approval_menu.as_ref().is_some_and(|(t, r)| t == c.tab && r == request_id).hash(h);
-        }
         ThreadItem::User { .. }
         | ThreadItem::Compaction { .. }
         | ThreadItem::Handoff { .. }
@@ -274,6 +271,7 @@ fn hash_item(c: &Ctx, item: &ThreadItem, h: &mut DefaultHasher) {
         | ThreadItem::Thinking { .. }
         | ThreadItem::Tool { .. }
         | ThreadItem::Result { .. }
+        | ThreadItem::Permission { .. }
         | ThreadItem::Question { .. } => {}
     }
 }
@@ -334,9 +332,8 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
         ThreadItem::Notice { text: words, warning, .. } => notice_view(c, words, *warning),
         ThreadItem::Changes { id, files } => changes_view(c, id, files),
         ThreadItem::Visual { id, title, parts } => visual_view(c, id, title.as_deref(), parts),
-        ThreadItem::Permission { request_id, kind, detail, reason, .. } => permission_view(c, request_id, kind, detail, reason.as_deref()),
         ThreadItem::Thinking { .. } | ThreadItem::Tool { .. } => step_view(c, item),
-        ThreadItem::Result { .. } | ThreadItem::Question { .. } => el(),
+        ThreadItem::Result { .. } | ThreadItem::Permission { .. } | ThreadItem::Question { .. } => el(),
     }
 }
 
@@ -688,82 +685,6 @@ fn changes_view(c: &Ctx, id: &str, files: &[crate::protocol::ChangedFile]) -> El
             .child(crate::ui::diff_changes(k, f.additions, f.deletions))
     }));
     col().w_full().radius(BOX_RADIUS).fill(theme::well(k.dark)).child(head).child(list)
-}
-
-/// The rarer answers sit in a More menu, which the session draws over the thread, since
-/// rows built in `memo` have no overlay layer.
-fn approval_menu_key(request_id: &str) -> String {
-    format!("approval-{request_id}")
-}
-
-pub fn approval_menu(s: &Comet, tab: &str, k: &Kit, layer: &mut Vec<El>) {
-    let Some((menu_tab, request)) = &s.threads.approval_menu else { return };
-    let Some(thread) = s.threads.get(tab).filter(|_| menu_tab == tab) else { return };
-    let Some(allow_session) = thread.items.iter().find_map(|item| match item {
-        ThreadItem::Permission { request_id, allow_session, .. } if request_id == request => Some(*allow_session),
-        _ => None,
-    }) else {
-        return;
-    };
-    let answer = |label: &str, value: &'static str| {
-        let (tab, request) = (tab.to_owned(), request.clone());
-        MenuItem::new(label).on_select(move |s: &mut Comet| {
-            s.threads.approval_menu = None;
-            s.answer_permission(&tab, &request, value);
-        })
-    };
-    let mut menu = Menu::new(approval_menu_key(request)).open(true).placement(Placement::BottomStart).gutter(2.0).min_width(176.0).on_close(|s: &mut Comet| s.threads.approval_menu = None);
-    if allow_session {
-        menu = menu.item(answer("Always allow this session", "allow-session"));
-    }
-    let _ = menu.item(answer("Cancel and stop the turn", "cancel")).build(k, layer);
-}
-
-fn permission_view(c: &Ctx, request_id: &str, kind: &str, detail: &str, reason: Option<&str>) -> El {
-    let k = c.k;
-    let mark = match kind {
-        "command" => kind_icon(StepKind::Command),
-        "file-change" => kind_icon(StepKind::Edit),
-        "file-read" => kind_icon(StepKind::Read),
-        _ => &ic::LOCK,
-    };
-    let answer = |label: &str, value: &'static str, variant: ButtonVariant| {
-        let (tab, request) = (c.tab.to_owned(), request_id.to_owned());
-        crate::theme::small_button(label).variant(variant).on_press(move |s: &mut Comet| s.answer_permission(&tab, &request, value)).build(k).key(value)
-    };
-    let open = c.s.threads.approval_menu.as_ref().is_some_and(|(_, r)| r == request_id);
-    let (tab, request) = (c.tab.to_owned(), request_id.to_owned());
-    let more = crate::theme::small_button("More")
-        .variant(ButtonVariant::GhostMuted)
-        .expanded(open)
-        .on_press(move |s: &mut Comet| s.threads.approval_menu = if open { None } else { Some((tab.clone(), request.clone())) })
-        .build(k)
-        .label("More approval options");
-    let waiting = row().gap(4.0).items_center().child(icon(&ic::LOCK, crate::icons::SIZE).color(k.c.warning.fg)).child(text("Waiting for approval").font(crate::theme::text(12.0)).color(k.c.warning.fg));
-    let answers = row()
-        .gap(6.0)
-        .items_center()
-        .flex_wrap()
-        .child(waiting)
-        .child(text("·").font(crate::theme::text(12.0)).color(k.c.text_faint))
-        .child(answer("Decline", "decline", ButtonVariant::GhostMuted))
-        .child(answer("Approve", "allow", ButtonVariant::Contrast))
-        .child(row().key(format!("{}-trigger", approval_menu_key(request_id))).child(more));
-    crate::keyboard::returning(col())
-        .w_full()
-        .gap(4.0)
-        .role("group")
-        .child(
-            row().w_full().gap(8.0).child(row().h(20.0).items_center().child(icon(mark, STEP_ICON).color(k.c.text_faint))).child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .max_h(160.0)
-                    .scroll(rune::ScrollSpec { stick_bottom: false })
-                    .child(text(detail.to_owned()).font(crate::theme::mono(12.0).lh(20.0)).color(k.c.text_base).wrap_anywhere().selectable(true).w_full()),
-            ),
-        )
-        .child(col().pl(DETAIL_INDENT).gap(4.0).children(reason.map(|r| text(r.to_owned()).font(crate::theme::text(12.0)).color(k.c.text_faint).wrap_anywhere().selectable(true))).child(answers))
 }
 
 #[cfg(test)]

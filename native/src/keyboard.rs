@@ -937,7 +937,7 @@ pub mod tests {
         for id in ["p", "r"] {
             get(&mut rt, message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "item", "item": { "type": "permission", "id": id, "requestId": id, "tool": "Bash", "kind": "command", "detail": "rm", "allowSession": true, "answered": false, "outcome": null } } })));
         }
-        get(&mut rt, message(json!({ "type": "session.rows", "tabId": "t", "rows": [{ "type": "item", "id": "u" }, { "type": "item", "id": "a" }, { "type": "item", "id": "p" }, { "type": "item", "id": "r" }] })));
+        get(&mut rt, message(json!({ "type": "session.rows", "tabId": "t", "rows": [{ "type": "item", "id": "u" }, { "type": "item", "id": "a" }] })));
         rt.update(|s, _| s.open_file("t", "/code/x/a.rs", None));
         rt.update(|s, _| s.open_file("t", "/code/x/b.rs", None));
         run(&mut rt, crate::shell::commands::new_terminal);
@@ -958,7 +958,7 @@ pub mod tests {
         assert!(!stops.contains(&"close-t".to_owned()) && !stops.contains(&"close-u".to_owned()), "{stops:?}");
         let place = |key: &str| stops.iter().position(|stop| stop == key).unwrap();
         assert!(place("follow-up") < place("new-terminal") && place("new-terminal") < place("new-tab"), "from the composer to the pane, and round by the tab bar");
-        assert!(place("new-tab") < place("decline") && place("decline") < place("edit-queued"), "then down the session");
+        assert!(place("new-tab") < place("edit-queued") && place("edit-queued") < place("decline"), "then down the session");
         run(&mut rt, crate::shell::commands::settings);
         let stops = walk(&mut rt);
         assert!(!stops.contains(&"follow-up".to_owned()) && !stops.contains(&"settings".to_owned()), "Settings cover the session: {stops:?}");
@@ -997,9 +997,6 @@ pub mod tests {
             "permission.answer" => {
                 let id = message_sent["requestId"].as_str().unwrap();
                 get(rt, message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "item", "item": { "type": "permission", "id": id, "requestId": id, "tool": "Bash", "kind": "command", "detail": "rm", "allowSession": true, "answered": true } } })));
-                let row = |id: &str| json!({ "type": "item", "id": id });
-                let other = if id == "p" { "r" } else { "p" };
-                get(rt, message(json!({ "type": "session.rows", "tabId": "t", "rows": [row("u"), row("a"), row(other)] })));
             }
             "session.interrupt" => get(rt, message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "status", "busy": false } }))),
             _ => {}
