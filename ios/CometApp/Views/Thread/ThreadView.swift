@@ -200,6 +200,7 @@ struct ThreadView: View {
         .environment(\.lineDiffs, lineDiffs)
         .environment(\.parsedMarkdown, parsedMarkdown)
         .environment(\.agents, store.agents)
+        .environment(\.assetContext, AssetContext(store: store, project: tab?.project))
         .environment(\.skillNames, Set(tab.map { store.skills(project: $0.project, agent: $0.agent).map(\.name) } ?? []))
         .scrollPosition($position)
         // A debug scene's stand-in for a tap on the scroll-to-end button.

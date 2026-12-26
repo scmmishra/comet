@@ -1134,7 +1134,7 @@ public final class CometStore {
     }
 
     public func editQueued(tabId: String, message: QueuedMessage) {
-        guard !message.task else { return }
+        guard canSend, !message.task else { return }
         removeQueued(tabId: tabId, id: message.id)
         editDraft(.thread(tabId)) { $0.append(text: message.text, images: message.images) }
     }
@@ -1485,7 +1485,7 @@ public final class CometStore {
 
     public static func normalizedAssetPath(_ source: String) -> String {
         if let url = URL(string: source), url.isFileURL { return url.path }
-        return source
+        return source.removingPercentEncoding ?? source
     }
 
     public func imageAsset(project: String?, path: String) -> ImageAttachment? {
@@ -1797,6 +1797,7 @@ public final class CometStore {
                 }
 
             case .thoughtDelta(let id, let delta, let label):
+                s.retry = nil
                 if let idx = s.items.firstIndex(where: { $0.id == id }),
                    case .thinking(let itemId, let prev, let kind, let oldLabel) = s.items[idx]
                 {

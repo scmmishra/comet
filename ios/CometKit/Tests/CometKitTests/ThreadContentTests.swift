@@ -146,5 +146,16 @@ struct ThreadContentTests {
         #expect(blocks.contains(.image(alt: "remote", source: "https://example.com/pic.png")))
         #expect(blocks.contains { if case .paragraph(let t) = $0 { String(t.characters).contains("Before") } else { false } })
         #expect(blocks.contains { if case .paragraph(let t) = $0 { String(t.characters).contains("after") } else { false } })
+
+        let linked = MarkdownBlocks.parse("[![CI](https://ci.example/badge.svg)](https://ci.example/run)")
+        #expect(linked.count == 1)
+        if case .paragraph(let text) = linked[0] {
+            #expect(text.runs.contains { $0.link?.absoluteString == "https://ci.example/run" })
+        } else {
+            Issue.record("linked image should remain inline in a paragraph")
+        }
+
+        let styledAlt = MarkdownBlocks.parse("![a *b* c](shots/alt.png)")
+        #expect(styledAlt == [.image(alt: "a b c", source: "shots/alt.png")])
     }
 }

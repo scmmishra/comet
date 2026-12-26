@@ -301,8 +301,8 @@ private struct PluginItemIcon: View {
         Group {
             if let attachment {
                 framed(AttachmentImage(attachment: attachment, key: key, size: 20))
-            } else if missing, let icon {
-                symbol(icon)
+            } else if missing {
+                if let icon { symbol(icon) }
             } else {
                 framed(CometTheme.fill2)
             }

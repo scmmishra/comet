@@ -64,23 +64,18 @@ private struct MarkdownImage: View {
     @Environment(\.displayScale) private var displayScale
     let alt: String
     let source: String
-    @State private var decoded: UIImage?
+    @State private var decoded: (key: String, image: UIImage)?
 
     var body: some View {
         Group {
             if let picture = Self.decodeDataURI(source) {
                 framed(Image(uiImage: picture).resizable().scaledToFit())
             } else if let url = Self.remoteURL(source) {
-                AsyncImage(url: url) { phase in
-                    if case .success(let image) = phase {
-                        framed(image.resizable().scaledToFit())
-                    } else if case .failure = phase {
-                        fallback
-                    } else {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(CometTheme.fill)
-                            .frame(height: 120)
-                    }
+                // Match the Mac: never auto-fetch remote markdown images without user action.
+                Link(destination: url) {
+                    Text(alt.isEmpty ? source : alt)
+                        .cometFont(13)
+                        .foregroundStyle(CometTheme.accent)
                 }
             } else if let ctx = assetContext {
                 localImage(ctx: ctx)
@@ -96,10 +91,10 @@ private struct MarkdownImage: View {
         let missing = ctx.store.isImageAssetMissing(project: ctx.project, path: source)
         let key = AssetStore.imageKey(project: ctx.project, path: CometStore.normalizedAssetPath(source))
         Group {
-            if let decoded {
-                framed(Image(uiImage: decoded).resizable().scaledToFit())
-            } else if missing {
+            if missing {
                 fallback
+            } else if let decoded, decoded.key == key {
+                framed(Image(uiImage: decoded.image).resizable().scaledToFit())
             } else {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(CometTheme.fill)
@@ -109,11 +104,14 @@ private struct MarkdownImage: View {
         .task(id: "\(key):\(ctx.store.connectionState.isConnected)") {
             ctx.store.requestImageAsset(project: ctx.project, path: source)
         }
-        .task(id: attachment?.data.hashValue) {
-            guard let attachment else { return }
+        .task(id: "\(key):\(attachment?.data.hashValue ?? -1)") {
+            guard let attachment else {
+                if decoded?.key == key { decoded = nil }
+                return
+            }
             let maxPixel = Int(Self.maxPixelWidth * displayScale)
             if let cg = await AttachmentImages.shared.image(attachment, key: key, maxPixel: maxPixel) {
-                decoded = UIImage(cgImage: cg)
+                decoded = (key, UIImage(cgImage: cg))
             }
         }
     }

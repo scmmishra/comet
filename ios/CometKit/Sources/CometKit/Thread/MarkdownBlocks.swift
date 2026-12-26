@@ -57,26 +57,40 @@ public enum MarkdownBlocks {
     }
 
     private static func paragraphBlocks(_ text: AttributedString) -> [MarkdownBlock] {
-        guard text.runs.contains(where: { $0.imageURL != nil }) else {
+        guard text.runs.contains(where: { $0.imageURL != nil && $0.link == nil }) else {
             return text.characters.isEmpty ? [] : [.paragraph(text)]
         }
         var out: [MarkdownBlock] = []
         var buffer = AttributedString()
-        func flush() {
+        var pendingImage: (url: URL, alt: String)?
+        func flushParagraph() {
             let trimmed = String(buffer.characters).trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { out.append(.paragraph(buffer)) }
             buffer = AttributedString()
         }
+        func flushImage() {
+            guard let image = pendingImage else { return }
+            out.append(.image(alt: image.alt, source: image.url.absoluteString))
+            pendingImage = nil
+        }
         for run in text.runs {
-            if let url = run.imageURL {
-                flush()
-                let alt = String(text[run.range].characters)
-                out.append(.image(alt: alt, source: url.absoluteString))
+            // Linked images stay inline so badge rows keep both their layout and their link target.
+            if let url = run.imageURL, run.link == nil {
+                flushParagraph()
+                let fragment = String(text[run.range].characters)
+                if pendingImage?.url == url {
+                    pendingImage?.alt += fragment
+                } else {
+                    flushImage()
+                    pendingImage = (url, fragment)
+                }
             } else {
+                flushImage()
                 buffer += AttributedString(text[run.range])
             }
         }
-        flush()
+        flushImage()
+        flushParagraph()
         return out
     }
 

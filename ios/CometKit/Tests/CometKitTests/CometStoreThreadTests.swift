@@ -308,6 +308,16 @@ struct CometStoreThreadTests {
         #expect(store.session(for: "t1").queued.count == 2)
         #expect(store.sentForTesting?.isEmpty == true)
 
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        store.editQueued(tabId: "t1", message: userMsg)
+        #expect(store.session(for: "t1").queued.count == 2)
+        #expect(store.drafts["t1"]?.text == "Existing")
+        #expect(store.sentForTesting?.isEmpty == true)
+
+        store.handleConnectionEvent(.connected(mac: PairedMac(deviceId: "d", deviceName: "iPhone", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s"), coreVersion: "1", home: "/Users/me"))
+        store.handleIncoming(.queue(tabId: "t1", messages: [userMsg, taskMsg], held: true))
+        store.sentForTesting = []
+
         store.editQueued(tabId: "t1", message: userMsg)
         #expect(store.session(for: "t1").queued.map(\.id) == ["q2"])
         #expect(store.drafts["t1"]?.text == "Existing\n\nFollow up")
@@ -337,6 +347,10 @@ struct CometStoreThreadTests {
 
         store.handleIncoming(.sessionEvent(tabId: "t1", event: retry))
         store.handleIncoming(.sessionEvent(tabId: "t1", event: .status(busy: false)))
+        #expect(store.session(for: "t1").retry == nil)
+
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: retry))
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .thoughtDelta(id: "th1", delta: "Hmm", label: nil)))
         #expect(store.session(for: "t1").retry == nil)
     }
 
@@ -387,5 +401,11 @@ struct CometStoreThreadTests {
         #expect(store.tabs.map(\.id) == ["t1", "t2", "t3", "t9"])
         #expect(store.lastReopened?.id != previousId)
         #expect(store.sentForTesting?.isEmpty == true)
+    }
+
+    @Test func `normalizedAssetPath percent-decodes scheme-less and file URL paths`() {
+        #expect(CometStore.normalizedAssetPath("shots/My%20Shot.png") == "shots/My Shot.png")
+        #expect(CometStore.normalizedAssetPath("/tmp/My%20Shot.png") == "/tmp/My Shot.png")
+        #expect(CometStore.normalizedAssetPath("file:///tmp/My%20Shot.png") == "/tmp/My Shot.png")
     }
 }

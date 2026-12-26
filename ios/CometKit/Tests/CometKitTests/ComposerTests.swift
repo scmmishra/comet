@@ -168,6 +168,19 @@ struct ComposerTests {
         #expect(multi.advance(open) == .next)
         #expect(multi.customText(for: open[1]) == "second custom")
         #expect(multi.advance(open) == .answers(["a": "first custom", "b": "second custom"]))
+
+        let m = Question(id: "m", header: "Multi", question: "Pick?", options: [QuestionOption(label: "A"), QuestionOption(label: "B")], multiSelect: true)
+        var md = QuestionDraft()
+        md.pick(m, "A")
+        md.setCustomText("custom", for: m)
+        #expect(!md.isPicked(m, "A"))
+        md.pick(m, "B")
+        #expect(md.answer(of: m) == "B")
+        #expect(md.isPicked(m, "B") && !md.isPicked(m, "A"))
+        md.setCustomText("other", for: m)
+        md.pick(m, "B")
+        #expect(md.answer(of: m) == "B")
+        #expect(md.isPicked(m, "B"))
     }
 
     @Test(arguments: [

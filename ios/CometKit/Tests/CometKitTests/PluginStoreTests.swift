@@ -507,18 +507,36 @@ struct PluginDemoTests {
         #expect(!store.needsFetch(key: "a", now: t0))
 
         store.receive(key: "m", mediaType: nil, data: nil, missing: true, now: t0)
-        #expect(store.isMissing(forKey: "m", now: t0.addingTimeInterval(1)))
+        #expect(store.isMissing(forKey: "m"))
         #expect(!store.needsFetch(key: "m", now: t0.addingTimeInterval(1)))
         #expect(store.needsFetch(key: "m", now: t0.addingTimeInterval(AssetStore.missingTTL + 0.1)))
 
+        store.receive(key: "bmp", mediaType: "image/bmp", data: "Qk0=", missing: false, now: t0)
+        #expect(store.attachment(forKey: "bmp") == ImageAttachment(mediaType: "image/bmp", data: "Qk0="))
+        store.receive(key: "ico", mediaType: "image/x-icon", data: "AAAB", missing: false, now: t0)
+        #expect(store.attachment(forKey: "ico") == ImageAttachment(mediaType: "image/x-icon", data: "AAAB"))
+
         store.receive(key: "bad", mediaType: "image/svg+xml", data: "PHN2Zz4=", missing: false, now: t0)
         #expect(store.attachment(forKey: "bad") == nil)
-        #expect(store.isMissing(forKey: "bad", now: t0))
+        #expect(store.isMissing(forKey: "bad"))
 
-        for i in 0..<(AssetStore.maxReady + 5) {
+        // True LRU: touching k0 keeps it alive when the cap overflows.
+        store.clear()
+        for i in 0..<AssetStore.maxReady {
             store.receive(key: "k\(i)", mediaType: "image/png", data: "YQ==", missing: false, now: t0)
         }
-        #expect(store.attachment(forKey: "k0") == nil)
-        #expect(store.attachment(forKey: "k\(AssetStore.maxReady + 4)") != nil)
+        #expect(store.attachment(forKey: "k0") != nil)
+        store.receive(key: "kNew", mediaType: "image/png", data: "YQ==", missing: false, now: t0)
+        #expect(store.attachment(forKey: "k0") != nil)
+        #expect(store.attachment(forKey: "k1") == nil)
+        #expect(store.attachment(forKey: "kNew") != nil)
+
+        // Byte budget evicts old entries even below maxReady.
+        store.clear()
+        let big = String(repeating: "A", count: AssetStore.maxBytes / 2 + 1)
+        store.receive(key: "big1", mediaType: "image/png", data: big, missing: false, now: t0)
+        store.receive(key: "big2", mediaType: "image/png", data: big, missing: false, now: t0)
+        #expect(store.attachment(forKey: "big1") == nil)
+        #expect(store.attachment(forKey: "big2") != nil)
     }
 }

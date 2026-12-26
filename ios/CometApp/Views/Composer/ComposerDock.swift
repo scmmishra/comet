@@ -101,7 +101,7 @@ struct ComposerDock: View {
                     QueuedRow(
                         message: message,
                         onSendNow: { store.sendQueued(tabId: tab.id, id: message.id) },
-                        onEdit: message.task ? nil : {
+                        onEdit: !store.canSend || message.task ? nil : {
                             store.editQueued(tabId: tab.id, message: message)
                             focused = true
                         },

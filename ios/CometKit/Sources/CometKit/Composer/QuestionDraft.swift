@@ -36,7 +36,8 @@ public struct QuestionDraft: Sendable, Equatable {
     }
 
     public mutating func pick(_ question: Question, _ label: String) {
-        var current = selected[question.key] ?? []
+        let hadCustom = !(custom[question.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        var current = hadCustom ? [] : (selected[question.key] ?? [])
         if !question.multiSelect {
             current = [label]
         } else if let at = current.firstIndex(of: label) {
