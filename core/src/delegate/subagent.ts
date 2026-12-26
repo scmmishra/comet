@@ -6,15 +6,15 @@ export const SHOWN: Record<TaskRunStatus, Exclude<Subagent["status"], "running">
 
 /** The subagents that show these tasks between their runs. `top` is the thread at the top, which is no subagent. */
 function betweenRuns(store: LoopStore, rows: readonly MirroredThreadMeta[], top?: string): EarlierSubagent[] {
-  const ids = rows.map(({ id }) => id), ends = store.latestTaskEnds(ids), uses = store.toolUses(ids)
+  const work = store.taskWork(rows.map(({ id }) => id))
   return rows.map((row) => {
-    const { id, title, agent, project, branch, parentThreadId: parentId } = row, { model, modelName = model, effort, role, startedAt } = row.task!, end = ends.get(id)
+    const { id, title, agent, project, branch, parentThreadId: parentId } = row, { model, modelName = model, effort, role, startedAt } = row.task!, { toolUses, ...end } = work.get(id)!
     return {
       id, ...(parentId && parentId !== top ? { parentId } : {}), description: title, agent: agent!, model: modelName,
       ...(effort ? { effort } : {}), ...(role ? { role } : {}),
       // Only a task with a worktree of its own has a branch.
       ...(branch ? { dir: project, branch } : {}),
-      status: SHOWN[end?.status ?? "interrupted"], background: false, startedAt, ...(end ? { endedAt: end.at, summary: taskWords(end.summary) } : {}), toolUses: uses.get(id) ?? 0,
+      status: SHOWN[end.status ?? "interrupted"], background: false, startedAt, ...(end.status ? { endedAt: end.at, summary: taskWords(end.summary) } : {}), toolUses,
     }
   })
 }

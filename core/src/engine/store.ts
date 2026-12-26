@@ -20,6 +20,8 @@ export interface StoredHandoff { readonly from: string; readonly fromModel?: str
 export type TaskRunStatus = "completed" | "failed" | "cancelled" | "interrupted"
 /** `stoppedBy` says that the user stopped the run, and not the agent that delegated the task. */
 export interface StoredTaskResult { readonly run: number; readonly status: TaskRunStatus; readonly summary: string; readonly at: number; readonly output?: unknown; readonly stoppedBy?: "user"; readonly delivered?: true }
+/** How the latest run of a task ended, if it has, with only the start of its summary, and how often the task used a tool. */
+export type TaskWork = (Pick<StoredTaskResult, "status" | "summary" | "at"> | { readonly status: null; readonly summary: null; readonly at: null }) & { readonly toolUses: number }
 /** `prompt` is what it shows it was asked. `startedAt` is when its latest run began, and `modelName` the name its model had then. A task from before Comet kept them has no `prompt` or `modelName`. */
 export interface StoredTask { readonly model: string; readonly modelName?: string; readonly prompt?: string; readonly effort?: string; readonly role?: string; readonly run: number; readonly startedAt: number; readonly requestId?: string }
 
@@ -349,18 +351,12 @@ export class LoopStore implements ThreadMirror {
       (stmt) => new Map(stmt.all(...threadIds).map((row) => [row.thread_id, mapTaskRun(row)])),
     )
   }
-  /** How the latest run of each task ended, if it has, with only the start of its summary. */
-  latestTaskEnds(threadIds: readonly string[]): Map<string, Pick<StoredTaskResult, "status" | "summary" | "at">> {
+  taskWork(threadIds: readonly string[]): Map<string, TaskWork> {
     if (this.closed || !threadIds.length) return new Map()
-    return this.withStmt<Pick<TaskRunRow, "thread_id" | "status" | "summary" | "at">, Map<string, Pick<StoredTaskResult, "status" | "summary" | "at">>>(
-      `SELECT r.thread_id, r.status, substr(ltrim(r.summary, char(9, 10, 13, 32)), 1, ${SUMMARY_START}) AS summary, r.at FROM threads t JOIN task_runs r ON r.thread_id = t.id AND r.run = t.task_json ->> 'run' WHERE t.id IN (${placeholders(threadIds)})`,
-      (stmt) => new Map(stmt.all(...threadIds).map(({ thread_id, ...end }) => [thread_id, end])),
-    )
-  }
-  /** How often each task used a tool. */
-  toolUses(threadIds: readonly string[]): Map<string, number> {
-    if (this.closed || !threadIds.length) return new Map()
-    return this.withStmt<{ thread_id: string; uses: number }, Map<string, number>>(`SELECT thread_id, COUNT(*) AS uses FROM items WHERE kind = 'tool' AND thread_id IN (${placeholders(threadIds)}) GROUP BY thread_id`, (stmt) => new Map(stmt.all(...threadIds).map((row) => [row.thread_id, row.uses])))
+    return this.withStmt<TaskWork & { readonly id: string }, Map<string, TaskWork>>(`
+      SELECT t.id, r.status, substr(ltrim(r.summary, char(9, 10, 13, 32)), 1, ${SUMMARY_START}) AS summary, r.at, (SELECT COUNT(*) FROM items WHERE thread_id = t.id AND kind = 'tool') AS toolUses
+      FROM threads t LEFT JOIN task_runs r ON r.thread_id = t.id AND r.run = t.task_json ->> 'run' WHERE t.id IN (${placeholders(threadIds)})
+    `, (stmt) => new Map(stmt.all(...threadIds).map(({ id, ...work }) => [id, work])))
   }
   // Leaves out the summaries and outputs, which can be large and many.
   undeliveredTaskRuns(threadIds: readonly string[]): Map<string, Pick<StoredTaskResult, "run" | "status">[]> {
