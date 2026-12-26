@@ -144,4 +144,19 @@ final class WireMessagesTests: XCTestCase {
         XCTAssertEqual(images, [ImageAttachment(mediaType: "image/png", data: "YQ==")])
         XCTAssertEqual(newWorktree, true)
     }
+
+    func testDecodesQueuedMessageTaskFlag() throws {
+        let json = """
+        {"type":"queue","tabId":"t1","held":true,"messages":[
+          {"id":"m1","text":"User msg"},
+          {"id":"m2","text":"Task report","task":true}
+        ]}
+        """
+        let msg = try decoder.decode(IncomingMessage.self, from: Data(json.utf8))
+        guard case .queue(_, let messages, let held) = msg else {
+            return XCTFail("Expected queue")
+        }
+        XCTAssertTrue(held)
+        XCTAssertEqual(messages.map(\.task), [false, true])
+    }
 }

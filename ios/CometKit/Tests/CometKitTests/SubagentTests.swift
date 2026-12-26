@@ -209,4 +209,25 @@ struct SubagentTests {
         #expect(subagent.steps.map(\.id) == ["t", "th", "x"])
         #expect(subagent.description.oneLine == "a b")
     }
+
+    @Test func `subagent stop is offered for delegated tasks or stop-subagents agents and sends tasks.stop`() throws {
+        let withFeature = store(features: ["stop-subagents"])
+        let delegated = Subagent(id: "d1", description: "Delegated", agent: .codex, state: .running, startedAt: 1)
+        let own = Subagent(id: "o1", description: "Own", agent: nil, state: .running, startedAt: 2)
+        let done = Subagent(id: "x1", description: "Done", agent: .codex, state: .done, startedAt: 3)
+
+        #expect(withFeature.canStopSubagent(delegated, in: tab))
+        #expect(withFeature.canStopSubagent(own, in: tab))
+        #expect(!withFeature.canStopSubagent(done, in: tab))
+
+        let withoutFeature = store(features: [])
+        #expect(withoutFeature.canStopSubagent(delegated, in: tab))
+        #expect(!withoutFeature.canStopSubagent(own, in: tab))
+
+        withFeature.stopSubagent(tabId: "t1", id: "o1")
+        let sent = try #require(withFeature.sentForTesting?.first.flatMap { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] })
+        #expect(sent["type"] as? String == "tasks.stop")
+        #expect(sent["tabId"] as? String == "t1")
+        #expect(sent["ids"] as? [String] == ["o1"])
+    }
 }

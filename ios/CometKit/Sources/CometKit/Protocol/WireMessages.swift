@@ -900,15 +900,17 @@ public struct QueuedMessage: Decodable, Sendable, Equatable, Identifiable {
     public let id: String
     public let text: String
     public let images: [ImageAttachment]
+    public let task: Bool
 
-    public init(id: String, text: String, images: [ImageAttachment] = []) {
+    public init(id: String, text: String, images: [ImageAttachment] = [], task: Bool = false) {
         self.id = id
         self.text = text
         self.images = images
+        self.task = task
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, text, images
+        case id, text, images, task
     }
 
     public init(from decoder: Decoder) throws {
@@ -916,6 +918,7 @@ public struct QueuedMessage: Decodable, Sendable, Equatable, Identifiable {
         id = try c.decode(String.self, forKey: .id)
         text = try c.decode(String.self, forKey: .text)
         images = ImageAttachment.decodeList(from: c, forKey: .images)
+        task = try c.decodeIfPresent(Bool.self, forKey: .task) ?? false
     }
 }
 

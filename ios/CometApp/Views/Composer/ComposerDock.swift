@@ -38,13 +38,75 @@ struct ComposerDock: View {
                     }
                     .id(question.requestId)
                 }
+                if let stop = session.stoppingState, stop.unresponsive {
+                    HStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .cometFont(14, weight: .medium)
+                            .foregroundStyle(CometTheme.amber)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Agent not responding to Stop")
+                                .cometFont(13.5, weight: .semibold)
+                                .foregroundStyle(CometTheme.fg)
+                            Text("It may be short on memory. Force stop kills its processes.")
+                                .cometFont(12)
+                                .foregroundStyle(CometTheme.fg2)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Button(stop.forcing ? "Force Stopping…" : "Force Stop") {
+                            store.forceStop(tabId: tab.id)
+                        }
+                        .cometFont(13, weight: .semibold)
+                        .foregroundStyle(stop.forcing ? CometTheme.fg3 : CometTheme.red)
+                        .buttonStyle(.plain)
+                        .disabled(stop.forcing)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .cometGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                }
+                if let retry = session.retry {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: "arrow.clockwise")
+                            .cometFont(12, weight: .medium)
+                            .foregroundStyle(CometTheme.fg3)
+                        Text(retry.title)
+                            .cometFont(12.5, weight: .semibold)
+                            .foregroundStyle(CometTheme.fg2)
+                        Text(retry.detail)
+                            .cometFont(12.5)
+                            .foregroundStyle(CometTheme.fg3)
+                            .lineLimit(2)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14)
+                }
+                if session.queueHeld && !session.queued.isEmpty {
+                    HStack(spacing: 8) {
+                        Text("The queue is paused.")
+                            .cometFont(13)
+                            .foregroundStyle(CometTheme.fg2)
+                        Spacer(minLength: 0)
+                        Button("Resume") {
+                            store.resumeQueue(tabId: tab.id)
+                        }
+                        .cometFont(13.5, weight: .semibold)
+                        .foregroundStyle(CometTheme.accent)
+                        .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
+                    }
+                    .padding(.horizontal, 14)
+                }
                 // However a message was queued, its row rises into place above the composer, and leaves faster.
                 ForEach(session.queued) { message in
-                    QueuedRow(message: message) {
-                        store.sendQueued(tabId: tab.id, id: message.id)
-                    } onRemove: {
-                        store.removeQueued(tabId: tab.id, id: message.id)
-                    }
+                    QueuedRow(
+                        message: message,
+                        onSendNow: { store.sendQueued(tabId: tab.id, id: message.id) },
+                        onEdit: message.task ? nil : {
+                            store.editQueued(tabId: tab.id, message: message)
+                            focused = true
+                        },
+                        onRemove: { store.removeQueued(tabId: tab.id, id: message.id) }
+                    )
                     .transition(.asymmetric(
                         insertion: .offset(y: 8).combined(with: .opacity).animation(Self.rowIn),
                         removal: .opacity.animation(Self.rowOut)

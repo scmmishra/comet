@@ -137,7 +137,8 @@ struct SpaceSheet: View {
 
     @ViewBuilder
     private func subagentRow(_ subagent: Subagent) -> some View {
-        let row = SubagentRow(subagent: subagent, agent: subagent.agent ?? tab.agent) {
+        let onStop: (() -> Void)? = store.canStopSubagent(subagent, in: tab) ? { store.stopSubagent(tabId: tab.id, id: subagent.id) } : nil
+        let row = SubagentRow(subagent: subagent, agent: subagent.agent ?? tab.agent, onStop: onStop) {
             switch presentation {
             case .sheet(let onSubagent): onSubagent(subagent.id)
             case .panel: openSubagent = subagent.id

@@ -294,4 +294,73 @@ struct CometStoreThreadTests {
         store.handleIncoming(.sessionUnsent(tabId: "t2", text: "First", images: [], newWorktree: false))
         #expect(store.drafts["t2"]?.text == "First")
     }
+
+    @Test func `editQueued moves non-task messages into the composer and refuses task messages`() throws {
+        let store = try store()
+        store.handleConnectionEvent(.connected(mac: PairedMac(deviceId: "d", deviceName: "iPhone", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s"), coreVersion: "1", home: "/Users/me"))
+        let userMsg = QueuedMessage(id: "q1", text: "Follow up")
+        let taskMsg = QueuedMessage(id: "q2", text: "Task done", task: true)
+        store.handleIncoming(.queue(tabId: "t1", messages: [userMsg, taskMsg], held: true))
+        store.drafts["t1"] = ComposerDraft(text: "Existing")
+        store.sentForTesting = []
+
+        store.editQueued(tabId: "t1", message: taskMsg)
+        #expect(store.session(for: "t1").queued.count == 2)
+        #expect(store.sentForTesting?.isEmpty == true)
+
+        store.editQueued(tabId: "t1", message: userMsg)
+        #expect(store.session(for: "t1").queued.map(\.id) == ["q2"])
+        #expect(store.drafts["t1"]?.text == "Existing\n\nFollow up")
+        let sent = try #require(store.sentForTesting?.first.flatMap { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] })
+        #expect(sent["type"] as? String == "queue.remove")
+        #expect(sent["id"] as? String == "q1")
+    }
+
+    @Test func `retry notice formats like the Mac and clears on item, textDelta, and status`() throws {
+        #expect(RetryNotice(attempt: 2, maxRetries: 10, delayMs: 0, error: "Overloaded ").title == "Retrying (2/10)")
+        #expect(RetryNotice(attempt: 2, maxRetries: nil, delayMs: 0, error: "Overloaded ").title == "Retrying (2)")
+        #expect(RetryNotice(attempt: 2, maxRetries: 10, delayMs: 0, error: "Overloaded ").detail == "Overloaded")
+        #expect(RetryNotice(attempt: 2, maxRetries: 10, delayMs: 250, error: "Overloaded").detail == "Overloaded Retrying in 250ms.")
+        #expect(RetryNotice(attempt: 2, maxRetries: 10, delayMs: 1500, error: "Overloaded").detail == "Overloaded Retrying in 1.5s.")
+        #expect(RetryNotice(attempt: 2, maxRetries: 10, delayMs: 2000, error: "Overloaded").detail == "Overloaded Retrying in 2s.")
+
+        let store = try store()
+        let retry = ThreadEvent.retry(attempt: 1, maxRetries: 3, delayMs: 1000, error: "Rate limit")
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: retry))
+        #expect(store.session(for: "t1").retry?.title == "Retrying (1/3)")
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .textDelta(id: "a1", delta: "Hi")))
+        #expect(store.session(for: "t1").retry == nil)
+
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: retry))
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .item(.text(id: "a2", text: "Ok", done: true, at: nil, interrupted: nil))))
+        #expect(store.session(for: "t1").retry == nil)
+
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: retry))
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .status(busy: false)))
+        #expect(store.session(for: "t1").retry == nil)
+    }
+
+    @Test func `forceStop sends once only for an unresponsive agent and clears on result or idle`() throws {
+        let store = try store()
+        store.handleConnectionEvent(.connected(mac: PairedMac(deviceId: "d", deviceName: "iPhone", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s"), coreVersion: "1", home: "/Users/me"))
+        store.sentForTesting = []
+        store.forceStop(tabId: "t1")
+        #expect(store.sentForTesting?.isEmpty == true)
+
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .stopping(since: 10, unresponsive: false)))
+        store.forceStop(tabId: "t1")
+        #expect(store.sentForTesting?.isEmpty == true)
+
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .stopping(since: 10, unresponsive: true)))
+        store.forceStop(tabId: "t1")
+        store.forceStop(tabId: "t1")
+        #expect(store.sentForTesting?.count == 1)
+        #expect(store.session(for: "t1").stoppingState?.forcing == true)
+
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .stopping(since: 10, unresponsive: true)))
+        #expect(store.session(for: "t1").stoppingState?.forcing == true)
+
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .item(.result(id: "r1", durationMs: 100, isError: false, stopped: true))))
+        #expect(store.session(for: "t1").stoppingState == nil)
+    }
 }

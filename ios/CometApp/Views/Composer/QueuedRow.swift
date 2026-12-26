@@ -4,6 +4,7 @@ import SwiftUI
 struct QueuedRow: View {
     let message: QueuedMessage
     let onSendNow: () -> Void
+    var onEdit: (() -> Void)? = nil
     let onRemove: () -> Void
 
     var body: some View {
@@ -24,6 +25,18 @@ struct QueuedRow: View {
                 .foregroundStyle(CometTheme.accent)
                 .buttonStyle(.plain)
                 .hoverEffect(.highlight)
+            if let onEdit {
+                Button(action: onEdit) {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(CometTheme.fg3)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .accessibilityLabel("Edit Queued Message")
+            }
             Button(action: onRemove) {
                 Image(systemName: "xmark")
                     .font(.system(size: 13, weight: .medium))

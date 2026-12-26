@@ -76,6 +76,51 @@ public enum DraftTarget: Sendable, Equatable {
     case newThread
 }
 
+public struct StoppingState: Sendable, Equatable {
+    public var since: Double
+    public var unresponsive: Bool
+    public var forcing: Bool
+
+    public init(since: Double, unresponsive: Bool, forcing: Bool = false) {
+        self.since = since
+        self.unresponsive = unresponsive
+        self.forcing = forcing
+    }
+}
+
+public struct RetryNotice: Sendable, Equatable {
+    public let attempt: Int
+    public let maxRetries: Int?
+    public let delayMs: Double
+    public let error: String
+
+    public init(attempt: Int, maxRetries: Int? = nil, delayMs: Double, error: String) {
+        self.attempt = attempt
+        self.maxRetries = maxRetries
+        self.delayMs = delayMs
+        self.error = error
+    }
+
+    public var title: String {
+        if let maxRetries { return "Retrying (\(attempt)/\(maxRetries))" }
+        return "Retrying (\(attempt))"
+    }
+
+    public var detail: String {
+        let when: String
+        if delayMs <= 0 {
+            when = ""
+        } else if delayMs < 1000 {
+            when = " Retrying in \(Int(delayMs.rounded()))ms."
+        } else {
+            let formatted = String(format: "%.1f", delayMs / 1000)
+            let seconds = formatted.hasSuffix(".0") ? String(formatted.dropLast(2)) : formatted
+            when = " Retrying in \(seconds)s."
+        }
+        return "\(error.oneLine)\(when)"
+    }
+}
+
 public struct TabSessionState: Sendable, Equatable {
     public enum History: Sendable, Equatable {
         case notLoaded
@@ -91,7 +136,12 @@ public struct TabSessionState: Sendable, Equatable {
     public var open: Set<String> = []
     public var busy: Bool = false
     var coreCanStop: Bool?
-    public var stopping: Bool = false
+    public var stoppingState: StoppingState?
+    public var retry: RetryNotice?
+    public var stopping: Bool {
+        get { stoppingState != nil }
+        set { stoppingState = newValue ? (stoppingState ?? StoppingState(since: 0, unresponsive: false)) : nil }
+    }
     public var context: ContextReading?
     // In the order the core sent them. `subagentsByStart` is the order to show them in.
     public var subagents: [Subagent] = []
@@ -177,7 +227,8 @@ public struct TabSessionState: Sendable, Equatable {
     mutating func forgetWork() {
         busy = false
         coreCanStop = nil
-        stopping = false
+        stoppingState = nil
+        retry = nil
         subagents = []
         background = []
     }
@@ -859,10 +910,34 @@ public final class CometStore {
 
     public func forceStop(tabId: String) {
         if demoMode {
-            sessions[tabId]?.busy = false
+            sessions.mutate(tabId) {
+                $0.busy = false
+                $0.stoppingState = nil
+            }
             return
         }
+        guard sessions[tabId]?.stoppingState?.unresponsive == true,
+              sessions[tabId]?.stoppingState?.forcing == false
+        else { return }
+        sessions.mutate(tabId) { $0.stoppingState?.forcing = true }
         sendOutbound { try OutboundMessage.sessionForceStop(tabId: tabId) }
+    }
+
+    public func canStopSubagent(_ subagent: Subagent, in tab: TabInfo) -> Bool {
+        subagent.state == .running && (subagent.agent != nil || agent(tab.agent)?.features.contains("stop-subagents") == true)
+    }
+
+    public func stopSubagent(tabId: String, id: String) {
+        if demoMode {
+            sessions.mutate(tabId) { s in
+                if let idx = s.subagents.firstIndex(where: { $0.id == id }) {
+                    s.subagents[idx].state = .stopped
+                    s.subagents[idx].endedAt = Date().timeIntervalSince1970 * 1000
+                }
+            }
+            return
+        }
+        sendOutbound { try OutboundMessage.tasksStop(tabId: tabId, ids: [id]) }
     }
 
     public func stopBackgroundCommand(tabId: String, id: String) {
@@ -1028,8 +1103,18 @@ public final class CometStore {
         if !demoMode { sendOutbound { try OutboundMessage.queueRemove(tabId: tabId, id: id) } }
     }
 
+    public func editQueued(tabId: String, message: QueuedMessage) {
+        guard !message.task else { return }
+        removeQueued(tabId: tabId, id: message.id)
+        editDraft(.thread(tabId)) { $0.append(text: message.text, images: message.images) }
+    }
+
     public func resumeQueue(tabId: String) {
-        if !demoMode { sendOutbound { try OutboundMessage.queueResume(tabId: tabId) } }
+        if demoMode {
+            sessions[tabId]?.queueHeld = false
+            return
+        }
+        sendOutbound { try OutboundMessage.queueResume(tabId: tabId) }
     }
 
     // MARK: - Space, Scripts and Review
@@ -1606,6 +1691,8 @@ public final class CometStore {
         sessions.mutate(tabId) { s in
             switch event {
             case .item(let item):
+                if case .result = item { s.stoppingState = nil }
+                s.retry = nil
                 if let idx = s.items.firstIndex(where: { $0.id == item.id }) {
                     s.items[idx] = item
                 } else {
@@ -1616,6 +1703,7 @@ public final class CometStore {
                 }
 
             case .textDelta(let id, let delta):
+                s.retry = nil
                 if let idx = s.items.firstIndex(where: { $0.id == id }),
                    case .text(let itemId, let prev, let done, let at, let interrupted) = s.items[idx]
                 {
@@ -1643,10 +1731,15 @@ public final class CometStore {
                 if busy && !s.busy { s.subagents.removeAll { $0.state != .running } }
                 s.busy = busy
                 s.coreCanStop = canStop
-                if !busy { s.stopping = false }
+                s.retry = nil
+                if !busy { s.stoppingState = nil }
 
-            case .stopping:
-                s.stopping = true
+            case .stopping(let since, let unresponsive):
+                let forcing = s.stoppingState?.forcing == true
+                s.stoppingState = StoppingState(since: since, unresponsive: unresponsive, forcing: forcing)
+
+            case .retry(let attempt, let maxRetries, let delayMs, let error):
+                s.retry = RetryNotice(attempt: attempt, maxRetries: maxRetries, delayMs: delayMs, error: error)
 
             case .context(let reading):
                 s.context = reading
@@ -1654,7 +1747,7 @@ public final class CometStore {
             case .subagent, .subagentMeta, .subagentItems, .subagentItemsRemove, .background:
                 s.apply(subagentEvent: event)
 
-            case .started, .retry, .unknown:
+            case .started, .unknown:
                 break
             }
         }
