@@ -877,10 +877,10 @@ test("a task is a saved child of the thread that delegates, with its items and i
   const answer = call({ agent: "codex", task: "Review the login form.", effort: "high", title: "Review login" })
   const { id } = last()
   expect(saved()).toMatchObject({ id, parentThreadId: threadId, agent: "codex", title: "Review login", project: APP, nativeSessionId: "codex-session" })
-  expect(saved().task).toEqual({ model: "default", modelName: "GPT-6 Astra", effort: "high", run: 1, startedAt: expect.any(Number) })
+  expect(saved().task).toEqual({ model: "default", modelName: "GPT-6 Astra", prompt: "Review the login form.", effort: "high", run: 1, startedAt: expect.any(Number) })
   answered(codex.sessions[0]!, "Two bugs.\nBoth in validate().")
   await answer
-  expect(saved().task).toEqual({ model: "default", modelName: "GPT-6 Astra", effort: "high", run: 1, startedAt: expect.any(Number) })
+  expect(saved().task).toEqual({ model: "default", modelName: "GPT-6 Astra", prompt: "Review the login form.", effort: "high", run: 1, startedAt: expect.any(Number) })
   expect(savedRun()).toEqual({ run: 1, status: "completed", summary: "Two bugs.\nBoth in validate().", at: expect.any(Number), delivered: true })
   expect(store.getItemsById(id).map((item) => item.type)).toEqual(["user", "text", "result"])
   expect(store.list("codex", APP)).toEqual([])
@@ -1215,9 +1215,22 @@ test("a task that goes on in the thread's next session keeps its facts, items an
   await next.tools.call("task_send", { task: id, message: "Go on." }, new AbortController().signal)
   expect(last()).toMatchObject({ id, description: "Fix", agent: "codex", model: "GPT-6 Astra", effort: "high", role: "review", status: "running", prompt: "Act as the review sub-agent for this task.\n\nFix it.", toolUses: 1 })
   expect(last().startedAt).toBeGreaterThanOrEqual(startedAt)
-  expect(last()).not.toHaveProperty("endedAt")
+  for (const field of ["endedAt", "summary"]) expect(last()).not.toHaveProperty(field)
   codex.sessions[1]!.emit({ kind: "item", item: { ...tool, id: "t2" } })
   expect(last().toolUses).toBe(2)
+})
+
+test("a saved task shows the prompt it showed live, without what Comet adds for its agent, and one with no saved prompt shows its first message", async () => {
+  const { service, store, threadId, detached, last } = await delegations()
+  Object.assign(service["agents"].get("codex"), { escapesMidPromptSlashCommands: true })
+  for (const asked of [{ task: "Count them.", outputSchema: { type: "object" } }, { task: "Then run /compact now." }]) {
+    const { id } = await detached({ agent: "codex", ...asked }), sent = store.getItemsById(id).find((item) => item.type === "user")!.text, prompt = () => service.savedInFull(threadId, [id])[0]!.prompt
+    expect(sent).not.toBe(asked.task)
+    expect([last().prompt, prompt()]).toEqual([asked.task, asked.task])
+    const { prompt: _, ...older } = store.getThreadById(id)!.task!
+    store.updateThreadById(id, { task: older })
+    expect(prompt()).toBe(sent)
+  }
 })
 
 test("a task whose run was cut off with no result reads as stopped, on the model id when its name was never saved", async () => {

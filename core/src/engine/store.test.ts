@@ -741,3 +741,11 @@ test("counts how often each task used a tool", () => {
   for (const id of ["x1", "x2"]) store.upsertItemById(a, { type: "tool", id, name: "Read", summary: "a.ts", kind: "read", label: "Read a.ts" })
   expect([store.toolUses([a, none]), store.toolUses([])]).toEqual([new Map([[a, 2]]), new Map()])
 })
+
+test("reads how the latest run of each task ended, with only the start of its summary, and nothing of one that has not", () => {
+  const store = openStore(":memory:"), [done, runs, none] = [2, 2, 1].map((run) => store.createThread({ project: "/repo", task: { ...TASK, run } })) as [string, string, string]
+  for (const id of [done, runs]) store.saveTaskRun(id, savedRun(1))
+  store.saveTaskRun(done, savedRun(2, { status: "failed", summary: `\n ${"a".repeat(500)}`, output: [1] }))
+  expect(store.latestTaskEnds([done, runs, none])).toEqual(new Map([[done, { status: "failed", summary: "a".repeat(200), at: 2 }]]))
+  expect(store.latestTaskEnds([])).toEqual(new Map())
+})

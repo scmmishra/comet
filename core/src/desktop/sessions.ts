@@ -82,7 +82,7 @@ export class Sessions {
     "tasks.stop": async ({ tabId, ids }) => { const l = this.liveOf(tabId); if (!l) return; const rest = ids.filter((id) => !l.handoffs.stopTask(id)); this.syncCanStop(l); if (rest.length) await l.session.stopTasks?.(rest) },
     "subagent.load": ({ tabId, id }, reply) => {
       const threadId = this.store.threadIdOf(tabId)
-      const subagent = threadId && (this.sessions.get(threadId)?.liveState.subagents ?? this.savedList(threadId)).find(id)
+      const live = this.liveOf(tabId), subagent = live ? live.liveState.subagents.find(id) : threadId && this.savedInFull(threadId, [id])[0]
       if (!subagent) throw new Error("Comet could not find that subagent in this thread.")
       reply({ type: "subagent.loaded", tabId, subagent })
     },
@@ -110,10 +110,9 @@ export class Sessions {
   mergeLiveItems(tabId: string, persisted: readonly ThreadItem[]): ThreadItem[] { this.flush(tabId); return this.liveOf(tabId)?.liveState.mergeItems(persisted) ?? [...persisted] }
   /** The row whose tasks a thread takes once its next agent takes over, so one that goes back first still has them. A thread still open in another tab keeps them. */
   private takesFrom(threadId: string) { const row = this.store.loopStore.getThreadById(threadId), from = row && tasksFrom(row); return from && !this.sessions.has(from) ? from : undefined }
-  private savedList(threadId: string) {
-    const { delegations } = this.hooks, owners = [this.takesFrom(threadId) ?? [], threadId].flat()
-    return new SubagentList(owners.flatMap((id) => delegations.saved(id)), (ids) => owners.flatMap((id) => delegations.savedInFull(id, ids)))
-  }
+  private taskOwners(threadId: string) { return [this.takesFrom(threadId) ?? [], threadId].flat() }
+  private savedInFull(threadId: string, ids: readonly string[]) { return this.taskOwners(threadId).flatMap((owner) => this.hooks.delegations.savedInFull(owner, ids)) }
+  private savedList(threadId: string) { return new SubagentList(this.taskOwners(threadId).flatMap((owner) => this.hooks.delegations.saved(owner)), (ids) => this.savedInFull(threadId, ids)) }
   // Sends the session's state that no item carries, and the record of earlier turns also when no session is open. A client drops that state with every `session.history`, so each one
   // sent for a tab that may have a live session is followed by this.
   catchUp(tabId: string, send: Send, includeRequests = false) {

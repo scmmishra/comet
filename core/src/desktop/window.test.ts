@@ -1966,9 +1966,11 @@ test("a saved task goes in full only to a tab that shows its thread, also with n
   const ls = window.loopStore, child = ls.createThread({ project, agent: "codex", parentThreadId: window.store.threadIdOf("a")!, task: TASK }), deep = ls.createThread({ project, agent: "codex", parentThreadId: child, task: TASK })
   const said = { type: "text", id: "t1", text: "Two bugs.", done: true } as const
   for (const item of [{ type: "user", id: "u1", text: "Look" } as const, said]) ls.upsertItemById(deep, item)
-  const replies: CoreMessage[] = [], load = (tabId: string, id: string) => window.handlers["subagent.load"]({ type: "subagent.load", tabId, id }, (message) => replies.push(message))
+  const record = spyOn(Delegations.prototype, "saved"), replies: CoreMessage[] = [], load = (tabId: string, id: string) => window.handlers["subagent.load"]({ type: "subagent.load", tabId, id }, (message) => replies.push(message))
   load("a", deep)
   expect(replies).toMatchObject([{ type: "subagent.loaded", tabId: "a", subagent: { id: deep, parentId: child, prompt: "Look", items: [said] } }])
+  expect(record).not.toHaveBeenCalled()
+  record.mockRestore()
   for (const [tabId, id] of [["b", deep], ["a", window.store.threadIdOf("a")!], ["none", deep]] as const) expect(() => load(tabId, id)).toThrow("Comet could not find that subagent in this thread.")
 })
 

@@ -20,8 +20,8 @@ export interface StoredHandoff { readonly from: string; readonly fromModel?: str
 export type TaskRunStatus = "completed" | "failed" | "cancelled" | "interrupted"
 /** `stoppedBy` says that the user stopped the run, and not the agent that delegated the task. */
 export interface StoredTaskResult { readonly run: number; readonly status: TaskRunStatus; readonly summary: string; readonly at: number; readonly output?: unknown; readonly stoppedBy?: "user"; readonly delivered?: true }
-/** `startedAt` is when its latest run began, and `modelName` the name its model had then. A task last run before Comet kept the name has none. */
-export interface StoredTask { readonly model: string; readonly modelName?: string; readonly effort?: string; readonly role?: string; readonly run: number; readonly startedAt: number; readonly requestId?: string }
+/** `prompt` is what it shows it was asked. `startedAt` is when its latest run began, and `modelName` the name its model had then. A task from before Comet kept them has no `prompt` or `modelName`. */
+export interface StoredTask { readonly model: string; readonly modelName?: string; readonly prompt?: string; readonly effort?: string; readonly role?: string; readonly run: number; readonly startedAt: number; readonly requestId?: string }
 
 export interface MirroredThreadMeta {
   readonly id: string; readonly agent?: AgentId; readonly nativeSessionId?: string; readonly project: string; readonly originProject: string; readonly title: string
@@ -42,6 +42,7 @@ const UNSAVED = new Set<ThreadItem["type"]>(["permission", "question"])
 const CURRENT_SCHEMA_VERSION = 7
 const THREAD_COLS = "id, project, origin_project, driver, native_session_id, title, branch, plugin_key, forked_from, handoff_from, handoff_json, rewind_json, moved_at_msg_id, thread_start_sha, turn_from_sha, turn_to_sha, context_json, replay_reason, parent_thread_id, task_json, updated_at, deleted"
 const THREADS_DDL = `CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, project TEXT NOT NULL DEFAULT '', origin_project TEXT NOT NULL DEFAULT '', driver TEXT, native_session_id TEXT, title TEXT NOT NULL DEFAULT '', branch TEXT, plugin_key TEXT, forked_from TEXT, handoff_from TEXT, handoff_json TEXT, rewind_json TEXT, moved_at_msg_id TEXT, thread_start_sha TEXT, turn_from_sha TEXT, turn_to_sha TEXT, context_json TEXT, replay_reason TEXT, parent_thread_id TEXT, task_json TEXT, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);`
+const SUMMARY_START = 200
 const NOT_A_TASK = "parent_thread_id IS NULL"
 
 const STR_FIELDS: readonly [keyof MirroredThreadMeta, string][] = [
@@ -346,6 +347,14 @@ export class LoopStore implements ThreadMirror {
     return this.withStmt<TaskRunRow, Map<string, StoredTaskResult>>(
       `SELECT * FROM task_runs JOIN (SELECT thread_id, MAX(run) AS run FROM task_runs WHERE thread_id IN (${placeholders(threadIds)}) GROUP BY thread_id) USING (thread_id, run)`,
       (stmt) => new Map(stmt.all(...threadIds).map((row) => [row.thread_id, mapTaskRun(row)])),
+    )
+  }
+  /** How the latest run of each task ended, if it has, with only the start of its summary. */
+  latestTaskEnds(threadIds: readonly string[]): Map<string, Pick<StoredTaskResult, "status" | "summary" | "at">> {
+    if (this.closed || !threadIds.length) return new Map()
+    return this.withStmt<Pick<TaskRunRow, "thread_id" | "status" | "summary" | "at">, Map<string, Pick<StoredTaskResult, "status" | "summary" | "at">>>(
+      `SELECT r.thread_id, r.status, substr(ltrim(r.summary, char(9, 10, 13, 32)), 1, ${SUMMARY_START}) AS summary, r.at FROM threads t JOIN task_runs r ON r.thread_id = t.id AND r.run = t.task_json ->> 'run' WHERE t.id IN (${placeholders(threadIds)})`,
+      (stmt) => new Map(stmt.all(...threadIds).map(({ thread_id, ...end }) => [thread_id, end])),
     )
   }
   /** How often each task used a tool. */
