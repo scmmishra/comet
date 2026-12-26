@@ -1,13 +1,9 @@
-import type { BackgroundTask, Subagent, ThreadEvent, ThreadItem } from "@comet/protocol"
+import type { BackgroundTask, ThreadEvent, ThreadItem } from "@comet/protocol"
+import { upsert } from "../engine/turn-items"
+import { SubagentList } from "./subagent-list"
 
 type Retry = Omit<Extract<ThreadEvent, { kind: "retry" }>, "kind">
 type Stopping = Omit<Extract<ThreadEvent, { kind: "stopping" }>, "kind">
-
-const upsert = (list: ThreadItem[], item: ThreadItem) => {
-  const at = list.findIndex((i) => i.id === item.id)
-  if (at < 0) list.push(item)
-  else list[at] = item
-}
 
 // The store mirrors a turn's items only when it ends, so a client that connects mid-turn reads the rest from here.
 export class LiveState {
@@ -15,12 +11,14 @@ export class LiveState {
   canStop = false
   private items: ThreadItem[] = []
   private readonly removed = new Set<string>()
-  private readonly subagents = new Map<string, Subagent>()
   private background: readonly BackgroundTask[] = []
   private stopping?: Stopping
   private retry?: Retry
 
-  take(event: ThreadEvent) {
+  constructor(readonly subagents = new SubagentList()) {}
+
+  /** Returns what the clients are to hear: the event, and what follows from it. */
+  take(event: ThreadEvent): readonly ThreadEvent[] {
     switch (event.kind) {
       case "status": {
         const wasBusy = this.busy
@@ -28,76 +26,53 @@ export class LiveState {
         this.canStop = event.canStop ?? event.busy
         this.stopping = undefined
         this.retry = undefined
-        // A status that repeats busy mid-turn must keep the turn's finished subagents. Only a new turn drops them.
-        if (event.busy && !wasBusy) {
-          for (const [id, s] of this.subagents) if (s.status !== "running") this.subagents.delete(id)
-        }
         // An idle status may only change `canStop`, which ends no turn.
         if (wasBusy && !event.busy) {
           this.items = []
           this.removed.clear()
         }
-        return
+        // A status that repeats busy mid-turn starts no turn.
+        return event.busy && !wasBusy ? [event, ...this.subagents.newTurn()] : [event]
       }
       case "item":
         this.retry = undefined
         this.removed.delete(event.item.id)
         upsert(this.items, event.item)
-        return
+        break
       case "text.delta":
         this.retry = undefined
         this.items = this.items.map((i) => (i.id === event.id && i.type === "text" ? { ...i, text: i.text + event.delta } : i))
-        return
+        break
       case "thought.delta":
         this.retry = undefined
         this.items = this.items.map((i) => (i.id === event.id && i.type === "thinking" ? { ...i, text: (i.text ?? "") + event.delta, ...(event.label !== undefined ? { label: event.label } : {}) } : i))
-        return
+        break
       case "items.remove": {
         const ids = new Set(event.ids)
         this.items = this.items.filter((i) => !ids.has(i.id))
         for (const id of ids) this.removed.add(id)
-        return
+        break
       }
       case "subagent":
-        this.subagents.set(event.subagent.id, event.subagent)
-        return
       case "subagent.meta":
-        this.subagents.set(event.subagent.id, { ...event.subagent, items: this.subagents.get(event.subagent.id)?.items ?? [] })
-        return
-      case "subagent.items": {
-        const existing = this.subagents.get(event.id)
-        if (!existing) return
-        const items = [...existing.items]
-        for (const item of event.items) upsert(items, item)
-        this.subagents.set(event.id, { ...existing, items, ...(event.toolUses !== undefined ? { toolUses: event.toolUses } : {}) })
-        return
-      }
-      case "subagent.items.remove": {
-        const existing = this.subagents.get(event.id)
-        if (!existing) return
-        const ids = new Set(event.ids)
-        this.subagents.set(event.id, { ...existing, items: existing.items.filter((i) => !ids.has(i.id)) })
-        return
-      }
+      case "subagent.items":
+      case "subagent.items.remove":
+        return this.subagents.take(event)
       case "background":
         this.background = [...event.tasks]
-        return
+        break
       case "stopping":
         this.stopping = { since: event.since, unresponsive: event.unresponsive }
-        return
+        break
       case "retry":
         this.retry = { attempt: event.attempt, ...(event.maxRetries !== undefined ? { maxRetries: event.maxRetries } : {}), delayMs: event.delayMs, error: event.error }
-        return
+        break
     }
+    return [event]
   }
 
   get active(): boolean {
     return this.busy || this.canStop || this.items.length > 0 || this.subagents.size > 0 || this.background.length > 0 || this.stopping !== undefined
-  }
-
-  hasRunningSubagents(): boolean {
-    for (const s of this.subagents.values()) if (s.status === "running") return true
-    return false
   }
 
   itemIds(): ReadonlySet<string> { return new Set(this.items.map((i) => i.id)) }
@@ -122,7 +97,7 @@ export class LiveState {
   catchUpEvents(pendingHandoffs: readonly ThreadItem[], includeRequests = false): ThreadEvent[] {
     const events: ThreadEvent[] = []
     if (this.busy || this.canStop) events.push({ kind: "status", busy: this.busy, ...(this.canStop ? { canStop: true } : {}) })
-    for (const subagent of this.subagents.values()) events.push({ kind: "subagent", subagent })
+    events.push(...this.subagents.catchUpEvents())
     if (this.background.length) events.push({ kind: "background", tasks: this.background })
     if (this.stopping) events.push({ kind: "stopping", ...this.stopping })
     if (this.retry) events.push({ kind: "retry", ...this.retry })

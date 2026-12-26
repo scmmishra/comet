@@ -51,29 +51,6 @@ describe("LiveState.take", () => {
     expect(s.mergeItems([text("a", "old")])).toEqual([text("a", "new"), text("b", "2")])
   })
 
-  test("subagent events build the subagent", () => {
-    const s = new LiveState()
-    s.take({ kind: "subagent.items", id: "s", items: [text("x", "ignored")] })
-    expect(subagents(s)).toEqual([])
-    s.take({ kind: "subagent", subagent: subagent("s", "running", [text("i1", "a")]) })
-    const { items: _, ...meta } = subagent("s", "running")
-    s.take({ kind: "subagent.meta", subagent: { ...meta, description: "renamed" } })
-    expect(subagents(s)).toEqual([{ ...subagent("s", "running", [text("i1", "a")]), description: "renamed" }])
-    s.take({ kind: "subagent.items", id: "s", items: [text("i1", "A"), text("i2", "b")], toolUses: 3 })
-    expect(subagents(s)[0]).toMatchObject({ items: [text("i1", "A"), text("i2", "b")], toolUses: 3 })
-    s.take({ kind: "subagent.items", id: "s", items: [text("i3", "c")] })
-    expect(subagents(s)[0]!.toolUses).toBe(3)
-    s.take({ kind: "subagent.items.remove", id: "s", ids: ["i1", "i3"] })
-    expect(subagents(s)[0]!.items).toEqual([text("i2", "b")])
-  })
-
-  test("a meta for a new subagent starts with no items", () => {
-    const s = new LiveState()
-    const { items: _, ...meta } = subagent("n")
-    s.take({ kind: "subagent.meta", subagent: meta })
-    expect(subagents(s)).toEqual([subagent("n")])
-  })
-
   test("background, stopping and retry are kept for catch-up", () => {
     const s = new LiveState()
     s.take({ kind: "background", tasks: [{ id: "b1", label: "npm test", startedAt: 5 }] })
@@ -110,33 +87,15 @@ describe("LiveState.take", () => {
     expect(s.catchUpEvents([])).toEqual([{ kind: "subagent", subagent: subagent("done", "completed") }])
   })
 
-  test("hasRunningSubagents reports only subagents currently running", () => {
-    const s = new LiveState()
-    expect(s.hasRunningSubagents()).toBe(false)
-    s.take({ kind: "subagent", subagent: subagent("s1", "running") })
-    expect(s.hasRunningSubagents()).toBe(true)
-    const { items: _, ...meta } = subagent("s1", "completed")
-    s.take({ kind: "subagent.meta", subagent: meta })
-    expect(s.hasRunningSubagents()).toBe(false)
-  })
-
-  test("the start of a turn drops finished subagents and keeps running ones", () => {
-    const s = new LiveState()
-    for (const status of ["running", "completed", "failed", "stopped"] as const) s.take({ kind: "subagent", subagent: subagent(status, status) })
-    s.take({ kind: "stopping", since: 1, unresponsive: false })
-    busy(s)
-    expect(s.catchUpEvents([])).toEqual([{ kind: "status", busy: true, canStop: true }, { kind: "subagent", subagent: subagent("running") }])
-  })
-
-  test("a busy status mid-turn keeps the turn's finished subagents", () => {
-    const s = new LiveState()
-    busy(s)
+  test("the first busy status of a turn is told with what leaves the subagent list, and one that repeats mid-turn is not", () => {
+    const s = new LiveState(), status = { kind: "status", busy: true } as const
     s.take({ kind: "subagent", subagent: subagent("done", "completed") })
-    busy(s)
-    expect(subagents(s)).toEqual([subagent("done", "completed")])
-    s.take({ kind: "status", busy: false })
-    busy(s)
-    expect(subagents(s)).toEqual([])
+    s.take({ kind: "stopping", since: 1, unresponsive: false })
+    expect(s.take(status)).toEqual([status, { kind: "subagents.drop", ids: ["done"] }])
+    expect(s.catchUpEvents([])).toEqual([{ kind: "status", busy: true, canStop: true }])
+    s.take({ kind: "subagent", subagent: subagent("again", "completed") })
+    expect(s.take(status)).toEqual([status])
+    expect(subagents(s)).toEqual([subagent("again", "completed")])
   })
 
   test("an item, text.delta or thought.delta clears the retry", () => {

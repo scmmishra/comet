@@ -126,4 +126,26 @@ describe("delegate over the wire", () => {
     client.send({ type: "permission.answer", tabId: "t1", requestId: asked.requestId, answer: "allow" })
     await client.waitFor(() => doneTexts(client.tab("t1").items).some((t) => t.includes('Elicitation:{"action":"accept"')), 10_000, "the task goes on with the answer")
   }, 20_000)
+
+  test("a task leaves the list on the next turn for the earlier record, whose items load on request, also after a restart of the client", async () => {
+    world = await startWireWorld()
+    const client = await world.connect(), old = await world.connect({ minProtocol: 1, protocol: 1 })
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir })], active: "t1" })
+    client.send({ type: "session.send", tabId: "t1", text: '[call-mcp delegate {"agent":"codex","task":"Quick one","title":"Look","mode":"wait"}]' })
+    const ended = await client.waitFor(() => !client.tab("t1").busy && [...client.tab("t1").subagents.values()].find((s) => s.status === "completed"), 8000, "the task ends")
+    expect(client.tab("t1").earlier).toEqual([])
+
+    client.send({ type: "session.send", tabId: "t1", text: "Thanks" })
+    await client.waitFor(() => client.tab("t1").earlier.length > 0, 8000, "the record")
+    const { items, ...meta } = ended
+    expect(client.tab("t1").earlier).toEqual([meta])
+    expect(client.tab("t1").subagents.size).toBe(0)
+    expect(await client.request({ type: "subagent.load", tabId: "t1", id: meta.id })).toMatchObject({ type: "subagent.loaded", tabId: "t1", id: meta.id, items })
+    await expect(client.request({ type: "subagent.load", tabId: "t1", id: "thr_none" })).rejects.toThrow("Comet could not find that subagent in this thread.")
+    expect(old.closed).toBe(false)
+
+    const other = await world.connect()
+    await other.waitFor(() => other.tab("t1").earlier.length > 0, 8000, "the record in the catch-up")
+    expect([other.tab("t1").earlier, other.tab("t1").subagents.size]).toEqual([[meta], 0])
+  }, 20_000)
 })

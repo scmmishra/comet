@@ -2,6 +2,11 @@ import type { ImageAttachment, ThreadItem } from "@comet/protocol"
 import { errorMessage } from "../platform/errors"
 
 type Item<T extends ThreadItem["type"]> = Extract<ThreadItem, { type: T }>
+export const upsert = (list: ThreadItem[], item: ThreadItem) => {
+  const at = list.findIndex((i) => i.id === item.id)
+  if (at < 0) list.push(item)
+  else list[at] = item
+}
 const RESULT_PREFIX = "result:"
 
 export const userItem = (id: string, text: string, images: readonly ImageAttachment[], steered = false): Item<"user"> =>

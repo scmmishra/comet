@@ -14,6 +14,7 @@ import {
   type McpServer,
   type QueuedMessage,
   type Subagent,
+  type SubagentMeta,
   type TabInfo,
   type ThreadEvent,
   type Welcome,
@@ -33,6 +34,7 @@ export interface TabView {
   rowPatches: number
   sessionUpdates: Extract<CoreMessage, { type: "thread.session" }>[]
   subagents: Map<string, Subagent>
+  earlier: readonly SubagentMeta[]
   queue: QueuedMessage[]
   queueHeld: boolean
 }
@@ -198,7 +200,7 @@ export class ReferenceWireClient {
   tab(tabId: string): TabView {
     let view = this.tabViews.get(tabId)
     if (!view) {
-      view = { items: [], rows: [], busy: false, rowPatches: 0, sessionUpdates: [], subagents: new Map(), queue: [], queueHeld: false }
+      view = { items: [], rows: [], busy: false, rowPatches: 0, sessionUpdates: [], subagents: new Map(), earlier: [], queue: [], queueHeld: false }
       this.tabViews.set(tabId, view)
     }
     return view
@@ -376,6 +378,8 @@ export class ReferenceWireClient {
         view.items = [...message.items]
         view.rows = message.rows ? [...message.rows] : view.rows
         view.busy = false
+        view.subagents.clear()
+        view.earlier = []
         break
       }
       case "session.older": {
@@ -499,6 +503,12 @@ export class ReferenceWireClient {
         }
         break
       }
+      case "subagents.drop":
+        for (const id of event.ids) view.subagents.delete(id)
+        break
+      case "subagents.earlier":
+        view.earlier = event.subagents
+        break
       case "subagent.items.remove": {
         const existing = view.subagents.get(event.id)
         if (existing) {

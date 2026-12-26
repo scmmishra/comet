@@ -1915,6 +1915,50 @@ test("the note about a task stopped in the subagents menu survives a forced stop
   expect(claude.calls.at(-1)).toBe("send And then")
 })
 
+const subagentEvents = (sent: readonly CoreMessage[]) => sent.flatMap((m) => (m.type === "session.event" && m.event.kind.startsWith("subagent") ? [m.event] : []))
+
+test("a new turn moves a finished task to the earlier record, and the thread's next session starts with it", async () => {
+  const delegating = await openDelegating({}, []), { window, claude, sent, tools } = delegating
+  const { answer, task } = await delegate(delegating), id = JSON.parse((await answer).text).task as string
+  task.emit({ kind: "item", item: { type: "text", id: "x1", text: "Two bugs.", done: true } })
+  task.finish()
+  claude.sessions[0]!.finish()
+  await until(() => claude.calls.length === 2)
+  const drop = { kind: "subagents.drop", ids: [id] }, record = { kind: "subagents.earlier", subagents: [expect.objectContaining({ id, description: "Look", status: "completed", summary: "Two bugs." })] }
+  expect(subagentEvents(sent).slice(-2)).toEqual([drop, record] as never)
+  const caught: CoreMessage[] = []
+  window.sessions.catchUp("a", (message) => caught.push(message))
+  expect(subagentEvents(caught)).toEqual([record] as never)
+
+  claude.sessions[0]!.finish()
+  window.sessions.endSession("a")
+  sent.length = 0
+  await send(window, "a", "Go on")
+  expect(claude.sessions).toHaveLength(2)
+  expect(subagentEvents(sent)).toEqual([record] as never)
+  await tools.toolsFor(claude.sessions[1]!.options.tools!.authorization)!.call("task_send", { task: id, message: "Fix them." }, new AbortController().signal)
+  expect(subagentEvents(sent).slice(1, 4)).toMatchObject([{ kind: "subagent", subagent: { id, status: "completed", items: [{ id: "x1" }, { type: "result" }] } }, { kind: "subagents.earlier", subagents: [] }, { kind: "subagent.meta", subagent: { id, status: "running" } }])
+})
+
+test("a session that closes under its tab empties the subagent list, and keeps its tasks in the record", async () => {
+  const delegating = await openDelegating({}, []), { window, claude, sent } = delegating
+  const { answer } = await delegate(delegating), id = JSON.parse((await answer).text).task as string
+  claude.sessions[0]!.emit({ kind: "subagent", subagent: { id: "own", description: "Look", status: "running", background: true, startedAt: 1, toolUses: 0, items: [] } })
+  window.sessions.endSession("a")
+  expect(subagentEvents(sent).slice(-2)).toMatchObject([{ kind: "subagents.drop", ids: [id, "own"] }, { kind: "subagents.earlier", subagents: [{ id, status: "stopped" }] }])
+})
+
+test("the items of a saved task go only to a tab that shows its thread, also with no session open", async () => {
+  const project = tempFolder("agents"), { window } = openWithAgents({ tabs: [tab("a", project), tab("b", project)], threads: { a: { sessionId: "c1", agent: "claude" }, b: { sessionId: "c2", agent: "claude" } }, recent: [] })
+  const ls = window.loopStore, child = ls.createThread({ project, agent: "codex", parentThreadId: window.store.threadIdOf("a")!, task: TASK }), deep = ls.createThread({ project, agent: "codex", parentThreadId: child, task: TASK })
+  const said = { type: "text", id: "t1", text: "Two bugs.", done: true } as const
+  for (const item of [{ type: "user", id: "u1", text: "Look" } as const, said]) ls.upsertItemById(deep, item)
+  const replies: CoreMessage[] = [], load = (tabId: string, id: string) => window.handlers["subagent.load"]({ type: "subagent.load", tabId, id }, (message) => replies.push(message))
+  load("a", deep)
+  expect(replies).toEqual([{ type: "subagent.loaded", tabId: "a", id: deep, items: [said] }])
+  for (const [tabId, id] of [["b", deep], ["a", window.store.threadIdOf("a")!], ["none", deep]] as const) expect(() => load(tabId, id)).toThrow("Comet could not find that subagent in this thread.")
+})
+
 test("the agent of a stopped thread can hand off nothing until its turn ends, also when it goes on with a message it had not read", async () => {
   const delegating = await openDelegating()
   const { window, claude, tools } = delegating
