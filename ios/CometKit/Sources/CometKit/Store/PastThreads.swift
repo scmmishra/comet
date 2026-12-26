@@ -115,9 +115,24 @@ enum ThreadMatch {
         query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    static func matches(_ query: String, title: String, projectName: String, branch: String?) -> Bool {
-        title.localizedCaseInsensitiveContains(query) ||
+    static func matches(
+        _ query: String,
+        title: String,
+        projectName: String,
+        branch: String?,
+        prNumber: Int? = nil,
+        prTitle: String? = nil,
+        prURL: String? = nil
+    ) -> Bool {
+        if title.localizedCaseInsensitiveContains(query) ||
             projectName.localizedCaseInsensitiveContains(query) ||
             (branch ?? "").localizedCaseInsensitiveContains(query)
+        {
+            return true
+        }
+        if let prNumber, ("#\(prNumber)").localizedCaseInsensitiveContains(query) { return true }
+        if let prTitle, prTitle.localizedCaseInsensitiveContains(query) { return true }
+        if let prURL, prURL.localizedCaseInsensitiveContains(query) { return true }
+        return false
     }
 }

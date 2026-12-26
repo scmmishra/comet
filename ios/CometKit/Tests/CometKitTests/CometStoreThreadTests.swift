@@ -363,4 +363,29 @@ struct CometStoreThreadTests {
         store.handleIncoming(.sessionEvent(tabId: "t1", event: .item(.result(id: "r1", durationMs: 100, isError: false, stopped: true))))
         #expect(store.session(for: "t1").stoppingState == nil)
     }
+
+    @Test func `reopenClosedTab sends tab.reopen and tab.reopened inserts once at clamped index`() throws {
+        let store = try store()
+        store.handleConnectionEvent(.connected(mac: PairedMac(deviceId: "d", deviceName: "iPhone", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s"), coreVersion: "1", home: "/Users/me"))
+        store.sentForTesting = []
+
+        store.reopenClosedTab()
+        let first = try #require(store.sentForTesting?.first.flatMap { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] })
+        #expect(first["type"] as? String == "tab.reopen")
+
+        store.sentForTesting = []
+        let reopened = TabInfo(id: "t9", title: "Restored", project: desk, agent: .claude)
+        store.handleIncoming(.tabReopened(tab: reopened, index: 99))
+        #expect(store.tabs.map(\.id) == ["t1", "t2", "t3", "t9"])
+        #expect(store.lastReopened?.tabId == "t9")
+        let saved = try #require(store.sentForTesting?.first.flatMap { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] })
+        #expect(saved["type"] as? String == "tabs.save")
+
+        let previousId = store.lastReopened?.id
+        store.sentForTesting = []
+        store.handleIncoming(.tabReopened(tab: reopened, index: 0))
+        #expect(store.tabs.map(\.id) == ["t1", "t2", "t3", "t9"])
+        #expect(store.lastReopened?.id != previousId)
+        #expect(store.sentForTesting?.isEmpty == true)
+    }
 }

@@ -60,6 +60,16 @@ public enum Attention: Sendable, Equatable {
     case unread
 }
 
+public struct ReopenedTab: Sendable, Equatable {
+    public let id: UUID
+    public let tabId: String
+
+    public init(id: UUID = UUID(), tabId: String) {
+        self.id = id
+        self.tabId = tabId
+    }
+}
+
 public struct StoreNotice: Sendable, Equatable, Identifiable {
     public enum Kind: Sendable, Equatable {
         case success
@@ -366,6 +376,7 @@ public final class CometStore {
 
     public let credentials: CredentialStoring
     public let assets = AssetStore()
+    public private(set) var lastReopened: ReopenedTab?
     private var transport: RemoteConnection?
     // The thread on the phone's screen.
     private var viewedTabId: String?
@@ -527,7 +538,19 @@ public final class CometStore {
             case .working:
                 if sessions[tab.id]?.busy != true { return false }
             }
-            if !q.isEmpty, !ThreadMatch.matches(q, title: tab.title, projectName: tab.projectName, branch: branchFor(tab: tab)) { return false }
+            if !q.isEmpty {
+                let branch = branchFor(tab: tab)
+                let pr = spaces[tab.project].flatMap { branch == nil || branch == $0.branch ? $0.pr : nil }
+                if !ThreadMatch.matches(
+                    q,
+                    title: tab.title,
+                    projectName: tab.projectName,
+                    branch: branch,
+                    prNumber: pr?.number,
+                    prTitle: pr?.title,
+                    prURL: pr?.url
+                ) { return false }
+            }
             return true
         }
     }
@@ -664,6 +687,7 @@ public final class CometStore {
 
     public func leaveTab() {
         viewedTabId = nil
+        lastReopened = nil
     }
 
     // MARK: - New Thread
@@ -761,6 +785,11 @@ public final class CometStore {
 
     public func closeTab(_ tabId: String) {
         closeTabs([tabId])
+    }
+
+    public func reopenClosedTab() {
+        guard !demoMode, connectionState.isConnected else { return }
+        sendOutbound { try OutboundMessage.tabReopen() }
     }
 
     public func openTabCount(inProject project: String) -> Int {
@@ -1314,7 +1343,15 @@ public final class CometStore {
         var found: [ThreadSummary] = []
         for project in searchedProjects {
             for thread in pastThreads(project: project).threads
-            where ThreadMatch.matches(q, title: thread.title, projectName: thread.projectName, branch: thread.branch) && seen.insert("\(thread.agent.rawValue)\n\(thread.id)").inserted {
+            where ThreadMatch.matches(
+                q,
+                title: thread.title,
+                projectName: thread.projectName,
+                branch: thread.branch,
+                prNumber: thread.pr?.number,
+                prTitle: thread.pr?.title,
+                prURL: thread.pr?.url
+            ) && seen.insert("\(thread.agent.rawValue)\n\(thread.id)").inserted {
                 found.append(thread)
             }
         }
@@ -1326,7 +1363,17 @@ public final class CometStore {
         let q = ThreadMatch.normalized(query)
         guard !q.isEmpty else { return [] }
         return pastThreads(project: project).threads
-            .filter { ThreadMatch.matches(q, title: $0.title, projectName: "", branch: $0.branch) }
+            .filter {
+                ThreadMatch.matches(
+                    q,
+                    title: $0.title,
+                    projectName: "",
+                    branch: $0.branch,
+                    prNumber: $0.pr?.number,
+                    prTitle: $0.pr?.title,
+                    prURL: $0.pr?.url
+                )
+            }
             .sorted { $0.updatedAt > $1.updatedAt }
     }
 
@@ -1653,6 +1700,17 @@ public final class CometStore {
                 requestProjectPluginsIfNeeded(project)
             }
 
+        case .tabReopened(let tab, let index):
+            if !tabs.contains(where: { $0.id == tab.id }) {
+                let target = min(max(index, 0), tabs.count)
+                tabs.insert(tab, at: target)
+                if !demoMode { saveTabs() }
+                requestSpaceIfNeeded(tab.project)
+                requestLayoutIfNeeded(tab.id)
+                requestProjectPluginsIfNeeded(tab.project)
+            }
+            lastReopened = ReopenedTab(tabId: tab.id)
+
         case .tabMode(let tabId, let mode):
             if let idx = tabs.firstIndex(where: { $0.id == tabId }) {
                 tabs[idx].permissionMode = mode
@@ -1851,7 +1909,7 @@ public final class CometStore {
             }
             if frame.isHistory, let tabId = frame.tabId {
                 let reason = if case .tooLarge = frame.reason {
-                    "This thread is too large to load on iPhone."
+                    "This thread is too large to load on this device."
                 } else {
                     "Comet could not read this thread from your Mac."
                 }
@@ -2005,5 +2063,6 @@ public final class CometStore {
         fetchedProjectPlugins = []
         lastPluginVisible = nil
         viewedTabId = nil
+        lastReopened = nil
     }
 }

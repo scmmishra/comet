@@ -984,6 +984,7 @@ public enum IncomingMessage: Sendable, Decodable {
     case queue(tabId: String, messages: [QueuedMessage], held: Bool)
     case tabTitle(tabId: String, title: String)
     case tabMoved(tabId: String, project: String)
+    case tabReopened(tab: TabInfo, index: Int)
     case tabMode(tabId: String, permissionMode: PermissionMode)
     case threadBranch(tabId: String, branch: String?)
     // The saved thread a tab runs. Nil while the tab has none.
@@ -1006,6 +1007,7 @@ public enum IncomingMessage: Sendable, Decodable {
         case scope, files, rev, unchanged, rows, from, older, before
         case setups, layout, plugin, ops, reset
         case key, mediaType, data, missing
+        case tab, index
     }
 
     public init(from decoder: Decoder) throws {
@@ -1153,6 +1155,11 @@ public enum IncomingMessage: Sendable, Decodable {
                 tabId: try c.decode(String.self, forKey: .tabId),
                 project: try c.decode(String.self, forKey: .project)
             )
+        case "tab.reopened":
+            self = .tabReopened(
+                tab: try c.decode(TabInfo.self, forKey: .tab),
+                index: try c.decode(Int.self, forKey: .index)
+            )
         case "tab.mode":
             self = .tabMode(
                 tabId: try c.decode(String.self, forKey: .tabId),
@@ -1251,6 +1258,10 @@ public enum OutboundMessage {
             let active: String?
         }
         return try encodeEncodable(Payload(tabs: tabs, active: active))
+    }
+
+    public static func tabReopen() throws -> String {
+        try encodeJSON(["type": "tab.reopen"])
     }
 
     public static func sessionSend(tabId: String, text: String, images: [ImageAttachment] = [], followUp: FollowUp? = nil) throws -> String {

@@ -14,12 +14,13 @@ struct UserMessage: View {
     let text: String
     let images: [ImageAttachment]
     let steered: Bool
+    var waiting: Bool = false
     let onOpenImage: (Int) -> Void
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
-            if steered {
-                Text("Steered")
+            if steered || waiting {
+                Text(waiting ? "Waiting to steer" : "Steered")
                     .cometFont(12)
                     .foregroundStyle(CometTheme.fg3)
             }
@@ -56,6 +57,9 @@ struct UserMessage: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .background(CometTheme.bubble, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .contextMenu {
+                Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
+            }
     }
 
     private var marked: AttributedString {

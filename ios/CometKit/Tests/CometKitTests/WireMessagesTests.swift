@@ -186,4 +186,20 @@ final class WireMessagesTests: XCTestCase {
         }
         XCTAssertTrue(isMissing)
     }
+
+    func testEncodesTabReopenAndDecodesTabReopened() throws {
+        let encoded = try OutboundMessage.tabReopen()
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any])
+        XCTAssertEqual(obj["type"] as? String, "tab.reopen")
+
+        let json = """
+        {"type":"tab.reopened","index":1,"tab":{"id":"t9","title":"Old","project":"/repo/desk","agent":"claude","model":"opus","permissionMode":"auto","terminals":[]}}
+        """
+        let msg = try decoder.decode(IncomingMessage.self, from: Data(json.utf8))
+        guard case .tabReopened(let tab, let index) = msg else {
+            return XCTFail("Expected tab.reopened")
+        }
+        XCTAssertEqual(tab.id, "t9")
+        XCTAssertEqual(index, 1)
+    }
 }

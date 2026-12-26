@@ -61,9 +61,11 @@ struct SpaceSheet: View {
     private var content: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                let branch = store.branchFor(tab: tab)
                 SpaceHeader(
                     name: space?.name ?? tab.projectName,
-                    branch: store.branchFor(tab: tab),
+                    branch: branch,
+                    upstream: space.flatMap { branch == nil || branch == $0.branch ? $0.upstream : nil },
                     path: store.displayPath(space?.root ?? tab.project)
                 )
                 .padding(.trailing, closes ? Self.closeSize + 12 : 0)

@@ -80,6 +80,9 @@ struct RootView: View {
         .onChange(of: nav.tabId) { _, tabId in
             if let tabId { store.openTab(tabId) } else { store.leaveTab() }
         }
+        .onChange(of: store.lastReopened?.id) {
+            if let id = store.lastReopened?.tabId { nav.open(id) }
+        }
         // A `comet://pair` link starts pairing with nothing on screen to show it.
         .onChange(of: store.connectionState) { _, state in
             guard nav.sheet == nil, !scanning, next == nil else { return }

@@ -54,7 +54,7 @@ struct HomeView: View {
             case .revoked(let macName?, let reason):
                 VStack(spacing: 0) {
                     HomeHeader(title: macName, connection: store.connectionState) { EmptyView() }
-                    CenteredMessage(title: "This iPhone is no longer paired", message: "\(reason) Pair it again to see your threads.") {
+                    CenteredMessage(title: "This device is no longer paired", message: "\(reason) Pair it again to see your threads.") {
                         Button(action: onScan) {
                             Label("Pair Again", systemImage: "qrcode")
                         }

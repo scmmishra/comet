@@ -80,7 +80,7 @@ struct MacSheet: View {
                 store.unpair()
             }
         } message: {
-            Text("This iPhone stops seeing its threads. To use it again, pair it from Comet on the Mac.")
+            Text("This device stops seeing its threads. To use it again, pair it from Comet on the Mac.")
         }
         .onChange(of: store.connectionState.pairedMac == nil) { _, gone in
             if gone { dismiss() }
