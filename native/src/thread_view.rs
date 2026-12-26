@@ -308,7 +308,7 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
                     k.c.text_base,
                 ),
             );
-            let pictures = (!images.is_empty()).then(|| row().gap(8.0).wrap().justify_end().max_w(c.bubble_max).children(images.iter().enumerate().map(|(index, image)| message_image(c, item.id(), index, image))));
+            let pictures = (!images.is_empty()).then(|| row().gap(8.0).flex_wrap().justify_end().max_w(c.bubble_max).children(images.iter().enumerate().map(|(index, image)| message_image(c, item.id(), index, image))));
             col()
                 .w_full()
                 .items_end()
@@ -743,7 +743,7 @@ fn permission_view(c: &Ctx, request_id: &str, kind: &str, detail: &str, reason: 
     let answers = row()
         .gap(6.0)
         .items_center()
-        .wrap()
+        .flex_wrap()
         .child(waiting)
         .child(text("·").font(crate::theme::text(12.0)).color(k.c.text_faint))
         .child(answer("Decline", "decline", ButtonVariant::GhostMuted))
@@ -1231,6 +1231,23 @@ mod tests {
         pictures.load(&rt.state.images, "u1", 0, &image).unwrap().wait().unwrap();
         settle(&mut rt);
         assert_eq!(picture_size(&rt), [192.0, 192.0]);
+    }
+
+    #[test]
+    fn many_images_stay_in_the_lane_in_a_message_and_in_the_composer() {
+        let mut rt = runtime(1);
+        let images = vec![crate::images::tests::bitmap(4, 4); 24];
+        rt.update(|s, _| s.drafts.put_after("a", "Look", &images));
+        let [mut item, rows] = message_with(&images[0]);
+        item["event"]["item"]["images"] = json!(images);
+        send(&mut rt, item);
+        send(&mut rt, rows);
+        settle(&mut rt);
+        let lane = rt.presented("composer").unwrap().0;
+        for key in (0..24).flat_map(|i| [format!("picture-{i}"), format!("image-{i}")]) {
+            let rect = rt.presented(&key).unwrap_or_else(|| panic!("{key} shows")).0;
+            assert!(rect[0] >= lane[0] && rect[0] + rect[2] <= lane[0] + lane[2], "{key}: {rect:?}");
+        }
     }
 
     fn sent_image_shows_at_once(width: u32, queued: bool) {

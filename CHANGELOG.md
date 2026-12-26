@@ -53,6 +53,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 - A long queued message now shows only its first 4 lines above the composer. Click it to show all of it, and again to show less. Before, it filled the window.
 - The queue takes at most 40% of the window's height and scrolls, so many queued messages no longer push the composer or a question out of the window.
+- Many images on a message now wrap onto more rows, in the composer, the queue and the thread. Before, they ran past the edge. The chips above the composer and the buttons of an approval wrap too.
 - A subagent on another agent keeps its background commands running after it reports. If it goes on by itself when one ends, Comet sends its new answer to the thread. Before, the commands stopped as soon as it reported.
 - When an agent asks to move its thread into a worktree, Review and `open_diff` show the worktree's uncommitted and branch changes at once. Before, they showed the old folder until the turn ended. The Space card names the worktree the thread moves to after the turn.
 - In a project that is a folder inside a repo, opening a file from Review opens the right file.

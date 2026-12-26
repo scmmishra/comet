@@ -590,7 +590,7 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, win
         .build(k)
         .size(32.0, 32.0).radius(16.0);
     let actions = row().w_full().items_center().gap(4.0).px(10.0).pb(10.0).pt(4.0).child(attach).child(row().grow(1.0)).child(crate::model_picker::model_picker(s, info, k, layer)).children(answer).children(send);
-    let thumbs = (!attached.is_empty()).then(|| row().w_full().gap(8.0).wrap().px(14.0).pt(12.0).children(attached.iter().enumerate().map(|(i, image)| thumbnail(s, tab, i, image, k))));
+    let thumbs = (!attached.is_empty()).then(|| row().w_full().gap(8.0).flex_wrap().px(14.0).pt(12.0).children(attached.iter().enumerate().map(|(i, image)| thumbnail(s, tab, i, image, k))));
     let border = if edit.focused { k.c.layer_03 } else { k.c.border_base };
     let card = col()
         .key("composer")

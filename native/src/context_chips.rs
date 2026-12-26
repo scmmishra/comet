@@ -79,7 +79,7 @@ pub fn chips(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
         Badge::new(words).icon(&ic::COMMENT).standard().build(k).key("review-comments-chip")
     });
     let outputs = outputs.iter().enumerate().map(|(index, output)| output_chip(tab, index, output, k));
-    Some(row().key("context-chips").w_full().items_center().gap(8.0).wrap().px(14.0).pt(12.0).children(comments).children(outputs))
+    Some(row().key("context-chips").w_full().items_center().gap(8.0).flex_wrap().px(14.0).pt(12.0).children(comments).children(outputs))
 }
 
 fn output_chip(tab: &str, index: usize, output: &TerminalOutput, k: &Kit) -> El {
