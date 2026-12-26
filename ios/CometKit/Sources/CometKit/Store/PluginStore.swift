@@ -92,6 +92,10 @@ extension PluginStore {
         node(plugin: view.plugin, id: view.root)?.children.isEmpty ?? true
     }
 
+    public func containsMessages(_ view: DrawnView) -> Bool {
+        tree(for: view.plugin).nodes.containsType("messages", under: view.root)
+    }
+
     public func visibleCards(for tabId: String) -> [DrawnView] {
         layouts[tabId]?.cards.filter { !isEmpty($0) } ?? []
     }

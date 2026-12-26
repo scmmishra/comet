@@ -27,7 +27,7 @@ struct UnreadableFrameTests {
         store.handleConnectionEvent(.unreadable(UnreadableFrame(reason: .tooLarge(bytes: 30_000_000), type: "session.history", tabId: "t1")))
         #expect(store.notice?.message == "A message from the Mac was too large to load.")
         #expect(store.notice?.kind == .error)
-        #expect(store.session(for: "t1").historyError == "This thread is too large to load on iPhone.")
+        #expect(store.session(for: "t1").historyError == "This thread is too large to load on this device.")
         #expect(store.session(for: "t1").history == .notLoaded)
     }
 

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
-pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages"];
+pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id"];
 pub const TERMINAL_ANSWERS: &str = "terminal-answers";
 pub const TERMINAL_SNAPSHOT: &str = "terminal-snapshot";
 
@@ -1452,6 +1452,8 @@ pub enum ClientMessage {
         follow_up: Option<String>,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         new_worktree: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_id: Option<String>,
     },
     #[serde(rename = "project.get")]
     ProjectGet { project: String, part: String },
@@ -1877,9 +1879,10 @@ mod tests {
             ClientMessage::ThreadLoad { tab_id: "tab-2".into(), turns: Some(10) },
             ClientMessage::ThreadOlder { tab_id: "tab-2".into(), before: "u9".into(), req_id: Some("req-9".into()) },
             ClientMessage::WidthsSave { widths: PaneWidths { sidebar: Some(280.5), session: Some(640.5) } },
-            ClientMessage::SessionSend { tab_id: "tab-1".into(), text: "Add a test".into(), images: vec![], follow_up: Some("queue".into()), new_worktree: false },
-            ClientMessage::SessionSend { tab_id: "tab-1".into(), text: "Hi".into(), images: vec![ImageAttachment { media_type: "image/png".into(), data: "iVBORw==".into() }], follow_up: None, new_worktree: false },
-            ClientMessage::SessionSend { tab_id: "tab-2".into(), text: "Add tests for the login form".into(), images: vec![], follow_up: None, new_worktree: true },
+            ClientMessage::SessionSend { tab_id: "tab-1".into(), text: "Add a test".into(), images: vec![], follow_up: Some("queue".into()), new_worktree: false, client_id: None },
+            ClientMessage::SessionSend { tab_id: "tab-1".into(), text: "Hi".into(), images: vec![ImageAttachment { media_type: "image/png".into(), data: "iVBORw==".into() }], follow_up: None, new_worktree: false, client_id: None },
+            ClientMessage::SessionSend { tab_id: "tab-2".into(), text: "Add tests for the login form".into(), images: vec![], follow_up: None, new_worktree: true, client_id: None },
+            ClientMessage::SessionSend { tab_id: "tab-1".into(), text: "Tracked".into(), images: vec![], follow_up: None, new_worktree: false, client_id: Some("client-1".into()) },
             ClientMessage::SessionInterrupt { tab_id: "tab-1".into() },
             ClientMessage::SessionForceStop { tab_id: "tab-1".into() },
             ClientMessage::BranchRestore { tab_id: "tab-1".into() },

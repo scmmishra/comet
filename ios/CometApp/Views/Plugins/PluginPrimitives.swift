@@ -5,28 +5,33 @@ import UIKit
 struct PluginView: View {
     let view: DrawnView
     let store: CometStore
+    var project: String? = nil
     var cardStyle: Bool = false
     var query = ""
     var onItemSelect: ((DrawnView, UiNode) -> Void)? = nil
 
     var body: some View {
-        if let nodes = store.plugins.tree(for: view.plugin).nodes.matching(query, under: view.root) {
-            PluginNodeView(
-                nodeId: view.root,
-                nodes: nodes,
-                view: view,
-                store: store,
-                cardStyle: cardStyle,
-                query: query,
-                onItemSelect: onItemSelect
-            )
-        } else {
-            CenteredMessage(
-                title: "Nothing in \(view.title) matches “\(query.trimmingCharacters(in: .whitespacesAndNewlines))”",
-                message: "Search looks at the rows in this list."
-            )
-            .containerRelativeFrame(.vertical)
+        Group {
+            if let nodes = store.plugins.tree(for: view.plugin).nodes.matching(query, under: view.root) {
+                PluginNodeView(
+                    nodeId: view.root,
+                    nodes: nodes,
+                    view: view,
+                    store: store,
+                    project: project,
+                    cardStyle: cardStyle,
+                    query: query,
+                    onItemSelect: onItemSelect
+                )
+            } else {
+                CenteredMessage(
+                    title: "Nothing in \(view.title) matches “\(query.trimmingCharacters(in: .whitespacesAndNewlines))”",
+                    message: "Search looks at the rows in this list."
+                )
+                .containerRelativeFrame(.vertical)
+            }
         }
+        .environment(\.assetContext, AssetContext(store: store, project: project))
     }
 }
 
@@ -38,6 +43,7 @@ struct PluginNodeView: View {
     let nodes: [Int: UiNode]
     let view: DrawnView
     let store: CometStore
+    let project: String?
     let cardStyle: Bool
     let query: String
     let onItemSelect: ((DrawnView, UiNode) -> Void)?
@@ -73,6 +79,7 @@ struct PluginNodeView: View {
             nodes: nodes,
             view: view,
             store: store,
+            project: project,
             cardStyle: cardStyle,
             query: query,
             onItemSelect: onItemSelect
@@ -99,7 +106,7 @@ struct PluginNodeView: View {
 
     @ViewBuilder
     private func stack(_ node: UiNode) -> some View {
-        let gap = CGFloat(node.number("gap") ?? 8)
+        let gap = CGFloat((node.number("gap") ?? 2) * 4)
         let layout = node.string("direction") == "row" && !shouldCollapseRow(node)
             ? AnyLayout(HStackLayout(alignment: .center, spacing: gap))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: gap))
@@ -164,7 +171,7 @@ struct PluginNodeView: View {
                 onItemSelect?(view, node)
             }
         }
-        return PluginItemRow(node: node, query: query, onSelect: onSelect)
+        return PluginItemRow(node: node, store: store, project: project, query: query, onSelect: onSelect)
     }
 
     private func button(_ node: UiNode) -> some View {
@@ -199,6 +206,8 @@ private struct PluginItemRow: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let node: UiNode
+    let store: CometStore
+    let project: String?
     let query: String
     let onSelect: (() -> Void)?
 
@@ -223,7 +232,7 @@ private struct PluginItemRow: View {
 
     private func row(opensLink: Bool) -> some View {
         HStack(spacing: 10) {
-            PluginItemIcon(image: node.string("image"), icon: node.string("icon"))
+            PluginItemIcon(store: store, project: project, image: node.string("image"), icon: node.string("icon"))
             VStack(alignment: .leading, spacing: 2) {
                 titleLine(opensLink: opensLink)
                 if let subtitle = node.string("subtitle") {
@@ -238,6 +247,16 @@ private struct PluginItemRow: View {
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .background(selected ? CometTheme.selectedRow : .clear)
+        // The row asks for the image, since the icon draws no view when its image is missing.
+        .background {
+            if let local = localImagePath {
+                Color.clear.modifier(AssetDemand(store: store, project: project, path: local))
+            }
+        }
+    }
+
+    private var localImagePath: String? {
+        node.string("image").flatMap(PluginItemIcon.localPath)
     }
 
     private func titleLine(opensLink: Bool) -> some View {
@@ -267,6 +286,8 @@ private struct PluginItemRow: View {
 }
 
 private struct PluginItemIcon: View {
+    let store: CometStore
+    let project: String?
     let image: String?
     let icon: String?
 
@@ -275,13 +296,38 @@ private struct PluginItemIcon: View {
             framed(Image(uiImage: picture).resizable().scaledToFill())
         } else if let url = image.flatMap(Self.remoteURL) {
             framed(AsyncImage(url: url) { $0.resizable().scaledToFill() } placeholder: { CometTheme.fill2 })
+        } else if let path = image.flatMap(Self.localPath) {
+            localImage(path)
         } else if let icon {
-            Image(systemName: PluginIcon.symbol(for: icon))
-                .cometFont(14)
-                .foregroundStyle(CometTheme.fg2)
-                .frame(width: 20)
-                .accessibilityHidden(true)
+            symbol(icon)
         }
+    }
+
+    @ViewBuilder
+    private func localImage(_ source: String) -> some View {
+        switch store.imageAssetState(project: project, path: source) {
+        case .ready(let attachment, let generation):
+            let key = AssetStore.imageKey(project: project, path: CometStore.normalizedAssetPath(source))
+            framed(AttachmentImage(
+                attachment: attachment,
+                key: key,
+                size: 20,
+                generation: generation,
+                onFailed: { store.markImageAssetUndecodable(project: project, path: source) }
+            ))
+        case .unavailable:
+            if let icon { symbol(icon) }
+        case .loading:
+            framed(CometTheme.fill2)
+        }
+    }
+
+    private func symbol(_ name: String) -> some View {
+        Image(systemName: PluginIcons.symbol(for: name))
+            .cometFont(14)
+            .foregroundStyle(CometTheme.fg2)
+            .frame(width: 20)
+            .accessibilityHidden(true)
     }
 
     private func framed(_ picture: some View) -> some View {
@@ -297,6 +343,11 @@ private struct PluginItemIcon: View {
               let data = Data(base64Encoded: String(source[source.index(after: comma)...]))
         else { return nil }
         return UIImage(data: data)
+    }
+
+    static func localPath(_ source: String) -> String? {
+        guard !source.isEmpty, !source.hasPrefix("data:"), remoteURL(source) == nil else { return nil }
+        return source
     }
 
     private static func remoteURL(_ source: String) -> URL? {
@@ -441,50 +492,5 @@ struct PluginBadgeView: View {
         case "purple": CometTheme.purple
         default: nil
         }
-    }
-}
-
-enum PluginIcon {
-    private static let fallback = "square.grid.2x2"
-    private static let symbols = [
-        "inbox": "tray",
-        "mail": "envelope",
-        "message": "message",
-        "message-square": "text.bubble",
-        "chat": "bubble.left.and.bubble.right",
-        "github": "chevron.left.forwardslash.chevron.right",
-        "git-pull-request": "arrow.triangle.pull",
-        "pull-request": "arrow.triangle.pull",
-        "git-branch": "arrow.triangle.branch",
-        "branch": "arrow.triangle.branch",
-        "check": "checkmark",
-        "check-circle": "checkmark.circle",
-        "alert": "exclamationmark.triangle",
-        "alert-circle": "exclamationmark.circle",
-        "alert-triangle": "exclamationmark.triangle",
-        "x-circle": "xmark.circle",
-        "external-link": "arrow.up.right.square",
-        "link": "link",
-        "file": "doc",
-        "file-diff": "plus.forwardslash.minus",
-        "diff": "plus.forwardslash.minus",
-        "code": "chevron.left.forwardslash.chevron.right",
-        "book": "book.closed",
-        "book-open": "book",
-        "sparkles": "sparkles",
-        "refresh": "arrow.clockwise",
-        "refresh-cw": "arrow.clockwise",
-        "search": "magnifyingglass",
-        "user": "person",
-        "users": "person.2",
-        "tag": "tag",
-        "clock": "clock",
-        "folder": "folder",
-        "terminal": "terminal",
-        "settings": "gearshape",
-    ]
-
-    static func symbol(for name: String) -> String {
-        symbols[name] ?? fallback
     }
 }

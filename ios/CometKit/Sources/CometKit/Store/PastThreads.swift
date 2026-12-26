@@ -109,15 +109,40 @@ public enum ThreadAge {
     }
 }
 
-// The open-thread search and the past-thread search match a thread alike.
+// The open-thread search and the past-thread search match a thread alike. As in the Mac's palette, each word of the
+// query must match, and each may match a different field.
 enum ThreadMatch {
     static func normalized(_ query: String) -> String {
         query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    static func matches(_ query: String, title: String, projectName: String, branch: String?) -> Bool {
-        title.localizedCaseInsensitiveContains(query) ||
-            projectName.localizedCaseInsensitiveContains(query) ||
-            (branch ?? "").localizedCaseInsensitiveContains(query)
+    static func matches(
+        _ query: String,
+        title: String,
+        projectName: String,
+        branch: String?,
+        prNumber: Int? = nil,
+        prTitle: String? = nil,
+        prURL: String? = nil
+    ) -> Bool {
+        let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        let pr = prNumber.map { "#\($0) \(prTitle ?? "")" } ?? prTitle
+        let fields = [title, projectName, branch, pr].compactMap { $0 }
+        return !words.isEmpty && words.allSatisfy { word in
+            fields.contains { $0.localizedCaseInsensitiveContains(word) } || (prURL.map { namesLink(word, link: $0) } ?? false)
+        }
+    }
+
+    // `search::names_link` from the Mac app: the link itself or a page under it, not a part of the link.
+    private static func namesLink(_ word: String, link: String) -> Bool {
+        func bare(_ url: String) -> Substring {
+            let url = url.lowercased()
+            let scheme = ["https://", "http://"].first(where: url.hasPrefix)
+            return url.dropFirst(scheme?.count ?? 0)
+        }
+        let target = bare(link), candidate = bare(word)
+        guard !target.isEmpty, candidate.hasPrefix(target) else { return false }
+        let next = candidate.dropFirst(target.count).first
+        return next.map { "/?#".contains($0) } ?? true
     }
 }

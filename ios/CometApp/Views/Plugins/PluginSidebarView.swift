@@ -169,7 +169,7 @@ struct PluginSidebarView: View {
                     if case .screen(_, let onOpenItem) = presentation, let attention = store.attention(for: tabId) {
                         attentionBanner(attention, action: onOpenItem)
                     }
-                    PluginView(view: sidebar, store: store, onItemSelect: { _, _ in
+                    PluginView(view: sidebar, store: store, project: tab?.project, onItemSelect: { _, _ in
                         switch presentation {
                         case .screen(_, let onOpenItem): onOpenItem()
                         case .sidebar(_, _, let onItemSelect): onItemSelect?()

@@ -61,18 +61,21 @@ struct SpaceSheet: View {
     private var content: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                let branch = store.branchFor(tab: tab)
+                let matched = store.spaceForBranch(of: tab)
                 SpaceHeader(
                     name: space?.name ?? tab.projectName,
-                    branch: store.branchFor(tab: tab),
+                    branch: branch,
+                    upstream: matched?.upstream,
                     path: store.displayPath(space?.root ?? tab.project)
                 )
                 .padding(.trailing, closes ? Self.closeSize + 12 : 0)
                 // In a panel, the name lines up with the Mac's name in the sidebar across the window.
                 .padding(.top, isPanel ? Self.panelTop : 22)
-                if let space {
+                if space != nil {
                     SheetGroup {
-                        ChangesRow(changes: space.changes, onReview: onReview)
-                        if let pr = space.pr {
+                        ChangesRow(changes: matched?.changes, showCount: matched != nil, onReview: onReview)
+                        if let pr = matched?.pr {
                             SheetDivider()
                             PullRequestRow(pr: pr)
                         }
@@ -80,7 +83,7 @@ struct SpaceSheet: View {
                 }
                 ForEach(pluginCards) { card in
                     SheetGroup(label: card.title) {
-                        PluginView(view: card, store: store, cardStyle: true)
+                        PluginView(view: card, store: store, project: tab.project, cardStyle: true)
                     }
                 }
                 if !session.subagents.isEmpty {
@@ -96,7 +99,7 @@ struct SpaceSheet: View {
                         SheetGroup(label: session.backgroundHeading) {
                             ForEach(Array(session.background.enumerated()), id: \.element.id) { index, command in
                                 if index > 0 { SheetDivider() }
-                                BackgroundRow(command: command) { store.stopBackgroundCommand(tabId: tab.id, id: command.id) }
+                                BackgroundRow(command: command, canSend: store.canSend) { store.stopBackgroundCommand(tabId: tab.id, id: command.id) }
                             }
                         }
                         if let note = store.backgroundNote(tab: tab) {
@@ -111,7 +114,7 @@ struct SpaceSheet: View {
                     SheetGroup(label: "Scripts") {
                         ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                             if index > 0 { SheetDivider() }
-                            ScriptRow(entry: entry) {
+                            ScriptRow(entry: entry, canSend: store.canSend) {
                                 store.runCommands(project: tab.project, ids: entry.ids)
                             } onStop: {
                                 store.stopCommands(project: tab.project, ids: entry.ids)
@@ -121,7 +124,7 @@ struct SpaceSheet: View {
                 }
                 SheetGroup(label: "Session") {
                     let model = store.modelLabel(for: tab)
-                    SessionRows(agent: tab.agent, model: model.name, effort: model.effort, mode: tab.permissionMode, context: session.context)
+                    SessionRows(agent: tab.agent, model: model.name, effort: model.effort, fast: store.isFast(for: tab), mode: tab.permissionMode, context: session.context)
                 }
             }
             .padding(.horizontal, isPanel ? 14 : 16)
@@ -137,7 +140,8 @@ struct SpaceSheet: View {
 
     @ViewBuilder
     private func subagentRow(_ subagent: Subagent) -> some View {
-        let row = SubagentRow(subagent: subagent, agent: subagent.agent ?? tab.agent) {
+        let onStop: (() -> Void)? = store.canSend && store.canStopSubagent(subagent, in: tab) ? { store.stopSubagent(tabId: tab.id, id: subagent.id) } : nil
+        let row = SubagentRow(subagent: subagent, agent: subagent.agent ?? tab.agent, onStop: onStop) {
             switch presentation {
             case .sheet(let onSubagent): onSubagent(subagent.id)
             case .panel: openSubagent = subagent.id

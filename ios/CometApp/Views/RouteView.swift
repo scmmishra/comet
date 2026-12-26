@@ -31,7 +31,7 @@ struct RouteView: View {
                     splitAvailable: splitAvailable,
                     extraVisibleIds: extraVisibleIds,
                     onOpenSheet: onOpenSheet,
-                    onReview: { nav.path.append(.review(tabId: tabId, scope: $0)) }
+                    onReview: { openReview(tabId, scope: $0) }
                 )
                 .navigationBarBackButtonHidden(true)
             } else {
@@ -46,7 +46,7 @@ struct RouteView: View {
                     leading: leading,
                     spaceShown: spaceShown,
                     onOpenSheet: onOpenSheet,
-                    onReview: { nav.path.append(.review(tabId: tabId, scope: $0)) }
+                    onReview: { openReview(tabId, scope: $0) }
                 )
                 .navigationBarBackButtonHidden(true)
             }
@@ -64,6 +64,12 @@ struct RouteView: View {
             SubagentView(store: store, tabId: tabId, subagentId: id, onBack: { nav.back() })
                 .navigationBarBackButtonHidden(true)
         }
+    }
+
+    // The store keeps the scope a review shows, so the one asked for replaces the last one picked.
+    private func openReview(_ tabId: String, scope: ReviewScope) {
+        store.setReviewScope(scope, for: tabId)
+        nav.path.append(.review(tabId: tabId, scope: scope))
     }
 
     private func showsWorkspace(_ tabId: String) -> Bool {

@@ -351,4 +351,27 @@ struct CometStorePastThreadsTests {
         #expect(!ConnectionState.connectingToMac(mac).isStale)
         #expect(!ConnectionState.connected(mac).isStale)
     }
+
+    @Test func `thread search matches pull request number, title, and link`() throws {
+        let store = try store()
+        let pr = ThreadPullRequest(number: 42, title: "Fix Safari scroll", url: "https://github.com/org/repo/pull/42")
+        let withPR = ThreadSummary(id: "s-pr", agent: .codex, title: "Cleanup", branch: "chore", pr: pr, updatedAt: 2_000, project: desk)
+        store.loadPastThreads(project: desk)
+        store.loadPastThreads(project: api)
+        answer(store, desk, [withPR])
+        answer(store, api, [])
+
+        for query in ["42", "#42", "#42 Fix", "Safari", "https://github.com/org/repo/pull/42", "github.com/org/repo/pull/42/files"] {
+            #expect(store.searchPastThreads(query).threads.map(\.id) == ["s-pr"], "\(query)")
+            #expect(store.searchPastThreads(query, project: desk).map(\.id) == ["s-pr"], "\(query)")
+        }
+        for query in ["github", "https", "com", "pull", "pull/42", "github.com/org/repo/pull/421"] {
+            #expect(store.searchPastThreads(query).threads.isEmpty, "\(query)")
+            #expect(store.searchPastThreads(query, project: desk).isEmpty, "\(query)")
+        }
+        for query in ["desk Safari", "Safari 42", "desk https://github.com/org/repo/pull/42"] {
+            #expect(store.searchPastThreads(query).threads.map(\.id) == ["s-pr"], "each word matches a field: \(query)")
+        }
+        #expect(store.searchPastThreads("desk nope").threads.isEmpty, "every word must match")
+    }
 }

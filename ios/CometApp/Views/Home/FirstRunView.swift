@@ -21,7 +21,7 @@ struct FirstRunView: View {
                     .tracking(-0.55)
                     .foregroundStyle(CometTheme.fg)
                     .padding(.top, 12)
-                Text("Comet on iPhone shows the threads that run on your Mac.")
+                Text("Comet shows the threads that run on your Mac.")
                     .cometFont(15)
                     .foregroundStyle(CometTheme.fg2)
                     .multilineTextAlignment(.center)

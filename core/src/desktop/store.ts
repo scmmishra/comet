@@ -211,8 +211,8 @@ export class Store {
     this.setQueueFor(from, messages.filter((m) => !own.includes(m)))
     this.setQueueFor(to, own, held)
   }
-  addQueue(tabId: string, text: string, images: readonly ImageAttachment[], newWorktree: boolean, first = false): WaitingMessage {
-    const msg: WaitingMessage = { id: crypto.randomUUID(), text, ...(images.length ? { images } : {}), ...(newWorktree ? { newWorktree } : {}) }
+  addQueue(tabId: string, text: string, images: readonly ImageAttachment[], newWorktree: boolean, first = false, clientId?: string): WaitingMessage {
+    const msg: WaitingMessage = { id: crypto.randomUUID(), text, ...(images.length ? { images } : {}), ...(newWorktree ? { newWorktree } : {}), ...(clientId ? { clientId } : {}) }
     const threadId = this.ensureThreadId(tabId), { messages } = this.loopStore.getQueue(threadId)
     this.setQueueFor(threadId, first ? [msg, ...messages] : [...messages, msg]); return msg
   }

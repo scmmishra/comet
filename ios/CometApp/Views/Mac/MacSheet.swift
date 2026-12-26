@@ -69,6 +69,15 @@ struct MacSheet: View {
                             .buttonStyle(.plain)
                     }
                 }
+            } else {
+                MacHero(title: "No Mac Paired") {
+                    Text("Pair from Comet on your Mac to see your threads here.")
+                        .cometFont(14.5)
+                        .foregroundStyle(CometTheme.fg2)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(.top, 26)
+                .padding(.bottom, 12)
             }
         }
         .padding(.horizontal, 16)
@@ -80,7 +89,7 @@ struct MacSheet: View {
                 store.unpair()
             }
         } message: {
-            Text("This iPhone stops seeing its threads. To use it again, pair it from Comet on the Mac.")
+            Text("This device stops seeing its threads. To use it again, pair it from Comet on the Mac.")
         }
         .onChange(of: store.connectionState.pairedMac == nil) { _, gone in
             if gone { dismiss() }

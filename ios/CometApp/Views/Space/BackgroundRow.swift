@@ -3,6 +3,7 @@ import SwiftUI
 
 struct BackgroundRow: View {
     let command: BackgroundCommand
+    var canSend: Bool = true
     let onStop: () -> Void
 
     var body: some View {
@@ -34,6 +35,8 @@ struct BackgroundRow: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .disabled(!canSend)
+            .opacity(canSend ? 1 : 0.45)
             .hoverEffect(.highlight)
             .accessibilityLabel("Stop \(command.label)")
         }

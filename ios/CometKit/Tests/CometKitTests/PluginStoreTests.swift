@@ -2,6 +2,9 @@ import Foundation
 import Observation
 import Synchronization
 import Testing
+#if canImport(AppKit)
+import AppKit
+#endif
 @testable import CometKit
 
 private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
@@ -450,5 +453,244 @@ struct PluginDemoTests {
             #expect(store.plugins.layouts[tab.id]?.panels.isEmpty == false)
             #expect(!store.plugins.visibleCards(for: tab.id).isEmpty)
         }
+    }
+
+    @Test func `every plugin icon name maps to a valid symbol and no extra names remain`() throws {
+        let catalog = URL(filePath: #filePath)
+            .deletingLastPathComponent()
+            .appending(path: "../../../../protocol/src/icon-names.ts")
+            .standardized
+        let source = try String(contentsOf: catalog, encoding: .utf8)
+        let names = source.matches(of: #/"([a-z0-9-]+)"/#).map { String($0.output.1) }
+        #expect(names.count == 165)
+        #expect(Set(PluginIcons.symbols.keys) == Set(names))
+        #if canImport(AppKit)
+        let invalid = PluginIcons.symbols.filter { NSImage(systemSymbolName: $0.value, accessibilityDescription: nil) == nil }
+        #expect(invalid.isEmpty, "Invalid SF Symbols: \(invalid)")
+        #endif
+    }
+
+    @Test func `containsMessages detects nested messages nodes and tolerates cycles`() {
+        let plugins = PluginStore()
+        plugins.applyOps(plugin: "p", ops: [
+            .create(id: 1, type: "stack"),
+            .create(id: 2, type: "messages"),
+            .insert(parent: 1, id: 2, before: nil),
+            .create(id: 3, type: "list"),
+            .create(id: 4, type: "item"),
+            .insert(parent: 3, id: 4, before: nil),
+        ], reset: true)
+        #expect(plugins.containsMessages(DrawnView(id: "a", title: "Chat", plugin: "p", root: 1)))
+        #expect(!plugins.containsMessages(DrawnView(id: "b", title: "List", plugin: "p", root: 3)))
+
+        var cyclic: [Int: UiNode] = [
+            1: UiNode(type: "stack", children: [2]),
+            2: UiNode(type: "stack", children: [1]),
+        ]
+        #expect(!cyclic.containsType("messages", under: 1))
+        cyclic[2]?.children.append(3)
+        cyclic[3] = UiNode(type: "messages")
+        #expect(cyclic.containsType("messages", under: 1))
+    }
+
+    @Test func `asset store caches, deduplicates, evicts LRU, honors missing TTL, and resets pending`() {
+        let store = AssetStore()
+        let t0 = Date(timeIntervalSince1970: 100)
+        #expect(store.needsFetch(key: "a", now: t0))
+        #expect(store.retain(request: request("a"), now: t0) == [request("a")])
+        #expect(!store.needsFetch(key: "a", now: t0))
+        store.release(key: "a")
+        store.resetPending(now: t0)
+        #expect(store.needsFetch(key: "a", now: t0))
+
+        store.receive(key: "a", mediaType: "image/png", data: "YQ==", missing: false, now: t0)
+        #expect(store.attachment(forKey: "a") == ImageAttachment(mediaType: "image/png", data: "YQ=="))
+        #expect(!store.needsFetch(key: "a", now: t0))
+
+        store.receive(key: "m", mediaType: nil, data: nil, missing: true, now: t0)
+        #expect(store.isMissing(forKey: "m"))
+        #expect(!store.needsFetch(key: "m", now: t0.addingTimeInterval(1)))
+        #expect(store.needsFetch(key: "m", now: t0.addingTimeInterval(AssetStore.missingTTL + 0.1)))
+
+        store.receive(key: "bmp", mediaType: "image/bmp", data: "Qk0=", missing: false, now: t0)
+        #expect(store.attachment(forKey: "bmp") == ImageAttachment(mediaType: "image/bmp", data: "Qk0="))
+        store.receive(key: "ico", mediaType: "image/x-icon", data: "AAAB", missing: false, now: t0)
+        #expect(store.attachment(forKey: "ico") == ImageAttachment(mediaType: "image/x-icon", data: "AAAB"))
+
+        store.receive(key: "bad", mediaType: "image/svg+xml", data: "PHN2Zz4=", missing: false, now: t0)
+        #expect(store.attachment(forKey: "bad") == nil)
+        #expect(store.isMissing(forKey: "bad"))
+
+        // True LRU: touching k0 keeps it alive when the cap overflows.
+        store.clear()
+        for i in 0..<AssetStore.maxReady {
+            store.receive(key: "k\(i)", mediaType: "image/png", data: "YQ==", missing: false, now: t0)
+        }
+        #expect(store.attachment(forKey: "k0") != nil)
+        store.receive(key: "kNew", mediaType: "image/png", data: "YQ==", missing: false, now: t0)
+        #expect(store.attachment(forKey: "k0") != nil)
+        #expect(store.attachment(forKey: "k1") == nil)
+        #expect(store.attachment(forKey: "kNew") != nil)
+
+        // Byte budget evicts old entries even below maxReady.
+        store.clear()
+        let big = String(repeating: "A", count: AssetStore.maxBytes / 2 + 1)
+        store.receive(key: "big1", mediaType: "image/png", data: big, missing: false, now: t0)
+        store.receive(key: "big2", mediaType: "image/png", data: big, missing: false, now: t0)
+        #expect(store.attachment(forKey: "big1") == nil)
+        #expect(store.attachment(forKey: "big2") != nil)
+    }
+
+    private func request(_ key: String) -> AssetRequest {
+        AssetRequest(key: key, project: "/p", path: "\(key).png")
+    }
+
+    private func fill(_ store: AssetStore, _ key: String, data: String = "YQ==") {
+        store.receive(key: key, mediaType: "image/png", data: data, missing: false)
+    }
+
+    @Test func `an asset's generation grows with each image received`() throws {
+        let store = AssetStore()
+        #expect(store.generation(forKey: "a") == nil)
+        _ = store.retain(request: request("a"))
+        #expect(store.generation(forKey: "a") == nil)
+        store.release(key: "a")
+        fill(store, "a")
+        let first = try #require(store.generation(forKey: "a"))
+        fill(store, "a")
+        #expect(try #require(store.generation(forKey: "a")) > first)
+        store.receive(key: "m", mediaType: nil, data: nil, missing: true)
+        #expect(store.generation(forKey: "m") == nil)
+        for i in 0..<AssetStore.maxReady { fill(store, "k\(i)") }
+        #expect(store.generation(forKey: "a") == nil)
+    }
+
+    @Test func `an image that does not decode gives its bytes back, and is not fetched again until a clear`() {
+        let store = AssetStore()
+        let half = String(repeating: "A", count: AssetStore.maxBytes / 2)
+        _ = store.retain(request: request("bad"))
+        fill(store, "bad", data: half)
+        store.markUndecodable(key: "bad")
+        #expect(store.isMissing(forKey: "bad"))
+        #expect(!store.needsFetch(key: "bad", now: Date().addingTimeInterval(AssetStore.missingTTL * 2)))
+        #expect(store.retryMissing(force: true).isEmpty)
+        #expect(!store.needsFetch(key: "bad"))
+        #expect(store.resetPending().isEmpty)
+        #expect(!store.needsFetch(key: "bad"))
+        #expect(store.isMissing(forKey: "bad"))
+        fill(store, "b", data: half)
+        fill(store, "c", data: half)
+        #expect(store.attachment(forKey: "b") != nil)
+        #expect(store.attachment(forKey: "c") != nil)
+        store.clear()
+        #expect(store.needsFetch(key: "bad"))
+    }
+
+    // AssetDemand and ReviewView hold what they show this way.
+    @Test func `a task that waits on a silent stream holds until it is cancelled, then runs its defer`() async {
+        let store = AssetStore()
+        let (started, start) = AsyncStream<Void>.makeStream()
+        var held = false
+        let task = Task {
+            _ = store.retain(request: request("a"))
+            held = true
+            defer {
+                store.release(key: "a")
+                held = false
+            }
+            start.finish()
+            let hold = AsyncStream<Void> { _ in }
+            for await _ in hold {}
+        }
+        for await _ in started {}
+        for _ in 0..<10 { await Task.yield() }
+        #expect(held)
+        task.cancel()
+        await task.value
+        #expect(!held)
+    }
+
+    @Test func `a retained image outlives the count cap until its last release`() {
+        let store = AssetStore()
+        #expect(store.retain(request: request("live")) == [request("live")])
+        #expect(store.retain(request: request("live")).isEmpty)
+        fill(store, "live")
+        for i in 0..<AssetStore.maxReady { fill(store, "k\(i)") }
+        #expect(store.generation(forKey: "live") != nil)
+        #expect(store.generation(forKey: "k0") == nil)
+
+        store.release(key: "live")
+        fill(store, "next")
+        #expect(store.generation(forKey: "live") != nil)
+        store.release(key: "live")
+        fill(store, "last")
+        #expect(store.generation(forKey: "live") == nil)
+        store.release(key: "live")
+    }
+
+    @Test func `retained images pass the byte cap until one is released`() {
+        let store = AssetStore()
+        let big = String(repeating: "A", count: AssetStore.maxBytes / 2 + 1)
+        for key in ["a", "b"] {
+            _ = store.retain(request: request(key))
+            fill(store, key, data: big)
+        }
+        #expect(store.generation(forKey: "a") != nil)
+        #expect(store.generation(forKey: "b") != nil)
+        store.release(key: "b")
+        #expect(store.generation(forKey: "a") != nil)
+        #expect(store.generation(forKey: "b") == nil)
+    }
+
+    @Test func `asset requests go out one at a time and skip a released one`() {
+        let store = AssetStore()
+        #expect(AssetStore.maxInFlight == 1)
+        #expect(store.retain(request: request("a")) == [request("a")])
+        for key in ["b", "c", "d"] { #expect(store.retain(request: request(key)).isEmpty) }
+        store.release(key: "b")
+        #expect(store.receive(key: "a", mediaType: "image/png", data: "YQ==", missing: false) == [request("c")])
+        #expect(store.receive(key: "c", mediaType: nil, data: nil, missing: true) == [request("d")])
+        #expect(store.receive(key: "d", mediaType: "image/png", data: "YQ==", missing: false).isEmpty)
+    }
+
+    @Test func `a missing asset is asked for again after its wait, or at once when forced`() {
+        let store = AssetStore()
+        let t0 = Date(timeIntervalSince1970: 100)
+        _ = store.retain(request: request("a"), now: t0)
+        store.receive(key: "a", mediaType: nil, data: nil, missing: true, now: t0)
+        store.receive(key: "unwanted", mediaType: nil, data: nil, missing: true, now: t0)
+        #expect(store.retryMissing(force: false, now: t0.addingTimeInterval(1)).isEmpty)
+        #expect(store.isMissing(forKey: "a"))
+        let later = t0.addingTimeInterval(AssetStore.missingTTL)
+        #expect(store.retryMissing(force: false, now: later) == [request("a")])
+        #expect(!store.isMissing(forKey: "a"))
+        store.receive(key: "a", mediaType: nil, data: nil, missing: true, now: later)
+        #expect(store.retryMissing(force: true, now: later) == [request("a")])
+    }
+
+    @Test func `a reset asks again for each wanted asset that has no image`() {
+        let store = AssetStore()
+        let t0 = Date(timeIntervalSince1970: 100)
+        for key in ["ready", "gone", "c", "b"] { _ = store.retain(request: request(key), now: t0) }
+        store.receive(key: "ready", mediaType: "image/png", data: "YQ==", missing: false, now: t0)
+        #expect(store.receive(key: "gone", mediaType: nil, data: nil, missing: true, now: t0) == [request("c")])
+
+        #expect(store.resetPending(now: t0) == [request("b")])
+        #expect(!store.isMissing(forKey: "gone"))
+        #expect(store.generation(forKey: "ready") != nil)
+        #expect(store.receive(key: "b", mediaType: "image/png", data: "YQ==", missing: false, now: t0) == [request("c")])
+        #expect(store.receive(key: "c", mediaType: "image/png", data: "YQ==", missing: false, now: t0) == [request("gone")])
+    }
+
+    @Test func `retain while unable to fetch records demand without entering pending`() throws {
+        let store = AssetStore()
+        #expect(store.retain(request: request("offline"), canFetch: false).isEmpty)
+        #expect(store.needsFetch(key: "offline"))
+        #expect(store.ready(forKey: "offline") == nil)
+        #expect(store.resetPending() == [request("offline")])
+        store.receive(key: "offline", mediaType: "image/png", data: "YQ==", missing: false)
+        let ready = try #require(store.ready(forKey: "offline"))
+        #expect(ready.attachment == ImageAttachment(mediaType: "image/png", data: "YQ=="))
+        #expect(ready.generation == store.generation(forKey: "offline"))
     }
 }

@@ -105,6 +105,7 @@ struct RootView: View {
                         nav.path.append(.subagent(tabId: tabId, id: id))
                     }) {
                         nav.sheet = nil
+                        store.setReviewScope(.git, for: tabId)
                         nav.path.append(.review(tabId: tabId, scope: .git))
                     }
                 }
@@ -194,6 +195,9 @@ struct RootView: View {
             }
         }
         .background { WindowActionsPublisher { phoneActions } }
+        .onChange(of: store.lastReopened?.id) {
+            if let id = store.lastReopened?.tabId { nav.open(id) }
+        }
     }
 
     private var phoneCovered: Bool { nav.sheet != nil || nav.pastThreads != nil }

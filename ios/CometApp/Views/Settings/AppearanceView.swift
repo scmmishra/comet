@@ -21,7 +21,7 @@ struct AppearanceView: View {
                     .accessibilityAddTraits(option == appearance ? .isSelected : [])
                 }
             }
-            Text("Auto switches between light and dark with your iPhone.")
+            Text("Auto switches between light and dark with your device.")
                 .cometFont(13)
                 .foregroundStyle(CometTheme.fg3)
                 .padding(.horizontal, 16)

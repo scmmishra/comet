@@ -5,6 +5,7 @@ struct SessionRows: View {
     let agent: AgentId
     let model: String
     let effort: String?
+    var fast = false
     let mode: PermissionMode
     let context: ContextReading?
 
@@ -13,7 +14,13 @@ struct SessionRows: View {
             HStack(spacing: 6) {
                 AgentGlyph(agent: agent, size: 14)
                     .foregroundStyle(agent == .claude ? CometTheme.claude : CometTheme.fg)
-                Text(([model] + [effort].compactMap { $0 }).joined(separator: " · "))
+                if fast {
+                    Image(systemName: "bolt.fill")
+                        .cometFont(11, weight: .semibold)
+                        .foregroundStyle(CometTheme.amber)
+                        .accessibilityHidden(true)
+                }
+                Text(([model] + [fast ? "Fast" : nil, effort].compactMap { $0 }).joined(separator: " · "))
             }
         }
         SheetDivider()

@@ -86,7 +86,7 @@ public struct Navigation<Sheet: Hashable>: Equatable {
     // Closing the open thread leaves nothing open, in both layouts.
     @MainActor
     public mutating func close(_ tabId: String, on store: CometStore) {
-        store.closeTab(tabId)
+        guard store.closeTab(tabId) else { return }
         if self.tabId == tabId { path = [] }
     }
 

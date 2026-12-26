@@ -1,5 +1,37 @@
 import CometKit
 import SwiftUI
+import UIKit
+
+struct AssetContext {
+    let store: CometStore
+    let project: String?
+}
+
+extension EnvironmentValues {
+    @Entry var assetContext: AssetContext? = nil
+}
+
+// Keeps an image wanted while its view shows, so the store fetches it, retries it and does not evict it.
+// Attach it to a view that always draws something, since SwiftUI may not start a task on an empty one.
+struct AssetDemand: ViewModifier {
+    let store: CometStore
+    let project: String?
+    let path: String
+
+    private var key: String {
+        AssetStore.imageKey(project: project, path: CometStore.normalizedAssetPath(path))
+    }
+
+    func body(content: Content) -> some View {
+        content.task(id: key) {
+            store.retainImageAsset(project: project, path: path)
+            defer { store.releaseImageAsset(project: project, path: path) }
+            // Holds the image until SwiftUI cancels the task, when the view disappears or the key changes.
+            let hold = AsyncStream<Void> { _ in }
+            for await _ in hold {}
+        }
+    }
+}
 
 struct MarkdownBlockView: View {
     let block: MarkdownBlock
@@ -14,13 +46,19 @@ struct MarkdownBlockView: View {
         case .list(let items):
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    // An image has no text baseline, so a bullet with only images would sit at the bottom of the first one.
+                    HStack(alignment: item.text.characters.isEmpty ? .top : .firstTextBaseline, spacing: 8) {
                         Text(item.ordinal.map { "\($0)." } ?? "•")
                             .cometFont(ThreadMetrics.bodySize)
                             .monospacedDigit()
                             .foregroundStyle(CometTheme.fg3)
                             .frame(minWidth: 12, alignment: .leading)
-                        BodyText(text: item.text)
+                        VStack(alignment: .leading, spacing: 6) {
+                            if !item.text.characters.isEmpty { BodyText(text: item.text) }
+                            ForEach(Array(item.images.enumerated()), id: \.offset) { _, image in
+                                MarkdownImage(alt: image.alt, source: image.source)
+                            }
+                        }
                     }
                     .padding(.leading, 6 + CGFloat(item.depth) * 18)
                 }
@@ -31,6 +69,8 @@ struct MarkdownBlockView: View {
             CodeBlock(language: language, code: text)
         case .table(let header, let rows):
             MarkdownTable(header: header, rows: rows)
+        case .image(let alt, let source):
+            MarkdownImage(alt: alt, source: source)
         case .quote(let text):
             BodyText(text: text)
                 .foregroundStyle(CometTheme.fg2)
@@ -41,6 +81,110 @@ struct MarkdownBlockView: View {
         case .rule:
             Hairline().padding(.vertical, 6)
         }
+    }
+}
+
+private struct MarkdownImage: View {
+    private static let maxHeight: CGFloat = 360
+    private static let maxPixelWidth: CGFloat = 720
+
+    @Environment(\.assetContext) private var assetContext
+    @Environment(\.displayScale) private var displayScale
+    let alt: String
+    let source: String
+    @State private var decoded: (key: String, image: UIImage)?
+
+    var body: some View {
+        Group {
+            if let picture = Self.decodeDataURI(source) {
+                framed(Image(uiImage: picture).resizable().scaledToFit())
+            } else if let url = Self.remoteURL(source) {
+                // Match the Mac: never auto-fetch remote markdown images without user action.
+                Link(destination: url) {
+                    Text(alt.isEmpty ? source : alt)
+                        .cometFont(13)
+                        .foregroundStyle(CometTheme.accent)
+                }
+            } else if let ctx = assetContext {
+                localImage(ctx: ctx)
+            } else {
+                fallback
+            }
+        }
+    }
+
+    private func localImage(ctx: AssetContext) -> some View {
+        let state = ctx.store.imageAssetState(project: ctx.project, path: source)
+        let key = AssetStore.imageKey(project: ctx.project, path: CometStore.normalizedAssetPath(source))
+        let ready: (attachment: ImageAttachment, generation: Int)? = if case .ready(let attachment, let generation) = state {
+            (attachment, generation)
+        } else {
+            nil
+        }
+        return ZStack(alignment: .leading) {
+            switch state {
+            case .unavailable:
+                if alt.isEmpty {
+                    Color.clear.frame(width: 0, height: 0)
+                } else {
+                    fallback
+                }
+            case .ready:
+                if let decoded, decoded.key == key {
+                    framed(Image(uiImage: decoded.image).resizable().scaledToFit())
+                } else {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(CometTheme.fill)
+                        .frame(height: 120)
+                }
+            case .loading:
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(CometTheme.fill)
+                    .frame(height: 120)
+            }
+        }
+        .modifier(AssetDemand(store: ctx.store, project: ctx.project, path: source))
+        .task(id: "\(key):\(ready?.generation ?? -1)") {
+            guard let ready else {
+                decoded = nil
+                return
+            }
+            let maxPixel = Int(Self.maxPixelWidth * displayScale)
+            let cacheKey = "\(key)#\(ready.generation)"
+            let picture = await AttachmentImages.shared.image(ready.attachment, key: cacheKey, maxPixel: maxPixel)
+            guard !Task.isCancelled else { return }
+            decoded = picture.map { (key, UIImage(cgImage: $0)) }
+            if picture == nil { ctx.store.markImageAssetUndecodable(project: ctx.project, path: source) }
+        }
+    }
+
+    private func framed(_ image: some View) -> some View {
+        image
+            .frame(maxWidth: .infinity, maxHeight: Self.maxHeight, alignment: .leading)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .accessibilityLabel(alt.isEmpty ? "Image" : alt)
+    }
+
+    @ViewBuilder
+    private var fallback: some View {
+        if !alt.isEmpty {
+            Text(alt)
+                .cometFont(13)
+                .foregroundStyle(CometTheme.fg3)
+        }
+    }
+
+    private static func decodeDataURI(_ source: String) -> UIImage? {
+        guard source.hasPrefix("data:"), let comma = source.firstIndex(of: ","),
+              source[..<comma].hasSuffix(";base64"),
+              let data = Data(base64Encoded: String(source[source.index(after: comma)...]))
+        else { return nil }
+        return UIImage(data: data)
+    }
+
+    private static func remoteURL(_ source: String) -> URL? {
+        guard let url = URL(string: source), url.scheme == "https" || url.scheme == "http" else { return nil }
+        return url
     }
 }
 

@@ -93,6 +93,12 @@ struct NavigationCloseAndSearchTests {
         store.handleIncoming(.tabs(tabs: [TabInfo(id: "a", title: "A", project: "/p", agent: .claude), TabInfo(id: "b", title: "B", project: "/p", agent: .claude)], active: "a"))
         var nav = Navigation<String>()
         nav.open("a")
+        nav.close("a", on: store)
+        #expect(nav.tabId == "a")
+        #expect(store.tabs.map(\.id) == ["a", "b"])
+
+        store.sentForTesting = []
+        store.handleConnectionEvent(.connected(mac: PairedMac(deviceId: "d", deviceName: "iPhone", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s"), coreVersion: "1", home: nil))
         nav.close("b", on: store)
         #expect(nav.tabId == "a")
         nav.close("a", on: store)

@@ -11,7 +11,7 @@ struct CometStoreNewThreadTests {
     private func store(recent: [String]? = nil) throws -> CometStore {
         let store = CometStore(credentials: InMemoryCredentialStore())
         store.sentForTesting = []
-        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me"))
+        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me", features: [CometProtocol.sendClientId]))
         store.handleIncoming(.recent(projects: recent ?? [desk, api]))
         store.handleIncoming(try JSONDecoder().decode(IncomingMessage.self, from: Data("""
         {"type": "agents", "agents": [
@@ -74,10 +74,14 @@ struct CometStoreNewThreadTests {
         store.pickNewThreadModel(agent: .codex, model: "gpt-5-codex")
         #expect(store.newThread?.choice == ModelChoice(agent: .codex, model: "gpt-5-codex", effort: "medium", permissionMode: .default))
         store.setNewThreadEffort("low")
+        store.setNewThreadFast(true)
         store.setNewThreadMode(.acceptEdits)
         #expect(store.newThread?.choice.effort == "low")
+        #expect(store.newThread?.choice.fast == true)
         #expect(store.newThread?.choice.permissionMode == .acceptEdits)
         #expect(store.sentForTesting?.isEmpty == true, "nothing reaches the core before Send")
+        store.setNewThreadFast(false)
+        #expect(store.newThread?.choice.fast == false)
     }
 
     @Test func `Send saves the tab first, then sends its first message, and leaves the Mac's front tab in front`() throws {
@@ -104,6 +108,7 @@ struct CometStoreNewThreadTests {
         #expect(messages[1]["tabId"] as? String == id)
         #expect(messages[1]["text"] as? String == "Add image support to the iOS thread, and show pasted screenshots\nThen test it")
         #expect(messages[1]["followUp"] == nil)
+        #expect((messages[1]["clientId"] as? String)?.isEmpty == false)
     }
 
     @Test func `Send waits for a message, a project and a connection`() throws {
@@ -115,6 +120,97 @@ struct CometStoreNewThreadTests {
         #expect(!store.canSendNewThread)
         #expect(store.sendNewThread() == nil)
         #expect(store.newThread?.message.text == "Go", "the draft survives")
+    }
+
+    @Test func `a new thread dropped before its echo returns to the draft and removes the tab`() throws {
+        let store = try store()
+        let image = ImageAttachment(mediaType: "image/png", data: "YQ==")
+        store.startNewThread()
+        store.pickNewThreadModel(agent: .codex, model: "gpt-5-codex")
+        store.editNewThread(ComposerDraft(text: "Ship it", images: [DraftImage(attachment: image)]))
+        let id = try #require(store.sendNewThread())
+        #expect(store.tabs.contains { $0.id == id })
+        #expect(store.newThread == nil)
+
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        #expect(!store.tabs.contains { $0.id == id })
+        #expect(store.newThread?.project == desk)
+        #expect(store.newThread?.choice == ModelChoice(agent: .codex, model: "gpt-5-codex", effort: "medium", permissionMode: .default))
+        #expect(store.newThread?.message.text == "Ship it")
+        #expect(store.newThread?.message.images.map(\.attachment) == [image])
+    }
+
+    private func droppedNewThread() throws -> (store: CometStore, tab: TabInfo, clientId: String) {
+        let store = try store()
+        store.startNewThread()
+        store.editNewThread(ComposerDraft(text: "Ship it "))
+        let id = try #require(store.sendNewThread())
+        let clientId = try #require(try sent(store).last?["clientId"] as? String)
+        let tab = try #require(store.tabs.first { $0.id == id })
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        #expect(store.newThread?.message.text == "Ship it ")
+        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me", features: [CometProtocol.threadLoad, CometProtocol.sendClientId]))
+        store.sentForTesting = []
+        return (store, tab, clientId)
+    }
+
+    @Test func `a new thread the Mac saved leaves the draft once its history shows the message`() throws {
+        let (store, tab, clientId) = try droppedNewThread()
+        store.handleIncoming(.tabs(tabs: [tab], active: nil))
+        #expect(try sent(store).filter { $0["type"] as? String == "thread.load" }.map { $0["tabId"] as? String } == [tab.id])
+        #expect(store.newThread != nil, "the tab alone does not show that the message came")
+        store.handleIncoming(.sessionHistory(tabId: tab.id, items: [.user(id: "u1", text: "Ship it", images: [], at: nil, steered: nil, waiting: nil, clientId: clientId)], context: nil, rows: nil))
+        #expect(store.newThread == nil)
+    }
+
+    @Test func `a new thread the Mac never saved keeps its draft`() throws {
+        let (store, _, _) = try droppedNewThread()
+        store.handleIncoming(.tabs(tabs: [], active: nil))
+        #expect(try sent(store).allSatisfy { $0["type"] as? String != "thread.load" })
+        #expect(store.newThread?.message.text == "Ship it ")
+        #expect(store.newThread?.project == desk)
+    }
+
+    @Test func `a new thread echoed before a reconnect stays open and does not restore the draft`() throws {
+        let store = try store()
+        store.startNewThread()
+        store.editNewThread(ComposerDraft(text: "Ship it"))
+        let id = try #require(store.sendNewThread())
+        let clientId = try #require(try sent(store).last?["clientId"] as? String)
+
+        store.handleIncoming(.sessionEvent(tabId: id, event: .item(.user(id: "u1", text: "Ship it", images: [], at: 1, steered: nil, waiting: nil, clientId: clientId))))
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        #expect(store.tabs.contains { $0.id == id })
+        #expect(store.newThread == nil)
+    }
+
+    @Test func `a new thread whose write fails returns to the draft and removes the tab`() throws {
+        let store = try store()
+        store.startNewThread()
+        store.sentForTesting = []
+        store.editNewThread(ComposerDraft(text: "Retry me"))
+        store.failNextSendForTesting = true
+        let id = try #require(store.sendNewThread())
+
+        #expect(!store.tabs.contains { $0.id == id })
+        #expect(store.newThread?.message.text == "Retry me")
+        #expect(store.sentForTesting?.isEmpty == true)
+    }
+
+    @Test func `a new thread whose images exceed 12 MB is rejected locally without opening a tab`() throws {
+        let store = try store()
+        let big = ImageAttachment(mediaType: "image/png", data: String(repeating: "A", count: 10_000_000))
+        store.startNewThread()
+        store.sentForTesting = []
+        store.editNewThread(ComposerDraft(text: "Big", images: [DraftImage(attachment: big), DraftImage(attachment: big)]))
+
+        #expect(store.sendNewThread() == nil)
+        #expect(store.newThread?.message.text == "Big")
+        #expect(store.newThread?.message.images.count == 2)
+        #expect(store.tabs.isEmpty)
+        #expect(try sent(store).isEmpty)
+        #expect(store.notice?.kind == .error)
+        #expect(store.notice?.message == "The message’s images are larger than 12 MB together.")
     }
 
     @Test func `paths under the Mac's home read from ~`() throws {

@@ -13,7 +13,7 @@ export const loopDbPath = () => join(cometHome(), "comet.db")
 export const newThreadId = () => `thr_${crypto.randomUUID()}`
 export const threadKey = (driver: AgentId, sessionId: string) => `${driver}\n${sessionId}`
 
-export interface StoredQueueMessage { readonly id: string; readonly text: string; readonly images?: readonly ImageAttachment[]; readonly newWorktree?: boolean }
+export interface StoredQueueMessage { readonly id: string; readonly text: string; readonly images?: readonly ImageAttachment[]; readonly newWorktree?: boolean; readonly clientId?: string }
 export type ReplayReason = "fork" | "rewind"
 export interface StoredRewind { readonly at: string; readonly from: string }
 export interface StoredHandoff { readonly from: string; readonly fromModel?: string; readonly toModel?: string; readonly rewind?: StoredRewind }
@@ -38,7 +38,7 @@ interface TaskRunRow { readonly thread_id: string; readonly run: number; readonl
 
 const UNSAVED = new Set<ThreadItem["type"]>(["permission", "question"])
 // Bump whenever DDL or indexes change so existing DBs upgrade.
-const CURRENT_SCHEMA_VERSION = 5
+const CURRENT_SCHEMA_VERSION = 6
 const THREAD_COLS = "id, project, origin_project, driver, native_session_id, title, branch, plugin_key, forked_from, handoff_from, handoff_json, rewind_json, moved_at_msg_id, thread_start_sha, turn_from_sha, turn_to_sha, context_json, replay_reason, parent_thread_id, task_json, updated_at, deleted"
 const THREADS_DDL = `CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, project TEXT NOT NULL DEFAULT '', origin_project TEXT NOT NULL DEFAULT '', driver TEXT, native_session_id TEXT, title TEXT NOT NULL DEFAULT '', branch TEXT, plugin_key TEXT, forked_from TEXT, handoff_from TEXT, handoff_json TEXT, rewind_json TEXT, moved_at_msg_id TEXT, thread_start_sha TEXT, turn_from_sha TEXT, turn_to_sha TEXT, context_json TEXT, replay_reason TEXT, parent_thread_id TEXT, task_json TEXT, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);`
 const NOT_A_TASK = "parent_thread_id IS NULL"
@@ -96,7 +96,7 @@ export class LoopStore implements ThreadMirror {
     if (version === CURRENT_SCHEMA_VERSION) { this.db.exec("PRAGMA foreign_keys = ON;"); return }
     this.db.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
     if (version < 2 && this.q("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'threads'").get()) this.migrateV1ToV2()
-    this.addTaskColumns()
+    this.addColumns()
     this.db.exec(`
       PRAGMA foreign_keys = ON;
       ${THREADS_DDL}
@@ -104,7 +104,7 @@ export class LoopStore implements ThreadMirror {
       CREATE TABLE IF NOT EXISTS task_runs (thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, run INTEGER NOT NULL, status TEXT NOT NULL, summary TEXT NOT NULL, output_json TEXT, stopped_by TEXT, delivered INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, PRIMARY KEY (thread_id, run));
       CREATE TABLE IF NOT EXISTS turn_changes (thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, message_id TEXT NOT NULL, result_id TEXT, project TEXT NOT NULL, ended_at INTEGER NOT NULL, files_json TEXT NOT NULL, PRIMARY KEY (thread_id, message_id));
       CREATE TABLE IF NOT EXISTS turn_checkpoints (thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, message_id TEXT NOT NULL, project TEXT NOT NULL, pre_sha TEXT NOT NULL, post_sha TEXT, PRIMARY KEY (thread_id, message_id));
-      CREATE TABLE IF NOT EXISTS queue (owner_id TEXT NOT NULL, seq INTEGER NOT NULL, id TEXT NOT NULL, text TEXT NOT NULL, blobs_json TEXT NOT NULL DEFAULT '[]', new_worktree INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (owner_id, id));
+      CREATE TABLE IF NOT EXISTS queue (owner_id TEXT NOT NULL, seq INTEGER NOT NULL, id TEXT NOT NULL, text TEXT NOT NULL, blobs_json TEXT NOT NULL DEFAULT '[]', new_worktree INTEGER NOT NULL DEFAULT 0, client_id TEXT, PRIMARY KEY (owner_id, id));
       CREATE TABLE IF NOT EXISTS queue_state (owner_id TEXT PRIMARY KEY, held INTEGER NOT NULL DEFAULT 0);
       DROP TABLE IF EXISTS blob_refs;
       CREATE TABLE IF NOT EXISTS keyed_threads (project TEXT NOT NULL, plugin_key TEXT NOT NULL, thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, PRIMARY KEY (project, plugin_key));
@@ -145,13 +145,15 @@ export class LoopStore implements ThreadMirror {
     this.q("UPDATE threads SET native_session_id = NULL WHERE driver = ? AND native_session_id = ? AND deleted = 0 AND id != ?").run(driver, nativeSessionId, excludeId)
   }
 
-  private threadColumns() { return new Set(this.q<{ name: string }>("PRAGMA table_info(threads)").all().map((c) => c.name)) }
+  private tableColumns(table: string) { return new Set(this.q<{ name: string }>(`PRAGMA table_info(${table})`).all().map((c) => c.name)) }
 
   // An older Comet that opens this file writes its own version back, so the version does not say which columns exist.
-  private addTaskColumns() {
+  private addColumns() {
     this.db.transaction(() => {
-      const cols = this.threadColumns()
-      if (cols.size) for (const name of ["parent_thread_id", "task_json"]) if (!cols.has(name)) this.db.exec(`ALTER TABLE threads ADD COLUMN ${name} TEXT`)
+      const threads = this.tableColumns("threads")
+      if (threads.size) for (const name of ["parent_thread_id", "task_json"]) if (!threads.has(name)) this.db.exec(`ALTER TABLE threads ADD COLUMN ${name} TEXT`)
+      const queue = this.tableColumns("queue")
+      if (queue.size && !queue.has("client_id")) this.db.exec("ALTER TABLE queue ADD COLUMN client_id TEXT")
     }).immediate()
   }
 
@@ -169,7 +171,7 @@ export class LoopStore implements ThreadMirror {
   }
 
   private migrateV1ToV2() {
-    const cols = this.threadColumns()
+    const cols = this.tableColumns("threads")
     const col = (name: string, fallback = "NULL") => (cols.has(name) ? name : fallback)
     const handoffExpr = col("handoff_json", "CASE WHEN handoff_from IS NOT NULL AND handoff_from != '' THEN json_object('from', handoff_from) ELSE NULL END")
     this.db.exec("PRAGMA foreign_keys = OFF;")
@@ -510,11 +512,11 @@ export class LoopStore implements ThreadMirror {
 
   getQueue(ownerId: string): { readonly messages: StoredQueueMessage[]; readonly held: boolean } {
     if (this.closed) return { messages: [], held: false }
-    const rows = this.q<{ id: string; text: string; blobs_json: string; new_worktree: number }>("SELECT id, text, blobs_json, new_worktree FROM queue WHERE owner_id = ? ORDER BY seq ASC").all(ownerId)
+    const rows = this.q<{ id: string; text: string; blobs_json: string; new_worktree: number; client_id: string | null }>("SELECT id, text, blobs_json, new_worktree, client_id FROM queue WHERE owner_id = ? ORDER BY seq ASC").all(ownerId)
     const held = this.q<{ held: number }>("SELECT held FROM queue_state WHERE owner_id = ?").get(ownerId)?.held === 1
     const messages = rows.map((r): StoredQueueMessage => {
       const refs = JSON.parse(r.blobs_json) as readonly BlobRef[], images = refs.length ? this.blobs.hydrate(refs) : []
-      return { id: r.id, text: r.text, ...(images.length ? { images } : {}), ...(r.new_worktree ? { newWorktree: true } : {}) }
+      return { id: r.id, text: r.text, ...(images.length ? { images } : {}), ...(r.new_worktree ? { newWorktree: true } : {}), ...(r.client_id ? { clientId: r.client_id } : {}) }
     })
     return { messages, held: held && messages.length > 0 }
   }
@@ -524,7 +526,7 @@ export class LoopStore implements ThreadMirror {
     this.tx(() => {
       this.q("DELETE FROM queue WHERE owner_id = ?").run(ownerId)
       let seq = 1
-      for (const m of messages) this.q("INSERT INTO queue (owner_id, seq, id, text, blobs_json, new_worktree) VALUES (?, ?, ?, ?, ?, ?)").run(ownerId, seq++, m.id, m.text, JSON.stringify(m.images?.length ? this.blobs.externalize(m.images) : []), m.newWorktree ? 1 : 0)
+      for (const m of messages) this.q("INSERT INTO queue (owner_id, seq, id, text, blobs_json, new_worktree, client_id) VALUES (?, ?, ?, ?, ?, ?, ?)").run(ownerId, seq++, m.id, m.text, JSON.stringify(m.images?.length ? this.blobs.externalize(m.images) : []), m.newWorktree ? 1 : 0, m.clientId ?? null)
       this.writeQueueState(ownerId, held)
     })
   }

@@ -54,7 +54,7 @@ struct HomeView: View {
             case .revoked(let macName?, let reason):
                 VStack(spacing: 0) {
                     HomeHeader(title: macName, connection: store.connectionState) { EmptyView() }
-                    CenteredMessage(title: "This iPhone is no longer paired", message: "\(reason) Pair it again to see your threads.") {
+                    CenteredMessage(title: "This device is no longer paired", message: "\(reason) Pair it again to see your threads.") {
                         Button(action: onScan) {
                             Label("Pair Again", systemImage: "qrcode")
                         }
@@ -260,7 +260,7 @@ struct HomeView: View {
         if let sidebarView = store.plugins.layouts[tab.id]?.sidebar {
             ScrollView {
                 PluginView(
-                    view: sidebarView, store: store, query: tab.id == activeWorkspace?.id ? pageQuery ?? "" : "",
+                    view: sidebarView, store: store, project: tab.project, query: tab.id == activeWorkspace?.id ? pageQuery ?? "" : "",
                     onItemSelect: { _, _ in onOpenTab(tab.id) }
                 )
                 .padding(.horizontal, 14)
@@ -405,6 +405,8 @@ struct HomeView: View {
                         Button("Allow") { store.answerPermission(tabId: tab.id, requestId: permission.requestId, answer: .allow) }
                             .buttonStyle(MiniButtonStyle(primary: true))
                     }
+                    .disabled(!store.canSend)
+                    .opacity(store.canSend ? 1 : 0.45)
                     .padding(.leading, 44)
                     .padding(.top, -2)
                     .padding(.bottom, 12)

@@ -613,7 +613,7 @@ pub(crate) mod tests {
         use crate::protocol::ImageAttachment;
         let (outbox, inbox) = link::queue();
         let image = ImageAttachment { media_type: "image/png".into(), data: "iVBORw==".into() };
-        let send = ClientMessage::SessionSend { tab_id: "t".into(), text: "Add tests".into(), images: vec![image.clone()], follow_up: None, new_worktree: true };
+        let send = ClientMessage::SessionSend { tab_id: "t".into(), text: "Add tests".into(), images: vec![image.clone()], follow_up: None, new_worktree: true, client_id: None };
         outbox.send(serde_json::to_string(&send).unwrap());
         outbox.send(serde_json::to_string(&ClientMessage::AgentsGet).unwrap());
         outbox.send_binary(vec![1, 2, 3]);
@@ -665,7 +665,7 @@ pub(crate) mod tests {
         core.start(move |event| {
             let _ = send.send(event);
         });
-        core.send(&ClientMessage::SessionSend { tab_id: "a".into(), text: "Reply with the single word: pong".into(), images: vec![], follow_up: None, new_worktree: false });
+        core.send(&ClientMessage::SessionSend { tab_id: "a".into(), text: "Reply with the single word: pong".into(), images: vec![], follow_up: None, new_worktree: false, client_id: None });
         let deadline = Instant::now() + Duration::from_secs(120);
         let (mut busy_seen, mut text, mut rows, mut done) = (false, String::new(), 0, false);
         while !done {

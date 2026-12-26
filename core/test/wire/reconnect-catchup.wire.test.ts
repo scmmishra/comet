@@ -153,4 +153,33 @@ describe("wire: a client that reconnects catches up", () => {
     expect(other.ptyOutput.get("term-1")!.startsWith("\x1b[?1049l\x1b[H\x1b[2J\x1b[3J")).toBe(true)
     expect(other.ptyOutput.get("term-1")).toContain(MARKER)
   }, 30_000)
+
+  test("echoes clientId on live user items, queued messages, and session.history after reconnect", async () => {
+    world = await startWireWorld()
+    const clientA = await world.connect()
+    await clientA.waitFor(() => clientA.settings !== undefined, 5000, "A greet")
+    expect(clientA.welcome?.features).toContain("send-client-id")
+
+    const t1 = tab({ id: "t1", project: world.repoDir, agent: "codex" })
+    clientA.send({ type: "tabs.save", tabs: [t1], active: "t1" })
+    clientA.send({ type: "session.send", tabId: "t1", text: "[slow]", clientId: "cid-turn-1" })
+
+    const firstItem = await clientA.waitFor(() =>
+      clientA.tab("t1").items.find((i): i is Extract<ThreadItem, { type: "user" }> => i.type === "user" && i.clientId === "cid-turn-1"),
+    8000, "live user item echoes clientId")
+    expect(firstItem.text).toBe("[slow]")
+
+    clientA.send({ type: "session.send", tabId: "t1", text: "Queued follow-up", followUp: "queue", clientId: "cid-queue-2" })
+    const queued = await clientA.waitFor(() =>
+      clientA.received.findLast((m) => m.type === "queue" && m.tabId === "t1" && m.messages.some((q) => q.clientId === "cid-queue-2")),
+    8000, "queue message echoes clientId")
+    expect(queued.type === "queue" && queued.messages).toMatchObject([{ text: "Queued follow-up", clientId: "cid-queue-2" }])
+
+    clientA.close()
+    await clientA.waitFor(() => clientA.closed, 5000, "A closed")
+
+    const clientB = await world.connect()
+    const history = await clientB.waitFor(() => histories(clientB.received, "t1")[0], 8000, "B gets the history")
+    expect(history.items.find((i) => i.type === "user" && i.text === "[slow]")).toMatchObject({ type: "user", clientId: "cid-turn-1" })
+  }, 30_000)
 })

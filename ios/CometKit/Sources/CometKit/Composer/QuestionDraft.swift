@@ -10,20 +10,34 @@ public struct QuestionDraft: Sendable, Equatable {
 
     public private(set) var index = 0
     private var selected: [String: [String]] = [:]
+    private var custom: [String: String] = [:]
 
     public init() {}
 
+    public func customText(for question: Question) -> String {
+        custom[question.key] ?? ""
+    }
+
+    public mutating func setCustomText(_ text: String, for question: Question) {
+        custom[question.key] = text
+    }
+
     public func answer(of question: Question) -> String? {
+        let typed = (custom[question.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !typed.isEmpty { return typed }
         guard let picks = selected[question.key], !picks.isEmpty else { return nil }
         return picks.joined(separator: ", ")
     }
 
     public func isPicked(_ question: Question, _ label: String) -> Bool {
-        selected[question.key]?.contains(label) == true
+        let typed = (custom[question.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard typed.isEmpty else { return false }
+        return selected[question.key]?.contains(label) == true
     }
 
     public mutating func pick(_ question: Question, _ label: String) {
-        var current = selected[question.key] ?? []
+        let hadCustom = !(custom[question.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        var current = hadCustom ? [] : (selected[question.key] ?? [])
         if !question.multiSelect {
             current = [label]
         } else if let at = current.firstIndex(of: label) {
@@ -32,6 +46,7 @@ public struct QuestionDraft: Sendable, Equatable {
             current.append(label)
         }
         selected[question.key] = current
+        custom[question.key] = ""
     }
 
     public mutating func advance(_ questions: [Question]) -> Advance? {

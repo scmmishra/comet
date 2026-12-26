@@ -19,10 +19,13 @@ struct WindowActions: Equatable {
         var threads: [String] = []
         var open: String?
         var canStop = false
-        var composing = false
+        var canBrowse = false
+        var canReopen = false
+        var canOpenSettings = false
     }
 
     private(set) var newThread: (() -> Void)?
+    private(set) var reopenTab: (() -> Void)?
     private(set) var search: (() -> Void)?
     // In the order the list shows the threads, up to ⌘9.
     private(set) var threads: [() -> Void] = []
@@ -31,6 +34,7 @@ struct WindowActions: Equatable {
     let space: Toggle?
     private(set) var browse: (() -> Void)?
     private(set) var stop: (() -> Void)?
+    private(set) var settings: (() -> Void)?
     private var state: State
 
     @MainActor
@@ -47,14 +51,27 @@ struct WindowActions: Equatable {
         }
         self.sidebar = sidebar
         self.space = space
+        state.canOpenSettings = true
+        settings = { nav.wrappedValue.sheet = .settings() }
         let revoked = if case .revoked = store.connectionState { true } else { false }
         if store.connectionState.pairedMac != nil && !revoked {
             state.listed = true
+            state.canBrowse = true
             let listed = (1...CometStore.numberedTabs).compactMap(store.tab(number:)).map(\.id)
             state.threads = listed
             newThread = { nav.startNewThread(on: store) }
             search = { nav.wrappedValue.openSearch(listBesideThread: listBesideThread) }
             threads = listed.map { id in { open(id) } }
+            browse = {
+                if !nav.wrappedValue.composing || store.newThread == nil {
+                    nav.startNewThread(on: store)
+                }
+                nav.wrappedValue.sheet = .folders
+            }
+            if store.connectionState.isConnected {
+                state.canReopen = true
+                reopenTab = { store.reopenClosedTab() }
+            }
         }
         if let tabId = nav.wrappedValue.tabId {
             state.open = tabId
@@ -63,10 +80,6 @@ struct WindowActions: Equatable {
                 state.canStop = true
                 stop = { store.interrupt(tabId: tabId) }
             }
-        }
-        if nav.wrappedValue.composing && store.newThread != nil {
-            state.composing = true
-            browse = { nav.wrappedValue.sheet = .folders }
         }
     }
 
@@ -95,9 +108,15 @@ struct CometCommands: Commands {
     @FocusedValue(\.composer) private var composer
 
     var body: some Commands {
+        CommandGroup(replacing: .appSettings) {
+            item("Settings…", window?.settings)
+                .keyboardShortcut(",", modifiers: .command)
+        }
         CommandMenu("Threads") {
             item("New Thread", window?.newThread)
                 .keyboardShortcut("t", modifiers: .command)
+            item("Reopen Closed Thread", window?.reopenTab)
+                .keyboardShortcut("t", modifiers: [.command, .shift])
             item("Search Threads", window?.search)
                 .keyboardShortcut("o", modifiers: [.command, .shift])
             ForEach(1...CometStore.numberedTabs, id: \.self) { number in

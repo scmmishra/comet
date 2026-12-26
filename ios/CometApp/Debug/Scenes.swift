@@ -458,7 +458,7 @@ enum DebugScene: String, CaseIterable {
             store.connectionState = .pairingPending(confirmCode: "482 913", hostname: mac?.hostname ?? "your Mac")
         case .pairFailed:
             store.connectionState = .pairingFailed(reason: pick(
-                "The Mac declined this iPhone.",
+                "The Mac declined this device.",
                 "The pairing code has expired or was already used. Make a new code in Comet → Settings → Devices on your Mac, then try again."
             ))
         case .threadImages, .imageViewer:
@@ -506,7 +506,7 @@ enum DebugScene: String, CaseIterable {
             store.sessions[tabId]?.items.append(contentsOf: visuals)
             store.sessions[tabId]?.rows?.append(contentsOf: visuals.map { .item(id: $0.id) })
         case .threadHistoryError:
-            store.sessions[tabId]?.historyError = "This thread is too large to load on iPhone."
+            store.sessions[tabId]?.historyError = "This thread is too large to load on this device."
         case .threadRefreshError:
             store.sessions[tabId]?.history = .stale
             store.sessions[tabId]?.historyError = "Comet could not read this thread from your Mac."

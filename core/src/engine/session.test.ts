@@ -117,3 +117,64 @@ test("forwards sanitized events and lifecycle hooks to optional SessionMirror an
   expect(moves).toEqual(["/wt"])
   expect(mirrorCalls).toEqual(["take:text.delta:ok\uFFFD", "bind:s1", "renamed:New title", "lost", "flush", "take:items.remove:"])
 })
+
+test("stamps clientId on sent and steered user items, preserves it across re-emits and onUnsent, and skips self-started items", () => {
+  const events: ThreadEvent[] = []
+  const unsent: { id: string; text: string; clientId?: string }[] = []
+  let innerEmit!: Emit
+  let innerOptions!: DriverSessionConfig
+  let seq = 0
+
+  const runner = new SessionRunner(
+    (emit, options) => {
+      innerEmit = emit
+      innerOptions = options
+      return {
+        busy: false,
+        send(text) {
+          emit({ kind: "item", item: { type: "user", id: `u-${++seq}`, text } })
+        },
+        steer(text) {
+          const id = `s-${++seq}`
+          emit({ kind: "item", item: { type: "user", id, text, steered: true, waiting: true } })
+        },
+        interrupt: async () => {},
+        forceStop: () => false,
+        configure: async () => {},
+        answerPermission() {},
+        answerQuestion() {},
+        close() {
+          emit({ kind: "items.remove", ids: ["s-2"] })
+          options.onUnsent?.([{ id: "s-2", text: "Second" }])
+        },
+      }
+    },
+    (event) => events.push(event),
+    {
+      settings: { agent: "claude", model: "default", permissionMode: "default" },
+      onSessionId: () => {},
+      onUnsent: (messages) => unsent.push(...messages),
+    },
+  )
+
+  runner.send("First", undefined, "cid-1")
+  runner.steer!("Second", undefined, "cid-2")
+  innerEmit({ kind: "items.remove", ids: ["s-2"] })
+  innerEmit({ kind: "item", item: { type: "user", id: "s-2", text: "Second", steered: true } })
+  innerEmit({ kind: "item", item: { type: "user", id: "self-1", text: "Agent woke up", selfStarted: true } })
+  runner.send("Third")
+  innerOptions.onUnsent?.([{ id: "other", text: "Unrelated" }])
+  runner.close()
+
+  expect(events.filter((e) => e.kind === "item").map((e) => e.item)).toEqual([
+    { type: "user", id: "u-1", text: "First", clientId: "cid-1" },
+    { type: "user", id: "s-2", text: "Second", steered: true, waiting: true, clientId: "cid-2" },
+    { type: "user", id: "s-2", text: "Second", steered: true, clientId: "cid-2" },
+    { type: "user", id: "self-1", text: "Agent woke up", selfStarted: true },
+    { type: "user", id: "u-3", text: "Third" },
+  ])
+  expect(unsent).toEqual([
+    { id: "other", text: "Unrelated" },
+    { id: "s-2", text: "Second", clientId: "cid-2" },
+  ])
+})

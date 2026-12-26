@@ -39,7 +39,9 @@ final class CometStoreTests: XCTestCase {
         store.filterMode = .needsApproval
         XCTAssertEqual(store.filteredTabs.map(\.id), ["t1"])
 
-        // Answer clears pending permission immediately
+        // Answer clears pending permission immediately once sent
+        store.sentForTesting = []
+        store.handleConnectionEvent(.connected(mac: PairedMac(deviceId: "d", deviceName: "iPhone", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s"), coreVersion: "1", home: nil))
         store.answerPermission(tabId: "t1", requestId: "req-1", answer: .allow)
         sess = store.session(for: "t1")
         XCTAssertNil(sess.pendingPermission)

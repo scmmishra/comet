@@ -23,6 +23,7 @@ struct ChangesCard: View {
             .padding(.vertical, 12)
             ForEach(expanded ? files : Array(files.prefix(Self.shownFiles))) { file in
                 HStack(spacing: 8) {
+                    FileTypeIcon(path: file.path, size: 16)
                     Text(file.path)
                         .lineLimit(1)
                         .truncationMode(.head)

@@ -153,6 +153,52 @@ public struct ComposerDraft: Sendable, Equatable {
         self = ComposerDraft()
     }
 
+    public mutating func prepend(text: String, images: [ImageAttachment], skills: Set<String> = []) {
+        self.images.insert(contentsOf: images.map { DraftImage(attachment: $0) }, at: 0)
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        pickTokens(in: text, skills: skills)
+        if isBlank {
+            self.text = text
+            self.caret = text.utf16.count
+            closeList()
+        } else {
+            let prefix = "\(text)\n\n"
+            self.text = prefix + self.text
+            self.caret += prefix.utf16.count
+        }
+    }
+
+    // Takes back what `prepend` put in. Text the user edited since stays as it is.
+    public mutating func removePrepended(text: String, images: [ImageAttachment]) {
+        for attachment in images {
+            if let index = self.images.firstIndex(where: { $0.attachment == attachment }) { self.images.remove(at: index) }
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if self.text == text || self.text == trimmed {
+            self.text = ""
+            self.caret = 0
+            self.picked = []
+        } else if let prefix = ["\(text)\n\n", "\(trimmed)\n\n"].first(where: self.text.hasPrefix) {
+            self.text = String(self.text.dropFirst(prefix.count))
+            self.caret = max(0, self.caret - prefix.utf16.count)
+        }
+    }
+
+    public mutating func append(text: String, images: [ImageAttachment], skills: Set<String> = []) {
+        self.images.append(contentsOf: images.map { DraftImage(attachment: $0) })
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        pickTokens(in: text, skills: skills)
+        self.text = isBlank ? text : "\(self.text)\n\n\(text)"
+        self.caret = self.text.utf16.count
+        closeList()
+    }
+
+    private mutating func pickTokens(in restored: String, skills: Set<String>) {
+        let ns = restored as NSString
+        picked.formUnion(Self.marks(in: restored, skills: skills).map { ns.substring(with: $0) })
+    }
+
     // The skill just picked at the end of the message, so its argument hint shows until anything follows it.
     public func pickedSkill(in skills: [Skill]) -> Skill? {
         guard text.hasSuffix(" "), let last = text.dropLast().split(whereSeparator: \.isWhitespace).last,

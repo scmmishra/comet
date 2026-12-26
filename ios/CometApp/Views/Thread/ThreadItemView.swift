@@ -10,8 +10,8 @@ struct ThreadItemView: View {
 
     var body: some View {
         switch item {
-        case .user(let id, let text, let images, _, let steered, _):
-            UserMessage(id: id, text: text, images: images, steered: steered == true) { onOpenImage(images, $0) }
+        case .user(let id, let text, let images, _, let steered, let waiting, _):
+            UserMessage(id: id, text: text, images: images, steered: steered == true, waiting: waiting == true) { onOpenImage(images, $0) }
         case .selfStarted(_, let text, _):
             SelfStartedLine(text: text)
         case .taskReport(_, let text):
@@ -38,8 +38,8 @@ struct ThreadItemView: View {
             ErrorBlock(message: message)
         case .notice(_, let text, let warning, _):
             NoticeLine(text: text, warning: warning)
-        case .handoff(_, let fromAgent, _, let toAgent, _):
-            HandoffDivider(from: fromAgent, to: toAgent)
+        case .handoff(_, let fromAgent, let fromModel, let toAgent, let toModel):
+            HandoffDivider(from: fromAgent, fromModel: fromModel, to: toAgent, toModel: toModel)
         case .changes(_, let files):
             if !files.isEmpty { ChangesCard(files: files, expanded: $changesExpanded, onReview: onReview) }
         case .visual(let id, let title, let parts):

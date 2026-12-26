@@ -132,6 +132,57 @@ struct ComposerTests {
         #expect(draft.advance(questions) == .answers(["Which branch?": "new", "q2": "Lint, Unit"]))
     }
 
+    @Test func `typed question text overrides picks, clears on pick, handles empty options, and survives navigation`() {
+        let q = Question(header: "H", question: "Which?", options: [QuestionOption(label: "A"), QuestionOption(label: "B")], multiSelect: false)
+        var draft = QuestionDraft()
+        draft.pick(q, "A")
+        #expect(draft.answer(of: q) == "A")
+        #expect(draft.isPicked(q, "A") && !draft.isPicked(q, "B"))
+
+        draft.setCustomText("   ", for: q)
+        #expect(draft.answer(of: q) == "A")
+        #expect(draft.isPicked(q, "A"))
+
+        draft.setCustomText("  my own  ", for: q)
+        #expect(draft.answer(of: q) == "my own")
+        #expect(!draft.isPicked(q, "A"))
+
+        draft.pick(q, "B")
+        #expect(draft.customText(for: q).isEmpty)
+        #expect(draft.answer(of: q) == "B")
+        #expect(draft.isPicked(q, "B"))
+
+        let open = [
+            Question(id: "a", header: "One", question: "Why?", options: [], multiSelect: false),
+            Question(id: "b", header: "Two", question: "Why?", options: [QuestionOption(label: "Yes")], multiSelect: false),
+        ]
+        var multi = QuestionDraft()
+        multi.setCustomText("  ", for: open[0])
+        #expect(multi.advance(open) == nil)
+        multi.setCustomText("first custom", for: open[0])
+        #expect(multi.advance(open) == .next)
+        #expect(multi.customText(for: open[1]).isEmpty)
+        multi.setCustomText("second custom", for: open[1])
+        multi.back()
+        #expect(multi.customText(for: open[0]) == "first custom")
+        #expect(multi.advance(open) == .next)
+        #expect(multi.customText(for: open[1]) == "second custom")
+        #expect(multi.advance(open) == .answers(["a": "first custom", "b": "second custom"]))
+
+        let m = Question(id: "m", header: "Multi", question: "Pick?", options: [QuestionOption(label: "A"), QuestionOption(label: "B")], multiSelect: true)
+        var md = QuestionDraft()
+        md.pick(m, "A")
+        md.setCustomText("custom", for: m)
+        #expect(!md.isPicked(m, "A"))
+        md.pick(m, "B")
+        #expect(md.answer(of: m) == "B")
+        #expect(md.isPicked(m, "B") && !md.isPicked(m, "A"))
+        md.setCustomText("other", for: m)
+        md.pick(m, "B")
+        #expect(md.answer(of: m) == "B")
+        #expect(md.isPicked(m, "B"))
+    }
+
     @Test(arguments: [
         ("ios/CometApp/Views/TabsHomeView.swift", "swift"),
         ("core/src/desktop/tabs.test.ts", "test-ts"),
@@ -154,5 +205,112 @@ struct ComposerTests {
         #expect(missing.isEmpty)
         let bundled = try FileManager.default.contentsOfDirectory(atPath: catalog.path).filter { $0.hasSuffix(".imageset") }
         #expect(bundled.count == names.count, "the catalog holds no icon the mapping cannot return")
+    }
+
+    @Test func `prepend and append preserve existing text, caret, and images`() {
+        let first = ImageAttachment(mediaType: "image/png", data: "YQ==")
+        let second = ImageAttachment(mediaType: "image/png", data: "Yg==")
+        var draft = ComposerDraft()
+        draft.prepend(text: "Restored", images: [first])
+        #expect(draft.text == "Restored")
+        #expect(draft.caret == 8)
+        #expect(draft.images.map(\.attachment) == [first])
+
+        draft.caret = 3
+        draft.prepend(text: "Earlier", images: [second])
+        #expect(draft.text == "Earlier\n\nRestored")
+        #expect(draft.caret == 12)
+        #expect(draft.images.map(\.attachment) == [second, first])
+
+        draft.append(text: "Later", images: [first])
+        #expect(draft.text == "Earlier\n\nRestored\n\nLater")
+        #expect(draft.caret == draft.text.utf16.count)
+        #expect(draft.images.map(\.attachment) == [second, first, first])
+    }
+
+    @Test func `removePrepended clears a draft that holds only the restored text`() {
+        for text in ["see @a.swift", "  see @a.swift \n"] {
+            var draft = ComposerDraft()
+            draft.prepend(text: text, images: [])
+            #expect(draft.picked == ["@a.swift"])
+            draft.removePrepended(text: text, images: [])
+            #expect(draft == ComposerDraft())
+        }
+    }
+
+    @Test func `removePrepended keeps what follows the restored text, and the caret in it`() {
+        var draft = ComposerDraft(text: "Later", caret: 2)
+        draft.prepend(text: "Ship 👋", images: [])
+        draft.removePrepended(text: "Ship 👋", images: [])
+        #expect(draft.text == "Later")
+        #expect(draft.caret == 2)
+
+        draft.prepend(text: "Ship 👋", images: [])
+        draft.caret = 1
+        draft.removePrepended(text: "Ship 👋", images: [])
+        #expect(draft.caret == 0, "a caret in the removed text goes to the start")
+    }
+
+    @Test func `removePrepended leaves edited text alone`() {
+        var draft = ComposerDraft(text: "Ship it now", caret: 4)
+        draft.removePrepended(text: "Ship it", images: [])
+        #expect(draft == ComposerDraft(text: "Ship it now", caret: 4))
+    }
+
+    @Test func `removePrepended takes one image for each restored one`() {
+        let first = DraftImage(attachment: ImageAttachment(mediaType: "image/png", data: "YQ=="))
+        let second = DraftImage(attachment: ImageAttachment(mediaType: "image/png", data: "Yg=="))
+        let again = DraftImage(attachment: first.attachment)
+        var draft = ComposerDraft(images: [first, second, again])
+        draft.removePrepended(text: "", images: [first.attachment])
+        #expect(draft.images == [second, again])
+    }
+
+    @Test(arguments: [false, true])
+    func `restored text gets its mentions and known skills back`(appending: Bool) {
+        var draft = ComposerDraft()
+        let text = "look at @src/main.rs in /tmp with /review"
+        if appending {
+            draft.append(text: text, images: [], skills: ["review"])
+        } else {
+            draft.prepend(text: text, images: [], skills: ["review"])
+        }
+        #expect(draft.tokenRanges == [NSRange(location: 8, length: 12), NSRange(location: 34, length: 7)], "/tmp is a path")
+        #expect(draft.trigger == nil, "the caret ends on a picked skill")
+
+        draft.replace(NSRange(location: 40, length: 1), with: "")
+        #expect(draft.text == "look at @src/main.rs in /tmp with ", "a backspace takes the whole skill")
+        draft.replace(NSRange(location: 19, length: 1), with: "")
+        #expect(draft.text == "look at  in /tmp with ", "and the whole mention")
+    }
+
+    @Test func `text restored after a draft keeps its tokens, and its last mention opens no list`() {
+        var draft = ComposerDraft(text: "First")
+        draft.append(text: "see @a.swift", images: [])
+        #expect(draft.tokenRanges == [NSRange(location: 11, length: 8)])
+        #expect(draft.trigger == nil)
+    }
+
+    @Test func `restored text that ends in an unknown command opens no list until the caret leaves it`() {
+        var blank = ComposerDraft()
+        blank.prepend(text: "look in /tmp", images: [])
+        #expect(blank.trigger == nil)
+        #expect(blank.tokenRanges.isEmpty)
+
+        var appended = ComposerDraft(text: "First")
+        appended.append(text: "look in /tmp", images: [])
+        #expect(appended.trigger == nil)
+
+        appended.replace(NSRange(location: appended.caret, length: 0), with: " /re")
+        #expect(appended.trigger?.query == "re", "a new command still opens its list")
+    }
+
+    @Test func `text restored before a draft leaves the caret and the list where the user types`() {
+        var draft = ComposerDraft(text: "then /re now", caret: 8)
+        draft.prepend(text: "/review @a.swift", images: [], skills: ["review"])
+        #expect(draft.text == "/review @a.swift\n\nthen /re now")
+        #expect(draft.caret == 26)
+        #expect(draft.trigger == ComposerTrigger(kind: .command, start: 23, query: "re"))
+        #expect(draft.tokenRanges == [NSRange(location: 0, length: 7), NSRange(location: 8, length: 8)])
     }
 }

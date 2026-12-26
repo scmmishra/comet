@@ -27,6 +27,7 @@ struct ModelSheet: View {
     var presentation = Presentation.sheet
     let onPick: (AgentId, String) -> Void
     let onEffort: (String?) -> Void
+    let onFast: (Bool) -> Void
     let onMode: (PermissionMode) -> Void
 
     @State private var viewing: AgentId
@@ -36,7 +37,7 @@ struct ModelSheet: View {
 
     init(
         agents: [AgentInfo], choice: ModelChoice, viewing: AgentId? = nil, handOver: HandOver, presentation: Presentation = .sheet,
-        onPick: @escaping (AgentId, String) -> Void, onEffort: @escaping (String?) -> Void, onMode: @escaping (PermissionMode) -> Void
+        onPick: @escaping (AgentId, String) -> Void, onEffort: @escaping (String?) -> Void, onFast: @escaping (Bool) -> Void = { _ in }, onMode: @escaping (PermissionMode) -> Void
     ) {
         self.agents = agents
         self.choice = choice
@@ -44,6 +45,7 @@ struct ModelSheet: View {
         self.presentation = presentation
         self.onPick = onPick
         self.onEffort = onEffort
+        self.onFast = onFast
         self.onMode = onMode
         let viewing = viewing ?? choice.agent
         _viewing = State(initialValue: viewing)
@@ -158,6 +160,10 @@ struct ModelSheet: View {
                     effort(option)
                     Hairline().padding(.leading, 16)
                 }
+                if let option = current, option.fast {
+                    speed
+                    Hairline().padding(.leading, 16)
+                }
                 mode
             }
             .background(groupFill, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -234,6 +240,17 @@ struct ModelSheet: View {
         }
     }
 
+    private var speed: some View {
+        Menu {
+            Toggle("Standard", isOn: Binding(get: { choice.fast != true }, set: { _ in onFast(false) }))
+            Toggle(isOn: Binding(get: { choice.fast == true }, set: { _ in onFast(true) })) {
+                Label("Fast", systemImage: "bolt.fill")
+            }
+        } label: {
+            settingRow("Speed", value: choice.fast == true ? "Fast" : "Standard", bolt: choice.fast == true)
+        }
+    }
+
     private var mode: some View {
         Menu {
             ForEach(ModelChoice.modes(for: current)) { mode in
@@ -247,13 +264,19 @@ struct ModelSheet: View {
         }
     }
 
-    private func settingRow(_ title: String, value: String) -> some View {
+    private func settingRow(_ title: String, value: String, bolt: Bool = false) -> some View {
         HStack(spacing: 6) {
             Text(title)
                 .cometFont(16)
                 .foregroundStyle(CometTheme.fg)
                 .layoutPriority(1)
             Spacer(minLength: 16)
+            if bolt {
+                Image(systemName: "bolt.fill")
+                    .cometFont(12, weight: .semibold)
+                    .foregroundStyle(CometTheme.amber)
+                    .accessibilityHidden(true)
+            }
             Text(value)
                 .cometFont(16)
                 .foregroundStyle(CometTheme.fg2)
@@ -304,6 +327,7 @@ extension ModelSheet {
             presentation: presentation,
             onPick: { store.pickModel(tabId: tabId, agent: $0, model: $1) },
             onEffort: { store.setEffort(tabId: tabId, $0) },
+            onFast: { store.setFast(tabId: tabId, $0) },
             onMode: { store.setPermissionMode(tabId: tabId, $0) }
         )
     }
@@ -326,6 +350,7 @@ extension ModelSheet {
             presentation: presentation,
             onPick: { store.pickNewThreadModel(agent: $0, model: $1) },
             onEffort: store.setNewThreadEffort,
+            onFast: store.setNewThreadFast,
             onMode: store.setNewThreadMode
         )
     }

@@ -27,7 +27,7 @@ struct ManualPairingView: View {
             field("Host", .host, text: $form.host, prompt: "Mac name or IP", keyboard: .URL)
             field("Code", .code, text: $form.code, prompt: "ABCD-1234", capitalization: .characters)
             field("Port", .port, text: $form.port, prompt: String(CometProtocol.defaultPort), keyboard: .numberPad)
-            field("Name", .name, text: $form.deviceName, prompt: "This iPhone", capitalization: .words)
+            field("Name", .name, text: $form.deviceName, prompt: "This device", capitalization: .words)
             Text(note)
                 .cometFont(13)
                 .foregroundStyle(portIsWrong ? CometTheme.red : CometTheme.fg3)
