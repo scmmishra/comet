@@ -579,7 +579,7 @@ test("lists a project's threads across agents, newest first, each with its agent
   ])
 })
 
-const TASK: StoredTask = { model: "default", run: 1 }
+const TASK: StoredTask = { model: "default", run: 1, startedAt: 1 }
 
 test("the thread list leaves out a task whose session its agent lists", async () => {
   const project = tempFolder("agents")

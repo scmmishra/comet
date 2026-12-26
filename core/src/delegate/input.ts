@@ -35,7 +35,7 @@ export function readDelegate(input: Input) {
   const task = text(input, "task")
   if (!task) throw new Error("`task` says what the agent should do. It cannot be empty.")
   return {
-    task, agent: text(input, "agent"), model: text(input, "model"), effort: text(input, "effort"), title: text(input, "title") ?? taskWords(task),
+    task, agent: text(input, "agent"), model: text(input, "model"), effort: text(input, "effort"), title: taskWords(text(input, "title") ?? task),
     role: oneOf(input, "role", ROLES), mode: oneOf(input, "mode", MODES) ?? "async", timeoutMs: waitMs(input), clientRequestId: text(input, "clientRequestId"),
     isolation: oneOf(input, "isolation", ISOLATIONS) ?? "shared", outputSchema: readOutputSchema(input.outputSchema),
   }

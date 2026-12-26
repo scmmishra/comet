@@ -13,7 +13,7 @@ useTempHome()
 const PNG_BASE64 = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 5, 6, 7, 8]).toString("base64")
 const PNG: ImageAttachment = { mediaType: "image/png", data: PNG_BASE64 }
 
-const TASK: StoredTask = { model: "opus", effort: "high", role: "reviewer", run: 1, requestId: "req-1" }
+const TASK: StoredTask = { model: "opus", effort: "high", role: "reviewer", run: 1, startedAt: 1, requestId: "req-1" }
 
 const stores: LoopStore[] = []
 function openStore(path?: string): LoopStore {
@@ -383,7 +383,7 @@ test("migrates a v1 comet.db schema to the current one preserving threads, items
   v1.close()
 
   const store = openStore(dbPath)
-  expect(store.db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value).toBe("6")
+  expect(store.db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value).toBe("7")
   expect(store.db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'blob_refs'").get()).toBeNull()
   const meta = store.getThreadById(v1Id)
   expect(meta).toMatchObject({
@@ -715,4 +715,31 @@ test("a version 5 database gains queue.client_id, and survives an older Comet re
   downgraded.close()
 
   expect(openStore(dbPath).getQueue("thr-1").messages).toEqual([{ id: "q1", text: "Tracked", clientId: "cid-1" }, { id: "q2", text: "Plain" }])
+})
+
+test("a version 6 database dates each task's latest run by the message that began it, else by its end, else by the task's row", () => {
+  const dbPath = join(tempFolder("v6-db"), "comet.db"), old = new LoopStore(dbPath)
+  const task = (id: string, run: number, updatedAt = 1) => old.createThread({ id, project: "/repo", task: { ...TASK, run }, updatedAt })
+  const asked = (id: string, message: string, at?: number) => old.upsertItemById(id, { type: "user", id: message, text: message, ...(at ? { at } : {}) })
+  task("twice", 2); task("undated", 1); task("cut", 1, 70)
+  for (const [message, at] of [["first", 10], ["second", 30], ["steer", 35]] as const) asked("twice", message, at)
+  for (const run of [savedRun(1, { at: 20 }), savedRun(2, { at: 40 })]) old.saveTaskRun("twice", run)
+  asked("undated", "hi"); old.saveTaskRun("undated", savedRun(1, { at: 50 }))
+  old.createThread({ id: "broken", project: "/repo", task: TASK })
+  old.db.exec("UPDATE threads SET task_json = json_remove(task_json, '$.startedAt'); UPDATE threads SET task_json = '{' WHERE id = 'broken'; UPDATE meta SET value = '6' WHERE key = 'schema_version'")
+  old.close()
+
+  const upgraded = openStore(dbPath)
+  expect(["twice", "undated", "cut"].map((id) => upgraded.getThreadById(id)!.task!.startedAt)).toEqual([30, 50, 70])
+  expect(upgraded.getThreadById("twice")!.task).toEqual({ ...TASK, run: 2, startedAt: 30 })
+  expect(upgraded.getThreadById("broken")!.task).toBeUndefined()
+})
+
+test("reads what each task was first asked and how often it used a tool", () => {
+  const store = openStore(":memory:"), [a, none] = [store.createThread({ project: "/repo", task: TASK }), store.createThread({ project: "/repo", task: TASK })]
+  store.upsertItemById(a, { type: "text", id: "t", text: "Early", done: true })
+  for (const id of ["u1", "u2"]) store.upsertItemById(a, { type: "user", id, text: `Ask ${id}` })
+  for (const id of ["x1", "x2"]) store.upsertItemById(a, { type: "tool", id, name: "Read", summary: "a.ts", kind: "read", label: "Read a.ts" })
+  expect(store.taskWork([a, none])).toEqual(new Map([[a, { prompt: "Ask u1", toolUses: 2 }], [none, { prompt: null, toolUses: 0 }]]))
+  expect(store.taskWork([])).toEqual(new Map())
 })

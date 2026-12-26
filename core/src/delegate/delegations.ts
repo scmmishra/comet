@@ -1,4 +1,4 @@
-import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionMode, type Question, type RunSettings, type ThreadEvent } from "@comet/protocol"
+import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionMode, type Question, type RunSettings, type SubagentMeta, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import { currentBranch } from "../engine/git/space"
 import { createWorktree } from "../engine/git/worktrees"
 import type { McpGateway, McpLease } from "../engine/mcp/gateway"
@@ -17,7 +17,8 @@ import { newsAbout, pointerNews, questionNews, reportNews, stopNews, type TaskNe
 import { withOutputAsk, type OutputAsk } from "./output"
 import { resultText, threadPage } from "./page"
 import { reports, taskEntry, taskResults, taskStatus, type LiveTask, type TaskStatus } from "./status"
-import { DelegatedTask, runKey, type RunReport, type StopCause, type StopNote, type TaskSpec, type TasksUnder, type WaitEnd } from "./task"
+import { savedSubagents } from "./subagent"
+import { DelegatedTask, runKey, type RunReport, type StopCause, type StopNote, type TasksUnder, type WaitEnd } from "./task"
 import { BACKGROUND_WAIT, CHILD_INSTRUCTION, DELEGATE, DELEGATE_TOOLS, INSTRUCTIONS, LIST_AGENTS, NO_COMMAND_MATCHED, SUBMIT_INSTRUCTIONS, SUBMIT_OUTPUT, TASK_ANSWER, TASK_CANCEL, TASK_READ, TASK_SEND, TASK_STATUS, TASK_WAIT, WAIT_INSTRUCTIONS } from "./tools"
 
 const WAKE_BYTES = 16_000
@@ -98,6 +99,11 @@ export class Delegations {
   /** Closes every live task under a thread, at any depth. A thread that is deleted takes them with it. */
   closeUnder(threadId: string) { for (const { id } of this.agents.store.tasksUnder(threadId)) this.live.get(id)?.close() }
 
+  /** The tasks under a thread at any depth, as the store has them. */
+  saved(threadId: string): SubagentMeta[] { return savedSubagents(this.agents, this.agents.store.tasksUnder(threadId), threadId) }
+  /** The items a task showed while it was live. */
+  savedItems(id: string): ThreadItem[] { return this.agents.store.getItemsById(id).filter(({ type }) => type !== "user") }
+
   private answer(thread: ThreadTasks, name: string, input: Record<string, unknown>, signal: AbortSignal): unknown {
     switch (name) {
       case LIST_AGENTS.name: return { agents: this.agents.all().flatMap((a) => listed(this.agents.info(a.id))) }
@@ -163,10 +169,10 @@ export class Delegations {
     const { host } = thread, { store } = this.agents, { title, clientRequestId: requestId } = asked, target = this.target(host, asked), { driver, info, settings } = target
     const prompt = asked.role && asked.role !== "general" ? `Act as the ${asked.role} sub-agent for this task.\n\n${asked.task}` : asked.task
     const { model, effort } = settings
-    const id = store.createThread({ ...place, agent: info.id, title, parentThreadId: host.threadId, task: { model, ...(effort ? { effort } : {}), ...(asked.role ? { role: asked.role } : {}), run: 0, ...(requestId ? { requestId } : {}) } })
+    const id = store.createThread({ ...place, agent: info.id, title, parentThreadId: host.threadId, task: { model, ...(effort ? { effort } : {}), ...(asked.role ? { role: asked.role } : {}), run: 0, startedAt: Date.now(), ...(requestId ? { requestId } : {}) } })
     // A repeat with the same `clientRequestId` must start the task a failed call did not, so no row is left.
     try {
-      const task = this.launch(thread, target, { id, run: 0, project: place.project, title, prompt })
+      const task = this.launch(thread, target, store.getThreadById(id)!, prompt)
       const result = asked.mode === "wait" && !signal.aborted ? this.nextResult(thread, task, id, asked.timeoutMs, signal) : undefined
       task.send(messageFor(driver, prompt, asked.outputSchema), "auto", asked.outputSchema)
       return result ?? this.read(thread, id)
@@ -193,17 +199,19 @@ export class Delegations {
     }
   }
 
-  private reopen(thread: ThreadTasks, { id, agent, title, project, nativeSessionId, task }: MirroredThreadMeta, message: string) {
-    const { model, effort, run } = task!
-    return this.launch(thread, this.target(thread.host, { agent, model, effort }), { id, run, project, title, prompt: message, ...(nativeSessionId ? { resume: nativeSessionId } : {}) })
+  private reopen(thread: ThreadTasks, row: MirroredThreadMeta, message: string) {
+    const { agent, task } = row, { model, effort } = task!
+    return this.launch(thread, this.target(thread.host, { agent, model, effort }), row, message)
   }
 
-  private launch({ host, tracker, launched }: ThreadTasks, { driver, info, settings, modelName, permissionMode }: ReturnType<Delegations["target"]>, about: Pick<TaskSpec, "id" | "run" | "project" | "title" | "prompt" | "resume">): DelegatedTask {
-    if (!isProjectFolder(about.project)) throw new Error(`The message was not sent, since the task’s folder ${about.project} is gone.`)
-    const { store } = this.agents, { live } = this, { gateway, idleMs = IDLE_CLOSE_MS } = this.options, { id, title } = about, mcpProject = host.mcpProject ?? host.project, lease: McpLease = { settings: mcpProject, dir: about.project }, tell = ({ id, text }: TaskNews) => host.wake({ id, text: writtenFor(host, text) })
+  /** `prompt` is what the task shows it was asked, unless the store has its first message. */
+  private launch({ host, tracker, launched }: ThreadTasks, { driver, info, settings, permissionMode }: ReturnType<Delegations["target"]>, row: MirroredThreadMeta, prompt: string): DelegatedTask {
+    const { id, title, project, nativeSessionId: resume, task: saved } = row
+    if (!isProjectFolder(project)) throw new Error(`The message was not sent, since the task’s folder ${project} is gone.`)
+    const { store } = this.agents, { live } = this, { gateway, idleMs = IDLE_CLOSE_MS } = this.options, mcpProject = host.mcpProject ?? host.project, lease: McpLease = { settings: mcpProject, dir: project }, tell = ({ id, text }: TaskNews) => host.wake({ id, text: writtenFor(host, text) })
     const shownLine = (what: string) => `Comet: The ${info.name} subagent “${title}” ${what}.`
     const tasks = this.open({
-      threadId: id, project: about.project, isTask: true, mcpProject, escapesMidPromptSlashCommands: driver.escapesMidPromptSlashCommands, emit: host.emit,
+      threadId: id, project, isTask: true, mcpProject, escapesMidPromptSlashCommands: driver.escapesMidPromptSlashCommands, emit: host.emit,
       settings: () => ({ ...task.settings, permissionMode: lower(task.settings.permissionMode, permissionMode()) }),
       wake: (news) => task.wake(news), taskEnded: () => { task.taskEnded(); host.taskEnded() },
     })
@@ -215,7 +223,8 @@ export class Delegations {
     // A task gets none of the tools that need a tab.
     const groups = [{ ...tasks.tools, instructions: `${tasks.tools.instructions}\n${CHILD_INSTRUCTION}` }, ...(gateway ? [mcpGatewayTools(gateway, lease)] : []), ...(driver.features.includes("background-wake") ? [waitTools(() => task)] : []), submitTools(() => task)]
     const tools = this.options.tools?.open(groups)
-    const task: DelegatedTask = new DelegatedTask({ ...about, driver, settings, modelName, tasks, idleMs, ...(tools ? { tools: tools.server } : {}) }, store, tracker, {
+    if (!tracker.has(id)) tracker.restore({ prompt, ...savedSubagents(this.agents, [row], host.isTask ? undefined : host.threadId)[0]!, items: this.savedItems(id) })
+    const task: DelegatedTask = new DelegatedTask({ id, run: saved!.run, driver, project, settings, tasks, idleMs, ...(resume ? { resume } : {}), ...(tools ? { tools: tools.server } : {}) }, store, tracker, {
       permissionMode, closed: () => { live.delete(id); launched.delete(id); tools?.close(); gateway?.release(lease) }, request: (item) => host.emit({ kind: "item", item }),
       asked: (requestId) => tell(questionNews(id, requestId, questionNotice(id, title), shownLine("asked a question"))),
       ended: (report) => {
@@ -237,7 +246,7 @@ export class Delegations {
     const effort = chosen ?? (own?.effort && model.efforts.includes(own.effort) ? own.effort : undefined)
     const permissionMode = () => narrowed(host.settings().permissionMode, model.permissionModes)
     const settings: RunSettings = { agent: info.id, model: model.value, ...(effort ? { effort } : {}), permissionMode: permissionMode() }
-    return { driver, info, settings, permissionMode, modelName: model.runs ?? model.label }
+    return { driver, info, settings, permissionMode }
   }
 
   private status(thread: ThreadTasks, { task: id, run }: ReturnType<typeof readStatus>) {

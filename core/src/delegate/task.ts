@@ -1,4 +1,4 @@
-import { followUpFor, isSlashCommand, PERMISSION_MODES, type PermissionAnswer, type PermissionMode, type RunSettings, type Subagent, type ThreadItem } from "@comet/protocol"
+import { followUpFor, isSlashCommand, PERMISSION_MODES, type PermissionAnswer, type PermissionMode, type RunSettings, type ThreadItem } from "@comet/protocol"
 import { canSteer, type Driver, type McpEndpoint } from "../engine/driver"
 import { notePrompt, stripPromptWrappers } from "../engine/handoff"
 import { SessionRuns, type Message, type RunOutcome, type RunRequest } from "../engine/run"
@@ -8,6 +8,7 @@ import { firstLine } from "../platform/text"
 import { newsAbout, type TaskNews } from "./news"
 import type { LiveTask } from "./status"
 import { readOutput, type OutputAsk } from "./output"
+import { SHOWN } from "./subagent"
 import { taskWords, type SendMode } from "./tools"
 
 /** Who stopped a task: the user, or the agent that delegated it, with a reason. `alone` says that the user picked this task, and did not stop the thread or a task above it. */
@@ -39,7 +40,7 @@ export interface TasksUnder {
 }
 export interface TaskSpec {
   readonly id: string; readonly run: number; readonly driver: Driver; readonly project: string; readonly settings: RunSettings
-  readonly title: string; readonly modelName: string; readonly prompt: string; readonly resume?: string; readonly tools?: McpEndpoint
+  readonly resume?: string; readonly tools?: McpEndpoint
   readonly tasks: TasksUnder
   /** How long the session stays open with no run and no background command, in this task and the tasks under it. */
   readonly idleMs: number
@@ -55,8 +56,6 @@ export interface TaskHooks {
 }
 export interface WaitEnd { readonly timedOut: boolean; readonly gaveUp: boolean }
 export type Delivery = "started" | "steered" | "queued" | "restarted"
-
-const SHOWN: Record<TaskRunStatus, Exclude<Subagent["status"], "running">> = { completed: "completed", failed: "failed", cancelled: "stopped", interrupted: "stopped" }
 
 type TaskStore = Pick<LoopStore, "getThreadById" | "updateThreadById" | "saveTaskRun">
 
@@ -95,6 +94,7 @@ export class DelegatedTask implements LiveTask {
       request: (item) => {
         const asks = item.type === "question" && !item.answered && !this.requests.has(item.requestId)
         if (item.answered) { this.requests.delete(item.requestId); this.heard.delete(item.requestId) } else this.requests.set(item.requestId, item)
+        tracker.ask(id, askedBy(this.pending))
         hooks.request(item)
         if (!item.answered && !this.endWaits() && asks && !this.stopped) hooks.asked(item.requestId)
       },
@@ -223,10 +223,10 @@ export class DelegatedTask implements LiveTask {
     this.waitIdle()
     // The session is still reporting that its turn began, so the stop waits until it is done.
     if (this.stopped) { this.quiet = true; return queueMicrotask(() => { if (this.quiet) this.halt() }) }
-    const { id, title, settings, modelName, prompt } = this.spec, run = ++this.run
+    const { id } = this.spec, run = ++this.run, startedAt = Date.now()
     const saved = this.store.getThreadById(id)?.task
-    if (saved) this.store.updateThreadById(id, { task: { ...saved, run } })
-    if (!this.tracker.reopen(id)) this.tracker.open(id, { description: title, agent: settings.agent, model: modelName, background: false, prompt })
+    if (saved) this.store.updateThreadById(id, { task: { ...saved, run, startedAt } })
+    this.tracker.reopen(id, { startedAt })
   }
   private ended(ending: RunOutcome, unread: readonly string[]) {
     this.waitIdle()
@@ -245,6 +245,8 @@ export class DelegatedTask implements LiveTask {
       ...(unread.length ? [`Messages the task did not read before it stopped:\n${unread.map((message) => `- ${firstLine(stripPromptWrappers(message))}`).join("\n")}`] : []),
     ].join("\n\n")
     this.store.saveTaskRun(id, { run, status, summary: text, at, ...(hasOutput ? { output } : {}), ...(stopped?.cause?.by === "user" ? { stoppedBy: "user" } : {}) })
+    // A request that the end of the run cut off is never answered.
+    this.tracker.ask(id, undefined)
     this.tracker.end(id, SHOWN[status], at, { summary: taskWords(text) })
     this.hooks.ended({ run, status, text, hasOutput, returned: !goesOn && this.endWaits(), ...(stopped?.cause && !goesOn ? { cause: stopped.cause } : {}), leftRunning: this.background.map(({ label }) => label) })
   }
@@ -262,6 +264,8 @@ export class DelegatedTask implements LiveTask {
   // A task under it can start or end work without a word to this one, so it looks at them when the time is up.
   private waitIdle() { clearTimeout(this.idleTimer); if (!this.over && this.sessionIdle) this.idleTimer = setTimeout(() => (this.idle ? this.close() : this.waitIdle()), this.spec.idleMs) }
 }
+
+const askedBy = ([asked]: readonly RunRequest[]) => (asked?.type === "question" ? asked.questions[0]?.question : asked?.tool)
 
 const NO_OUTPUT = "The task did not submit the output it was asked for."
 function stopLine(cause: StopCause) {

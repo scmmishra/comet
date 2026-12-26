@@ -32,7 +32,7 @@ function openStore() {
 
 const latestRun = (store: LoopStore, id: string) => store.latestTaskRuns([id]).get(id)
 const taskWith = (store: LoopStore, parentThreadId: string, run: number, result: StoredTaskResult) => {
-  const id = store.createThread({ project: APP, agent: "codex", title: "Old", parentThreadId, task: { model: "default", run } })
+  const id = store.createThread({ project: APP, agent: "codex", title: "Old", parentThreadId, task: { model: "default", run, startedAt: 1 } })
   store.saveTaskRun(id, result)
   return id
 }
@@ -553,7 +553,7 @@ test("only the thread that delegated a task can use the task tools on it, and a 
   }
   expect(codex.calls).toEqual(["send Fix it."])
   expect(await refusal("task_status", { task: "thr_no" })).toBe(`Task thr_no is not a task of this thread. Only the thread that delegated a task can use the task tools on it.\n\nThis thread's tasks:\n- ${id} (Fix)`)
-  for (let n = 0; n < 10; n++) store.createThread({ project: APP, title: `T${n}`, parentThreadId: threadId, task: { model: "default", run: 1 } })
+  for (let n = 0; n < 10; n++) store.createThread({ project: APP, title: `T${n}`, parentThreadId: threadId, task: { model: "default", run: 1, startedAt: 1 } })
   expect((await refusal("task_wait", { task: "thr_no" })).match(/^- /gmu)).toHaveLength(10)
 })
 
@@ -877,10 +877,10 @@ test("a task is a saved child of the thread that delegates, with its items and i
   const answer = call({ agent: "codex", task: "Review the login form.", effort: "high", title: "Review login" })
   const { id } = last()
   expect(saved()).toMatchObject({ id, parentThreadId: threadId, agent: "codex", title: "Review login", project: APP, nativeSessionId: "codex-session" })
-  expect(saved().task).toEqual({ model: "default", effort: "high", run: 1 })
+  expect(saved().task).toEqual({ model: "default", effort: "high", run: 1, startedAt: expect.any(Number) })
   answered(codex.sessions[0]!, "Two bugs.\nBoth in validate().")
   await answer
-  expect(saved().task).toEqual({ model: "default", effort: "high", run: 1 })
+  expect(saved().task).toEqual({ model: "default", effort: "high", run: 1, startedAt: expect.any(Number) })
   expect(savedRun()).toEqual({ run: 1, status: "completed", summary: "Two bugs.\nBoth in validate().", at: expect.any(Number), delivered: true })
   expect(store.getItemsById(id).map((item) => item.type)).toEqual(["user", "text", "result"])
   expect(store.list("codex", APP)).toEqual([])
@@ -1054,7 +1054,7 @@ test("steer and restart need a running turn, whether the task's session is open 
   const { codex, call, refusal, store, threadId } = await delegations("acceptEdits", {}, STEER)
   const answer = call({ agent: "codex", task: "Fix it." })
   answered(codex.sessions[0]!, "Fixed.")
-  const { task } = await answer, old = store.createThread({ project: APP, agent: "codex", parentThreadId: threadId, task: { model: "default", run: 1 } })
+  const { task } = await answer, old = store.createThread({ project: APP, agent: "codex", parentThreadId: threadId, task: { model: "default", run: 1, startedAt: 1 } })
   for (const id of [task, old]) for (const [mode, how] of [["steer", "steered"], ["restart", "restarted"]] as const) expect(await refusal("task_send", { task: id, message: "Hi.", mode })).toBe(NO_TURN(id, how))
   expect(codex.calls).toEqual(["send Fix it.", "close", "close"])
 })
@@ -1192,7 +1192,7 @@ test("a message to a task whose session closed resumes it, and its run counter g
 
 test("a task with no saved session starts a new conversation, and one whose agent is not ready is refused", async () => {
   const { store, threadId, use, codex, service, refusal } = await delegations()
-  const id = store.createThread({ project: OTHER, agent: "codex", title: "Old", parentThreadId: threadId, task: { model: "default", run: 1 } })
+  const id = store.createThread({ project: OTHER, agent: "codex", title: "Old", parentThreadId: threadId, task: { model: "default", run: 1, startedAt: 1 } })
   const info = service["agents"].info, away = spyOn(service["agents"], "info").mockImplementation((agent) => ({ ...info(agent)!, state: "signed-out", problem: "Sign in." }))
   expect(await refusal("task_send", { task: id, message: "Go on." })).toBe("Fake codex is not ready: Sign in. The user can set it up in Comet's Settings, under Providers.")
   expect(codex.sessions).toEqual([])
@@ -1202,9 +1202,34 @@ test("a task with no saved session starts a new conversation, and one whose agen
   expect(codex.sessions[0]!.options.resume).toBeUndefined()
 })
 
+test("a task that goes on in the thread's next session keeps its facts, items and tool count, and counts its time from its new run", async () => {
+  const { service, host, handoffs, codex, detached, last, store } = await delegations()
+  const { id } = await detached({ agent: "codex", task: "Fix it.", title: "Fix", effort: "high", role: "review" }), tool = { type: "tool", name: "Bash", summary: "ls", kind: "command", label: "Ran ls" } as const
+  codex.sessions[0]!.emit({ kind: "item", item: { ...tool, id: "t1" } })
+  answered(codex.sessions[0]!, "Fixed.")
+  handoffs.close()
+  const { startedAt } = service.saved(host.threadId)[0]!
+  store.updateThreadById(id, { task: { ...store.getThreadById(id)!.task!, startedAt: startedAt - 60_000 } })
+  const next = service.open(host)
+  opened.push(next)
+  await next.tools.call("task_send", { task: id, message: "Go on." }, new AbortController().signal)
+  expect(last()).toMatchObject({ id, description: "Fix", agent: "codex", model: "GPT-6 Astra", effort: "high", role: "review", status: "running", prompt: "Act as the review sub-agent for this task.\n\nFix it.", toolUses: 1 })
+  expect(last().startedAt).toBeGreaterThanOrEqual(startedAt)
+  expect(last()).not.toHaveProperty("endedAt")
+  codex.sessions[1]!.emit({ kind: "item", item: { ...tool, id: "t2" } })
+  expect(last().toolUses).toBe(2)
+})
+
+test("a task whose run was cut off with no result reads as stopped, on the model id once its agent does not list it", async () => {
+  const { store, threadId, service } = await delegations()
+  store.createThread({ id: "cut", project: APP, agent: "codex", title: "Old", parentThreadId: threadId, task: { model: "gone-model", run: 2, startedAt: 7 } })
+  store.saveTaskRun("cut", { run: 1, status: "completed", summary: "First.", at: 5 })
+  expect(service.saved(threadId)).toEqual([{ id: "cut", description: "Old", agent: "codex", model: "gone-model", status: "stopped", background: false, startedAt: 7, toolUses: 0 }])
+})
+
 test("a task whose saved session is gone fails its run, and a later message does not use the closed session", async () => {
   const { store, threadId, use, codex, wakes } = await delegations()
-  const id = store.createThread({ project: APP, agent: "codex", title: "Old", nativeSessionId: "gone", parentThreadId: threadId, task: { model: "default", run: 1 } })
+  const id = store.createThread({ project: APP, agent: "codex", title: "Old", nativeSessionId: "gone", parentThreadId: threadId, task: { model: "default", run: 1, startedAt: 1 } })
   await use("task_send", { task: id, message: "Go on." })
   codex.sessions[0]!.options.onSessionLost!()
   expect(await use("task_status", { task: id })).toMatchObject({ run: 2, status: "failed", summary: "The task failed: Fake codex could not find the task's earlier conversation, so the task cannot go on." })
@@ -1246,7 +1271,7 @@ test("a message brings the task to the parent's permission mode first", async ()
 
   const open = driver.open
   spyOn(driver, "open").mockImplementation((dir, emit, config) => Object.assign(open(dir, emit, config), { configure: async (settings: RunSettings) => { modes.push(settings.permissionMode); throw new Error("refused") } }))
-  const id = store.createThread({ project: APP, agent: "codex", parentThreadId: threadId, task: { model: "default", run: 1 } })
+  const id = store.createThread({ project: APP, agent: "codex", parentThreadId: threadId, task: { model: "default", run: 1, startedAt: 1 } })
   const other = service.open(host), tell = (message: string) => other.tools.call("task_send", { task: id, message }, new AbortController().signal)
   opened.push(other)
   own.permissionMode = "acceptEdits"
@@ -1276,7 +1301,7 @@ test("escapes a message's slash commands for an agent that runs them mid-prompt"
   await Bun.sleep(0)
   const handoffs = new Delegations(agents).open({ threadId, project: APP, settings: () => ({ agent: "antigravity", model: "default", permissionMode: "default" }), emit: () => {}, wake: () => true, taskEnded: () => {} })
   opened.push(handoffs)
-  const id = store.createThread({ project: APP, agent: "antigravity", parentThreadId: threadId, task: { model: "default", run: 1 } })
+  const id = store.createThread({ project: APP, agent: "antigravity", parentThreadId: threadId, task: { model: "default", run: 1, startedAt: 1 } })
   await handoffs.tools.call("task_send", { task: id, message: "/review it, then /clear it" }, new AbortController().signal)
   expect(antigravity.calls).toEqual(["send /review it, then /\u2060clear it"])
 })
@@ -1375,12 +1400,32 @@ test("task_answer refuses a permission prompt, a question that is over, and answ
   expect(await answer("q1", { source: "a.ts" })).toBe('`answers` must answer every question. Missing: "Which branch?".')
   session.emit({ kind: "item", item: { ...TWO, answered: true } })
   expect(await answer("q1", { source: "a.ts", "Which branch?": "main" })).toBe(over)
-  expect(await answer("q1", {}, store.createThread({ project: APP, agent: "codex", parentThreadId: threadId, task: { model: "default", run: 1 } }))).toBe(over)
+  expect(await answer("q1", {}, store.createThread({ project: APP, agent: "codex", parentThreadId: threadId, task: { model: "default", run: 1, startedAt: 1 } }))).toBe(over)
   expect(given).toEqual([])
 })
 
 const NOTICE = "<comet-task>\nBelow is a notice from Comet about a task you handed to another agent. It is not a new request from the user.\n\n"
 const asked = (id: string, title: string) => `${NOTICE}Task ${id} (${title}) is blocked on a question and cannot continue until it is answered. Read it with task_status, task ${id}. Answer it with task_answer when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it. If it is no longer pending, it was answered or dismissed.\n</comet-task>\n\nComet: The Fake codex subagent “${title}” asked a question.`
+
+test("a task shows what it waits for the user to answer, until it is answered or its run ends", async () => {
+  const { codex, detached, last, use } = await delegations()
+  const { id } = await detached({ agent: "codex", task: "Fix it." }), session = codex.sessions[0]!
+  const asks = (item: ThreadItem) => { session.emit({ kind: "item", item }); return last().asks }
+  expect([asks(question), asks(request), asks({ ...question, answered: true }), asks({ ...request, answered: true })]).toEqual(["Which file?", "Which file?", "Bash", undefined])
+  expect(last()).not.toHaveProperty("asks")
+  expect(asks(question)).toBe("Which file?")
+  await use("task_cancel", { task: id })
+  expect(last()).toMatchObject({ id, status: "stopped" })
+  expect(last()).not.toHaveProperty("asks")
+})
+
+test("a title is one line of 80 characters at most, whether it is given or taken from the task", async () => {
+  const { detached, last } = await delegations(), long = "a".repeat(90)
+  for (const asked of [{ task: "Fix it.", title: `${long}\nmore` }, { task: `${long}\nmore` }]) {
+    await detached({ agent: "codex", ...asked })
+    expect(last().description).toBe("a".repeat(80))
+  }
+})
 
 test("a task's question is sent to the thread once, and a permission prompt is not", async () => {
   const { codex, detached, wakes, events } = await delegations()
@@ -1444,7 +1489,7 @@ async function withGateway(project = APP) {
 test("a task's session gets the gateway tools with its parent's MCP settings and its own folder, whether it is new or reopened", async () => {
   const { codex, detached, use, store, threadId, users, toolsOf, namesOf } = await withGateway()
   await detached({ agent: "codex", task: "Fix it." })
-  const old = store.createThread({ project: OTHER, agent: "codex", title: "Old", nativeSessionId: "old", parentThreadId: threadId, task: { model: "default", run: 1 } })
+  const old = store.createThread({ project: OTHER, agent: "codex", title: "Old", nativeSessionId: "old", parentThreadId: threadId, task: { model: "default", run: 1, startedAt: 1 } })
   await use("task_send", { task: old, message: "Go on." })
   expect([namesOf(0), namesOf(1)]).toEqual([CHILD_TOOLS, CHILD_TOOLS])
   for (const index of [0, 1]) await toolsOf(index)!.call("mcp_search", {}, new AbortController().signal)
@@ -1652,6 +1697,19 @@ test("a task reports only after it has read the results of the tasks it delegate
     expect(result(0)).toMatchObject({ run: 1, status: "completed", summary: "Answer 0." })
     expect(handoffs.running()).toBe(false)
   }
+})
+
+test("the store shows the tasks under a thread at any depth as they showed live, and nothing of them once they are gone", async () => {
+  const { ids, latest, session, service, store, threadId } = await nested(3)
+  session(2).emit({ kind: "item", item: { type: "tool", id: "t1", name: "Bash", summary: "ls", kind: "command", label: "Ran ls" } })
+  for (const at of [0, 1]) say(session(at), "early", "I wait.")
+  for (const at of [2, 1, 0]) { say(session(at), `x${at}`, `Answer ${at}.`); await Bun.sleep(0) }
+  const saved = service.saved(threadId), live = ids.map((id) => { const { items: _, ...meta } = latest(id); return meta })
+  expect(saved.toSorted((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id))).toEqual(live)
+  expect(live.map(({ parentId, summary, toolUses }) => [parentId, summary, toolUses])).toEqual([[undefined, "Answer 0.", 0], [ids[0], "Answer 1.", 0], [ids[1], "Answer 2.", 1]])
+  expect(service.savedItems(ids[2]!).map(({ id }) => id)).toEqual(latest(ids[2]!).items.map(({ id }) => id))
+  store.deleteById(threadId)
+  expect([service.saved(threadId), service.savedItems(ids[2]!)]).toEqual([[], []])
 })
 
 test("a result is steered into the turn of the task that waits for it", async () => {
@@ -1974,13 +2032,14 @@ async function inRepo(options: Parameters<typeof delegations>[2] = {}) {
 }
 
 test("a task with `worktree` works in a new worktree of the parent's HEAD, on a branch of its own", async () => {
-  const { repo, codex, use, saved } = await inRepo()
+  const { repo, codex, use, saved, last } = await inRepo()
   repo.write("app/draft.ts", "draft\n")
   repo.write("app/a.ts", "two\n")
   const status = await use("delegate", apart), { dir } = codex.sessions[0]!
   expect(status).toMatchObject({ status: "running", dir, branch: "comet/fix-the-login" })
   expect(status).not.toHaveProperty("warning")
   expect(saved()).toMatchObject({ project: dir, branch: "comet/fix-the-login" })
+  expect(last()).toMatchObject({ dir, branch: "comet/fix-the-login" })
   expect(dir).not.toStartWith(repo.dir)
   expect(await Bun.file(join(dir, "a.ts")).text()).toBe("one\n")
   expect(existsSync(join(dir, "draft.ts"))).toBe(false)
@@ -1988,6 +2047,7 @@ test("a task with `worktree` works in a new worktree of the parent's HEAD, on a 
   expect(await use("task_status", { task: status.task })).toMatchObject({ dir, branch: "comet/fix-the-login" })
   expect(existsSync(dir)).toBe(true)
   expect(await use("delegate", { agent: "codex", task: "Look." })).not.toHaveProperty("branch")
+  expect(last()).not.toHaveProperty("dir")
   expect(codex.sessions[1]!.dir).toBe(join(repo.dir, "app"))
 })
 
@@ -2080,7 +2140,7 @@ test("a thread stopped or closed while the worktree is made starts no task, and 
 test("a task whose folder is gone cannot be reopened, and leaves no row when it is new", async () => {
   const { codex, refusal, store, threadId } = await delegations(), gone = tempFolder("gone")
   rmSync(gone, { recursive: true })
-  const task = store.createThread({ project: gone, agent: "codex", parentThreadId: threadId, task: { model: "default", run: 1 } })
+  const task = store.createThread({ project: gone, agent: "codex", parentThreadId: threadId, task: { model: "default", run: 1, startedAt: 1 } })
   expect(await refusal("task_send", { task, message: "Go on." })).toBe(`The message was not sent, since the task’s folder ${gone} is gone.`)
   expect(codex.sessions).toEqual([])
   const fresh = await delegations("acceptEdits", {}, { project: gone })

@@ -1,12 +1,12 @@
 import type { Subagent, SubagentMeta, ThreadItem } from "@comet/protocol"
 import type { Emit } from "./driver"
 
-const toMeta = ({ items: _, ...meta }: Subagent): SubagentMeta => meta
+export const toMeta = ({ items: _, ...meta }: Subagent): SubagentMeta => meta
 
 interface TrackedSubagent { subagent: Subagent; readonly items: Map<string, ThreadItem>; readonly tools: Set<string>; itemsDirty: boolean }
 
 export interface OpenSubagent {
-  readonly description: string; readonly type?: string; readonly agent?: Subagent["agent"]; readonly model?: string
+  readonly description: string; readonly type?: string; readonly model?: string
   readonly background: boolean; readonly prompt?: string; readonly startedAt?: number
 }
 
@@ -29,6 +29,11 @@ export class SubagentTracker {
     this.emit({ kind: "subagent.meta", subagent: toMeta(next) })
   }
 
+  /** Takes up a subagent of an earlier session. It shows once it is reopened. */
+  restore(subagent: Subagent) {
+    this.tracked.set(subagent.id, { subagent, items: new Map(subagent.items.map((item) => [item.id, item])), tools: new Set(subagent.items.flatMap((item) => (item.type === "tool" ? [item.id] : []))), itemsDirty: false })
+  }
+
   open(id: string, initial: OpenSubagent): Subagent {
     const existing = this.tracked.get(id)
     if (existing) return existing.subagent
@@ -36,7 +41,6 @@ export class SubagentTracker {
       id, description: initial.description, status: "running", background: initial.background,
       startedAt: initial.startedAt ?? Date.now(), toolUses: 0, items: [],
       ...(initial.type ? { type: initial.type } : {}),
-      ...(initial.agent ? { agent: initial.agent } : {}),
       ...(initial.model ? { model: initial.model } : {}),
       ...(initial.prompt ? { prompt: initial.prompt } : {}),
     }
@@ -52,6 +56,14 @@ export class SubagentTracker {
     const { endedAt: _, ...open } = entry.subagent
     this.patch(entry, { ...open, status: "running", ...change })
     return true
+  }
+
+  /** Says what it waits for the user to answer, or that it waits for nothing. */
+  ask(id: string, words: string | undefined) {
+    const entry = this.tracked.get(id)
+    if (!entry || entry.subagent.asks === words) return
+    const { asks: _, ...rest } = entry.subagent
+    this.patch(entry, { ...rest, ...(words !== undefined ? { asks: words } : {}) })
   }
 
   update(id: string, change: Partial<Omit<Subagent, "id">>): boolean {

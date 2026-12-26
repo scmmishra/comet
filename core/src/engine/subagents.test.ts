@@ -44,25 +44,21 @@ test("tracks subagent lifecycle, item counting, removals, reopen, and stopRunnin
   expect(events.at(-1)).toMatchObject({ kind: "subagent.meta", subagent: { id: "sa-1", status: "stopped", endedAt: 800 } })
 })
 
-test("supports agent/model metadata and incremental addItems/removeItems updates", () => {
+test("goes on with a restored subagent once it is reopened, with its facts, items and tool count", () => {
   const events: ThreadEvent[] = []
   const tracker = new SubagentTracker((event) => events.push(event))
 
-  tracker.open("thr_1", {
-    description: "Review login",
-    agent: "codex",
-    model: "GPT-6",
-    background: false,
-    prompt: "Check login",
-    startedAt: 200,
-  })
-  expect(tracker.get("thr_1")).toMatchObject({ id: "thr_1", agent: "codex", model: "GPT-6", toolUses: 0 })
+  const known = { id: "thr_1", description: "Review login", agent: "codex", model: "GPT-6", background: false, prompt: "Check login" } as const
+  tracker.restore({ ...known, status: "completed", startedAt: 100, endedAt: 150, toolUses: 1, items: [toolItem("t0")] })
+  expect([tracker.running, events]).toEqual([false, []])
+  tracker.reopen("thr_1", { startedAt: 200 })
+  expect(events).toEqual([{ kind: "subagent.meta", subagent: { ...known, status: "running", startedAt: 200, toolUses: 1 } }])
 
   const readTool = toolItem("t1")
   const msg1: ThreadItem = { type: "text", id: "txt1", text: "Scanning", done: false }
   expect(tracker.addItems("thr_1", [readTool, msg1], true)).toBe(true)
-  expect(tracker.get("thr_1")?.toolUses).toBe(1)
-  expect(events.at(-1)).toEqual({ kind: "subagent.items", id: "thr_1", items: [readTool, msg1], toolUses: 1 })
+  expect(tracker.get("thr_1")?.toolUses).toBe(2)
+  expect(events.at(-1)).toEqual({ kind: "subagent.items", id: "thr_1", items: [readTool, msg1], toolUses: 2 })
 
   expect(tracker.removeItems("thr_1", ["missing"])).toBe(false)
   const writeTool: ThreadItem = { ...toolItem("t2"), name: "Edit" }
@@ -70,7 +66,15 @@ test("supports agent/model metadata and incremental addItems/removeItems updates
   expect(tracker.addItems("thr_1", [writeTool], true)).toBe(true)
   expect(events.slice(-2)).toEqual([
     { kind: "subagent.items.remove", id: "thr_1", ids: ["txt1"] },
-    { kind: "subagent.items", id: "thr_1", items: [writeTool], toolUses: 2 },
+    { kind: "subagent.items", id: "thr_1", items: [writeTool], toolUses: 3 },
   ])
-  expect(tracker.get("thr_1")?.items).toEqual([readTool, writeTool])
+  expect(tracker.get("thr_1")?.items).toEqual([toolItem("t0"), readTool, writeTool])
+})
+
+test("tells what a subagent asks only when it changes, and drops it once it is answered", () => {
+  const events: ThreadEvent[] = [], tracker = new SubagentTracker((event) => events.push(event))
+  tracker.open("a", { description: "Look", background: false })
+  events.length = 0
+  for (const words of ["Which one?", "Which one?", undefined, undefined]) tracker.ask("a", words)
+  expect(events.map((event) => event.kind === "subagent.meta" && ("asks" in event.subagent ? event.subagent.asks : "nothing"))).toEqual(["Which one?", "nothing"])
 })

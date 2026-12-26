@@ -20,7 +20,8 @@ export interface StoredHandoff { readonly from: string; readonly fromModel?: str
 export type TaskRunStatus = "completed" | "failed" | "cancelled" | "interrupted"
 /** `stoppedBy` says that the user stopped the run, and not the agent that delegated the task. */
 export interface StoredTaskResult { readonly run: number; readonly status: TaskRunStatus; readonly summary: string; readonly at: number; readonly output?: unknown; readonly stoppedBy?: "user"; readonly delivered?: true }
-export interface StoredTask { readonly model: string; readonly effort?: string; readonly role?: string; readonly run: number; readonly requestId?: string }
+/** `startedAt` is when its latest run began. */
+export interface StoredTask { readonly model: string; readonly effort?: string; readonly role?: string; readonly run: number; readonly startedAt: number; readonly requestId?: string }
 
 export interface MirroredThreadMeta {
   readonly id: string; readonly agent?: AgentId; readonly nativeSessionId?: string; readonly project: string; readonly originProject: string; readonly title: string
@@ -38,7 +39,7 @@ interface TaskRunRow { readonly thread_id: string; readonly run: number; readonl
 
 const UNSAVED = new Set<ThreadItem["type"]>(["permission", "question"])
 // Bump whenever DDL or indexes change so existing DBs upgrade.
-const CURRENT_SCHEMA_VERSION = 6
+const CURRENT_SCHEMA_VERSION = 7
 const THREAD_COLS = "id, project, origin_project, driver, native_session_id, title, branch, plugin_key, forked_from, handoff_from, handoff_json, rewind_json, moved_at_msg_id, thread_start_sha, turn_from_sha, turn_to_sha, context_json, replay_reason, parent_thread_id, task_json, updated_at, deleted"
 const THREADS_DDL = `CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, project TEXT NOT NULL DEFAULT '', origin_project TEXT NOT NULL DEFAULT '', driver TEXT, native_session_id TEXT, title TEXT NOT NULL DEFAULT '', branch TEXT, plugin_key TEXT, forked_from TEXT, handoff_from TEXT, handoff_json TEXT, rewind_json TEXT, moved_at_msg_id TEXT, thread_start_sha TEXT, turn_from_sha TEXT, turn_to_sha TEXT, context_json TEXT, replay_reason TEXT, parent_thread_id TEXT, task_json TEXT, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);`
 const NOT_A_TASK = "parent_thread_id IS NULL"
@@ -122,6 +123,7 @@ export class LoopStore implements ThreadMirror {
       CREATE INDEX IF NOT EXISTS idx_keyed_threads_thread_id ON keyed_threads(thread_id);
     `)
     this.moveTaskResults()
+    this.dateTasks()
     this.q("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)").run(String(CURRENT_SCHEMA_VERSION))
   }
 
@@ -166,6 +168,23 @@ export class LoopStore implements ThreadMirror {
         const { result, earlier = [], ...task } = old
         for (const run of result ? [...earlier, result] : earlier) this.q("INSERT OR IGNORE INTO task_runs (thread_id, run, status, summary, output_json, stopped_by, delivered, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(id, ...taskRunValues(run))
         this.q("UPDATE threads SET task_json = ? WHERE id = ?").run(JSON.stringify(task), id)
+      }
+    }).immediate()
+  }
+
+  // Version 6 kept no start time of a run. The message that began it has one. A run without such a message counts as no time.
+  private dateTasks() {
+    this.db.transaction(() => {
+      for (const { id, task_json } of this.q<{ id: string; task_json: string }>("SELECT id, task_json FROM threads WHERE task_json NOT LIKE '%\"startedAt\"%'").all()) {
+        const task = parseJson<Omit<StoredTask, "startedAt">>(task_json)
+        if (!task) continue
+        const { startedAt } = this.q<{ startedAt: number }>(`
+          SELECT COALESCE(
+            (SELECT MIN(payload_json ->> 'at') FROM items WHERE thread_id = ?1 AND kind = 'user' AND payload_json ->> 'at' >= COALESCE((SELECT MAX(at) FROM task_runs WHERE thread_id = ?1 AND run < ?2), 0)),
+            (SELECT at FROM task_runs WHERE thread_id = ?1 AND run = ?2), updated_at) AS startedAt
+          FROM threads WHERE id = ?1
+        `).get(id, task.run)!
+        this.q("UPDATE threads SET task_json = ? WHERE id = ?").run(JSON.stringify({ ...task, startedAt }), id)
       }
     }).immediate()
   }
@@ -327,6 +346,14 @@ export class LoopStore implements ThreadMirror {
       `SELECT * FROM task_runs JOIN (SELECT thread_id, MAX(run) AS run FROM task_runs WHERE thread_id IN (${placeholders(threadIds)}) GROUP BY thread_id) USING (thread_id, run)`,
       (stmt) => new Map(stmt.all(...threadIds).map((row) => [row.thread_id, mapTaskRun(row)])),
     )
+  }
+  /** What each task was first asked, and how often it used a tool. */
+  taskWork(threadIds: readonly string[]): Map<string, { readonly prompt: string | null; readonly toolUses: number }> {
+    if (this.closed || !threadIds.length) return new Map()
+    return this.withStmt<{ id: string; prompt: string | null; toolUses: number }, Map<string, { readonly prompt: string | null; readonly toolUses: number }>>(`
+      SELECT id, (SELECT payload_json ->> 'text' FROM items WHERE thread_id = threads.id AND kind = 'user' ORDER BY seq LIMIT 1) AS prompt, (SELECT COUNT(*) FROM items WHERE thread_id = threads.id AND kind = 'tool') AS toolUses
+      FROM threads WHERE id IN (${placeholders(threadIds)})
+    `, (stmt) => new Map(stmt.all(...threadIds).map(({ id, ...work }) => [id, work])))
   }
   // Leaves out the summaries and outputs, which can be large and many.
   undeliveredTaskRuns(threadIds: readonly string[]): Map<string, Pick<StoredTaskResult, "run" | "status">[]> {
