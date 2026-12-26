@@ -34,8 +34,7 @@ export class SessionRuns {
   constructor(agent: Pick<Driver, "open">, dir: string, config: Omit<DriverSessionConfig, "onUnsent" | "onExit">, private readonly watch: RunsWatch) {
     this.session = agent.open(dir, (event) => this.take(event), {
       ...config, onUnsent: (messages) => this.unread(messages),
-      // A one-shot run awaits no command, and the driver's own error ends it.
-      ...(config.ephemeral ? {} : { onExit: (why: string) => this.exited(why) }),
+      onExit: (why) => this.exited(why),
     })
   }
 

@@ -2108,3 +2108,69 @@ test("a run that waits on a subagent after its turn fails when agy exits, and na
   expect(run.items().some((item) => item.type === "error")).toBe(false)
   runs.close()
 })
+
+const CHILD = "0b1f8d3e-dddd-4a5b-8c7d-000000000003"
+const CHILD_CALL = { sessionUpdate: "tool_call", toolCallId: "inv-1", title: "Run invoke_subagent", kind: "other", status: "completed", rawInput: { Role: "Auditor", Prompt: "Audit it" }, rawOutput: { conversationId: CHILD } } as const
+/** Records the exits the session reports and the ends of its subagents, in order. */
+function withChild(check?: PromptCheck, watch?: SilenceWatch) {
+  const order: string[] = []
+  const run = start({ onExit: (why) => void order.push(why) }, {}, check, undefined, watch, { readChildren: () => [{ id: CHILD, description: "Auditor", status: "running" }], readChildTranscript: () => ({ items: [] }) }, (event) => {
+    if (event.kind === "subagent.meta" && event.subagent.status !== "running") order.push(`subagent ${event.subagent.status}`)
+  })
+  return { run, order, childRuns: () => run.events.some((event) => event.kind === "subagent.meta" && event.subagent.status === "running") }
+}
+
+test("a silent prompt reports why Comet ended the process, before its subagents stop", async () => {
+  const silent = "The agent sent nothing for 15 minutes, so Comet stopped it. The next message starts it again."
+  for (const [replied, failure, why] of [[false, undefined, silent], [true, "Quota reached.", "Quota reached."], [true, undefined, "The connection was closed."]] as const) {
+    await fakeTime(async () => {
+      const { run, order, childRuns } = withChild(() => (failure ? { message: failure } : undefined), silence(replied))
+      run.session.send("Hello")
+      await land()
+      run.agent().update(CHILD_CALL)
+      await land()
+      expect(childRuns()).toBe(true)
+      jest.advanceTimersByTime(SILENCE_MS)
+      await land()
+      expect(run.session.busy).toBe(false)
+      expect(order).toEqual([why, "subagent stopped"])
+
+      run.agents.push(fakeAcpAgent())
+      run.session.send("Again")
+      await land()
+      run.agent().die("crashed", 2)
+      await land()
+      expect(order.at(-1)).not.toBe(why)
+    })
+  }
+})
+
+test("a needed sign-in is why the process ended, before its subagents stop, and signs the account out once", async () => {
+  for (const how of ["line", "prompt", "idle"] as const) {
+    const { run, order, childRuns } = withChild()
+    run.session.send("Hello")
+    await until(() => run.agent().sent("session/prompt").length === 1)
+    run.agent().update(CHILD_CALL)
+    await until(childRuns)
+    if (how === "idle") {
+      run.agent().endTurn()
+      await until(() => !run.session.busy)
+    }
+    if (how === "prompt") run.agent().failTurn("Authentication required", -32000)
+    else for (let at = 0; at < 2; at++) run.agent().print(SIGN_IN_LINE)
+    await until(() => order.length > 0 && !run.session.busy)
+    expect({ how, order }).toEqual({ how, order: [SIGN_IN_TO_SEND, "subagent stopped"] })
+    expect(run.last("error")?.message).toBe(how === "idle" ? undefined : SIGN_IN_TO_SEND)
+    expect(run.signedOut()).toBe(1)
+
+    run.agents.push(fakeAcpAgent())
+    run.session.send("Again")
+    await until(() => run.agent().sent("session/prompt").length === 1)
+    run.agent().die("crashed", 2)
+    await until(() => order.length > 2)
+    expect(order[2]).toContain("exited with code 2")
+    await until(() => !run.session.busy)
+    expect(run.last("error")?.message).toContain("exited with code 2")
+    expect(run.signedOut()).toBe(1)
+  }
+})

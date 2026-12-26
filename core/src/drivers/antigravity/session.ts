@@ -81,7 +81,7 @@ export class AntigravitySession implements DriverSession {
   private settings: RunSettings; private configOptions: readonly ConfigOption[] = []
   private sessionId?: string; private process?: Process; private starting?: Promise<Live>; private live?: Live
   private turn?: Turn; private nextCheck?: PromptCheck; private commands?: ReadonlySet<string>; private defaultModel?: string
-  private instruct: boolean; private metaInstructed = false; private signInNeeded = false; private closed = false; private contextGen = 0
+  private instruct: boolean; private metaInstructed = false; private signInProblem?: string; private exitReason?: string; private closed = false; private contextGen = 0
   private applying?: Promise<void>; private applyDirty = false
   private transcriptUsage?: { readonly sessionId: string; readonly reader: TranscriptUsageReader }
 
@@ -179,11 +179,13 @@ export class AntigravitySession implements DriverSession {
   // agy may still hold the silent prompt, so its process ends.
   private silent(turn: Turn, live: Live, limitMs: number, replied: () => boolean) {
     if (this.turn !== turn || this.stop.pending) return
-    live.connection.close()
     const failure = turn.check?.(), finished = replied()
+    const silence = finished ? undefined : `The agent sent nothing for ${limitMs / 60_000} minutes, so Comet stopped it. The next message starts it again.`
+    this.exitReason = failure?.message ?? silence
+    live.connection.close()
     this.emitAll(this.mapper.endTools("failed"))
     if (finished) this.takeSteers(turn)
-    this.conclude(turn, false, failure, finished ? undefined : `The agent sent nothing for ${limitMs / 60_000} minutes, so Comet stopped it. The next message starts it again.`)
+    this.conclude(turn, false, failure, silence)
   }
 
   private content(text: string, images: readonly ImageAttachment[]): ContentBlock[] {
@@ -195,12 +197,13 @@ export class AntigravitySession implements DriverSession {
 
   private async start(): Promise<Live> {
     const process = (this.process = this.hooks.launch(this.dir))
+    this.signInProblem = this.exitReason = undefined
     let replaying = false, gone: Error | undefined
     const checkOpen = () => { if (this.closed || gone) throw gone ?? new Error("The session was closed.") }
     const connection = await AcpConnection.open(process, {
       update: (n) => void (replaying || this.update(n)), permission: this.ask, ...(this.hooks.readForm ? { elicit: this.elicit } : {}),
       closed: (error) => { gone = error; this.ended(process, error) },
-      stray: (line) => { if (this.hooks.needsSignIn?.(line)) { this.signInNeeded = true; process.close() } },
+      stray: (line) => { if (this.hooks.needsSignIn?.(line)) { this.exitReason = this.signInProblem ??= this.hooks.signedOut(); process.close() } },
     }, this.hooks.connect)
     try {
       checkOpen()
@@ -229,7 +232,9 @@ export class AntigravitySession implements DriverSession {
   private ended(process: Process, error: Error) {
     if (this.process !== process) return
     this.live = this.starting = this.commands = undefined; this.metaInstructed = false
-    this.options.onExit?.(error.message)
+    const why = this.exitReason ?? error.message
+    this.exitReason = undefined
+    this.options.onExit?.(why)
     this.requests.settleAll((r) => r.cancelled); this.subagents.stopRunning()
     if (this.turn && !this.turn.prompting) this.fail(this.turn, error)
   }
@@ -395,12 +400,16 @@ export class AntigravitySession implements DriverSession {
   // An agent that answered with an error is still alive, so only calls it never started end.
   private fail(turn: Turn, error: unknown) {
     if (this.turn !== turn) return
-    const signIn = this.signInNeeded || (error instanceof RpcError && error.code === AUTH_REQUIRED)
-    this.signInNeeded = false
-    if (signIn) this.process?.close()
+    const signIn = this.signInProblem ?? (error instanceof RpcError && error.code === AUTH_REQUIRED ? this.hooks.signedOut() : undefined)
+    this.signInProblem = undefined
+    if (signIn) {
+      this.exitReason = signIn
+      // The connection reports its end at once, and the process only later, after the subagents below have stopped.
+      if (this.live) this.live.connection.close(); else this.process?.close()
+    }
     this.emitAll(this.mapper.endTools("failed", error instanceof RpcError && !signIn))
     this.settleCompaction(turn, "failed"); this.subagents.stopRunning()
-    this.emitItem(errorItem(signIn ? this.hooks.signedOut() : error))
+    this.emitItem(errorItem(signIn ?? error))
     this.endTurn(turn)
   }
   private endTurn(turn: Turn, result?: { readonly isError: boolean; readonly stopped: boolean }) {

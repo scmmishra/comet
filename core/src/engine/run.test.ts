@@ -416,3 +416,17 @@ test("a failure after the session went idle settles the turn, so nothing is told
   session.emit({ kind: "item", item: { type: "error", id: "e1", message: "Rate limited" } })
   expect(heard).toEqual([true])
 })
+
+test("a one-shot run whose agent exits with a subagent still at work fails, and names the subagent", async () => {
+  const fake = fakeAgent("claude")
+  const driver = fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => s } })
+  const run = startRun(driver, "/repo", { settings: { agent: "claude", model: "default", permissionMode: "default" } }, "Go", { request: () => {} }), session = fake.sessions[0]!
+  const look = (status: "running" | "stopped") => session.emit({ kind: "subagent.meta", subagent: { id: "s1", description: "Look", status, background: true, startedAt: 1, toolUses: 0 } })
+  look("running")
+  session.emit({ kind: "item", item: { type: "text", id: "x1", text: "I wait.", done: true } })
+  session.finish()
+  session.options.onExit!("It exited.")
+  look("stopped")
+  expect(await run.done).toEqual({ status: "failed", error: "It exited. This work was lost when its process exited, and will not report back: the subagent “Look”.", lastAnswer: "I wait." })
+  expect(fake.calls).toEqual(["send Go", "close"])
+})
