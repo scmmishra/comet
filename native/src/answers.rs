@@ -405,6 +405,71 @@ mod tests {
         }
     }
 
+    fn queue(rt: &mut Runtime<Comet>, messages: Vec<QueuedMessage>) {
+        get(rt, Event::Message(CoreMessage::Queue { tab_id: "t".into(), messages, held: false }));
+    }
+
+    fn waiting(id: usize, text: &str) -> QueuedMessage {
+        QueuedMessage { id: format!("m{id}"), text: text.into(), images: Vec::new(), task: false }
+    }
+
+    fn rect(rt: &Runtime<Comet>, key: &str) -> [f32; 4] {
+        rt.presented(key).unwrap_or_else(|| panic!("{key} shows")).0
+    }
+
+    #[test]
+    fn a_long_queued_message_takes_no_more_room_than_a_few_lines() {
+        let heights = [5, 200].map(|lines| {
+            let mut rt = window();
+            queue(&mut rt, vec![waiting(0, &vec!["a line of a log"; lines].join("\n"))]);
+            rect(&rt, "queue")[3]
+        });
+        assert_eq!(heights[0], heights[1]);
+    }
+
+    #[test]
+    fn a_long_queue_leaves_the_composer_and_a_question_in_the_smallest_window() {
+        let mut rt = window();
+        rt.set_viewport((720.0, 480.0), 2.0);
+        let log = ["a line of a log"; 20].join("\n");
+        queue(&mut rt, (0..20).map(|id| waiting(id, &log)).collect());
+        click(&mut rt, "queue-more");
+        let bottom = |rt: &Runtime<Comet>, key: &str| rect(rt, key)[1] + rect(rt, key)[3];
+        assert!(bottom(&rt, "composer") <= 480.0);
+        get(&mut rt, asked("r", false));
+        assert!(bottom(&rt, "composer") <= 480.0 && bottom(&rt, "answer") <= 480.0);
+        assert!(rect(&rt, "queue-list")[3] > 0.0, "the queue still shows");
+    }
+
+    #[test]
+    fn a_click_on_a_cut_queued_message_shows_all_of_it_and_another_cuts_it_again() {
+        let mut rt = window();
+        queue(&mut rt, vec![waiting(0, &["a line of a log"; 8].join("\n"))]);
+        let cut = rect(&rt, "queued-text-m0")[3];
+        click(&mut rt, "queued-text-m0");
+        assert_eq!(rect(&rt, "queued-text-m0")[3], cut * 2.0);
+        click(&mut rt, "queued-text-m0");
+        assert_eq!(rect(&rt, "queued-text-m0")[3], cut);
+    }
+
+    #[test]
+    fn a_short_queued_message_is_no_button() {
+        let mut rt = window();
+        queue(&mut rt, vec![waiting(0, "Then this")]);
+        assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("queued-text-m0") || e.role != "button"));
+    }
+
+    #[test]
+    fn many_images_on_a_queued_message_take_more_rows() {
+        let image = crate::protocol::ImageAttachment { media_type: "image/png".into(), data: "iVBORw==".into() };
+        let [few, many] = [2, 24].map(|count| {
+            let mut rt = window();
+            queue(&mut rt, vec![QueuedMessage { images: vec![image.clone(); count], ..waiting(0, "") }]);
+            rect(&rt, "queue")[3]
+        });
+        assert!(many > few);
+    }
+
     #[test]
     fn editing_a_queued_message_shows_it_and_keeps_the_answer() {
         let mut rt = window();

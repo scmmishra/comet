@@ -26,6 +26,10 @@ const PLACEHOLDER: &str = "Ask anything, @ to add files, / for commands";
 const ANSWER_PLACEHOLDER: &str = "Type your own answer, or leave this blank to use the selected option";
 const NUMBERED_OPTIONS: usize = 9;
 const QUEUE_SHOWN: usize = 3;
+const QUEUED_LINES: usize = 4;
+/// The most of the window's height the queue takes before it scrolls.
+const QUEUE_SHARE: f32 = 0.4;
+const QUEUE_FADE: f32 = 16.0;
 const QUESTION_MAX: f32 = 320.0;
 const THUMB: f32 = 56.0;
 const REMOTE_DROP: &str = "Only images can be dropped when connected to a remote core.";
@@ -94,6 +98,7 @@ pub struct Drafts {
     pub answers: Answers,
     folded: HashSet<String>,
     all_queued: HashSet<String>,
+    open_queued: Option<String>,
     edited_at: Option<Instant>,
     active: usize,
     listed: Option<(String, usize, String)>,
@@ -507,7 +512,7 @@ pub enum ListAt {
     Below,
 }
 
-pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: &Kit, layer: &mut Vec<El>) -> El {
+pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, window: Option<[f32; 2]>, k: &Kit, layer: &mut Vec<El>) -> El {
     let tab = info.id.as_str();
     if let Some(list) = suggestion_list(s, tab, k) {
         let placement = if list_at == ListAt::Above { Placement::TopStart } else { Placement::BottomStart };
@@ -601,7 +606,8 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: 
         .child(input)
         .child(actions)
         .on_drop_files(|s: &mut Comet, paths: &[std::path::PathBuf], _| s.add_files(paths));
-    col().w_full().children(queue_view(s, tab, k)).children(crate::branch_notice::notice(s, info, k)).child(card)
+    // Only the queue gives up room in a short window, so the composer and a question stay whole.
+    col().w_full().shrink().min_h(0.0).children(queue_view(s, tab, window, k)).children(crate::branch_notice::notice(s, info, k)).child(card)
 }
 
 fn suggestion_name(s: &Suggestion) -> &str {
@@ -936,7 +942,7 @@ fn option_mark(checked: bool, multiple: bool, k: &Kit) -> El {
     mark.fill(k.c.text_base).child(inside)
 }
 
-fn queue_view(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
+fn queue_view(s: &Comet, tab: &str, window: Option<[f32; 2]>, k: &Kit) -> Option<El> {
     let thread = s.threads.get(tab)?;
     if thread.queue.is_empty() {
         return None;
@@ -956,13 +962,53 @@ fn queue_view(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
     let more = (thread.queue.len() > QUEUE_SHOWN).then(|| {
         let tab = tab.to_owned();
         let words = if all { "Show fewer".to_owned() } else { format!("Show all {} queued", thread.queue.len()) };
-        text(words).font(crate::theme::text(12.0)).color(k.c.text_faint).role("button").on_press(move |s: &mut Comet| {
+        text(words).font(crate::theme::text(12.0)).color(k.c.text_faint).key("queue-more").role("button").on_press(move |s: &mut Comet| {
             if !s.drafts.all_queued.remove(&tab) {
                 s.drafts.all_queued.insert(tab.clone());
             }
         })
     });
-    Some(col().key("queue").w_full().items_end().gap(6.0).mb(8.0).children(held).children(messages).children(more))
+    let height = window.map_or(820.0, |[_, height]| height);
+    let list = col()
+        .key("queue-list")
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .max_h(QUEUE_SHARE * height)
+        .scroll(rune::ScrollSpec { stick_bottom: false })
+        .scroll_edge_fade(QUEUE_FADE)
+        .child(col().w_full().items_end().gap(6.0).children(messages));
+    Some(col().key("queue").w_full().shrink().min_h(0.0).items_end().gap(6.0).mb(8.0).children(held).child(list).children(more))
+}
+
+/// A queued message's text with each run of blank lines cut to one, so its few lines show words.
+fn preview(text: &str) -> String {
+    let mut lines: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        if !line.trim().is_empty() || lines.last().is_some_and(|last| !last.trim().is_empty()) {
+            lines.push(line);
+        }
+    }
+    lines.join("\n")
+}
+
+fn queued_text(s: &Comet, message: &QueuedMessage, k: &Kit) -> El {
+    let key = format!("queued-text-{}", message.id);
+    let font = theme::composer_text(k, s.account.text_size());
+    let open = s.drafts.open_queued.as_ref() == Some(&message.id);
+    // Rune does not tell a view that a text was cut, so one that fills its lines counts as cut.
+    let full = rune::memo::layout_size(&key).is_some_and(|[_, height]| height > (QUEUED_LINES as f32 - 0.5) * font.line_height);
+    let words = if open { text(message.text.clone()).wrap_anywhere() } else { text(preview(&message.text)).wrap_anywhere().max_lines(QUEUED_LINES) };
+    let words = words.key(key).shrink().min_w(0.0).font(font).color(k.c.text_muted);
+    if !open && !full {
+        return words;
+    }
+    let id = message.id.clone();
+    words
+        .role("button")
+        .expanded(open)
+        .help(if open { "Show less" } else { "Show the whole message" })
+        .on_press(move |s: &mut Comet| s.drafts.open_queued = (!open).then(|| id.clone()))
 }
 
 fn queued(s: &Comet, tab: &str, message: &QueuedMessage, k: &Kit) -> El {
@@ -981,8 +1027,8 @@ fn queued(s: &Comet, tab: &str, message: &QueuedMessage, k: &Kit) -> El {
                 .shrink()
                 .min_w(0.0)
                 .gap(6.5)
-                .children((!message.images.is_empty()).then(|| row().gap(3.25).wrap().children(message.images.iter().enumerate().map(|(index, image)| queued_image(s, tab, &message.id, index, image, k)))))
-                .children((!message.text.is_empty()).then(|| text(message.text.clone()).wrap_anywhere().shrink().min_w(0.0).font(theme::composer_text(k, s.account.text_size())).color(k.c.text_muted))),
+                .children((!message.images.is_empty()).then(|| row().gap(3.25).flex_wrap().children(message.images.iter().enumerate().map(|(index, image)| queued_image(s, tab, &message.id, index, image, k)))))
+                .children((!message.text.is_empty()).then(|| queued_text(s, message, k))),
         );
     let (send_tab, send_id) = ids();
     let (edit_tab, edit_id) = ids();
@@ -1339,6 +1385,12 @@ mod tests {
         s.add_files(&["/code/x/a.rs".into()]);
         assert_eq!(s.drafts.text("t"), "read @a.rs ", "a focused selection gives way, as to a paste");
         assert!(s.drafts.attached("t").is_empty() && s.toasts.messages().is_empty());
+    }
+
+    #[test]
+    fn a_preview_keeps_one_of_the_blank_lines_in_a_row() {
+        assert_eq!(preview("Found:\n\n \n\nThe retry.\n\n  Then this."), "Found:\n\nThe retry.\n\n  Then this.");
+        assert_eq!(preview("\n\nOne line"), "One line");
     }
 
     #[test]

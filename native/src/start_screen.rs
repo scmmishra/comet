@@ -27,7 +27,7 @@ pub fn start_screen(s: &Comet, tab: &TabInfo, lane: Option<Lane>, window: Option
         .w_full()
         .gap(18.0)
         .child(row().w_full().justify_center().child(wordmark))
-        .child(composer::composer(s, tab, composer::ListAt::Below, k, layer))
+        .child(composer::composer(s, tab, composer::ListAt::Below, window, k, layer))
         .child(place)
         .children(recent_threads(s, tab, k));
     col().key(format!("start-{}", tab.id)).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).pt(TOP * height).pb(24.0).child(crate::thread_view::in_lane(content, lane))

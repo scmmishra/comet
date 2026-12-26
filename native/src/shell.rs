@@ -1033,14 +1033,14 @@ fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window:
     let lane = width.map(|w| crate::cards::Lane::for_session(w, thread_view::COLUMN));
     let sidebar = s.plugins.layouts.get(&tab.id).is_some_and(|l| l.sidebar.is_some());
     let body = if started {
-        col().w_full().grow(1.0).min_h(0.0).child(thread_view::thread(s, &tab.id, dark, lane)).child(thread_composer(s, tab, lane, k, layer))
+        col().w_full().grow(1.0).min_h(0.0).child(thread_view::thread(s, &tab.id, dark, lane)).child(thread_composer(s, tab, lane, window, k, layer))
     } else if sidebar {
         col()
             .w_full()
             .grow(1.0)
             .min_h(0.0)
             .child(col().w_full().grow(1.0).center().px(24.0).child(text("Pick something in the sidebar to open its thread.").font(crate::theme::text(13.0)).color(k.c.text_faint)))
-            .child(thread_composer(s, tab, lane, k, layer))
+            .child(thread_composer(s, tab, lane, window, k, layer))
     } else {
         crate::start_screen::start_screen(s, tab, lane, window, k, layer)
     };
@@ -1054,18 +1054,20 @@ fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window:
     col().key(format!("session-{}", tab.id)).transition(rune::Transition::none()).w_full().grow(1.0).min_h(0.0).child(header).child(body)
 }
 
-fn thread_composer(s: &Comet, tab: &TabInfo, lane: Option<crate::cards::Lane>, k: &rune_kit::Kit, layer: &mut Vec<El>) -> El {
+fn thread_composer(s: &Comet, tab: &TabInfo, lane: Option<crate::cards::Lane>, window: Option<[f32; 2]>, k: &rune_kit::Kit, layer: &mut Vec<El>) -> El {
     let now = crate::thread_now::lines(s, &tab.id, k);
     let now = (!now.is_empty()).then(|| col().w_full().pb(8.0).children(now));
     let id = tab.id.clone();
     let composer = col()
         .w_full()
+        .shrink()
+        .min_h(0.0)
         .pt(6.0)
         .pb(16.0)
         .on_layout_tx(move |s: &mut Comet, [_, _, _, height], tx| thread_view::make_room(s, &id, height, tx))
         .children(now)
-        .child(composer::composer(s, tab, composer::ListAt::Above, k, layer));
-    thread_view::in_lane(composer, lane)
+        .child(composer::composer(s, tab, composer::ListAt::Above, window, k, layer));
+    thread_view::in_lane(composer, lane).shrink().min_h(0.0)
 }
 
 pub fn project_label(s: &Comet, project: &str) -> String {
