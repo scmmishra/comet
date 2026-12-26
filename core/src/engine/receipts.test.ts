@@ -48,6 +48,17 @@ test("clear forgets the messages without telling any", () => {
   expect(heard).toEqual([])
 })
 
+test("messages lost with the agent's process are never told, but still come back to their owner", () => {
+  const { receipts, heard, message } = setup(), b = message("b")
+  receipts.deliver("Hi", message("a"), sent)
+  receipts.deliver("Ho", b, sent)
+  receipts.lose()
+  expect(receipts.returned("Ho")).toBe(b)
+  receipts.deliver("Next", message("c"), sent)
+  receipts.settle()
+  expect(heard).toEqual(["c true"])
+})
+
 test("a message that cannot be sent is forgotten, and an earlier one with its prompt is not", () => {
   const { receipts, heard, message } = setup()
   receipts.deliver("Hi", message("a"), sent)

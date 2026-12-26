@@ -2039,6 +2039,31 @@ test("a report stays undelivered when the session closes in the turn that carrie
   expect(delivered()).toBeUndefined()
 })
 
+test("a report stays unread when the agent's process exits in the turn that carries it", async () => {
+  const { claude, delivered, listed } = await queuedReport()
+  claude.sessions[0]!.finish()
+  await until(() => claude.calls.length === 2)
+  claude.sessions[0]!.options.onExit!("Claude Code exited.")
+  claude.sessions[0]!.finish()
+  expect(delivered()).toBeUndefined()
+  expect(await listed()).toMatchObject({ status: "completed", unread: true })
+})
+
+test("a report handed back after the agent's process exits keeps its id, and is delivered with the turn that takes it next", async () => {
+  const { window, claude, delivered } = await queuedReport()
+  const { id, text } = tabQueue(window, "a").messages[0]!
+  claude.sessions[0]!.finish()
+  await until(() => claude.calls.length === 2)
+  claude.sessions[0]!.options.onExit!("Claude Code exited.")
+  claude.sessions[0]!.options.onUnsent!([{ id: "driver-id", text }])
+  expect(tabQueue(window, "a").messages).toEqual([{ id, text }])
+  claude.sessions[0]!.finish()
+  await until(() => claude.calls.length === 3)
+  expect(delivered()).toBeUndefined()
+  claude.sessions[0]!.finish()
+  expect(delivered()).toBe(true)
+})
+
 test("a report steered into a turn that ends on it is delivered with the turn it starts", async () => {
   const delegating = await openDelegating(), { window, agents, claude } = delegating, driver = agents.get("claude"), { open } = driver
   spyOn(driver, "open").mockImplementation((dir, emit, options) => { const session = open(dir, emit, options), { steer } = session; return Object.assign(session, { steer: (text: string) => { claude.sessions[0]!.finish(); steer!(text) } }) })

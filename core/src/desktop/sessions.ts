@@ -371,6 +371,7 @@ export class Sessions {
       onRenamed: (title) => onceReady(() => { if (current()) { this.store.patchTab(tab.id, { title }); this.hooks.broadcast({ type: "tab.title", tabId: tab.id, title }) } }),
       onModeChanged: (permissionMode) => onceReady(() => { if (current()) { this.store.patchTab(tab.id, { permissionMode }); this.hooks.broadcast({ type: "tab.mode", tabId: tab.id, permissionMode }) } }),
       ...(movable(agent, key) ? { onMoved: (dir: string) => onceReady((live) => void (current() && this.askMove(tab.id, live, dir))) } : {}),
+      onExit: () => onceReady((live) => live.receipts.lose()),
       onUnsent: (messages) => onceReady((live) => {
         const restored = messages.map((m) => ({ ...m, id: live.receipts.returned(m.text)?.newsId ?? m.id, text: stripResentWrappers(m.text) }))
         const shows = current() ? tab.id : key ? this.store.findTabShowingKey(tab.project, key)?.id : undefined
