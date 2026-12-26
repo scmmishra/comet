@@ -104,6 +104,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - A long reply that links to files takes less work to draw as each word arrives. Comet now runs on a December build of Rune, its UI framework.
 - Stop, Rewind and the agent picker now follow what the core says still runs. A Codex rewind keeps its subagents and background commands on screen, and a thread opened in the tab no longer shows the work of the one before it.
 - A Claude thread you rewound keeps the turns you send after the rewind. Before, if no tab showed the thread as the next turn ended, or Claude Code exited in that turn, your following message went back to the rewind and the agent forgot what came after it.
+- On the Mac, the tooltip of the panel button shows its shortcut, ⌘\\, with one backslash.
 
 ## 0.7.1
 

@@ -432,7 +432,7 @@ pub fn toggle(open: bool, k: &Kit) -> El {
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Large)
         .label("Toggle panel")
-        .help("Panel ⌘\\\\")
+        .help(r"Panel ⌘\")
         .on_press(|s: &mut Comet| s.toggle_panel())
         .build(k)
         .expanded(open)
@@ -1404,6 +1404,13 @@ mod tests {
         let mut focused = None;
         rt.update(|_, tx| focused = tx.focused().map(str::to_owned));
         assert_eq!(focused, Some(crate::terminal_view::key(&terminal)));
+    }
+
+    #[test]
+    fn the_toggle_s_tooltip_shows_the_shortcut() {
+        let rt = crate::keyboard::tests::window();
+        let toggle = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("panel-toggle")).expect("the toggle shows");
+        assert_eq!(toggle.help.as_deref(), Some(r"Panel ⌘\"));
     }
 
     #[test]
