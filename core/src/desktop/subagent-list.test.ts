@@ -65,7 +65,7 @@ test("a saved task that goes on brings its whole tree back with its items, and l
   const saved = [task("a"), task("b", { parentId: "a" }), task("c", { parentId: "b" }), task("other")]
   const full = (id: string) => ({ ...saved.find((s) => s.id === id)!, prompt: `Do ${id}`, items: [text(`${id}-1`)] })
   const list = new SubagentList(saved, (ids) => ids.map(full))
-  expect([list.find("a"), list.find("none")]).toEqual([full("a"), undefined])
+  expect(list.get("b")).toBeUndefined()
   const goes = { kind: "subagent.meta", subagent: task("b", { parentId: "a", status: "running" }) } as const
   expect(list.take(goes)).toEqual([
     ...saved.slice(0, 3).map((s) => ({ kind: "subagent" as const, subagent: full(s.id) })),
@@ -73,7 +73,7 @@ test("a saved task that goes on brings its whole tree back with its items, and l
     goes,
   ])
   expect(shown(list)[1]).toEqual({ ...goes.subagent, items: [text("b-1")] })
-  expect(list.find("b")).toEqual(shown(list)[1])
+  expect(list.get("b")).toEqual(shown(list)[1])
   expect(list.newTurn()).toEqual([])
   list.take({ kind: "subagent.meta", subagent: saved[1]! })
   expect(earlier(list.newTurn())).toEqual([["other", "a", "b", "c"]])

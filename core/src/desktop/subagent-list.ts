@@ -15,11 +15,9 @@ export class SubagentList {
   private readonly earlier: Map<string, EarlierSubagent>
   constructor(saved: readonly EarlierSubagent[] = [], private readonly readSaved: (ids: readonly string[]) => readonly Subagent[] = () => []) { this.earlier = new Map(saved.map((task) => [task.id, task])) }
 
+  get = (id: string) => this.now.get(id)
   get size() { return this.now.size }
   get running() { return [...this.now.values()].some(({ status }) => status === "running") }
-
-  /** One of either in full, as it is now. */
-  find(id: string): Subagent | undefined { return this.now.get(id) ?? (this.earlier.has(id) ? this.readSaved([id])[0] : undefined) }
 
   take(event: SubagentEvent): ThreadEvent[] {
     if (event.kind === "subagent" || event.kind === "subagent.meta") {

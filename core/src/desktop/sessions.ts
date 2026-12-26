@@ -82,8 +82,7 @@ export class Sessions {
     "queue.resume": ({ tabId }) => { this.store.setQueueHeld(tabId, false); this.sendNextQueued(tabId) },
     "tasks.stop": async ({ tabId, ids }) => { const l = this.liveOf(tabId); if (!l) return; const rest = ids.filter((id) => !l.handoffs.stopTask(id)); this.syncCanStop(l); if (rest.length) await l.session.stopTasks?.(rest) },
     "subagent.load": ({ tabId, id }, reply) => {
-      const threadId = this.store.threadIdOf(tabId)
-      const live = this.liveOf(tabId), subagent = live ? live.liveState.subagents.find(id) : threadId && this.savedInFull(threadId, [id])[0]
+      const threadId = this.store.threadIdOf(tabId), subagent = this.liveOf(tabId)?.liveState.subagents.get(id) ?? (threadId && this.savedInFull(threadId, [id])[0])
       if (!subagent) throw new Error("Comet could not find that subagent in this thread.")
       reply({ type: "subagent.loaded", tabId, subagent })
     },
