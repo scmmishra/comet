@@ -12,14 +12,14 @@ const DEEPEST: usize = 3;
 const INDENT: f32 = 16.0;
 pub const ROW_HEIGHT: f32 = 33.5;
 
-/// A subagent at its place in the tree. One the thread started is at level 0.
+/// A subagent at its place in a tree. A root is at level 0.
 pub struct Node<'a> {
     pub subagent: &'a SubagentMeta,
     pub level: usize,
 }
 
-/// Each subagent, then those it started, in the order of `list`. One whose parent is not in the list is a root.
-pub fn tree<'a>(list: impl IntoIterator<Item = &'a SubagentMeta>) -> Vec<Node<'a>> {
+/// The subagents under `parent`, or the whole tree: each one, then those it started, in the order of `list`. One whose parent is not in the list is a root.
+pub fn tree<'a>(list: impl IntoIterator<Item = &'a SubagentMeta>, parent: Option<&str>) -> Vec<Node<'a>> {
     let list: Vec<_> = list.into_iter().collect();
     let ids: HashSet<&str> = list.iter().map(|x| x.id.as_str()).collect();
     let mut under: HashMap<Option<&str>, Vec<&'a SubagentMeta>> = HashMap::new();
@@ -27,7 +27,7 @@ pub fn tree<'a>(list: impl IntoIterator<Item = &'a SubagentMeta>) -> Vec<Node<'a
         under.entry(x.parent_id.as_deref().filter(|id| ids.contains(id))).or_default().push(x);
     }
     let mut nodes = Vec::new();
-    grow(&under, None, 0, &mut nodes);
+    grow(&under, parent, 0, &mut nodes);
     nodes
 }
 
@@ -39,10 +39,10 @@ fn grow<'a>(under: &HashMap<Option<&str>, Vec<&'a SubagentMeta>>, parent: Option
 }
 
 /// This turn's subagents, the first started first.
-pub fn this_turn(thread: &Thread) -> Vec<Node<'_>> {
+pub fn this_turn(thread: &Thread) -> Vec<&SubagentMeta> {
     let mut list: Vec<_> = thread.subagents.iter().map(|x| &x.meta).collect();
     list.sort_by(|a, b| a.started_at.total_cmp(&b.started_at));
-    tree(list)
+    list
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -159,12 +159,12 @@ mod tests {
     #[test]
     fn a_subagent_follows_its_parent_and_the_deepest_stay_at_the_third_level() {
         let list = list(&[("b1", Some("b")), ("a", None), ("b", None), ("c", Some("b1")), ("d", Some("c")), ("e", Some("d")), ("f", Some("e")), ("a1", Some("a")), ("a2", Some("a"))]);
-        assert_eq!(levels(&tree(&list)), [("a", 0), ("a1", 1), ("a2", 1), ("b", 0), ("b1", 1), ("c", 2), ("d", 3), ("e", 3), ("f", 3)]);
+        assert_eq!(levels(&tree(&list, None)), [("a", 0), ("a1", 1), ("a2", 1), ("b", 0), ("b1", 1), ("c", 2), ("d", 3), ("e", 3), ("f", 3)]);
     }
 
     #[test]
     fn a_subagent_whose_parent_is_not_in_the_list_is_a_root() {
-        assert_eq!(levels(&tree(&list(&[("a", Some("gone")), ("a1", Some("a"))]))), [("a", 0), ("a1", 1)]);
+        assert_eq!(levels(&tree(&list(&[("a", Some("gone")), ("a1", Some("a"))]), None)), [("a", 0), ("a1", 1)]);
     }
 
     #[test]
@@ -173,7 +173,7 @@ mod tests {
             let asks = std::iter::repeat_n(serde_json::json!({ "status": "running", "asks": "Which one?" }), asking);
             let runs = std::iter::repeat_n(serde_json::json!({ "status": "running" }), running);
             let list: Vec<_> = asks.chain(runs).chain([serde_json::json!({})]).map(subagent).collect();
-            heading("Subagents", &tree(&list))
+            heading("Subagents", &tree(&list, None))
         };
         assert_eq!(told(0, 0), "Subagents");
         assert_eq!(told(1, 4), "Subagents · 1 needs you · 4 running");

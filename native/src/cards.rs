@@ -1,20 +1,18 @@
 use crate::format;
 use crate::icons;
-use crate::protocol::{Changes, ClientMessage, Space, Subagent, TabInfo, ThreadItem};
+use crate::protocol::{Changes, ClientMessage, Space, TabInfo};
 use crate::shell::Comet;
-use crate::subagents::{self, Status};
-use crate::theme;
-use rune::{El, ScrollSpec, col, el, icon, memo, row, text};
+use crate::subagent_detail::From;
+use crate::subagents;
+use rune::{El, ScrollSpec, col, icon, row, text};
 use rune_kit::{Badge, BadgeVariant, IconButton, IconButtonVariant, Kit, Placement, popover};
 use rune_theme_opencode::icons as ic;
-use std::hash::{DefaultHasher, Hash, Hasher};
 
 pub const RAIL_WIDTH: f32 = 264.0;
 const RAIL_EDGE: f32 = 8.0;
 const RAIL_SPACE: f32 = 288.0;
 const RAIL_FROM: f32 = 904.0;
 const EDGE: f32 = 16.0;
-const DETAIL_WIDTH: f32 = 440.0;
 // The rows past these scroll inside the card, so the cards below keep their place.
 const SUBAGENT_ROWS: f32 = 9.0;
 const SUBAGENTS_FADE: f32 = 28.0;
@@ -43,7 +41,6 @@ impl Lane {
 
 #[derive(Default)]
 pub struct Cards {
-    open_subagent: Option<String>,
     chip_open: bool,
 }
 
@@ -54,7 +51,6 @@ impl Cards {
 }
 
 pub fn rail(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
-    let subagents = subagents_card(s, tab, k, layer);
     let space = s.projects.get(&tab.project).and_then(|p| p.space.as_ref()).map(|space| space_card(s, space, &tab.id, k));
     col()
         .key("rail")
@@ -63,7 +59,7 @@ pub fn rail(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
         .pb(8.0)
         .pin(None, Some(0.0), Some(RAIL_EDGE), Some(0.0))
         .scroll(ScrollSpec { stick_bottom: false })
-        .children(subagents)
+        .children(subagents_card(s, tab, k))
         .children(background_card(s, &tab.id, k))
         .children(space)
         .children(crate::commands_card::card(s, &tab.project, k, layer))
@@ -218,26 +214,19 @@ fn space_card(s: &Comet, space: &Space, tab: &str, k: &Kit) -> El {
     card(k, 0.0).key("space-card").child(local).children(pr)
 }
 
-fn subagents_card(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
-    let thread = s.threads.get(&tab.id)?;
-    let nodes = subagents::this_turn(thread);
+fn subagents_card(s: &Comet, tab: &TabInfo, k: &Kit) -> Option<El> {
+    let nodes = subagents::tree(subagents::this_turn(s.threads.get(&tab.id)?), None);
     if nodes.is_empty() {
         return None;
     }
-    let opened = s.cards.open_subagent.as_ref();
-    if let Some(subagent) = thread.subagents.iter().find(|x| opened == Some(&x.meta.id)) {
-        let detail = crate::ui::popover(k, subagent_detail(s, subagent, &tab.agent, k)).modal(true, |s: &mut Comet| s.cards.open_subagent = None);
-        layer.push(popover::anchored(k, detail, &format!("subagent-{}", subagent.meta.id), Placement::LeftStart, 12.0));
-    }
     let rows = nodes.iter().map(|node| {
-        let id = &node.subagent.id;
-        let open = opened == Some(id);
-        let next = (!open).then(|| id.clone());
+        let (tab_id, id) = (tab.id.clone(), node.subagent.id.clone());
+        let open = s.detail.as_ref().is_some_and(|x| x.shows(&id));
         let row = subagents::row(node.subagent, &tab.agent, s.now_ms, k)
             .key(format!("subagent-{id}"))
             .fill(if open { k.c.bg_base } else { rune::Color::TRANSPARENT })
             .expanded(open)
-            .on_press(move |s: &mut Comet| s.cards.open_subagent = next.clone());
+            .on_press(move |s: &mut Comet| if open { s.detail = None } else { s.open_subagent(&tab_id, &id, From::Card) });
         subagents::indented(row, node.level, k)
     });
     let list = col().key("subagents-list").w_full().max_h(SUBAGENT_ROWS * subagents::ROW_HEIGHT).scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(SUBAGENTS_FADE).children(rows.collect::<Vec<_>>());
@@ -283,45 +272,10 @@ fn background_card(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
     )
 }
 
-fn subagent_detail(s: &Comet, subagent: &Subagent, thread_agent: &str, k: &Kit) -> El {
-    let Subagent { meta, items } = subagent;
-    let runs_on = meta.agent.as_deref().map(|agent| [Some(s.agent_name(agent).to_owned()), meta.model.clone()].into_iter().flatten().collect::<Vec<_>>().join(" "));
-    let facts: Vec<String> = [runs_on, meta.kind.clone(), Some(Status::of(meta).look(k).0.to_owned()), subagents::elapsed(meta, s.now_ms), (meta.tool_uses > 0).then(|| format::plural(meta.tool_uses as usize, "tool use"))].into_iter().flatten().collect();
-    let header = col()
-        .w_full()
-        .px(16.0)
-        .py(12.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
-        .child(row().gap(8.0).items_center().child(subagents::mark(meta, thread_agent, 16.0, k)).child(text(format::one_line(&meta.description)).font(crate::theme::medium(13.0)).color(k.c.text_base).truncate().help_when_truncated(meta.description.clone())))
-        .child(text(facts.join(" · ")).font(crate::theme::text(12.0)).color(k.c.text_faint).mt(4.0))
-        .children(meta.summary.clone().map(|summary| text(summary).font(crate::theme::text(13.0)).color(k.c.text_muted).wrap().mt(6.0)));
-    let look = theme::look_key(k, s.account.color_theme(), 13.0);
-    let steps = items.iter().map(|item| match item {
-        ThreadItem::Tool { label, .. } | ThreadItem::Thinking { label, .. } => text(label.clone()).font(crate::theme::text(13.0)).color(k.c.text_muted).truncate().h(24.0),
-        ThreadItem::Text { id, text: words, .. } => {
-            let mut h = DefaultHasher::new();
-            (words.as_str(), look).hash(&mut h);
-            memo(format!("subagent-md-{}-{id}", meta.id), h.finish(), || crate::reply::document(words).style(theme::markdown(k, 13.0)).build(k).my(4.0))
-        }
-        _ => el(),
-    });
-    let empty = items.is_empty().then(|| text("No steps yet.").font(crate::theme::text(13.0)).color(k.c.text_faint));
-    let body = col()
-        .w_full()
-        .px(16.0)
-        .py(12.0)
-        .shrink()
-        .min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: true })
-        .children(meta.prompt.clone().map(|p| text(p).font(crate::theme::text(12.0)).color(k.c.text_faint).wrap().max_lines(3).mb(8.0)))
-        .children(steps.collect::<Vec<_>>())
-        .children(empty);
-    col().key("subagent-detail").w(DETAIL_WIDTH).max_h(560.0).child(header).child(body)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme;
 
     #[test]
     fn the_background_card_shows_only_while_commands_run() {
@@ -369,7 +323,7 @@ mod tests {
         s.receive(crate::core::Event::Message(serde_json::from_value(stopped).unwrap())).unwrap();
         assert!(!s.threads.get("t").unwrap().busy);
         let info = s.workspace.tabs.iter().find(|x| x.id == "t").unwrap().clone();
-        assert!(subagents_card(&s, &info, k, &mut Vec::new()).is_some());
+        assert!(subagents_card(&s, &info, k).is_some());
     }
 
     #[test]

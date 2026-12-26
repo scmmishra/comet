@@ -678,6 +678,10 @@ pub struct SubagentMeta {
     pub model: Option<String>,
     pub status: String,
     pub asks: Option<String>,
+    pub effort: Option<String>,
+    pub role: Option<String>,
+    pub dir: Option<String>,
+    pub branch: Option<String>,
     pub started_at: f64,
     pub ended_at: Option<f64>,
     pub summary: Option<String>,
@@ -1280,13 +1284,10 @@ pub enum CoreMessage {
         #[serde(default, rename = "reqId")]
         req_id: Option<String>,
     },
-    // The app does not use it yet.
-    #[allow(dead_code)]
-    #[serde(rename = "subagent.loaded", rename_all = "camelCase")]
+    #[serde(rename = "subagent.loaded")]
     SubagentLoaded {
-        tab_id: String,
         subagent: Subagent,
-        #[serde(default)]
+        #[serde(default, rename = "reqId")]
         req_id: Option<String>,
     },
     #[serde(rename = "plugin.ops")]
@@ -1696,8 +1697,6 @@ pub enum ClientMessage {
     QueueResume { tab_id: String },
     #[serde(rename = "tasks.stop", rename_all = "camelCase")]
     TasksStop { tab_id: String, ids: Vec<String> },
-    // The app does not use it yet.
-    #[allow(dead_code)]
     #[serde(rename = "subagent.load", rename_all = "camelCase")]
     SubagentLoad {
         tab_id: String,

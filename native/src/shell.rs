@@ -101,6 +101,7 @@ pub struct Comet {
     pub palette: crate::palette::Palette,
     pub folder_picker: crate::folder_picker::FolderPicker,
     pub cards: crate::cards::Cards,
+    pub detail: Option<crate::subagent_detail::Detail>,
     pub commands_card: crate::commands_card::CommandsCard,
     pub meters: crate::meters::Meters,
     pub extensions: crate::extensions::Extensions,
@@ -156,6 +157,7 @@ impl Comet {
             palette: Default::default(),
             folder_picker: Default::default(),
             cards: Default::default(),
+            detail: None,
             commands_card: Default::default(),
             meters: Default::default(),
             extensions: Default::default(),
@@ -208,6 +210,7 @@ impl Comet {
         self.panel.mark_stale();
         self.worktrees.forget_moves();
         self.plugins.forget_asked();
+        self.forget_subagent_load();
         self.start.forget_read();
         self.resync_folder_picker();
         self.sync_panel();
@@ -389,6 +392,7 @@ impl Comet {
         }
         self.sync_start();
         self.sync_panel();
+        self.sync_subagent();
     }
 
     #[cfg(test)]
@@ -587,6 +591,7 @@ impl Comet {
                     self.fail_panel_req(id);
                     self.fail_worktree_check(id);
                     self.fail_setups_req(id);
+                    self.fail_subagent_load(id);
                     self.fail_folder_listing(id, &message);
                 }
                 self.toasts.error(message, detail);
@@ -597,7 +602,8 @@ impl Comet {
             CoreMessage::McpServers { servers, problem } => self.take_mcp_servers(servers, problem, tx),
             CoreMessage::McpServerSaved { error } => self.mcp_saved(error),
             CoreMessage::DevicesState { state } => self.take_devices_state(state),
-            CoreMessage::SessionOlder { .. } | CoreMessage::SubagentLoaded { .. } | CoreMessage::Other => changed = false,
+            CoreMessage::SubagentLoaded { subagent, req_id, .. } => changed = self.subagent_loaded(subagent, req_id),
+            CoreMessage::SessionOlder { .. } | CoreMessage::Other => changed = false,
         }
         (changed, result)
     }
@@ -1044,6 +1050,7 @@ fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window:
         crate::start_screen::start_screen(s, tab, lane, window, k, layer)
     };
     let rail = width.filter(|w| crate::cards::Lane::rail(*w)).map(|_| crate::cards::rail(s, tab, k, layer));
+    crate::subagent_detail::popover(s, tab, rail.is_some(), k, layer);
     let minimap = match (started, lane, size, s.threads.get(&tab.id)) {
         (true, Some(lane), Some([_, height]), Some(thread)) => crate::minimap::minimap(s, &tab.id, thread, lane.left, height, k),
         _ => None,
