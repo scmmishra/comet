@@ -612,7 +612,7 @@ impl Comet {
             !t.background.is_empty()
                 || t.stopping.is_some()
                 || t.has_working_row()
-                || t.subagents.iter().any(|x| x.status == "running")
+                || t.subagents.iter().any(|x| x.meta.status == "running")
         })
     }
 

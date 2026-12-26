@@ -659,21 +659,9 @@ pub struct SpaceWorktree {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
 pub struct Subagent {
-    pub id: String,
-    pub description: String,
-    #[serde(rename = "type")]
-    pub kind: Option<String>,
-    pub agent: Option<String>,
-    pub model: Option<String>,
-    pub status: String,
-    pub started_at: f64,
-    pub ended_at: Option<f64>,
-    pub summary: Option<String>,
-    #[serde(default)]
-    pub tool_uses: u32,
-    pub prompt: Option<String>,
+    #[serde(flatten)]
+    pub meta: SubagentMeta,
     pub items: Vec<ThreadItem>,
 }
 

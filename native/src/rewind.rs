@@ -50,7 +50,7 @@ fn ending<'a>(s: &'a Comet, tab: &str, message: &str) -> Vec<&'a str> {
     }
     let commands = thread.background.iter().map(|task| task.label.as_str());
     // The core refuses a rewind while a delegated subagent runs, so a rewind never ends one.
-    commands.chain(thread.subagents.iter().filter(|subagent| subagent.agent.is_none() && subagent.status == "running").map(|subagent| subagent.description.as_str())).collect()
+    commands.chain(thread.subagents.iter().map(|subagent| &subagent.meta).filter(|subagent| subagent.agent.is_none() && subagent.status == "running").map(|subagent| subagent.description.as_str())).collect()
 }
 
 fn in_first_turn(items: &[ThreadItem], message: &str) -> bool {

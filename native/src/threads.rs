@@ -1,6 +1,6 @@
 use crate::approvals::Approval;
 use crate::images::Pictures;
-use crate::protocol::{ContextReading, Question, QueuedMessage, Retry, Subagent, SubagentMeta, ThreadEvent, ThreadItem, ThreadRow};
+use crate::protocol::{ContextReading, Question, QueuedMessage, Retry, Subagent, ThreadEvent, ThreadItem, ThreadRow};
 use rune::Live;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -169,7 +169,11 @@ impl Thread {
     // While there is something to stop, the core refuses to rewind the thread, hand it to another agent or switch its branch.
     // An older core does not say, so its thread goes by the turn and the delegated tasks.
     pub fn can_stop(&self) -> bool {
-        self.can_stop.unwrap_or_else(|| self.busy || self.subagents.iter().any(|subagent| subagent.agent.is_some() && subagent.status == "running"))
+        self.can_stop.unwrap_or_else(|| self.busy || self.subagents.iter().any(|subagent| subagent.meta.agent.is_some() && subagent.meta.status == "running"))
+    }
+
+    fn subagent_mut(&mut self, id: &str) -> Option<&mut Subagent> {
+        self.subagents.iter_mut().find(|x| x.meta.id == id)
     }
 
     fn put(&mut self, item: ThreadItem, revision: u64) {
@@ -405,13 +409,16 @@ impl Threads {
             }
             ThreadEvent::Context { reading } => thread.context = reading,
             ThreadEvent::Init { model } => thread.model = Some(model),
-            ThreadEvent::Subagent { subagent } => match thread.subagents.iter_mut().find(|x| x.id == subagent.id) {
+            ThreadEvent::Subagent { subagent } => match thread.subagent_mut(&subagent.meta.id) {
                 Some(known) => *known = subagent,
                 None => thread.subagents.push(subagent),
             },
-            ThreadEvent::SubagentMeta { subagent } => apply_subagent_meta(&mut thread.subagents, subagent),
+            ThreadEvent::SubagentMeta { subagent: meta } => match thread.subagent_mut(&meta.id) {
+                Some(known) => known.meta = meta,
+                None => thread.subagents.push(Subagent { meta, items: Vec::new() }),
+            },
             ThreadEvent::SubagentItems { id, items, tool_uses } => {
-                if let Some(known) = thread.subagents.iter_mut().find(|x| x.id == id) {
+                if let Some(known) = thread.subagent_mut(&id) {
                     for item in items {
                         match known.items.iter().position(|existing| existing.id() == item.id()) {
                             Some(pos) => known.items[pos] = item,
@@ -419,12 +426,12 @@ impl Threads {
                         }
                     }
                     if let Some(uses) = tool_uses {
-                        known.tool_uses = uses;
+                        known.meta.tool_uses = uses;
                     }
                 }
             }
             ThreadEvent::SubagentItemsRemove { id, ids } => {
-                if let Some(known) = thread.subagents.iter_mut().find(|x| x.id == id) {
+                if let Some(known) = thread.subagent_mut(&id) {
                     known.items.retain(|item| !ids.iter().any(|x| x == item.id()));
                 }
             }
@@ -462,7 +469,7 @@ impl Threads {
     }
 
     pub fn new_turn(&mut self, tab: &str) {
-        self.get_mut(tab).subagents.retain(|x| x.status == "running");
+        self.get_mut(tab).subagents.retain(|x| x.meta.status == "running");
     }
 
     pub fn toggle(&mut self, tab: &str, id: &str) {
@@ -474,37 +481,6 @@ impl Threads {
 
     pub fn keep(&mut self, open: impl Fn(&str) -> bool) {
         self.by_tab.retain(|id, _| open(id));
-    }
-}
-
-fn apply_subagent_meta(list: &mut Vec<Subagent>, meta: SubagentMeta) {
-    match list.iter_mut().find(|x| x.id == meta.id) {
-        Some(known) => {
-            known.description = meta.description;
-            known.kind = meta.kind;
-            known.agent = meta.agent;
-            known.model = meta.model;
-            known.status = meta.status;
-            known.started_at = meta.started_at;
-            known.ended_at = meta.ended_at;
-            known.summary = meta.summary;
-            known.tool_uses = meta.tool_uses;
-            known.prompt = meta.prompt;
-        }
-        None => list.push(Subagent {
-            id: meta.id,
-            description: meta.description,
-            kind: meta.kind,
-            agent: meta.agent,
-            model: meta.model,
-            status: meta.status,
-            started_at: meta.started_at,
-            ended_at: meta.ended_at,
-            summary: meta.summary,
-            tool_uses: meta.tool_uses,
-            prompt: meta.prompt,
-            items: Vec::new(),
-        }),
     }
 }
 
@@ -696,7 +672,7 @@ mod tests {
             threads.apply("t", ThreadEvent::Subagent { subagent });
         }
         threads.new_turn("t");
-        assert_eq!(threads.get("t").unwrap().subagents.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["a"]);
+        assert_eq!(threads.get("t").unwrap().subagents.iter().map(|x| x.meta.id.as_str()).collect::<Vec<_>>(), ["a"]);
     }
 
     #[test]
@@ -869,7 +845,7 @@ mod tests {
         threads.apply("t", ThreadEvent::SubagentItems { id: "sa1".into(), items: vec![text("s1", "hi!", true), text("s2", "drop", true)], tool_uses: Some(2) });
         threads.apply("t", ThreadEvent::SubagentItemsRemove { id: "sa1".into(), ids: vec!["s2".into()] });
         let sa = &threads.get("t").unwrap().subagents[0];
-        assert_eq!(sa.tool_uses, 2);
+        assert_eq!(sa.meta.tool_uses, 2);
         assert_eq!(sa.items, vec![text("s1", "hi!", true)]);
 
         threads.rows("t", vec![item("a"), item("b")]);

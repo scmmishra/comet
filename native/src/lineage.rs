@@ -86,7 +86,7 @@ pub fn menu(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<El
     if source.is_none() && forks.is_empty() && thread.subagents.is_empty() {
         return None;
     }
-    let running = thread.subagents.iter().filter(|subagent| subagent.status == "running").count();
+    let running = thread.subagents.iter().filter(|subagent| subagent.meta.status == "running").count();
     let heading = if running > 0 { format!("Lineage · {running} running") } else { "Lineage".into() };
     let trigger = IconButton::new(&crate::icons::LINEAGE)
         .variant(IconButtonVariant::GhostMuted)
@@ -112,7 +112,7 @@ pub fn menu(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<El
     }
     if !thread.subagents.is_empty() {
         menu = menu.group_label("Subagents");
-        for subagent in &thread.subagents {
+        for subagent in thread.subagents.iter().map(|subagent| &subagent.meta) {
             let item = MenuItem::new(crate::format::one_line(&subagent.description))
                 .key(format!("lineage-subagent-{}", subagent.id))
                 .lead(crate::agents::mark(subagent.agent.as_deref().unwrap_or(&tab.agent), 14.0, k));

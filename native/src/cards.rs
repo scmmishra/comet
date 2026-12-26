@@ -1,6 +1,6 @@
 use crate::format;
 use crate::icons;
-use crate::protocol::{Changes, ClientMessage, Space, Subagent, TabInfo, ThreadItem};
+use crate::protocol::{Changes, ClientMessage, Space, Subagent, SubagentMeta, TabInfo, ThreadItem};
 use crate::shell::Comet;
 use crate::theme;
 use rune::{El, ScrollSpec, col, el, icon, memo, row, text};
@@ -210,7 +210,7 @@ fn space_card(s: &Comet, space: &Space, tab: &str, k: &Kit) -> El {
     card(k, 0.0).key("space-card").child(local).children(pr)
 }
 
-fn status(subagent: &Subagent) -> (&'static str, fn(&Kit) -> rune::Color) {
+fn status(subagent: &SubagentMeta) -> (&'static str, fn(&Kit) -> rune::Color) {
     match subagent.status.as_str() {
         "running" => ("Running", |k| k.c.text_accent),
         "completed" => ("Done", |k| k.c.success.fg),
@@ -219,11 +219,11 @@ fn status(subagent: &Subagent) -> (&'static str, fn(&Kit) -> rune::Color) {
     }
 }
 
-fn elapsed(subagent: &Subagent, now: f64) -> String {
+fn elapsed(subagent: &SubagentMeta, now: f64) -> String {
     format::duration((subagent.ended_at.unwrap_or(now) - subagent.started_at).max(0.0))
 }
 
-fn status_mark(subagent: &Subagent, thread_agent: &str, k: &Kit) -> El {
+fn status_mark(subagent: &SubagentMeta, thread_agent: &str, k: &Kit) -> El {
     el().size(16.0, 16.0)
         .child(crate::agents::mark(subagent.agent.as_deref().unwrap_or(thread_agent), 16.0, k))
         .child(row().absolute(9.0, 9.0).size(11.0, 11.0).radius(5.5).center().fill(k.c.layer_01).child(el().size(7.0, 7.0).radius(3.5).fill((status(subagent).1)(k))))
@@ -232,17 +232,17 @@ fn status_mark(subagent: &Subagent, thread_agent: &str, k: &Kit) -> El {
 fn subagents_card(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
     let thread = s.threads.get(&tab.id)?;
     let mut list: Vec<&Subagent> = thread.subagents.iter().collect();
-    list.sort_by(|a, b| a.started_at.total_cmp(&b.started_at));
-    let running = list.iter().filter(|x| x.status == "running").count();
+    list.sort_by(|a, b| a.meta.started_at.total_cmp(&b.meta.started_at));
+    let running = list.iter().filter(|x| x.meta.status == "running").count();
     if list.is_empty() {
         return None;
     }
     let now = s.now_ms;
     let heading = if running > 0 { format!("Subagents · {running} running") } else { "Subagents".into() };
     let rows = list.iter().map(|subagent| {
-        let open = s.cards.open_subagent.as_deref() == Some(subagent.id.as_str());
-        let id = subagent.id.clone();
-        let key = format!("subagent-{}", subagent.id);
+        let open = s.cards.open_subagent.as_deref() == Some(subagent.meta.id.as_str());
+        let id = subagent.meta.id.clone();
+        let key = format!("subagent-{}", subagent.meta.id);
         if open {
             let detail = crate::ui::popover(k, subagent_detail(s, subagent, &tab.agent, now, k)).modal(true, |s: &mut Comet| s.cards.open_subagent = None);
             layer.push(popover::anchored(k, detail, &key, Placement::LeftStart, 12.0));
@@ -260,9 +260,9 @@ fn subagents_card(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Opt
             .role("button")
             .expanded(open)
             .on_press(move |s: &mut Comet| s.cards.open_subagent = if s.cards.open_subagent.as_deref() == Some(id.as_str()) { None } else { Some(id.clone()) })
-            .child(status_mark(subagent, &tab.agent, k))
-            .child(text(format::one_line(&subagent.description)).font(crate::theme::text(13.0)).color(k.c.text_base).truncate().grow(1.0).help_when_truncated(subagent.description.clone()))
-            .child(text(elapsed(subagent, now)).font(crate::theme::text(12.0)).color(k.c.text_faint))
+            .child(status_mark(&subagent.meta, &tab.agent, k))
+            .child(text(format::one_line(&subagent.meta.description)).font(crate::theme::text(13.0)).color(k.c.text_base).truncate().grow(1.0).help_when_truncated(subagent.meta.description.clone()))
+            .child(text(elapsed(&subagent.meta, now)).font(crate::theme::text(12.0)).color(k.c.text_faint))
             .child(icon(&ic::CHEVRON_RIGHT, icons::SIZE).color(k.c.text_faint))
     });
     Some(card(k, 6.0).key("subagents-card").role("region").label("Subagents").child(text(heading).font(crate::theme::text(12.0)).color(k.c.text_faint).px(8.0).pb(4.0).pt(6.0)).children(rows.collect::<Vec<_>>()))
@@ -309,27 +309,28 @@ fn background_card(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
 }
 
 fn subagent_detail(s: &Comet, subagent: &Subagent, thread_agent: &str, now: f64, k: &Kit) -> El {
-    let runs_on = subagent.agent.as_deref().map(|agent| [Some(s.agent_name(agent).to_owned()), subagent.model.clone()].into_iter().flatten().collect::<Vec<_>>().join(" "));
-    let facts: Vec<String> = [runs_on, subagent.kind.clone(), Some(status(subagent).0.to_owned()), Some(elapsed(subagent, now)), (subagent.tool_uses > 0).then(|| format::plural(subagent.tool_uses as usize, "tool use"))].into_iter().flatten().collect();
+    let Subagent { meta, items } = subagent;
+    let runs_on = meta.agent.as_deref().map(|agent| [Some(s.agent_name(agent).to_owned()), meta.model.clone()].into_iter().flatten().collect::<Vec<_>>().join(" "));
+    let facts: Vec<String> = [runs_on, meta.kind.clone(), Some(status(meta).0.to_owned()), Some(elapsed(meta, now)), (meta.tool_uses > 0).then(|| format::plural(meta.tool_uses as usize, "tool use"))].into_iter().flatten().collect();
     let header = col()
         .w_full()
         .px(16.0)
         .py(12.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
-        .child(row().gap(8.0).items_center().child(status_mark(subagent, thread_agent, k)).child(text(format::one_line(&subagent.description)).font(crate::theme::medium(13.0)).color(k.c.text_base).truncate().help_when_truncated(subagent.description.clone())))
+        .child(row().gap(8.0).items_center().child(status_mark(meta, thread_agent, k)).child(text(format::one_line(&meta.description)).font(crate::theme::medium(13.0)).color(k.c.text_base).truncate().help_when_truncated(meta.description.clone())))
         .child(text(facts.join(" · ")).font(crate::theme::text(12.0)).color(k.c.text_faint).mt(4.0))
-        .children(subagent.summary.clone().map(|summary| text(summary).font(crate::theme::text(13.0)).color(k.c.text_muted).wrap().mt(6.0)));
+        .children(meta.summary.clone().map(|summary| text(summary).font(crate::theme::text(13.0)).color(k.c.text_muted).wrap().mt(6.0)));
     let look = theme::look_key(k, s.account.color_theme(), 13.0);
-    let steps = subagent.items.iter().map(|item| match item {
+    let steps = items.iter().map(|item| match item {
         ThreadItem::Tool { label, .. } | ThreadItem::Thinking { label, .. } => text(label.clone()).font(crate::theme::text(13.0)).color(k.c.text_muted).truncate().h(24.0),
         ThreadItem::Text { id, text: words, .. } => {
             let mut h = DefaultHasher::new();
             (words.as_str(), look).hash(&mut h);
-            memo(format!("subagent-md-{}-{id}", subagent.id), h.finish(), || crate::reply::document(words).style(theme::markdown(k, 13.0)).build(k).my(4.0))
+            memo(format!("subagent-md-{}-{id}", meta.id), h.finish(), || crate::reply::document(words).style(theme::markdown(k, 13.0)).build(k).my(4.0))
         }
         _ => el(),
     });
-    let empty = subagent.items.is_empty().then(|| text("No steps yet.").font(crate::theme::text(13.0)).color(k.c.text_faint));
+    let empty = items.is_empty().then(|| text("No steps yet.").font(crate::theme::text(13.0)).color(k.c.text_faint));
     let body = col()
         .w_full()
         .px(16.0)
@@ -337,7 +338,7 @@ fn subagent_detail(s: &Comet, subagent: &Subagent, thread_agent: &str, now: f64,
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: true })
-        .children(subagent.prompt.clone().map(|p| text(p).font(crate::theme::text(12.0)).color(k.c.text_faint).wrap().max_lines(3).mb(8.0)))
+        .children(meta.prompt.clone().map(|p| text(p).font(crate::theme::text(12.0)).color(k.c.text_faint).wrap().max_lines(3).mb(8.0)))
         .children(steps.collect::<Vec<_>>())
         .children(empty);
     col().key("subagent-detail").w(DETAIL_WIDTH).max_h(560.0).child(header).child(body)
