@@ -99,4 +99,37 @@ struct ThreadContentTests {
         }
         #expect(literalUrls == ["https://example.com"])
     }
+
+    @Test func `parses named xychart series and quoted categories without touching other diagrams`() throws {
+        let chart = try #require(MermaidXYChart.parse("""
+        xychart-beta
+            x-axis ["W1", "W2", "W3", "W4"]
+            y-axis "Seconds"
+            bar "Core" [42, 38, 31, 29]
+            line "iOS" [12, 14, 11, 10]
+        """))
+        #expect(chart.series == [
+            MermaidXYChart.Series(kind: .bar, name: "Core"),
+            MermaidXYChart.Series(kind: .line, name: "iOS"),
+        ])
+        #expect(chart.xCategories == ["W1", "W2", "W3", "W4"])
+        #expect(chart.sanitizedSource.contains("bar [42, 38, 31, 29]"))
+        #expect(chart.sanitizedSource.contains("line [12, 14, 11, 10]"))
+        #expect(chart.sanitizedSource.contains("x-axis [c0, c1, c2, c3]"))
+
+        let single = try #require(MermaidXYChart.parse("""
+        xychart
+            x-axis ["Jan, 2026", "Feb 2026"]
+            bar "Revenue" [10, 20]
+            line [5, 15]
+        """))
+        #expect(single.xCategories == ["Jan, 2026", "Feb 2026"])
+        #expect(single.series == [
+            MermaidXYChart.Series(kind: .bar, name: "Revenue"),
+            MermaidXYChart.Series(kind: .line, name: nil),
+        ])
+
+        #expect(MermaidXYChart.parse("flowchart LR\n    A --> B") == nil)
+        #expect(MermaidXYChart.parse("sequenceDiagram\n    Alice->>Bob: Hi") == nil)
+    }
 }
