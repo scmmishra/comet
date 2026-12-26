@@ -664,11 +664,20 @@ public struct CommandInfo: Decodable, Sendable, Equatable, Identifiable {
     }
 }
 
-public enum ReviewScope: String, Sendable, Equatable, Hashable {
+public enum ReviewScope: String, Sendable, Equatable, Hashable, CaseIterable {
     case thread
     case git
     case branch
     case turn
+
+    public var displayName: String {
+        switch self {
+        case .thread: "Thread changes"
+        case .git: "Git changes"
+        case .branch: "Branch changes"
+        case .turn: "Last turn changes"
+        }
+    }
 }
 
 public struct FileChange: Decodable, Sendable, Equatable {

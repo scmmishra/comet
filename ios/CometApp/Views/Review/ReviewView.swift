@@ -1,18 +1,19 @@
 import CometKit
 import SwiftUI
 
-// Every file a review covers, edge to edge. The scope comes from where the review was opened, as on the Mac: the
-// Space's changes are the uncommitted ones, and a thread's changes card shows its latest turn. The wide layout adds a
-// list of the files down the left, and a tap there scrolls to the file.
+// Every file a review covers, edge to edge. Opens on the scope it came from, and the header menu switches between all
+// four scopes. The wide layout adds a list of the files down the left, and a tap there scrolls to the file.
 struct ReviewView: View {
     private static let railWidth: CGFloat = 280
     private static let wideInset: CGFloat = 28
     private static let wideBottom: CGFloat = 24
+    private static let headerButton: CGFloat = 44
+    private static let headerGap: CGFloat = 10
 
     @Bindable var store: CometStore
     let tabId: String
-    let scope: ReviewScope
     let onBack: () -> Void
+    @State private var scope: ReviewScope
     @State private var folds = ReviewFolds()
     @State private var picked: String?
     @State private var position = ScrollPosition(idType: String.self)
@@ -21,6 +22,13 @@ struct ReviewView: View {
     @State private var lastHeight: CGFloat = 0
     @State private var opening: String?
     @Environment(\.wideLayout) private var wide
+
+    init(store: CometStore, tabId: String, scope: ReviewScope, onBack: @escaping () -> Void) {
+        self.store = store
+        self.tabId = tabId
+        self.onBack = onBack
+        _scope = State(initialValue: scope)
+    }
 
     private var tab: TabInfo? { store.tabs.first { $0.id == tabId } }
     private var review: ReviewState? { store.reviews[tabId].flatMap { $0.scope == scope ? $0 : nil } }
@@ -53,12 +61,17 @@ struct ReviewView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(CometTheme.ground.ignoresSafeArea())
         .safeAreaBar(edge: .top, spacing: 0) {
-            PushedHeader(title: "Changes", subtitle: tab.map(store.place) ?? "", backLabel: "Thread", onBack: onBack)
+            header
                 .background { GroundFade(edge: .top) }
         }
         .toolbar(.hidden, for: .navigationBar)
         .background { EdgeSwipeBack().frame(width: 0, height: 0) }
-        .task { store.requestReview(tabId: tabId, scope: scope) }
+        .task(id: scope) { store.requestReview(tabId: tabId, scope: scope) }
+        .onChange(of: scope) {
+            folds = ReviewFolds()
+            picked = nil
+            opening = nil
+        }
         #if DEBUG
         // A debug scene's stand-in for a tap in the rail on the last file that starts folded. The worst case folds every
         // file, so that is the last file, with folded files above it.
@@ -175,6 +188,61 @@ struct ReviewView: View {
             }
             list(files)
         }
+    }
+
+    private var header: some View {
+        Group {
+            if wide {
+                CentredHeader(sides: Self.headerButton + Self.headerGap) {
+                    GlassCircleButton(systemImage: "chevron.left", label: "Thread", action: onBack)
+                } title: {
+                    scopeMenu(fills: false)
+                } trailing: {
+                    EmptyView()
+                }
+            } else {
+                HStack(spacing: Self.headerGap) {
+                    GlassCircleButton(systemImage: "chevron.left", label: "Thread", action: onBack)
+                    scopeMenu(fills: true)
+                    Color.clear.frame(width: Self.headerButton, height: Self.headerButton)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+    }
+
+    private func scopeMenu(fills: Bool) -> some View {
+        Menu {
+            ForEach(ReviewScope.allCases, id: \.self) { option in
+                Toggle(option.displayName, isOn: Binding(get: { scope == option }, set: { if $0 { scope = option } }))
+            }
+        } label: {
+            VStack(spacing: 0) {
+                HStack(spacing: 4) {
+                    Text(scope.displayName)
+                        .cometFont(14.5, weight: .semibold)
+                        .tracking(-0.17)
+                        .foregroundStyle(CometTheme.fg)
+                    Image(systemName: "chevron.down")
+                        .cometFont(11, weight: .semibold)
+                        .foregroundStyle(CometTheme.fg3)
+                }
+                Text(tab.map(store.place) ?? "")
+                    .cometFont(11.5)
+                    .foregroundStyle(CometTheme.fg2)
+            }
+            .lineLimit(1)
+            .padding(.horizontal, fills ? 18 : 20)
+            .frame(maxWidth: fills ? .infinity : nil)
+            .frame(minHeight: 44)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .cometGlass(in: .capsule, interactive: true)
+        .accessibilityLabel("\(scope.displayName), change review scope")
     }
 
     private var emptyDetail: String {

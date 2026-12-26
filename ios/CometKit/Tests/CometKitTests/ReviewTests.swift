@@ -62,6 +62,8 @@ struct ReviewTests {
         #expect(store.reviews["t1"]?.phase == .loading)
         #expect(store.reviews["t1"]?.files.isEmpty == true)
         #expect(try sent(store).first?["rev"] == nil)
+        #expect(ReviewScope.allCases == [.thread, .git, .branch, .turn])
+        #expect(ReviewScope.allCases.map(\.displayName) == ["Thread changes", "Git changes", "Branch changes", "Last turn changes"])
     }
 
     @Test func `a reply to an older request, or for another scope, is ignored`() throws {

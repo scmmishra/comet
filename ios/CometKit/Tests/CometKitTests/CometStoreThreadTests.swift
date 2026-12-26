@@ -252,4 +252,24 @@ struct CometStoreThreadTests {
         store.handleIncoming(.tabMoved(tabId: "missing", project: "/repo/other"))
         #expect(store.sentForTesting?.isEmpty == true)
     }
+
+    @Test func `fast mode saves on the tab and clears when switching to a model without fast mode`() throws {
+        let store = try store()
+        store.handleConnectionEvent(.connected(mac: PairedMac(deviceId: "d", deviceName: "iPhone", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s"), coreVersion: "1", home: "/Users/me"))
+        store.sentForTesting = []
+        store.setFast(tabId: "t1", true)
+        #expect(store.tabs[0].fast == true)
+        #expect(store.isFast(for: store.tabs[0]))
+        let saved = try #require(store.sentForTesting?.last.flatMap { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] })
+        #expect(saved["type"] as? String == "tabs.save")
+        #expect((saved["tabs"] as? [[String: Any]])?.first?["fast"] as? Bool == true)
+
+        store.setFast(tabId: "t1", false)
+        #expect(!store.isFast(for: store.tabs[0]))
+
+        store.setFast(tabId: "t1", true)
+        store.pickModel(tabId: "t1", agent: .claude, model: "haiku")
+        #expect(store.tabs[0].fast == nil)
+        #expect(!store.isFast(for: store.tabs[0]))
+    }
 }

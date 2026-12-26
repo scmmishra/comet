@@ -37,6 +37,7 @@ struct ComposerCard<Context: View>: View {
     let agent: AgentId
     let model: String
     let effort: String?
+    var fast = false
     let hint: String?
     var canStop = false
     var followUp: FollowUpChoice?
@@ -86,7 +87,7 @@ struct ComposerCard<Context: View>: View {
                         .hoverEffect(.highlight)
                 }
                 .accessibilityLabel("Add")
-                ModelChip(agent: agent, model: model, effort: effort) { openModel() }
+                ModelChip(agent: agent, model: model, effort: effort, fast: fast) { openModel() }
                     .popover(isPresented: openModel.popover) { modelPopover.popoverSurface() }
                     #if DEBUG
                     .task { if openModel.wide, DebugScene.current?.opensModelPopover == true { openModel() } }
@@ -177,12 +178,12 @@ struct ComposerCard<Context: View>: View {
 
 extension ComposerCard where Context == EmptyView {
     init(
-        draft: Binding<ComposerDraft>, placeholder: String, agent: AgentId, model: String, effort: String?, hint: String?, canStop: Bool, followUp: FollowUpChoice?,
-        focused: Binding<Bool>, triggers: TriggerList?, onSend: @escaping (FollowUp?) -> Void, onStop: @escaping () -> Void, openModel: ModelOpener,
+        draft: Binding<ComposerDraft>, placeholder: String, agent: AgentId, model: String, effort: String?, fast: Bool = false, hint: String?, canStop: Bool, followUp: FollowUpChoice?,
+        canSend: Bool = true, focused: Binding<Bool>, triggers: TriggerList?, onSend: @escaping (FollowUp?) -> Void, onStop: @escaping () -> Void, openModel: ModelOpener,
         modelPopover: ModelSheet, onAttach: @escaping ([Data]) -> Void, onRemoveImage: @escaping (UUID) -> Void
     ) {
         self.init(
-            draft: draft, placeholder: placeholder, agent: agent, model: model, effort: effort, hint: hint, canStop: canStop, followUp: followUp, focused: focused,
+            draft: draft, placeholder: placeholder, agent: agent, model: model, effort: effort, fast: fast, hint: hint, canStop: canStop, followUp: followUp, canSend: canSend, focused: focused,
             triggers: triggers, onSend: onSend, onStop: onStop, openModel: openModel, modelPopover: modelPopover, onAttach: onAttach, onRemoveImage: onRemoveImage
         ) {
             EmptyView()

@@ -74,10 +74,14 @@ struct CometStoreNewThreadTests {
         store.pickNewThreadModel(agent: .codex, model: "gpt-5-codex")
         #expect(store.newThread?.choice == ModelChoice(agent: .codex, model: "gpt-5-codex", effort: "medium", permissionMode: .default))
         store.setNewThreadEffort("low")
+        store.setNewThreadFast(true)
         store.setNewThreadMode(.acceptEdits)
         #expect(store.newThread?.choice.effort == "low")
+        #expect(store.newThread?.choice.fast == true)
         #expect(store.newThread?.choice.permissionMode == .acceptEdits)
         #expect(store.sentForTesting?.isEmpty == true, "nothing reaches the core before Send")
+        store.setNewThreadFast(false)
+        #expect(store.newThread?.choice.fast == false)
     }
 
     @Test func `Send saves the tab first, then sends its first message, and leaves the Mac's front tab in front`() throws {

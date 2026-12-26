@@ -51,6 +51,7 @@ struct NewThreadCard: View {
                         agent: draft.choice.agent,
                         model: option?.name ?? draft.choice.model,
                         effort: draft.choice.shownEffort(of: option).map(ModelOption.effortLabel),
+                        fast: draft.choice.fast == true && (option?.fast ?? true),
                         hint: triggers?.pickedSkill?.argumentHint,
                         canSend: store.canSendNewThread,
                         focused: $focused,

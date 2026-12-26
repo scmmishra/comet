@@ -662,6 +662,10 @@ public final class CometStore {
         newThread?.choice.effort = effort
     }
 
+    public func setNewThreadFast(_ fast: Bool) {
+        newThread?.choice.fast = fast
+    }
+
     public func setNewThreadMode(_ mode: PermissionMode) {
         newThread?.choice.permissionMode = mode
     }
@@ -949,6 +953,17 @@ public final class CometStore {
         var next = modelChoice(for: tab)
         next.effort = effort
         applyChoice(next, to: tabId)
+    }
+
+    public func setFast(tabId: String, _ fast: Bool) {
+        guard let tab = tabs.first(where: { $0.id == tabId }) else { return }
+        var next = modelChoice(for: tab)
+        next.fast = fast
+        applyChoice(next, to: tabId)
+    }
+
+    public func isFast(for tab: TabInfo) -> Bool {
+        tab.fast == true && (agent(tab.agent)?.model(tab.model)?.fast ?? true)
     }
 
     public func setPermissionMode(tabId: String, _ mode: PermissionMode) {

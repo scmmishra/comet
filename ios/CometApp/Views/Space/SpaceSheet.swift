@@ -121,7 +121,7 @@ struct SpaceSheet: View {
                 }
                 SheetGroup(label: "Session") {
                     let model = store.modelLabel(for: tab)
-                    SessionRows(agent: tab.agent, model: model.name, effort: model.effort, mode: tab.permissionMode, context: session.context)
+                    SessionRows(agent: tab.agent, model: model.name, effort: model.effort, fast: store.isFast(for: tab), mode: tab.permissionMode, context: session.context)
                 }
             }
             .padding(.horizontal, isPanel ? 14 : 16)

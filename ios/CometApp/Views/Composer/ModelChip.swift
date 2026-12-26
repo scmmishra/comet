@@ -5,6 +5,7 @@ struct ModelChip: View {
     let agent: AgentId
     let model: String
     let effort: String?
+    var fast: Bool = false
     let action: () -> Void
 
     var body: some View {
@@ -16,6 +17,12 @@ struct ModelChip: View {
                     .cometFont(14, weight: .semibold)
                     .foregroundStyle(CometTheme.fg)
                     .lineLimit(1)
+                if fast {
+                    Image(systemName: "bolt.fill")
+                        .cometFont(11, weight: .semibold)
+                        .foregroundStyle(CometTheme.amber)
+                        .accessibilityHidden(true)
+                }
                 if let effort {
                     Text(effort)
                         .cometFont(14)
@@ -34,6 +41,6 @@ struct ModelChip: View {
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
-        .accessibilityLabel("Model, \(model)\(effort.map { ", \($0) effort" } ?? "")")
+        .accessibilityLabel("Model, \(model)\(fast ? ", Fast" : "")\(effort.map { ", \($0) effort" } ?? "")")
     }
 }

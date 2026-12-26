@@ -56,6 +56,7 @@ struct ComposerDock: View {
                     agent: tab.agent,
                     model: store.modelLabel(for: tab).name,
                     effort: store.modelLabel(for: tab).effort,
+                    fast: store.isFast(for: tab),
                     hint: triggers.pickedSkill?.argumentHint,
                     canStop: session.canStop,
                     followUp: store.followUpChoice(tabId: tab.id),
