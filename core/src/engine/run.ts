@@ -139,9 +139,10 @@ export class SessionRuns {
   }
   private turnEnded() {
     const run = this.run
-    if (!run || this.steering) return
+    if (!run) return
+    if (!run.stopping) this.receipts.settle()
+    if (this.steering) return
     if (run.stopping) return this.end(true)
-    this.receipts.settle()
     if (run.restart) return this.nextTurn()
     if (run.failed) return this.end()
     if (!this.work.sessionSettled) return

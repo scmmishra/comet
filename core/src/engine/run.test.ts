@@ -397,6 +397,22 @@ test("a message is told once its turn ends, and not if the agent hands it back, 
   }
 })
 
+test("a steer that ends the turn and starts the next tells what the ended turn read, whatever cuts the next one", () => {
+  for (const cut of ["stop", "exit"] as const) {
+    const { runs, session, ended } = openRuns(), heard: string[] = [], { steer } = runs.session
+    const message = (text: string) => ({ text, told: (reached: boolean) => void heard.push(`${text} ${reached}`) })
+    runs.steer(message("First"))
+    runs.session.steer = (text) => { session.finish(); steer!(text) }
+    runs.steer(message("Second"))
+    expect(heard).toEqual(["First true"])
+    expect(ended).toEqual([])
+    if (cut === "stop") runs.stop()
+    else { session.options.onExit!("It exited."); session.finish() }
+    expect(heard).toEqual(["First true"])
+    expect(ended).toHaveLength(1)
+  }
+})
+
 test("a message is told at the end of its own turn, while the run goes on with a queued one", async () => {
   const { runs, session, fake } = openRuns(), heard: string[] = []
   runs.steer({ text: "News", told: () => void heard.push("steered") })
