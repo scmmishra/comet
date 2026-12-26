@@ -435,6 +435,7 @@ impl Threads {
                     known.items.retain(|item| !ids.iter().any(|x| x == item.id()));
                 }
             }
+            ThreadEvent::SubagentsDrop { ids } => thread.subagents.retain(|x| !ids.contains(&x.meta.id)),
             ThreadEvent::Background { tasks } => thread.background = tasks,
             ThreadEvent::Stopping { since, unresponsive } => {
                 let forcing = thread.stopping.as_ref().is_some_and(|stop| stop.forcing);
@@ -442,7 +443,7 @@ impl Threads {
             }
             ThreadEvent::Retry(retry) => thread.retry = Some(retry),
             ThreadEvent::ItemsRemove { ids } => thread.remove(&ids, revision),
-            ThreadEvent::SubagentsDrop { .. } | ThreadEvent::SubagentsEarlier { .. } | ThreadEvent::Other => {}
+            ThreadEvent::SubagentsEarlier { .. } | ThreadEvent::Other => {}
         }
     }
 
@@ -466,10 +467,6 @@ impl Threads {
             }
             _ => false,
         }
-    }
-
-    pub fn new_turn(&mut self, tab: &str) {
-        self.get_mut(tab).subagents.retain(|x| x.meta.status == "running");
     }
 
     pub fn toggle(&mut self, tab: &str, id: &str) {
@@ -665,14 +662,15 @@ mod tests {
     }
 
     #[test]
-    fn a_new_turn_keeps_only_the_subagents_still_running() {
+    fn a_subagent_leaves_only_when_the_core_drops_it() {
         let mut threads = Threads::default();
-        for (id, status) in [("a", "running"), ("b", "completed")] {
+        for (id, status) in [("a", "running"), ("b", "completed"), ("c", "completed")] {
             let subagent = serde_json::from_value(serde_json::json!({ "id": id, "description": id, "status": status, "startedAt": 1.0, "items": [] })).unwrap();
             threads.apply("t", ThreadEvent::Subagent { subagent });
         }
-        threads.new_turn("t");
-        assert_eq!(threads.get("t").unwrap().subagents.iter().map(|x| x.meta.id.as_str()).collect::<Vec<_>>(), ["a"]);
+        threads.apply("t", ThreadEvent::Status { busy: true, can_stop: None });
+        threads.apply("t", ThreadEvent::SubagentsDrop { ids: vec!["b".into()] });
+        assert_eq!(threads.get("t").unwrap().subagents.iter().map(|x| x.meta.id.as_str()).collect::<Vec<_>>(), ["a", "c"]);
     }
 
     #[test]

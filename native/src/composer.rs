@@ -313,9 +313,6 @@ impl Comet {
 
     pub fn send_message(&mut self, tab: &str, text: String, images: Vec<ImageAttachment>, alternate: bool) {
         let follow_up = self.busy(tab).then(|| self.follow_up(alternate).name().to_owned());
-        if follow_up.is_none() {
-            self.threads.new_turn(tab);
-        }
         let new_worktree = self.worktrees.take_new(tab);
         self.tell(ClientMessage::SessionSend { tab_id: tab.to_owned(), text, images, follow_up, new_worktree, client_id: None });
     }

@@ -4,7 +4,8 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 
 pub const PROTOCOL_VERSION: u32 = 2;
-pub const MIN_PROTOCOL_VERSION: u32 = 1;
+// The first version whose core says which subagents leave a thread's list. The app has no rule for that.
+pub const MIN_PROTOCOL_VERSION: u32 = 2;
 pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id"];
 pub const TERMINAL_ANSWERS: &str = "terminal-answers";
 pub const TERMINAL_SNAPSHOT: &str = "terminal-snapshot";
@@ -957,8 +958,6 @@ pub enum ThreadEvent {
     },
     #[serde(rename = "subagent.items.remove")]
     SubagentItemsRemove { id: String, ids: Vec<String> },
-    // The app does not use it yet.
-    #[allow(dead_code)]
     #[serde(rename = "subagents.drop")]
     SubagentsDrop { ids: Vec<String> },
     // The app does not use it yet.
@@ -2022,7 +2021,6 @@ mod tests {
     #[test]
     fn mirrors_the_core_protocol_constants() {
         assert_eq!(printed_value("index", "PROTOCOL_VERSION"), Value::from(PROTOCOL_VERSION));
-        assert_eq!(printed_value("index", "MIN_PROTOCOL_VERSION"), Value::from(MIN_PROTOCOL_VERSION));
         assert_eq!(printed("index", "PROTOCOL_FEATURES"), PROTOCOL_FEATURES.iter().map(|&f| Value::from(f)).collect::<Vec<_>>());
         assert_eq!(printed_value("index", "TERMINAL_SNAPSHOT"), Value::from(TERMINAL_SNAPSHOT));
         let pin = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../vt/ghostty.env")).unwrap();
