@@ -7,14 +7,18 @@ type Scene = (&'static str, fn(&mut Comet));
 
 pub const SCENES: &[Scene] = &[("thread", thread), ("context-popover", context_popover), ("models", models), ("models-other-agent", models_other_agent), ("models-missing-agent", models_missing_agent), ("models-new-tab", models_new_tab), ("start", start), ("worktree", worktree), ("review", review), ("terminal", terminal), ("composer-chips", composer_chips), ("palette", palette), ("plugin", plugin), ("panes", panes), ("settings", settings), ("devices", devices), ("settings-core", settings_core), ("settings-codex", settings_codex), ("settings-antigravity", settings_antigravity), ("settings-signing-in", settings_signing_in), ("models-signing-in", models_signing_in), ("settings-projects", settings_projects), ("settings-plugins", settings_plugins), ("settings-skills", settings_skills), ("settings-mcp", settings_mcp), ("settings-mcp-tools", settings_mcp_tools), ("settings-mcp-form", settings_mcp_form), ("settings-appearance", settings_appearance), ("settings-verdigris", settings_verdigris), ("settings-dracula", settings_dracula), ("extensions", extensions), ("extensions-skills", extensions_skills), ("stop-notice", stop_notice), ("branch-notice", branch_notice), ("branch-confirm", branch_confirm), ("markdown", markdown), ("file", file)];
 
+fn feed(s: &mut Comet, messages: serde_json::Value) {
+    for message in serde_json::from_value::<Vec<CoreMessage>>(messages).expect("the scene's messages decode") {
+        s.receive(Event::Message(message)).expect("the scene has a tab");
+    }
+}
+
 fn file(s: &mut Comet) {
     let path = std::env::var("COMET_SCENE_FILE").expect("COMET_SCENE_FILE names the scene's file");
     let scene: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("the scene's file reads")).expect("the scene's file is JSON");
     s.status = CoreState::Ready;
     s.now_ms = crate::format::now_ms();
-    for message in serde_json::from_value::<Vec<CoreMessage>>(scene["messages"].clone()).expect("the scene's messages decode") {
-        s.receive(Event::Message(message)).expect("the scene has a tab");
-    }
+    feed(s, scene["messages"].clone());
     let tab = s.workspace.active.clone().unwrap_or_default();
     for id in scene["open"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
         s.threads.toggle(&tab, id);
@@ -50,7 +54,7 @@ fn settings(s: &mut Comet) {
 
 fn settings_projects(s: &mut Comet) {
     settings(s);
-    s.receive(Event::Message(serde_json::from_value(serde_json::json!({ "type": "recent", "projects": ["/Users/me/code/web", "/Users/me/code/api"] })).expect("the recent folders decode"))).expect("recent folders need no tab");
+    feed(s, serde_json::json!([{ "type": "recent", "projects": ["/Users/me/code/web", "/Users/me/code/api"] }]));
     s.open_settings("projects");
 }
 
@@ -169,13 +173,13 @@ fn extensions_skills(s: &mut Comet) {
     let tab = s.workspace.active_tab().expect("the thread scene has a tab").clone();
     let skills: Vec<serde_json::Value> = (1..=50).map(|i| serde_json::json!({ "name": format!("skill-{i:02}"), "description": "", "ownProject": false, "group": "User", "path": format!("/Users/me/.claude/skills/skill-{i:02}/SKILL.md") })).collect();
     let message = serde_json::json!({ "type": "project", "project": tab.project, "part": "skills", "value": { "claude": skills } });
-    s.receive(Event::Message(serde_json::from_value(message).expect("the skills decode"))).expect("the scene has a tab");
+    feed(s, serde_json::json!([message]));
 }
 
 fn extensions_menu(s: &mut Comet) {
     thread(s);
     let agents = serde_json::json!({ "type": "agents", "agents": [{ "id": "claude", "name": "Claude Code", "state": "ready", "features": ["mcp", "slash-commands"], "models": [] }] });
-    s.receive(Event::Message(serde_json::from_value(agents).expect("the agents decode"))).expect("agents need no folder");
+    feed(s, serde_json::json!([agents]));
     let tab = s.workspace.active_tab().expect("the thread scene has a tab").clone();
     s.open_extensions(&tab);
     let servers = serde_json::json!({ "type": "mcp", "project": tab.project, "agent": tab.agent, "servers": [
@@ -191,9 +195,7 @@ fn extensions_menu(s: &mut Comet) {
         { "name": "pdf", "description": "Reads, fills and merges PDF files", "ownProject": false, "group": "User", "path": "/Users/me/.claude/skills/pdf/SKILL.md" },
         { "name": "figma:figma-use", "description": "Edits a Figma file through the plugin API", "ownProject": false, "group": "Plugin: figma" }
     ] } });
-    for message in [servers, skills] {
-        s.receive(Event::Message(serde_json::from_value(message).expect("the scene's message decodes"))).expect("the scene has a tab");
-    }
+    feed(s, serde_json::json!([servers, skills]));
 }
 
 fn plugin(s: &mut Comet) {
@@ -230,9 +232,7 @@ fn plugin(s: &mut Comet) {
         { "type": "plugin.ops", "plugin": "support", "reset": true, "ops": ops },
         { "type": "layout", "tabId": "tab", "layout": { "sidebar": { "id": "support.inbox", "title": "Inbox", "plugin": "support", "root": 1 }, "panels": [], "cards": [{ "id": "support.summary", "title": "Inbox", "plugin": "support", "root": 20 }] } }
     ]);
-    for message in serde_json::from_value::<Vec<CoreMessage>>(messages).expect("the scene's messages decode") {
-        s.receive(Event::Message(message)).expect("plugin messages need no folder");
-    }
+    feed(s, messages);
 }
 
 fn panes(s: &mut Comet) {
@@ -256,7 +256,7 @@ fn terminal(s: &mut Comet) {
 fn composer_chips(s: &mut Comet) {
     terminal(s);
     let answered = serde_json::json!({ "type": "session.event", "tabId": "tab", "event": { "kind": "item", "item": { "type": "question", "id": "q1", "requestId": "rq", "questions": [], "answered": true } } });
-    s.receive(Event::Message(serde_json::from_value(answered).expect("the event decodes"))).expect("events need no folder");
+    feed(s, serde_json::json!([answered]));
     let id = s.workspace.active_tab().and_then(|t| t.terminals.first()).map(|t| t.id.clone()).expect("a terminal");
     let tx = &mut rune::Tx::default();
     s.add_terminal_output(&id, " FAIL  src/retry.test.ts\n   ● retry keeps the error", tx);
@@ -266,10 +266,10 @@ fn composer_chips(s: &mut Comet) {
 
 fn review(s: &mut Comet) {
     thread(s);
-    s.receive(Event::Message(serde_json::from_value(serde_json::json!({ "type": "review", "tabId": "tab", "scope": "thread", "files": [
+    feed(s, serde_json::json!([{ "type": "review", "tabId": "tab", "scope": "thread", "files": [
         { "path": "src/login.ts", "status": "modified", "additions": 2, "deletions": 1,
           "patch": "--- a/src/login.ts\n+++ b/src/login.ts\n@@ -1,4 +1,5 @@\n export function retry() {\n-  setError(null)\n   send()\n+  setError(null)\n+  return true\n }\n" }
-    ] })).expect("the review decodes"))).expect("a review needs no folder");
+    ] }]));
     s.toggle_panel();
 }
 
@@ -277,7 +277,7 @@ fn markdown(s: &mut Comet) {
     thread(s);
     s.open_file("tab", "README.md", None);
     let text = "# Web\n\nThe login form and its **retry** flow.\nA second line joins the first.\n\n## Run\n\n- `npm install`\n- `npm test`\n\n```sh\nnpm run dev\n```\n\n> Read [the guide](https://example.com) first.\n\n| Script | Does |\n| --- | --- |\n| dev | Serves the app |\n";
-    s.receive(Event::Message(serde_json::from_value(serde_json::json!({ "type": "file", "project": "/Users/me/code/web", "path": "/Users/me/code/web/README.md", "file": { "path": "/Users/me/code/web/README.md", "text": text, "binary": false, "truncated": false } })).expect("the file decodes"))).expect("a file needs no folder");
+    feed(s, serde_json::json!([{ "type": "file", "project": "/Users/me/code/web", "path": "/Users/me/code/web/README.md", "file": { "path": "/Users/me/code/web/README.md", "text": text, "binary": false, "truncated": false } }]));
 }
 
 fn start(s: &mut Comet) {
@@ -297,9 +297,7 @@ fn start(s: &mut Comet) {
             { "path": "/Users/me/.comet/worktrees/web/dark-theme", "branch": "comet/dark-theme", "main": false }
         ] }
     ]);
-    for message in serde_json::from_value::<Vec<CoreMessage>>(messages).expect("the scene's messages decode") {
-        s.receive(Event::Message(message)).expect("the scene has a tab");
-    }
+    feed(s, messages);
 }
 
 fn worktree(s: &mut Comet) {
@@ -314,9 +312,7 @@ fn worktree(s: &mut Comet) {
             { "path": dir, "branch": "comet/dark-theme", "main": false }
         ] }
     ]);
-    for message in serde_json::from_value::<Vec<CoreMessage>>(messages).expect("the scene's messages decode") {
-        s.receive(Event::Message(message)).expect("the scene has a tab");
-    }
+    feed(s, messages);
 }
 
 fn settings_codex(s: &mut Comet) {
@@ -333,7 +329,7 @@ fn signing_in(s: &mut Comet) {
     let agents: Vec<serde_json::Value> = s.account.agents.iter().map(|a| serde_json::json!({ "id": a.id, "name": a.name, "state": "ready", "features": a.features, "models": [] })).collect();
     let mut agents = agents;
     agents[2] = serde_json::json!({ "id": "antigravity", "name": "Antigravity", "state": "signing-in", "signInLink": "https://accounts.google.com/o/oauth2/v2/auth?state=s", "features": ["delete", "install", "sign-in"], "models": [] });
-    s.receive(Event::Message(serde_json::from_value(serde_json::json!({ "type": "agents", "agents": agents })).expect("the agents decode"))).expect("agents need no folder");
+    feed(s, serde_json::json!([{ "type": "agents", "agents": agents }]));
 }
 
 fn settings_signing_in(s: &mut Comet) {
@@ -386,9 +382,7 @@ fn agents(s: &mut Comet) {
             { "id": "antigravity", "name": "Antigravity", "state": "missing", "problem": "Install it to use the models of your Google account.", "features": ["delete", "install", "sign-in"], "models": [] }
         ] }
     ]);
-    for message in serde_json::from_value::<Vec<CoreMessage>>(messages).expect("the scene's messages decode") {
-        s.receive(Event::Message(message)).expect("agents need no folder");
-    }
+    feed(s, messages);
 }
 
 fn models(s: &mut Comet) {
@@ -400,9 +394,9 @@ fn models(s: &mut Comet) {
 fn models_other_agent(s: &mut Comet) {
     models(s);
     let session = serde_json::json!({ "type": "thread.session", "tabId": "tab", "sessionId": "s1", "agent": "claude" });
-    s.receive(Event::Message(serde_json::from_value(session).expect("the session decodes"))).expect("a session needs no folder");
+    feed(s, serde_json::json!([session]));
     let working = serde_json::json!({ "type": "session.event", "tabId": "tab", "event": { "kind": "status", "busy": true } });
-    s.receive(Event::Message(serde_json::from_value(working).expect("the status decodes"))).expect("a status needs no folder");
+    feed(s, serde_json::json!([working]));
     s.view_agent("codex");
 }
 
@@ -425,9 +419,7 @@ fn stop_notice(s: &mut Comet) {
         { "type": "session.event", "tabId": "tab", "event": { "kind": "stopping", "since": since, "unresponsive": true } },
         { "type": "session.event", "tabId": "tab", "event": { "kind": "retry", "attempt": 2, "maxRetries": 10, "delayMs": 1_500, "error": "The API is overloaded (529)." } }
     ]);
-    for message in serde_json::from_value::<Vec<CoreMessage>>(messages).expect("the scene's messages decode") {
-        s.receive(Event::Message(message)).expect("events need no folder");
-    }
+    feed(s, messages);
 }
 
 fn branch_notice(s: &mut Comet) {
@@ -436,9 +428,7 @@ fn branch_notice(s: &mut Comet) {
         { "type": "thread.branch", "tabId": "tab", "branch": "login" },
         { "type": "session.event", "tabId": "tab", "event": { "kind": "item", "item": { "type": "question", "id": "q1", "requestId": "rq", "questions": [], "answered": true } } }
     ]);
-    for message in serde_json::from_value::<Vec<CoreMessage>>(messages).expect("the scene's messages decode") {
-        s.receive(Event::Message(message)).expect("events need no folder");
-    }
+    feed(s, messages);
     s.drafts.put_after("tab", "Now update the changelog", &[]);
 }
 
@@ -515,11 +505,9 @@ fn thread(s: &mut Comet) {
             { "type": "item", "id": "u3" }
         ] }
     ]);
-    for message in serde_json::from_value::<Vec<CoreMessage>>(messages).expect("the scene's messages decode") {
-        s.receive(Event::Message(message)).expect("the scene has a tab");
-    }
+    feed(s, messages);
     let background = serde_json::json!({ "type": "session.event", "tabId": "tab", "event": { "kind": "background", "tasks": [{ "id": "b1", "label": "npm run dev", "startedAt": now - 95_000.0 }] } });
-    s.receive(Event::Message(serde_json::from_value(background).expect("the tasks decode"))).expect("tasks need no folder");
+    feed(s, serde_json::json!([background]));
     s.threads.toggle("tab", "fold:u1");
     s.threads.toggle("tab", "group:th1");
     s.threads.toggle("tab", "t3");
@@ -528,6 +516,6 @@ fn thread(s: &mut Comet) {
 fn context_popover(s: &mut Comet) {
     thread(s);
     let agents = serde_json::json!({ "type": "agents", "agents": [{ "id": "claude", "name": "Claude Code", "state": "ready", "features": ["mcp", "slash-commands"], "models": [] }] });
-    s.receive(Event::Message(serde_json::from_value(agents).expect("the agents decode"))).expect("agents need no folder");
+    feed(s, serde_json::json!([agents]));
     s.meters.open_context("tab");
 }
