@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 pub const PROTOCOL_VERSION: u32 = 2;
 // A core kept across an update may still speak version 1. It never says which subagents leave a thread's list, so the list only grows until that core is replaced.
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
-pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE, PROJECT_MODELS, FORK_SUBAGENT, PARTIAL_LAYOUTS, DELETE_RETITLES, "plan-mode"];
+pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE, PROJECT_MODELS, FORK_SUBAGENT, PARTIAL_LAYOUTS, DELETE_RETITLES, "plan-mode", "terminal-read"];
 // The core answers a request with a `reqId` that has no reply of its own with `done`. An older core says nothing then.
 pub const REQUEST_DONE: &str = "request-done";
 // The core takes one field of a project's settings. An older core would clear the others.
@@ -1885,7 +1885,8 @@ mod tests {
 
     #[test]
     fn decodes_every_core_fixture() {
-        for (value, message) in fixtures("CORE_MESSAGES").iter().zip(core_messages()) {
+        // Only the iOS app reads a terminal without opening it.
+        for (value, message) in fixtures("CORE_MESSAGES").iter().zip(core_messages()).filter(|(value, _)| value["type"] != "terminal.screen") {
             assert!(!matches!(message, CoreMessage::Other), "a fixture decodes as a message the app reads: {value}");
         }
     }
@@ -2103,8 +2104,8 @@ mod tests {
             ClientMessage::DevicesRemove { id: "dev-1".into() },
         ];
         let encoded: Vec<Value> = ours.iter().map(|m| serde_json::to_value(m).unwrap()).collect();
-        // Only the iOS app tells the core which plugin views it shows.
-        let sent: Vec<Value> = fixtures("CLIENT_MESSAGES").into_iter().filter(|m| m["type"] != "layout.visible").collect();
+        // Only the iOS app tells the core which plugin views it shows, and reads a terminal without opening it.
+        let sent: Vec<Value> = fixtures("CLIENT_MESSAGES").into_iter().filter(|m| m["type"] != "layout.visible" && m["type"] != "terminal.read").collect();
         assert_eq!(encoded, sent);
     }
 

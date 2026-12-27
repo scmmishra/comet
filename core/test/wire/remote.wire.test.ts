@@ -121,14 +121,16 @@ describe("Phase 1 remote bridge black-box suite", () => {
     remote2.close()
   }, 20_000)
 
-  test("7. Terminal bytes go only to clients that opened that terminal", async () => {
+  test("7. Terminal bytes go only to clients that opened that terminal, and a remote device can read one without opening it", async () => {
     const { world: w, local } = await startRemoteWorld()
     const { client: remote } = await pairThroughMac(local)
     local.send({ type: "tabs.save", tabs: [tab({ id: "t-pty", project: w.repoDir, terminals: [{ id: "term-local", title: "sh" }] })], active: "t-pty" })
     await remote.waitFor(() => remote.tabs.some((t) => t.id === "t-pty"), 5_000, "terminal tab mirrored")
     local.send({ type: "terminal.open", id: "term-local", cols: 80, rows: 24 })
-    local.sendBinary(encodePtyInput("term-local", "echo remote-should-not-see-this\r"))
-    await local.waitFor(() => (local.ptyOutput.get("term-local") ?? "").includes("remote-should-not-see-this"), 5_000, "local terminal output")
+    local.sendBinary(encodePtyInput("term-local", "echo typed-on-the-mac\r"))
+    await local.waitFor(() => (local.ptyOutput.get("term-local") ?? "").includes("typed-on-the-mac"), 5_000, "local terminal output")
+    const shot = await remote.request<Extract<CoreMessage, { type: "terminal.screen" }>>({ type: "terminal.read", id: "term-local" })
+    expect(shot).toMatchObject({ cols: 80, rows: 24, running: true, text: expect.stringContaining("typed-on-the-mac") })
     expect(remote.ptyOutput.size).toBe(0); remote.close()
   }, 15_000)
 

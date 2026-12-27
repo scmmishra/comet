@@ -48,7 +48,7 @@ import { SHOW } from "./visuals/show"
 export const CORE_VERSION: string = cargo.package.version
 const MCP_PATH = "/mcp"
 const MAKERS: Record<AgentId, (host: DriverHost) => Driver> = { claude: claudeAgent, codex: codexAgent, antigravity: antigravityAgent }
-const CORRELATED = new Set<CoreMessage["type"]>(["review", "file", "asset", "file.found", "files.found", "worktree.losses", "setups", "error", "fs.entries", "file.checked", "launch.consumed", "subagent.loaded", "mcp.server.saved", "devices.state"])
+const CORRELATED = new Set<CoreMessage["type"]>(["review", "file", "asset", "file.found", "files.found", "worktree.losses", "setups", "error", "fs.entries", "file.checked", "launch.consumed", "subagent.loaded", "mcp.server.saved", "devices.state", "terminal.screen"])
 
 const STOP_DELAY_MS = 20
 // Exhaustive classification so every existing and future ClientMessage must choose whether remote devices may invoke it.
@@ -61,7 +61,7 @@ const REMOTE_IGNORE = ["terminal.host", "widths.save"] as const satisfies readon
 const REMOTE_ALLOW = [
   "hello", "cancel", "settings.update", "project.get", "mcp.get", "mcp.toggle",
   "agents.get", "usage.get", "agent.update", "agent.install", "agent.cancel", "thread.resume",
-  "terminal.open", "terminal.resize", "terminal.clear",
+  "terminal.open", "terminal.resize", "terminal.clear", "terminal.read",
   "commands.save", "commands.remove", "commands.run", "commands.stop",
   "review.get", "tab.reopen", "tabs.save", "thread.load", "thread.older", "window.focus",
   "file.find", "file.read", "asset.get", "fs.list", "file.check", "core.status",

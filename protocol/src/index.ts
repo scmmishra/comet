@@ -39,9 +39,11 @@ export const DELETE_RETITLES = "delete-retitles"
 export const PARTIAL_LAYOUTS = "partial-layouts"
 // A client that lists this in its hello knows the permission mode `plan`. Any other reads `default` in its place.
 export const PLAN_MODE = "plan-mode"
+// A core that lists this answers `terminal.read`.
+export const TERMINAL_READ = "terminal-read"
 // A core that lists `thread-load` answers `thread.load`. A core that lists `thread-pages` sends a thread in pages.
 // A core that lists `send-client-id` echoes a client's `clientId` on `session.send` user items, queue entries, and `session.unsent`.
-export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE, PROJECT_MODELS, FORK_SUBAGENT, PARTIAL_LAYOUTS, DELETE_RETITLES, PLAN_MODE] as const
+export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE, PROJECT_MODELS, FORK_SUBAGENT, PARTIAL_LAYOUTS, DELETE_RETITLES, PLAN_MODE, TERMINAL_READ] as const
 
 export interface ProtocolRange {
   readonly min: number
@@ -823,6 +825,8 @@ export type ClientMessage =
   | { readonly type: "terminal.resize"; readonly id: string; readonly cols: number; readonly rows: number }
   | ({ readonly type: "terminal.host" } & TerminalHost)
   | { readonly type: "terminal.clear"; readonly id: string }
+  // Reads a terminal without opening it, so its size, its views and its program notice nothing. `rev` is the last one the core sent.
+  | { readonly type: "terminal.read"; readonly id: string; readonly rev?: number; readonly reqId?: string }
   | { readonly type: "commands.save"; readonly project: string; readonly name: string; readonly processes: readonly CommandProcess[]; readonly replacing: readonly string[]; readonly reqId?: string }
   | { readonly type: "commands.remove"; readonly project: string; readonly ids: readonly string[]; readonly reqId?: string }
   | { readonly type: "commands.run"; readonly project: string; readonly ids: readonly string[] }
@@ -1070,6 +1074,9 @@ export type CoreMessage =
   // The folder the tab's thread moves to once its turn ends. No `project` means no move waits.
   | { readonly type: "tab.moving"; readonly tabId: string; readonly project?: string }
   | { readonly type: "files.found"; readonly project: string; readonly query: string; readonly paths: readonly string[]; readonly reqId?: string }
+  // `text` holds the last rows, with a "\n" between two. Its only codes are styles, `ESC [ 0 ; ... m`. Each replaces the
+  // one before, and none goes past its row. With `unchanged`, `rev` is the one the client sent and `text` is empty.
+  | { readonly type: "terminal.screen"; readonly id: string; readonly rev: number; readonly unchanged?: boolean; readonly cols: number; readonly rows: number; readonly running: boolean; readonly text: string; readonly reqId?: string }
   | { readonly type: "terminal.exit"; readonly id: string; readonly code: number; readonly killed: boolean; readonly stopped?: boolean }
   | { readonly type: "session.event"; readonly tabId: string; readonly event: ThreadEvent }
   | { readonly type: "session.rows"; readonly tabId: string; readonly rows: readonly ThreadRow[] }

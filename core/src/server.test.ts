@@ -807,6 +807,11 @@ test("enforces local-only privilege boundary on remote connections and drives po
   await Bun.sleep(20)
   expect(remoteMsgs.filter((m) => m.type === "error")).toHaveLength(7)
 
+  rws.send(JSON.stringify({ type: "terminal.read", id: "command-never-ran", reqId: "req-tr" } satisfies ClientMessage))
+  const answer = () => remoteMsgs.find((m) => "reqId" in m && m.reqId === "req-tr")
+  await until(() => answer() !== undefined)
+  expect(answer()).toEqual({ type: "terminal.screen", id: "command-never-ran", rev: 0, cols: 120, rows: 30, running: false, text: "", reqId: "req-tr" })
+
   local.send({ type: "devices.toggle", enabled: false })
   await until(() => remoteClose === 4003 && powerKills >= 1)
   local.close()

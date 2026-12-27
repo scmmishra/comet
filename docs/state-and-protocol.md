@@ -101,6 +101,14 @@ Each device keeps this state. It never goes through the core.
 - Ghostty's snapshot format 1 has no compatibility promise, so a snapshot is named by the Ghostty commit `vt/ghostty.env` pins. The shim gets it from `vt/build.sh` and `native/build.rs`.
 - When a program ends, the core writes how it ended into the terminal, and sends it as output. So every screen and every later snapshot holds the same lines. A client writes that line itself only for a core whose `welcome` does not list `terminal-answers`.
 
+## Reading a terminal
+
+- A client that cannot draw a terminal sends `terminal.read` with its `id`, only if the core's `welcome` lists `terminal-read`. The core answers `terminal.screen`, to that client alone. A read opens nothing: the terminal keeps its size, its views and its flow, and its output does not start to come.
+- The id is a terminal of a tab, or the `terminal` of a command in the `commands` part of a project, which may be in no tab. A terminal that the core does not hold, such as one of a command that never ran, answers with `rev` 0, `running: false` and an empty `text`.
+- `text` holds the last 500 rows of the screen in use and its history, one line for each row, without the blank rows at the end. A row that wrapped is more than one line.
+- The only codes in `text` are styles, `ESC [ 0 ; ... m`. Each starts with 0, so it replaces the style before it, and none goes on past the end of its line. The 256 palette colours keep their numbers, as `38;5;n`, `48;5;n` and `58;5;n`. A client draws 0 to 15 in its own colours. An underline that is not a plain one is `4:2` to `4:5`.
+- `rev` changes each time the screen may have changed. A client that sends the last one back gets `unchanged: true` and an empty `text` if it did not. `cols`, `rows` and `running` are right in every answer.
+
 ## Core lifecycle
 
 - A welcome with the `core-control` feature accepts `core.status` and `core.stop`. `comet core` uses them.

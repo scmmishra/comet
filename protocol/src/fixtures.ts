@@ -246,6 +246,8 @@ export const CORE_MESSAGES = [
   { type: "launch.consumed", dir: "/Users/me/code/web", prompt: "Fix the login bug", reqId: "req-14" },
   { type: "launch.consumed", dir: "/Users/me/gone", error: "Comet cannot open /Users/me/gone: it is not a folder.", reqId: "req-15" },
   { type: "file.found", project: "/Users/me/code/web", path: "login.ts", file: "/Users/me/code/web/src/login.ts" },
+  { type: "terminal.screen", id: "command-1", rev: 1765400000042, cols: 120, rows: 30, running: true, text: "$ bun test\n\u001b[0;1;38;5;1m1 fail\u001b[0m", reqId: "req-17" },
+  { type: "terminal.screen", id: "command-1", rev: 1765400000042, unchanged: true, cols: 120, rows: 30, running: false, text: "", reqId: "req-18" },
   { type: "terminal.exit", id: "term-1", code: 129, killed: true },
   { type: "terminal.exit", id: "command-1", code: 143, killed: true, stopped: true },
   {
@@ -520,6 +522,7 @@ export const CLIENT_MESSAGES = [
   { type: "terminal.resize", id: "term-1", cols: 100, rows: 30 },
   { type: "terminal.host", colors: { foreground: "#1c1d20", background: "#ffffff", palette: ["#000000", "#cd3131", "#00bc00", "#949800", "#0451a5", "#bc05bc", "#0598bc", "#555555", "#666666", "#cd3131", "#14ce14", "#b5ba00", "#0451a5", "#bc05bc", "#0598bc", "#a5a5a5"] }, cell: { width: 14, height: 30 }, dark: false },
   { type: "terminal.clear", id: "term-1" },
+  { type: "terminal.read", id: "command-1", rev: 1765400000042, reqId: "req-17" },
   { type: "review.get", tabId: "tab-1", scope: "git" },
   { type: "file.find", project: "/Users/me/code/web", path: "login.ts" },
   { type: "file.read", project: "/Users/me/code/web", path: "src/login.ts" },

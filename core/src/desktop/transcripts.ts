@@ -101,7 +101,7 @@ export class Transcripts {
   }
   handoffSourceAgent(handoff: Handoff): AgentId { return this.resolveHandoffSource(handoff.from)?.agent ?? refAgent(handoff.from) }
   async handedOver(tabId: string) { const h = this.store.threadRow(tabId)?.handoff; return h ? this.before(this.store.projectOf(tabId), h) : [] }
-  message(tabId: string, items: readonly ThreadItem[]): CoreMessage {
+  message(tabId: string, items: readonly ThreadItem[]): Extract<CoreMessage, { type: "session.history" }> {
     const row = this.store.threadRow(tabId)
     return { type: "session.history", tabId, items, ...(row?.context ? { context: row.context } : {}), ...this.store.forkSource(row) }
   }
