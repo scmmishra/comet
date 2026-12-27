@@ -1,4 +1,5 @@
 
+use crate::account::ProjectSave;
 use crate::agents::{mark, state_label, status_line};
 use crate::confirm::question;
 use crate::format;
@@ -187,6 +188,7 @@ impl Comet {
         if let Some(draft) = self.settings.drafts.values_mut().find(|draft| draft.request.as_deref() == Some(req_id)) {
             draft.saved = Saved::Refused;
         }
+        self.account.project_saves.retain(|save| save.req_id != req_id);
     }
 
     pub fn set_theme(&self, theme: &str) {
@@ -209,10 +211,12 @@ impl Comet {
         self.account.settings.as_ref().and_then(|s| s.projects.get(dir).cloned()).unwrap_or_default()
     }
 
-    fn save_project(&self, dir: &str, req_id: Option<String>, change: impl FnOnce(&mut ProjectSettings)) {
-        let mut settings = self.project_settings(dir);
+    fn save_project(&mut self, dir: &str, req_id: String, change: impl FnOnce(&mut ProjectSettings)) {
+        let unanswered = self.account.project_saves.iter().rfind(|save| save.dir == dir);
+        let mut settings = unanswered.map_or_else(|| self.project_settings(dir), |save| save.settings.clone());
         change(&mut settings);
-        self.tell(ClientMessage::SettingsUpdate { change: json!({ "project": { "dir": dir, "settings": settings } }), req_id });
+        self.tell(ClientMessage::SettingsUpdate { change: json!({ "project": { "dir": dir, "settings": settings } }), req_id: Some(req_id.clone()) });
+        self.account.project_saves.push(ProjectSave { req_id, dir: dir.to_owned(), settings });
     }
 
     fn toggle_select(&mut self, key: &str) {
@@ -618,7 +622,7 @@ fn projects(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
         let settings = s.project_settings(dir);
         let save_dir = dir.clone();
         let name = field(s, k, format!("name:{dir}"), settings.name.clone().unwrap_or_default(), format::project_name(dir), "Project name", move |s, typed, id| {
-            s.save_project(&save_dir, Some(id), |p| p.name = (!typed.is_empty()).then_some(typed));
+            s.save_project(&save_dir, id, |p| p.name = (!typed.is_empty()).then_some(typed));
         });
         let initial = s.account.project_label(dir).chars().next().unwrap_or(' ').to_uppercase().to_string();
         let swatches = row().gap(6.0).role("radiogroup").label("Project color").children(PROJECT_COLORS.iter().map(|color| {
@@ -632,7 +636,10 @@ fn projects(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
                 .checked(picked)
                 .label(*color)
                 .help(format!("{}{}", color[..1].to_uppercase(), &color[1..]))
-                .on_press(move |s: &mut Comet| s.save_project(&dir, None, |p| p.color = Some(color.to_string())))
+                .on_press(move |s: &mut Comet| {
+                    let id = s.next_req_id();
+                    s.save_project(&dir, id, |p| p.color = Some(color.to_string()));
+                })
                 .child(crate::shell::avatar(&initial, color, 24.0, k));
             if picked { swatch.border(2.0, k.c.text_accent) } else { swatch }
         }));
@@ -1041,7 +1048,8 @@ fn icon_picker(s: &Comet, dir: &str, current: Option<&str>, k: &Kit, layer: &mut
         let dir = dir.to_owned();
         move |s: &mut Comet| {
             let icon = icon.clone();
-            s.save_project(&dir, None, |p| p.icon = icon);
+            let id = s.next_req_id();
+            s.save_project(&dir, id, |p| p.icon = icon);
             s.settings.icon_picker = None;
         }
     };
@@ -1139,8 +1147,8 @@ mod tests {
 
     #[test]
     fn a_project_change_keeps_the_settings_it_does_not_touch() {
-        let s = comet();
-        s.save_project("/code/web", None, |p| p.name = Some("Web".into()));
+        let mut s = comet();
+        s.save_project("/code/web", "r-1".into(), |p| p.name = Some("Web".into()));
         let sent = s.sent();
         let change = sent.iter().find(|m| m["type"] == "settings.update").expect("a settings update");
         assert_eq!(change["change"], json!({ "project": { "dir": "/code/web", "settings": { "name": "Web", "color": "blue", "icon": "web.png" } } }));
@@ -1388,6 +1396,68 @@ mod tests {
         click(&mut rt, "tab-u");
         back(&mut rt, json!({ "/code/y": { "color": "green" } }));
         assert_eq!(saves(&rt), [json!({ "type": "settings.update", "change": { "project": { "dir": "/code/y", "settings": { "name": "Ava", "color": "green" } } } })]);
+    }
+
+    /// What the core sends after each save it takes, in order.
+    fn answer(rt: &mut Runtime<Comet>, project: serde_json::Value) {
+        get(rt, message(json!({ "type": "settings", "settings": { "appearance": { "theme": "dark", "fontSize": 14 }, "threads": { "agent": "claude", "followUp": "steer" }, "agents": {}, "projects": { "/code/y": project } } })));
+    }
+
+    fn project_saves(rt: &Runtime<Comet>) -> Vec<(String, serde_json::Value)> {
+        requests(rt).into_iter().map(|(id, save)| (id.expect("a project save has an id"), save["change"]["project"]["settings"].clone())).collect()
+    }
+
+    fn click_at_once(rt: &mut Runtime<Comet>, label: &str) {
+        let [x, y, w, h] = rt.elements().into_iter().rev().find(|e| !e.exiting && e.label.as_deref() == Some(label)).unwrap().rect;
+        rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        settle(rt);
+    }
+
+    #[test]
+    fn a_color_clicked_right_after_a_typed_name_keeps_both_whatever_the_core_has_answered() {
+        for click_on in [click_at_once as fn(&mut Runtime<Comet>, &str), press_on] {
+            let mut rt = typing("projects", "Project name", "Ava");
+            click_on(&mut rt, "green");
+            let first = project_saves(&rt);
+            assert_eq!(first.len(), 2);
+            assert_eq!(first[1].1, json!({ "name": "Ava", "color": "green" }));
+
+            answer(&mut rt, first[0].1.clone());
+            click_on(&mut rt, "red");
+            let second = project_saves(&rt);
+            assert_eq!(second[0].1, json!({ "name": "Ava", "color": "red" }), "the core has answered only the first save");
+
+            answer(&mut rt, first[1].1.clone());
+            answer(&mut rt, second[0].1.clone());
+            answer(&mut rt, json!({ "name": "Web", "color": "red", "icon": "web.png" }));
+            click_on(&mut rt, "blue");
+            assert_eq!(project_saves(&rt)[0].1, json!({ "name": "Web", "color": "blue", "icon": "web.png" }), "another client's change stays");
+        }
+    }
+
+    #[test]
+    fn a_project_save_builds_on_no_change_the_core_refused_or_lost() {
+        let refused: Way = ("refused", |rt| {
+            let id = project_saves(rt).remove(0).0;
+            get(rt, message(json!({ "type": "error", "message": "The disk is full.", "reqId": id })));
+        });
+        let lost: Way = ("lost", |rt| {
+            let _ = project_saves(rt);
+            get(rt, Event::Reconnecting { reason: "restarting".into(), attempt: 1 });
+            back(rt, json!({ "/code/y": { "name": "Web" } }));
+        });
+        for (way, end) in [refused, lost] {
+            let mut rt = on_page("projects");
+            answer(&mut rt, json!({ "name": "Web" }));
+            press_on(&mut rt, "green");
+            end(&mut rt);
+            rt.update(|s, _| {
+                let id = s.next_req_id();
+                s.save_project("/code/y", id, |p| p.icon = Some("web.png".into()));
+            });
+            assert_eq!(project_saves(&rt)[0].1, json!({ "name": "Web", "icon": "web.png" }), "{way}");
+        }
     }
 
     #[test]

@@ -5,9 +5,18 @@ const DEFAULT_TEXT_SIZE: f32 = 14.0;
 pub const DEFAULT_AGENT: &str = "claude";
 pub const DEFAULT_MODEL: &str = "default";
 
+pub struct ProjectSave {
+    pub req_id: String,
+    pub dir: String,
+    pub settings: ProjectSettings,
+}
+
 #[derive(Default)]
 pub struct Account {
     pub settings: Option<CometSettings>,
+    /// The project saves the core has not answered, oldest first. A project is saved whole, so a save built on
+    /// `settings` alone would undo these.
+    pub project_saves: Vec<ProjectSave>,
     pub last_appearance: LastAppearance,
     pub agents: Vec<AgentInfo>,
 }
@@ -15,6 +24,9 @@ pub struct Account {
 impl Account {
     pub fn take_settings(&mut self, settings: CometSettings) {
         self.last_appearance.heard(&settings.appearance);
+        if self.project_saves.first().is_some_and(|save| settings.projects.get(&save.dir) == Some(&save.settings)) {
+            self.project_saves.remove(0);
+        }
         self.settings = Some(settings);
     }
 

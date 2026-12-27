@@ -213,6 +213,7 @@ impl Comet {
         self.worktrees.forget_moves();
         self.plugins.forget_asked();
         self.forget_subagent_load();
+        self.account.project_saves.clear();
         self.start.forget_read();
         self.resync_folder_picker();
         self.sync_panel();
