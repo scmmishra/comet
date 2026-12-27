@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { DEFAULT_MODEL, PERMISSION_MODES } from "@comet/protocol"
 import { ModelCatalog, modelName, modelOptions, turnModel } from "./models"
+import type { CodexConfig, CodexModel } from "./protocol"
 import { AppServer } from "./server"
 import { fakeAppServer, MODELS } from "./test-app-server"
 
@@ -35,6 +36,18 @@ test("lists Codex's default first, then every model Codex shows", () => {
 test("describes Default by the model in Codex's config, which it runs", () => {
   expect(modelOptions(MODELS, { model: "gpt-6-luna" })[0]).toEqual({ value: DEFAULT_MODEL, label: "Default", runs: "GPT-6-Luna", description: "GPT-6-Luna model", efforts: ["low", "high"], defaultEffort: "high", fast: false, permissionModes: PERMISSION_MODES })
   expect(modelOptions(MODELS, { model: "gpt-7" })[0]).toMatchObject({ value: DEFAULT_MODEL, label: "Default", runs: "gpt-7", description: "The model set in Codex's config" })
+})
+
+test("says which models run Fast when a tab picks no speed", () => {
+  const speeds = (models: readonly CodexModel[], config?: CodexConfig) => modelOptions(models, config).map((o) => [o.value, o.defaultFast])
+  const none = [["default", undefined], ["gpt-6.1-sol", undefined], ["gpt-6-luna", undefined]]
+  expect(speeds(MODELS)).toEqual(none)
+  for (const service_tier of ["fast", "priority"]) expect(speeds(MODELS, { service_tier })).toEqual([["default", true], ["gpt-6.1-sol", true], ["gpt-6-luna", undefined]])
+  for (const service_tier of ["default", "flex"]) expect(speeds(MODELS, { service_tier })).toEqual(none)
+  const tiered = [{ ...MODELS[0]!, defaultServiceTier: "priority" }]
+  expect(speeds(tiered)).toEqual([["default", true], ["gpt-6.1-sol", true]])
+  expect(speeds(tiered, { model: "gpt-7" })).toEqual([["default", undefined], ["gpt-6.1-sol", true]])
+  expect(speeds(tiered, { service_tier: "default" })).toEqual([["default", undefined], ["gpt-6.1-sol", undefined]])
 })
 
 test("names the model, effort and speed of every turn, so a tab set back to Default runs the default", () => {

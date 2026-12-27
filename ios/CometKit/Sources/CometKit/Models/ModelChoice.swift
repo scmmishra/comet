@@ -34,6 +34,12 @@ public struct ModelChoice: Sendable, Equatable {
         effort ?? option?.defaultEffort
     }
 
+    // As the Mac app's `models::runs_fast`.
+    public func isFast(of option: ModelOption?) -> Bool {
+        guard let option else { return fast == true }
+        return option.fast && (fast ?? option.defaultFast ?? false)
+    }
+
     // A thread that starts on an agent takes that agent's defaults, as the Mac app's `tabs::on_agent`.
     public static func starting(on agent: AgentId, info: AgentInfo?, defaults: AgentDefaults?) -> ModelChoice {
         let model = defaults?.model ?? defaultModel

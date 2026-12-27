@@ -1318,7 +1318,7 @@ public final class CometStore {
     }
 
     public func isFast(for tab: TabInfo) -> Bool {
-        tab.fast == true && (agent(tab.agent)?.model(tab.model)?.fast ?? true)
+        modelChoice(for: tab).isFast(of: agent(tab.agent)?.model(tab.model))
     }
 
     public func setPermissionMode(tabId: String, _ mode: PermissionMode) {

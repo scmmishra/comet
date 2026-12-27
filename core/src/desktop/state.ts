@@ -24,7 +24,7 @@ export const refSession = (ref: string) => ref.slice(ref.indexOf("\n") + 1)
 export const refAgent = (ref: string) => ref.slice(0, ref.indexOf("\n")) as AgentId
 export const handOffAgain = ({ toModel: _, ...handoff }: Handoff): Handoff => handoff
 
-export const sameRunSettings = (a: RunSettings, b: RunSettings) => a.model === b.model && a.effort === b.effort && !!a.fast === !!b.fast && a.permissionMode === b.permissionMode
+export const sameRunSettings = (a: RunSettings, b: RunSettings) => a.model === b.model && a.effort === b.effort && a.fast === b.fast && a.permissionMode === b.permissionMode
 
 export const windowStatePath = () => join(instanceHome(), "window.json")
 

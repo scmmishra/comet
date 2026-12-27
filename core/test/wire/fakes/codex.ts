@@ -366,6 +366,12 @@ async function runTurn(thread: FakeThreadRecord, params: Record<string, unknown>
       return
     }
 
+    if (directive.kind === "speed") {
+      emitReply(`Speed: ${params.serviceTier ?? "standard"}`)
+      emitCompletedTurn(thread, turnId, items, startedAt, "completed")
+      return
+    }
+
     if (directive.kind === "delay") {
       await Bun.sleep(directive.ms)
       emitReply(`Reply: ${directive.text}`)
@@ -399,7 +405,7 @@ async function handleRequest(id: number | string, method: string, params: Record
     case "account/rateLimits/read":
       return sendResult(id, { rateLimits: { limitId: "codex", limitName: null, primary: null, secondary: null } })
     case "config/read":
-      return sendResult(id, { config: {}, layers: null })
+      return sendResult(id, { config: JSON.parse(process.env.FAKE_CODEX_CONFIG ?? "{}"), layers: null })
     case "model/list":
       return sendResult(id, { data: MODELS, nextCursor: null })
     case "thread/loaded/list":

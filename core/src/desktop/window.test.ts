@@ -3070,11 +3070,11 @@ test("a running session takes its tab's new settings", async () => {
   const project = tempFolder("configure")
   const { window, claude } = openWithAgents({ tabs: [tab("a", project)], threads: {}, recent: [] })
   await send(window, "a", "Go")
-  await saveTabs(window, [{ ...tab("a", project), title: "Renamed", fast: false }], "a")
+  await saveTabs(window, [{ ...tab("a", project), title: "Renamed" }], "a")
   expect(claude.calls).toEqual(["send Go"])
-  const changes = [{ model: "new" }, { model: "new", effort: "high" }, { model: "new", effort: "high", fast: true }, { model: "new", effort: "high", fast: true, permissionMode: "auto" }] as const
+  const changes = [{ fast: false }, { model: "new" }, { model: "new", effort: "high" }, { model: "new", effort: "high", fast: true }, { model: "new", effort: "high", fast: true, permissionMode: "auto" }] as const
   for (const change of changes) await saveTabs(window, [{ ...tab("a", project), ...change }], "a")
-  expect(claude.calls).toEqual(["send Go", "configure new", "configure new", "configure new", "configure new"])
+  expect(claude.calls).toEqual(["send Go", "configure default", "configure new", "configure new", "configure new", "configure new"])
 })
 
 test("a plugin's key opened in another project starts a thread of its own", async () => {

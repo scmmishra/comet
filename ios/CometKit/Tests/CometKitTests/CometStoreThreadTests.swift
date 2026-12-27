@@ -290,6 +290,20 @@ struct CometStoreThreadTests {
         #expect(!store.isFast(for: store.tabs[0]))
     }
 
+    @Test func `a tab with no speed picked shows the speed its model runs at, and Standard turns Fast off`() throws {
+        let store = try store()
+        store.handleConnectionEvent(.connected(mac: PairedMac(deviceId: "d", deviceName: "iPhone", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s"), coreVersion: "1", home: "/Users/me"))
+        store.sentForTesting = []
+        let models = #"{"id":"codex","models":[{"value":"gpt-5-codex","label":"GPT-5 Codex","description":"","efforts":[],"fast":true,"defaultFast":true,"permissionModes":["default"]}]}"#
+        store.handleIncoming(.agentPatch(try JSONDecoder().decode(AgentPatch.self, from: Data(models.utf8))))
+        store.pickModel(tabId: "t1", agent: .codex, model: "gpt-5-codex")
+        #expect(store.tabs[0].fast == nil)
+        #expect(store.isFast(for: store.tabs[0]))
+        store.setFast(tabId: "t1", false)
+        #expect(store.tabs[0].fast == false)
+        #expect(!store.isFast(for: store.tabs[0]))
+    }
+
     @Test func `sendDraft keeps text and images while reconnecting and session.unsent restores before existing draft`() throws {
         let store = try store()
         let img = ImageAttachment(mediaType: "image/png", data: "YQ==")

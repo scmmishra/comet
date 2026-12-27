@@ -319,6 +319,7 @@ export interface RunSettings {
   readonly agent: AgentId
   readonly model: string
   readonly effort?: Effort
+  /** Absent when no speed is picked, so the model's `defaultFast` applies. False is Standard. */
   readonly fast?: boolean
   readonly permissionMode: PermissionMode
 }
@@ -331,6 +332,8 @@ export interface ModelOption {
   readonly efforts: readonly Effort[]
   readonly defaultEffort?: Effort
   readonly fast: boolean
+  /** This model runs in Fast mode when no speed is picked. */
+  readonly defaultFast?: boolean
   readonly permissionModes: readonly PermissionMode[]
   readonly older?: boolean
 }

@@ -115,6 +115,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On iPhone and iPad, a search of your threads also shows the matches in a project you collapsed. The project is collapsed again when the search ends. Before, only the project's name showed.
 - An MCP server that crashes connects again the next time an agent uses it. One that cannot connect is tried again after 30 seconds. Before, the agent got the same old error until you opened the Extensions menu or turned the server off and on. A call that was running in the crash is not sent again, and a server that needs you to sign in waits for you.
 - On the Mac, a failed server in Settings → MCP servers has a Retry button.
+- The model picker shows the speed Codex really runs at, on the Mac, iPhone and iPad. If your Codex settings turn Fast mode on, a new tab says Fast. Picking Standard turns Fast mode off from the next message, in an open thread too.
 
 ## 0.7.1
 

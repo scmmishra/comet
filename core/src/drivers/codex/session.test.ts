@@ -1447,6 +1447,23 @@ test("runs Default on the model, effort and speed in Codex's config, read once p
   expect(s.codex.sent("turn/start")[0]).toMatchObject({ model: "gpt-6-luna", effort: "low", serviceTier: "priority" })
 })
 
+test("each turn of an open thread runs at the picked speed, and at the one in Codex's config when none is picked", async () => {
+  for (const [service_tier, unpicked] of [["fast", "priority"], [undefined, null]] as const) {
+    const s = setup()
+    s.codex.answer("config/read", { config: { service_tier }, layers: null })
+    for (const fast of [undefined, false, true, undefined]) {
+      await s.session.configure({ ...SETTINGS, ...(fast === undefined ? {} : { fast }) })
+      s.session.send("Hello")
+      const turns = s.codex.sent("turn/start").length
+      await until(() => s.codex.sent("turn/start").length > turns)
+      s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress") })
+      s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+      await until(() => !s.session.busy)
+    }
+    expect(s.codex.sent("turn/start").map((sent) => sent.serviceTier)).toEqual([unpicked, null, "priority", unpicked])
+  }
+})
+
 const hookRun = (eventName: string, status: string, entries: readonly { kind: string; text: string }[]) => ({ threadId: THREAD, turnId: TURN, run: { eventName, status, entries } })
 
 test("shows why a hook stopped a turn that had no answer as an error", async () => {

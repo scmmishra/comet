@@ -313,6 +313,25 @@ describe("Wire Protocol v2 black-box suite", () => {
     client.assertConsistent("t1")
   }, 15_000)
 
+  test("Journey 7d: says which speed Codex's settings give, and turns Fast off in an open thread when Standard is picked", async () => {
+    world = await startWireWorld(undefined, { extraEnv: { FAKE_CODEX_CONFIG: JSON.stringify({ service_tier: "fast" }) } })
+    const client = await world.connect()
+    const models = () => client.agents.get("codex")?.models ?? []
+    await client.waitFor(() => models().length > 0, 8000, "Codex's models")
+    expect(models().map((m) => [m.value, m.fast, m.defaultFast])).toEqual([["default", true, true], ["gpt-6.1-sol", true, true], ["gpt-6-luna", false, undefined]])
+
+    const speeds = () => textMessages(client.tab("t1").items).filter((m) => m.done).map((m) => m.text)
+    const run = async (picked: Partial<TabInfo>, turns: number) => {
+      client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world!.repoDir, ...picked })], active: "t1" })
+      client.send({ type: "session.send", tabId: "t1", text: "[speed]" })
+      await client.waitFor(() => !client.tab("t1").busy && speeds().length === turns, 8000, `turn ${turns}`)
+    }
+    await run({}, 1)
+    await run({ fast: false }, 2)
+    await run({ fast: true }, 3)
+    expect(speeds()).toEqual(["Speed: priority", "Speed: standard", "Speed: priority"])
+  }, 15_000)
+
   test("Journey 8: exchanges binary PTY frames with a live terminal session", async () => {
     world = await startWireWorld()
     const client = await world.connect()

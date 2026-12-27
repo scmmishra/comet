@@ -420,6 +420,8 @@ pub struct ModelOption {
     pub efforts: Vec<String>,
     pub default_effort: Option<String>,
     pub fast: bool,
+    #[serde(default)]
+    pub default_fast: bool,
     pub permission_modes: Vec<String>,
     #[serde(default)]
     pub older: bool,
