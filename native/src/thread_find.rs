@@ -1,6 +1,7 @@
+use crate::find::{FindKey, step};
 use crate::protocol::{ThreadItem, ThreadRow};
 use crate::shell::Comet;
-use rune::{El, Key, KeyEvent, TextEdit, Tx};
+use rune::{El, KeyEvent, TextEdit, Tx};
 use rune_kit::Kit;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -90,7 +91,7 @@ impl Comet {
         self.threads.find.as_ref().filter(|find| find.tab == tab)
     }
 
-    pub fn open_thread_find(&mut self, tx: &mut Tx) {
+    fn open_thread_find(&mut self, tx: &mut Tx) {
         let Some(tab) = self.workspace.active.clone().filter(|tab| self.threads.shown(tab)) else { return };
         if self.thread_find(&tab).is_none() {
             self.threads.find = Some(ThreadFind {
@@ -122,16 +123,7 @@ impl Comet {
 
     fn thread_find_step(&mut self, forward: bool, tx: &mut Tx) {
         let Some(find) = &mut self.threads.find else { return };
-        let count = find.matches.len();
-        if count == 0 {
-            return;
-        }
-        find.current = Some(match (find.current, forward) {
-            (None, true) => 0,
-            (None, false) => count - 1,
-            (Some(at), true) => (at + 1) % count,
-            (Some(at), false) => (at + count - 1) % count,
-        });
+        find.current = step(find.current, find.matches.len(), forward);
         self.show_current(tx);
     }
 
@@ -175,12 +167,13 @@ impl Comet {
         moved
     }
 
-    fn thread_find_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        let opens = event.key == Key::Command('f') && event.mods.cmd && !(event.mods.shift || event.mods.alt || event.mods.ctrl);
-        if opens {
-            self.open_thread_find(tx);
+    pub fn thread_find_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        match FindKey::of(event) {
+            Some(FindKey::Open) => self.open_thread_find(tx),
+            Some(FindKey::Step { forward }) if self.workspace.active.as_deref().is_some_and(|tab| self.thread_find(tab).is_some()) => self.thread_find_step(forward, tx),
+            _ => return false,
         }
-        opens
+        true
     }
 }
 
@@ -229,7 +222,7 @@ pub fn over_lane(bar: El, lane: Option<crate::cards::Lane>) -> El {
 
 #[cfg(test)]
 mod tests {
-    use crate::keyboard::tests::{get, message, press, settle, type_words, window};
+    use crate::keyboard::tests::{click, get, message, press, settle, type_words, window};
     use crate::shell::Comet;
     use rune::{Key, KeyEvent, Mods, Runtime};
     use serde_json::json;
@@ -291,6 +284,37 @@ mod tests {
         assert!(rt.find(super::BAR).is_none());
         assert!(rt.find(super::CURRENT).is_none(), "the marks go with the bar");
         assert_eq!(rt.presented_focus_key(), Some(crate::keyboard::COMPOSER));
+    }
+
+    fn next(rt: &mut Runtime<Comet>, shift: bool) {
+        rt.key(KeyEvent { key: Key::Command('g'), mods: Mods { cmd: true, shift, ..Mods::default() } });
+        settle(rt);
+    }
+
+    #[test]
+    fn command_g_steps_from_the_bar_the_thread_and_the_composer_while_the_bar_is_open() {
+        let mut rt = window();
+        long_thread(&mut rt);
+        next(&mut rt, false);
+        assert!(rt.find(super::BAR).is_none(), "with no search there is nothing to step through");
+        find(&mut rt);
+        type_words(&mut rt, "question");
+        assert_eq!(found(&rt), "40 of 40");
+        next(&mut rt, false);
+        assert_eq!(found(&rt), "1 of 40", "around the end");
+        next(&mut rt, true);
+        assert_eq!(found(&rt), "40 of 40");
+        for (from, wanted) in [("thread-t", "39 of 40"), (crate::keyboard::COMPOSER, "38 of 40")] {
+            click(&mut rt, from);
+            next(&mut rt, true);
+            assert_eq!(found(&rt), wanted, "after a click in {from}");
+            assert!(in_view(&rt));
+        }
+        rt.update(|s, _| s.edit(|w| w.active = Some("u".into())));
+        next(&mut rt, true);
+        rt.update(|s, _| s.edit(|w| w.active = Some("t".into())));
+        settle(&mut rt);
+        assert_eq!(found(&rt), "38 of 40", "another tab's thread is not the one it searches");
     }
 
     #[test]

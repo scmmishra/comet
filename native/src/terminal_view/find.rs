@@ -1,8 +1,9 @@
 
 use super::key;
+use crate::find::FindKey;
 use crate::shell::Comet;
 use crate::terminal::{Found, Screen};
-use rune::{El, Key, KeyEvent, TextEdit, Tx};
+use rune::{El, KeyEvent, TextEdit, Tx};
 use rune_kit::Kit;
 
 const FIELD: &str = "find-in-terminal";
@@ -28,13 +29,9 @@ impl Comet {
     }
 
     pub(super) fn find_key(&mut self, id: &str, event: &KeyEvent, tx: &mut Tx) -> bool {
-        let mods = event.mods;
-        if !mods.cmd || mods.ctrl || mods.alt {
-            return false;
-        }
-        match &event.key {
-            Key::Command('f') if !mods.shift => self.open_find(id, tx),
-            Key::Command('g' | 'G') if self.terminals.find.as_ref().is_some_and(|find| find.id == id) => self.find_step(!mods.shift),
+        match FindKey::of(event) {
+            Some(FindKey::Open) => self.open_find(id, tx),
+            Some(FindKey::Step { forward }) if self.terminals.find.as_ref().is_some_and(|find| find.id == id) => self.find_step(forward),
             _ => return false,
         }
         true

@@ -101,10 +101,9 @@ impl Comet {
 }
 
 pub fn on_key(s: &mut Comet, event: &KeyEvent, tx: &mut Tx) -> bool {
-    let Mods { cmd, ctrl, logo, shift, alt } = event.mods;
-    // ⌘F finds in the thread. A terminal with the keyboard takes it first, to find in itself. macOS sets `logo` with ⌘.
-    if event.key == Key::Command('f') && cmd && !(ctrl || shift || alt) && s.workspace.settings_page.is_none() {
-        s.open_thread_find(tx);
+    let Mods { cmd, ctrl, logo, .. } = event.mods;
+    // ⌘F and ⌘G find in the thread. A terminal with the keyboard takes them first, to find in itself.
+    if s.workspace.settings_page.is_none() && s.thread_find_key(event, tx) {
         return true;
     }
     // Some keyboards, such as the French one, type a number with Shift.

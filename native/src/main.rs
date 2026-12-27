@@ -19,6 +19,7 @@ mod diff;
 mod diff_view;
 mod extensions;
 mod file_search;
+mod find;
 mod folder_picker;
 mod format;
 mod icons;

@@ -7,6 +7,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 ### New
 
 - On Mac, a subagent's steps now open up as they do in a thread. You see a command's output, an edit or a whole thought. A failed step shows in red, and notices show too.
+- On Mac, ⌘G goes to the next match while you search a thread, and ⇧⌘G to the one before, as in a terminal.
 
 ### Fixed
 
