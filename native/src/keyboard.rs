@@ -67,13 +67,17 @@ impl Comet {
     }
 }
 
+fn in_no_control(tx: &Tx) -> bool {
+    tx.focused().is_none_or(crate::panel::is_body)
+}
+
 impl Comet {
     pub fn let_go_of_field(&mut self, tab: &str) {
         self.keyboard.let_go = self.workspace.active.as_deref() == Some(tab);
     }
 
     fn hears_stray_keys(&self, tx: &Tx) -> Option<String> {
-        let free = tx.focused().is_none() && self.workspace.settings_page.is_none() && !self.keyboard.let_go;
+        let free = in_no_control(tx) && self.workspace.settings_page.is_none() && !self.keyboard.let_go;
         self.workspace.active.clone().filter(|_| free && matches!(self.status, CoreState::Ready | CoreState::Reconnecting { .. }))
     }
 
@@ -102,8 +106,8 @@ impl Comet {
 
 pub fn on_key(s: &mut Comet, event: &KeyEvent, tx: &mut Tx) -> bool {
     let Mods { cmd, ctrl, logo, .. } = event.mods;
-    // ⌘F and ⌘G find in the thread. A terminal with the keyboard takes them first, to find in itself.
-    if s.workspace.settings_page.is_none() && s.thread_find_key(event, tx) {
+    // ⌘F and ⌘G find in the thread, or in Review or a file with the keyboard. A terminal takes them before this.
+    if s.workspace.settings_page.is_none() && (tx.focus_within("panel") && s.pane_find_key(event, tx) || s.thread_find_key(event, tx) || s.pane_find_key(event, tx)) {
         return true;
     }
     // Some keyboards, such as the French one, type a number with Shift.
@@ -118,7 +122,7 @@ pub fn on_key(s: &mut Comet, event: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     match &event.key {
-        _ if tx.focused().is_some() => return false,
+        _ if !in_no_control(tx) => return false,
         Key::Escape => return s.workspace.active.clone().is_some_and(|tab| s.escape(&tab, tx.key_repeat())),
         // A key that types gives the composer the keyboard, so one still held here picked an answer.
         Key::Text(words) if !tx.key_repeat() && !words.chars().any(char::is_control) => {
@@ -173,7 +177,7 @@ pub fn poll(s: &mut Comet, tx: &mut Tx) {
     let started = s.threads.shown(&tab);
     let before = s.keyboard.at.replace((tab.clone(), started));
     let stayed = before.as_ref().is_some_and(|(was, _)| *was == tab);
-    let in_field = tx.focus_within("panel") && (s.types_in_plugin() || s.finds_in_terminal());
+    let in_field = tx.focus_within("panel") && (s.types_in_plugin() || s.finds_in_terminal() || tx.focus_within(crate::panel::find::BAR));
     s.keyboard.types_in = (in_field || s.keyboard.terminal.is_some()).then_some(tab);
     if let Some(id) = wanted {
         tx.focus(terminal_view::key(&id), false);
@@ -181,7 +185,7 @@ pub fn poll(s: &mut Comet, tx: &mut Tx) {
         tx.focus(COMPOSER, false);
     } else if had || lost {
         tx.focus(home, false);
-    } else if before.is_some_and(|(_, was)| was != started) && !tx.focus_within("panel") {
+    } else if before.is_some_and(|(_, was)| was != started) && (in_no_control(tx) || !tx.focus_within("panel")) {
         tx.focus(COMPOSER, false);
     }
 }

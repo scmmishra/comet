@@ -4,7 +4,7 @@ use crate::protocol::{HandoffEnd, StepKind, TextEdit, ThreadItem, ThreadRow, Vis
 use crate::shell::Comet;
 use crate::theme;
 use crate::cards::Lane;
-use crate::thread_find::{CURRENT, Marks, Part};
+use crate::thread_find::{Marks, Part};
 use crate::threads::Thread;
 use rune::{Color, El, GrowthSpec, Icon, Link, ScrollSpec, Span, Tx, col, el, icon, memo, row, text};
 use rune_kit::{ButtonVariant, CopyButton, Highlight, IconButton, IconButtonVariant, Kit, Spinner};
@@ -357,17 +357,13 @@ fn marked(words: El, k: &Kit, marks: &Marks, part: Part) -> El {
     marked_piece(words, k, marks, part, 0..usize::MAX)
 }
 
-/// Marks an element that draws only `piece` of a part's text.
 fn marked_piece(words: El, k: &Kit, marks: &Marks, part: Part, piece: Range<usize>) -> El {
-    words.text_highlights(marks.of(part).flat_map(|(ranges, current)| ranges.iter().map(move |r| (r, current))).filter_map(|(r, current)| {
-        let shown = r.start.max(piece.start)..r.end.min(piece.end);
-        let mark = (!shown.is_empty()).then(|| k.find_highlight(shown.start - piece.start..shown.end - piece.start, current))?;
-        Some(if current { mark.key(CURRENT) } else { mark })
-    }))
+    let marks = marks.of(part).flat_map(|(ranges, current)| ranges.iter().map(move |r| (r.clone(), current)));
+    crate::find::marked(words, k.find_highlight_colors(), marks, piece)
 }
 
 fn prose_marks(marks: &Marks, part: Part) -> impl Iterator<Item = (Vec<Range<usize>>, Highlight)> {
-    marks.of(part).map(|(ranges, current)| (ranges.to_vec(), if current { Highlight::current().key(CURRENT) } else { Highlight::new() }))
+    marks.of(part).map(|(ranges, current)| (ranges.to_vec(), crate::find::prose_mark(current)))
 }
 
 fn reply_images(c: &Ctx, id: &str) -> impl Fn(&str) -> Option<rune::Image> + 'static {

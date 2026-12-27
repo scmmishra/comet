@@ -1,4 +1,4 @@
-use crate::find::{FindKey, step};
+use crate::find::{CURRENT, FindKey, step};
 use crate::protocol::{StepKind, ThreadItem, ThreadRow, VisualPart};
 use crate::shell::Comet;
 use crate::thread_view::{AREA, DETAIL, STEPS, command_line, edit_lines, row_key};
@@ -11,7 +11,6 @@ use std::ops::Range;
 
 const FIELD: &str = "find-in-thread";
 const BAR: &str = "thread-find-bar";
-pub const CURRENT: &str = "find-current";
 const INSET: f32 = 8.0;
 
 /// Which of the texts an item draws holds a match, in the order it draws them.

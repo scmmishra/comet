@@ -552,7 +552,7 @@ fn diff_view(s: &Comet, plugin: &str, id: u64, k: &Kit) -> El {
                     diff.state.set_collapsed(f, !collapsed);
                 }
             };
-            crate::panel::diff_file_header(crate::theme::kit(dark), file, collapsed, toggle, None)
+            crate::panel::diff_file_header(crate::theme::kit(dark), file, collapsed, Vec::new(), toggle, None)
         })
         .syntax_theme(crate::theme::code_colors(dark))
         .code_font(crate::theme::mono(12.0))

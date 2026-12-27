@@ -559,6 +559,22 @@ impl DiffState {
         self.nav = Some(r);
     }
 
+    /// The lines the hunks of a file draw, a context line once.
+    pub fn lines(&self, file: usize) -> impl Iterator<Item = (LineRef, &str)> {
+        self.files[file].hunks.iter().flat_map(|h| &h.lines).filter_map(|l| {
+            let side = if l.kind == LineKind::Removed { Side::Old } else { Side::New };
+            Some((LineRef::new(side, l.number(side)?), l.text.as_str()))
+        })
+    }
+
+    /// Centres a line in the view keyed `view`, and scrolls sideways to the highlight keyed `mark` in it.
+    pub fn show_mark(&mut self, view: &str, file: usize, at: LineRef, mark: &str, tx: &mut Tx) {
+        self.set_collapsed(file, false);
+        let Some(&r) = self.row_of.get(&(file as u32, at.side, at.line)) else { return };
+        tx.scroll_center_in_instant(view, self.keys[r as usize].clone());
+        tx.scroll_into_view_in(view, mark);
+    }
+
     pub fn next_hunk(&mut self, forward: bool, tx: &mut Tx) -> bool {
         let from = self.position();
         let target = if forward {
