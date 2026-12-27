@@ -20,9 +20,10 @@ export function startPlugins(host: {
   const layouts = new Layouts(plugins, store, broadcast)
   return {
     plugins, layouts,
-    configChanged: () => { plugins.configChanged(); return layouts.redrawAll() },
-    settingsChanged: async (plugin: string) => { if (await plugins.settingsChanged(plugin)) await layouts.redrawAll() },
-    reload: () => { plugins.reload(); return layouts.redrawAll() },
+    configChanged: () => layouts.redrawAll(plugins.configChanged()),
+    installChanged: async () => layouts.redrawAll(await plugins.installChanged()),
+    settingsChanged: async (plugin: string) => { if (await plugins.settingsChanged(plugin)) await layouts.redrawAll([plugin]) },
+    reload: () => layouts.redrawAll(plugins.reload()),
     dropTab: (tabId: string) => { plugins.dropTab(tabId); layouts.dropTab(tabId) },
   }
 }

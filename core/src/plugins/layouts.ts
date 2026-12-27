@@ -92,7 +92,11 @@ export class Layouts {
   /** Sends a tab's layout again, if a client ever asked for it. */
   async resend(tabId: string) { if (this.sends.has(tabId)) await this.send(tabId) }
   async resendAll() { await Promise.all([...this.sends.keys()].map((id) => this.send(id))) }
-  async redrawAll() { this.brokenCards.clear(); await this.resendAll() }
+  /** Lays out each tab again, now that these plugins start again. Their cards that failed get another try. */
+  async redrawAll(restarted: readonly string[]) {
+    for (const cards of this.brokenCards.values()) for (const card of cards) if (restarted.includes(splitContributionId(card).plugin)) cards.delete(card)
+    await this.resendAll()
+  }
   dropTab(tabId: string) { this.sends.delete(tabId); this.waiting.delete(tabId); this.brokenCards.delete(tabId); this.shown.delete(tabId) }
   private apply(tabId: string, layout: PluginLayout) { this.store.setLayout(tabId, layout); return this.send(tabId) }
 }

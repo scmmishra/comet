@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { panelInstanceId, type CoreMessage } from "@comet/protocol"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, until, useTempHome } from "../test-support"
 import { harness, installPlugin, turnOn } from "./test-plugins"
@@ -526,6 +526,75 @@ export default definePlugin((comet) => {
   await until(() => layout("tab-1")!.cards.length === 0)
   expect(Object.keys(nodes.silentexit ?? {})).toEqual([])
   expect(errors().some((error) => error.includes("silentexit plugin stopped"))).toBe(true)
+  plugins.stop()
+}, 20_000)
+
+const STARTS = (more = "") => `
+import { definePlugin } from "@comet/plugin"
+import { appendFileSync } from "node:fs"
+export default definePlugin((comet) => { appendFileSync(process.env.COMET_TEST_STARTS, "start\\n"); ${more} })
+`
+
+test("an install starts again only the plugins it changed, and the runs and views of the others go on", async () => {
+  installPlugin("counter", COUNTER)
+  installPlugin("runner", RUNNER)
+  installPlugin("edited", INBOX)
+  installPlugin("gone", INBOX)
+  installPlugin("fixed", "export default 42")
+  installPlugin("broken", "export default 42")
+  turnOn({ everywhere: ["counter", "runner", "edited", "gone", "fixed", "broken"] })
+  const { plugins, project, layouts, layout, sent, runs, textOf, handler, installChanged, errors } = harness()
+  await layouts.openPanel("tab-1", "counter.main")
+  const count = () => textOf("counter", layout("tab-1")!.panels[0]!.root)
+  await until(() => count().startsWith("Count 0"))
+  await plugins.event("counter", handler("counter", "button", "onClick")!, [])
+  await until(() => count().startsWith("Count 1"))
+  await plugins.command("tab-1", project, "runner.ask", "Go.")
+  await until(() => runs.length === 1)
+  expect(layout("tab-1")!.cards.map((card) => card.id)).toEqual(["edited.count", "gone.count"])
+
+  sent.length = 0
+  installPlugin("edited", INBOX.replace("1 open", "2 open"))
+  installPlugin("fixed", INBOX)
+  rmSync(join(process.env.COMET_HOME!, "plugins", "gone"), { recursive: true })
+  await installChanged()
+  expect(layout("tab-1")!.cards.map((card) => card.id)).toEqual(["edited.count", "fixed.count"])
+  await until(() => textOf("edited", layout("tab-1")!.cards[0]!.root) === "2 open")
+  expect(new Set(sent.flatMap((message) => (message.type === "plugin.ops" && message.reset ? [message.plugin] : [])))).toEqual(new Set(["edited", "gone"]))
+  expect([count(), runs[0]!.closed]).toEqual(["Count 1", false])
+  expect(errors().filter((error) => !error.includes("gone"))).toEqual([])
+  plugins.stop()
+}, 20_000)
+
+test("a plugin that failed with the files it has now stays failed when another one is installed", async () => {
+  process.env.COMET_TEST_STARTS = join(tempFolder("starts"), "log")
+  installPlugin("throws", STARTS(`throw new Error("no key")`))
+  turnOn({ everywhere: ["throws"] })
+  const { plugins, project, errors, installChanged } = harness()
+  await plugins.offers(project)
+  installPlugin("counter", COUNTER)
+  await installChanged()
+  await plugins.offers(project)
+  expect([errors().length, readFileSync(process.env.COMET_TEST_STARTS, "utf8")]).toEqual([1, "start\n"])
+  plugins.stop()
+}, 20_000)
+
+test("a reload while a plugin is built starts it once, and one that turns it off does not start it", async () => {
+  process.env.COMET_TEST_STARTS = join(tempFolder("starts"), "log")
+  installPlugin("starts", STARTS(`comet.card("main", { title: "Main", view: () => null })`))
+  turnOn({ everywhere: ["starts"] })
+  const { plugins, project, reload, configChanged } = harness()
+  const first = plugins.offers(project)
+  await reload()
+  expect((await first).cards.map((card) => card.id)).toEqual(["starts.main"])
+  expect(readFileSync(process.env.COMET_TEST_STARTS, "utf8")).toBe("start\n")
+
+  await reload()
+  const last = plugins.offers(project)
+  turnOn({})
+  await configChanged()
+  expect((await last).cards).toEqual([])
+  expect(readFileSync(process.env.COMET_TEST_STARTS, "utf8")).toBe("start\n")
   plugins.stop()
 }, 20_000)
 
