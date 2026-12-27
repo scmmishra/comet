@@ -53,6 +53,16 @@ public struct ReviewFile: Sendable, Equatable, Identifiable {
     }
 }
 
+extension [ReviewFile] {
+    // An agent names a file from the disk, the repo or the project, which may be a folder of the repo.
+    public func named(_ path: String) -> ReviewFile? {
+        if let exact = first(where: { $0.path == path }) { return exact }
+        if path.hasPrefix("/") { return filter { path.hasSuffix("/\($0.path)") }.max { $0.path.count < $1.path.count } }
+        let ending = filter { $0.path.hasSuffix("/\(path)") }
+        return ending.count == 1 ? ending[0] : nil
+    }
+}
+
 public struct ReviewState: Sendable, Equatable {
     public enum Phase: Sendable, Equatable {
         case loading

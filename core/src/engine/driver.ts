@@ -1,5 +1,5 @@
 import type {
-  AgentFeature, AgentId, AgentInfo, ContextReading, ImageAttachment, PermissionAnswer, PermissionMode,
+  AgentFeature, AgentId, AgentInfo, ContextReading, ImageAttachment, Opened, PermissionAnswer, PermissionMode,
   QueuedMessage, RunSettings, Skill, ThreadEvent, ThreadItem, ThreadSummary,
 } from "@comet/protocol"
 import { textStart } from "../platform/text"
@@ -12,6 +12,7 @@ export type Emit = (event: ThreadEvent) => void
 export interface CometToolPresenter {
   readonly serverName: string
   visual(id: string, tool: string, input: unknown): Extract<ThreadItem, { type: "visual" }> | undefined
+  opened(tool: string, input: unknown): Opened | undefined
   summary(tool: string, input: unknown): string | undefined
   label(tool: string, summary: string, done: boolean): string
 }
@@ -19,6 +20,7 @@ export interface CometToolPresenter {
 export const NULL_PRESENTER: CometToolPresenter = {
   serverName: "comet",
   visual: () => undefined,
+  opened: () => undefined,
   summary: () => undefined,
   label: (tool, summary) => `${tool} ${summary}`.trim(),
 }
@@ -54,6 +56,7 @@ export function presentCometTool(
   if (visual) return visual
   const summary = presenter.summary(toolName, input)
   if (summary === undefined) return undefined
+  const opened = presenter.opened(toolName, input)
   return {
     type: "tool",
     id,
@@ -62,6 +65,7 @@ export function presentCometTool(
     kind: "other",
     label: presenter.label(toolName, summary, done).replace(/\s+/g, " ").trim(),
     ...(result ? { result } : {}),
+    ...(opened ? { opened } : {}),
   }
 }
 

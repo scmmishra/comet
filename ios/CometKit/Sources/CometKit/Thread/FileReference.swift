@@ -120,15 +120,3 @@ public struct FileReference: Hashable, Sendable {
 
     private static func decoded(_ target: Substring) -> String { target.removingPercentEncoding ?? String(target) }
 }
-
-// What the app can open over a thread.
-public enum OpenTarget: Hashable, Sendable {
-    case file(FileReference)
-    case review(ReviewScope)
-
-    // A relative path that a subagent in a worktree of its own names is in that worktree.
-    public func inside(_ folder: String?) -> OpenTarget {
-        guard case .file(let file) = self, let folder, !file.path.hasPrefix("/"), !file.path.hasPrefix("~") else { return self }
-        return .file(FileReference(path: "\(folder)/\(file.path)", line: file.line))
-    }
-}

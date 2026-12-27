@@ -89,3 +89,11 @@ test("renders Comet tool calls through CometToolPresenter when provided", () => 
   const [proxiedDelegate] = mapper.map({ sessionUpdate: "tool_call", toolCallId: "d2", title: "MCP Tool delegate", kind: "execute", status: "in_progress", rawInput: { ServerName: "comet", ToolName: "delegate", Arguments: '{"agent":"codex","task":"Check bugs"}' } }, 2)
   expect(proxiedDelegate).toMatchObject({ kind: "item", item: { type: "tool", name: "comet.delegate", label: "Handing a task to codex: Check bugs" } })
 })
+
+test("a call that opens Review says what it opens, however agy names the call", () => {
+  const mapper = new UpdateMapper("/repo", antigravityTools, testToolPresenter), opened = { kind: "review", scope: "turn", path: "a.ts" }
+  const [own] = mapper.map({ sessionUpdate: "tool_call", toolCallId: "d1", title: "Run mcp_comet_open_diff", kind: "other", status: "completed", rawInput: { scope: "turn", path: "a.ts" } }, 1)
+  expect(own).toMatchObject({ item: { name: "comet.open_diff", opened } })
+  const [proxiedCall] = mapper.map({ sessionUpdate: "tool_call", toolCallId: "d2", title: "MCP Tool open_diff", kind: "execute", status: "completed", rawInput: { ServerName: "comet", ToolName: "open_diff", Arguments: '{"scope":"turn","path":"a.ts"}' } }, 2)
+  expect(proxiedCall).toMatchObject({ item: { name: "comet.open_diff", opened } })
+})

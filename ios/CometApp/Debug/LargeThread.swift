@@ -38,7 +38,7 @@ enum LargeThread {
         let lines = store.session(for: tabId).lines
         let built = clock.now - start
 
-        let edits = store.session(for: tabId).items.compactMap { if case .tool(_, _, _, _, let edits?, _, _, _) = $0 { edits } else { nil } }
+        let edits = store.session(for: tabId).items.compactMap { if case .tool(_, _, _, _, let edits?, _, _, _, _) = $0 { edits } else { nil } }
         start = clock.now
         _ = edits.last.map { LineDiff(edits: $0) }
         let oneDiff = clock.now - start

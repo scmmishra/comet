@@ -155,7 +155,7 @@ struct RootView: View {
             #if DEBUG
             if let scene = DebugScene.current {
                 if let tabId = scene.tabId {
-                    nav.path = [.thread(tabId)] + (scene.review.map { [.review(tabId: tabId, scope: $0)] } ?? [])
+                    nav.path = [.thread(tabId)] + (scene.review.map { [.review(tabId: tabId, scope: $0, path: scene.reviewPath)] } ?? [])
                         + (scene.subagent.map { [.subagent(tabId: tabId, id: $0)] } ?? [])
                         + (scene.file.map { [.file(tabId: tabId, $0)] } ?? [])
                 }

@@ -6,11 +6,13 @@ import SwiftUI
 struct ReviewView: View {
     private static let railWidth: CGFloat = 280
     private static let wideInset: CGFloat = 28
-    private static let wideBottom: CGFloat = 24
+    private static let bottom: CGFloat = 24
 
     @Bindable var store: CometStore
     let tabId: String
     let onBack: () -> Void
+    // The file the agent opened the review at.
+    private let path: String?
     private let initialScope: ReviewScope
     @State private var folds = ReviewFolds()
     @State private var picked: String?
@@ -19,12 +21,14 @@ struct ReviewView: View {
     @State private var visibleHeight: CGFloat = 0
     @State private var lastHeight: CGFloat = 0
     @State private var opening: String?
+    @State private var openedAtPath = false
     @Environment(\.wideLayout) private var wide
 
-    init(store: CometStore, tabId: String, scope: ReviewScope, onBack: @escaping () -> Void) {
+    init(store: CometStore, tabId: String, scope: ReviewScope, path: String? = nil, onBack: @escaping () -> Void) {
         self.store = store
         self.tabId = tabId
         self.onBack = onBack
+        self.path = path
         initialScope = scope
     }
 
@@ -73,10 +77,17 @@ struct ReviewView: View {
             let hold = AsyncStream<Void> { _ in }
             for await _ in hold {}
         }
+        // Once, as soon as a review holds the file, since a review from before may show until the core sends the new one.
+        .onChange(of: path.flatMap { review?.files.named($0) }?.id, initial: true) { _, id in
+            guard !openedAtPath, let file = review?.files.first(where: { $0.id == id }) else { return }
+            openedAtPath = true
+            pick(file)
+        }
         .onChange(of: scope) {
             folds = ReviewFolds()
             picked = nil
             opening = nil
+            openedAtPath = true
         }
         #if DEBUG
         // A debug scene's stand-in for a tap in the rail on the last file that starts folded. The worst case folds every
@@ -90,48 +101,50 @@ struct ReviewView: View {
         #endif
     }
 
-    // The wide layout scrolls to a file picked in its rail. A lazy stack places a file it has not built by a guess of the
-    // heights above it, and drew nothing where it scrolled to, so the wide layout builds every file. A review folds
-    // every file past 8 files, and any file past 150 lines, so that stays small.
-    @ViewBuilder
+    // The wide layout scrolls to a file picked in its rail, and the phone to the file an agent named. A lazy stack places
+    // a file it has not built by a guess of the heights above it, and drew nothing where it scrolled to, so a review that
+    // scrolls to a file builds every file. A review folds every file past 8 files, and any file past 150 lines, so that
+    // stays small.
     private func list(_ files: [ReviewFile]) -> some View {
-        if wide {
-            ScrollView {
+        ScrollView {
+            if wide || path != nil {
                 VStack(spacing: 0) {
-                    sections(files)
-                    Color.clear.frame(height: max(0, visibleHeight - lastHeight - Self.wideBottom))
+                    contents(files)
+                    Color.clear.frame(height: max(0, visibleHeight - lastHeight - Self.bottom))
                 }
                 .scrollTargetLayout()
-                .padding(.horizontal, Self.wideInset)
-                .padding(.top, 6)
-                .padding(.bottom, Self.wideBottom)
+                .padding(.horizontal, wide ? Self.wideInset : 0)
+                .padding(.top, wide ? 6 : 0)
+                .padding(.bottom, Self.bottom)
+            } else {
+                LazyVStack(spacing: 0) { contents(files) }
+                    .padding(.bottom, Self.bottom)
             }
-            .scrollPosition($position)
-            .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height - $0.contentInsets.top - $0.contentInsets.bottom } action: { _, height in
-                visibleHeight = height
-            }
-            .scrollEdgeEffectStyle(.soft, for: .top)
-            .refreshable { store.requestReview(tabId: tabId, scope: scope) }
-        } else {
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    HStack {
-                        Text("\(files.count.formatted()) \(files.count == 1 ? "file" : "files") changed")
-                            .cometFont(14)
-                            .foregroundStyle(CometTheme.fg2)
-                        Spacer()
-                        DiffCounts(additions: review?.additions ?? 0, deletions: review?.deletions ?? 0, size: 14)
-                    }
-                    .padding(.horizontal, ThreadMetrics.inset)
-                    .padding(.top, 6)
-                    .padding(.bottom, 14)
-                    sections(files)
-                }
-                .padding(.bottom, 24)
-            }
-            .scrollEdgeEffectStyle(.soft, for: .top)
-            .refreshable { store.requestReview(tabId: tabId, scope: scope) }
         }
+        .scrollPosition($position)
+        .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height - $0.contentInsets.top - $0.contentInsets.bottom } action: { _, height in
+            visibleHeight = height
+        }
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .refreshable { store.requestReview(tabId: tabId, scope: scope) }
+    }
+
+    // The rail shows the counts in the wide layout.
+    @ViewBuilder
+    private func contents(_ files: [ReviewFile]) -> some View {
+        if !wide {
+            HStack {
+                Text("\(files.count.formatted()) \(files.count == 1 ? "file" : "files") changed")
+                    .cometFont(14)
+                    .foregroundStyle(CometTheme.fg2)
+                Spacer()
+                DiffCounts(additions: review?.additions ?? 0, deletions: review?.deletions ?? 0, size: 14)
+            }
+            .padding(.horizontal, ThreadMetrics.inset)
+            .padding(.top, 6)
+            .padding(.bottom, 14)
+        }
+        sections(files)
     }
 
     private func sections(_ files: [ReviewFile]) -> some View {

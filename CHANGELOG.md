@@ -12,6 +12,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On Mac, ⌘F after a click in Review or in an open file now searches there, and a match in a folded file opens it. A Markdown file is searched as it shows, as a preview or as its source.
 - On iPhone and iPad, a thread's ••• menu now has Rename, Fork, Copy Session ID and Delete. Hold one of your messages for Fork from Here and Rewind to Here. Comet asks before a rewind or a delete, and a rewind can restore your files too. A fork opens as its own thread, with a link back to the one it came from.
 - On iPhone and iPad, a file name in a reply is a link. A tap opens the file, read-only, at the line the agent named. Images open too.
+- On iPhone and iPad, when an agent opens a file or a diff for you, its thread now has a button that opens it there too. The button stays in the thread, so it is still there if your phone was away.
 
 ### Fixed
 

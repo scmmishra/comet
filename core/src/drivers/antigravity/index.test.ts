@@ -9,7 +9,7 @@ import { fakeAcpAgent, FAKE_OPTIONS } from "./test-agent"
 
 const makeHost = (publish: DriverHost["publish"] = () => {}): DriverHost => ({
   coreVersion: "0.0.0",
-  presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => `${t} ${s}`.trim() },
+  presenter: { serverName: "comet", visual: () => undefined, opened: () => undefined, summary: () => undefined, label: (t, s) => `${t} ${s}`.trim() },
   publish,
   compactIdle: () => false,
 })

@@ -77,6 +77,7 @@ export const CORE_MESSAGES = [
       { type: "tool", id: "t1", name: "Bash", summary: "npm test", result: { output: "1 failed", isError: true }, kind: "command", label: "Failed npm" },
       { type: "tool", id: "t3", name: "Bash", summary: "sleep 20", result: { output: "Stopped", isError: true, stopped: true }, kind: "command", label: "Stopped sleep" },
       { type: "tool", id: "t2", name: "Edit", summary: "src/login.ts", file: "src/login.ts", edits: [{ before: "a", after: "b" }], kind: "edit", label: "Edited src/login.ts" },
+      { type: "tool", id: "t4", name: "comet.open_file", summary: "login.ts:42", result: { output: "Opened in the view pane.", isError: false }, kind: "other", label: "Opened login.ts:42", opened: { kind: "file", path: "src/login.ts", line: 42 } },
       { type: "permission", id: "p1", requestId: "r1", tool: "Bash", kind: "command", detail: "rm -rf dist", reason: "It deletes files", allowSession: false },
       { type: "question", id: "q1", requestId: "r2", questions: [{ header: "Scope", question: "Which form?", options: [{ label: "Login" }], multiSelect: false }, { id: "target", header: "Target", question: "Which form?", options: [], multiSelect: false }] },
       { type: "visual", id: "v1", title: "Slow queries", parts: [{ type: "markdown", text: "| Query | Calls |\n| :-- | --: |\n| users | 1200 |" }, { type: "actions", options: ["Fix the slowest"] }] },

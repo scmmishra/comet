@@ -286,7 +286,7 @@ public enum ThreadItem: Identifiable, Sendable, Equatable {
     case taskReport(id: String, text: String)
     case text(id: String, text: String, done: Bool, at: Double?, interrupted: Bool?)
     case thinking(id: String, text: String?, kind: String, label: String)
-    case tool(id: String, name: String, summary: String, file: String?, edits: [TextEditItem]?, result: ToolResult?, kind: String, label: String)
+    case tool(id: String, name: String, summary: String, file: String?, edits: [TextEditItem]?, result: ToolResult?, kind: String, label: String, opened: OpenTarget? = nil)
     case permission(id: String, requestId: String, tool: String, kind: String, detail: String, reason: String?, allowSession: Bool, answered: Bool?)
     case question(id: String, requestId: String, questions: [Question], answered: Bool?)
     case compaction(id: String, status: String, preTokens: Int?, postTokens: Int?, error: String?)
@@ -305,7 +305,7 @@ public enum ThreadItem: Identifiable, Sendable, Equatable {
         case .taskReport(let id, _): return id
         case .text(let id, _, _, _, _): return id
         case .thinking(let id, _, _, _): return id
-        case .tool(let id, _, _, _, _, _, _, _): return id
+        case .tool(let id, _, _, _, _, _, _, _, _): return id
         case .permission(let id, _, _, _, _, _, _, _): return id
         case .question(let id, _, _, _): return id
         case .compaction(let id, _, _, _, _): return id
@@ -349,7 +349,7 @@ extension ThreadItem: Decodable {
         case requestId, tool, detail, reason, allowSession, answered
         case questions, status, preTokens, postTokens, error
         case durationMs, isError, stopped, message, warning, stopsTurn, files
-        case from, to, agent, model, selfStarted, task, title, parts
+        case from, to, agent, model, selfStarted, task, title, parts, opened
     }
 
     private struct HandoffEnd: Decodable {
@@ -400,7 +400,9 @@ extension ThreadItem: Decodable {
                 edits: try c.decodeIfPresent([TextEditItem].self, forKey: .edits),
                 result: try c.decodeIfPresent(ToolResult.self, forKey: .result),
                 kind: try c.decodeIfPresent(String.self, forKey: .kind) ?? "other",
-                label: try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+                label: try c.decodeIfPresent(String.self, forKey: .label) ?? "",
+                // One of a kind a newer core has leaves the step as it is.
+                opened: try? c.decodeIfPresent(OpenTarget.self, forKey: .opened)
             )
         case "permission":
             self = .permission(
@@ -679,7 +681,7 @@ public struct CommandInfo: Decodable, Sendable, Equatable, Identifiable {
     }
 }
 
-public enum ReviewScope: String, Sendable, Equatable, Hashable, CaseIterable {
+public enum ReviewScope: String, Decodable, Sendable, Equatable, Hashable, CaseIterable {
     case thread
     case git
     case branch

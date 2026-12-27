@@ -3,13 +3,13 @@ import Foundation
 public enum Route: Hashable, Sendable {
     case workspaceSidebar(String)
     case thread(String)
-    case review(tabId: String, scope: ReviewScope)
+    case review(tabId: String, scope: ReviewScope, path: String? = nil)
     case subagent(tabId: String, id: String)
     case file(tabId: String, FileReference)
 
     public var tabId: String {
         switch self {
-        case .workspaceSidebar(let id), .thread(let id), .review(let id, _), .subagent(let id, _), .file(let id, _): id
+        case .workspaceSidebar(let id), .thread(let id), .review(let id, _, _), .subagent(let id, _), .file(let id, _): id
         }
     }
 }
@@ -114,9 +114,9 @@ public struct Navigation<Sheet: Hashable>: Equatable {
         switch target {
         case .file(let file):
             path.append(.file(tabId: tabId, file))
-        case .review(let scope):
+        case .review(let scope, let file):
             store.setReviewScope(scope, for: tabId)
-            path.append(.review(tabId: tabId, scope: scope))
+            path.append(.review(tabId: tabId, scope: scope, path: file))
         }
     }
 

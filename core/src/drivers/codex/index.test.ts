@@ -12,7 +12,7 @@ function agent(launch?: Launch, options: CodexOptions = {}) {
   const codex = fakeAppServer()
   codex.answer("config/read", { config: {}, layers: null })
   const readings: DriverReading[] = []
-  const made = codexAgent({ coreVersion: "0.0.0", presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => `${t} ${s}`.trim() }, publish: (reading) => void readings.push(reading), compactIdle: () => false }, launch ?? codex.launch, { checkForUpdate: UNANSWERED, ...options })
+  const made = codexAgent({ coreVersion: "0.0.0", presenter: { serverName: "comet", visual: () => undefined, opened: () => undefined, summary: () => undefined, label: (t, s) => `${t} ${s}`.trim() }, publish: (reading) => void readings.push(reading), compactIdle: () => false }, launch ?? codex.launch, { checkForUpdate: UNANSWERED, ...options })
   return { codex, readings, agent: made }
 }
 

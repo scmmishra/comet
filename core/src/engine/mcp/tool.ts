@@ -1,4 +1,4 @@
-import type { ThreadItem } from "@comet/protocol"
+import type { Opened, ThreadItem } from "@comet/protocol"
 import type { Tool, ToolResult } from "./server"
 
 export interface CometTool extends Tool {
@@ -6,6 +6,7 @@ export interface CometTool extends Tool {
   summary(input: Record<string, unknown>): string
   label(summary: string, done: boolean): string
   visual?(id: string, input: unknown): Extract<ThreadItem, { type: "visual" }> | undefined
+  opened?(input: Record<string, unknown>): Opened | undefined
 }
 
 export interface ToolGroup {

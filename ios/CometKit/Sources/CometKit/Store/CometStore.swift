@@ -692,7 +692,7 @@ public final class CometStore {
         }
         if sess.busy {
             switch sess.items.last {
-            case .tool(_, _, _, _, _, _, _, let label), .thinking(_, _, _, let label): return .working(label)
+            case .tool(_, _, _, _, _, _, _, let label, _), .thinking(_, _, _, let label): return .working(label)
             default: return .working(nil)
             }
         }

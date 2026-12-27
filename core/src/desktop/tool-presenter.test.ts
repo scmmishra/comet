@@ -65,6 +65,18 @@ test("names the file an agent opens, and the diff", () => {
   expect(registry.label("open_diff", registry.summary("open_diff", {})!, true)).toBe("Opened Review")
 })
 
+test("says what a call opens, so a client that was away can still open it", () => {
+  const { opened } = presenter()
+  expect(opened("open_file", { path: " src/login.ts ", line: 42 })).toEqual({ kind: "file", path: "src/login.ts", line: 42 })
+  expect(opened("open_file", { path: "src/login.ts", line: 0 })).toEqual({ kind: "file", path: "src/login.ts" })
+  expect(opened("open_file", { path: " " })).toBeUndefined()
+  expect(opened("open_diff", {})).toEqual({ kind: "review", scope: "git" })
+  expect(opened("open_diff", { scope: "turn", path: "src/login.ts" })).toEqual({ kind: "review", scope: "turn", path: "src/login.ts" })
+  expect(opened("open_diff", { scope: "all" })).toBeUndefined()
+  expect(opened("delegate", { agent: "codex", task: "Look" })).toBeUndefined()
+  expect(opened("search", {})).toBeUndefined()
+})
+
 test("renders show calls as visual items and rejects malformed visuals", () => {
   const registry = presenter()
   expect(

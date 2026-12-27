@@ -60,8 +60,8 @@ struct RouteView: View {
                 presentation: .screen(onBack: { nav.back() }, onOpenItem: { nav.openWorkspaceItem(tabId) })
             )
             .navigationBarBackButtonHidden(true)
-        case .review(let tabId, let scope):
-            ReviewView(store: store, tabId: tabId, scope: scope, onBack: { nav.back() })
+        case .review(let tabId, let scope, let path):
+            ReviewView(store: store, tabId: tabId, scope: scope, path: path, onBack: { nav.back() })
                 .navigationBarBackButtonHidden(true)
         case .subagent(let tabId, let id):
             SubagentView(store: store, tabId: tabId, subagentId: id, onOpen: { nav.openSubagent($0, tabId: tabId) }, onBack: { nav.back() })

@@ -170,6 +170,14 @@ test("history preserves Comet-wrapped user messages while still dropping Claude 
   ])
 })
 
+test("a call that opens a file says which, also once it has its result", () => {
+  const mapper = new ThreadMapper(DIR, testToolPresenter), opened = { kind: "file", path: "src/login.ts", line: 3 }
+  const called = mapper.map(sdk({ type: "assistant", uuid: "a1", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "t1", name: "mcp__comet__open_file", input: { path: "src/login.ts", line: 3 } }] } }))
+  expect(called).toMatchObject([{ item: { type: "tool", id: "t1", label: "Opening login.ts:3", opened } }])
+  expect(mapper.map(sdk({ type: "user", uuid: "u1", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "Opened" }] } }))).toMatchObject([{ item: { label: "Opened login.ts:3", opened } }])
+  expect(toolItem(DIR, "t2", "Read", { file_path: "/p/a.ts" }, testToolPresenter)).not.toHaveProperty("opened")
+})
+
 test("rebuilds a visual from the show call in a stored transcript", () => {
   const input = { title: "Next", parts: [{ type: "actions", options: ["Go on"] }] }
   const items = new ThreadMapper(DIR, testToolPresenter).history([

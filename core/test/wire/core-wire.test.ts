@@ -281,6 +281,10 @@ describe("Wire Protocol v2 black-box suite", () => {
     expect(shown.line).toBe(1)
     await client.waitFor(() => !client.tab("t1").busy, 5000, "open_file turn idle")
     client.assertConsistent("t1")
+    const late = await world.connect()
+    await late.waitFor(() => late.tab("t1").items.some((i) => i.type === "tool" && i.name === "comet.open_file"), 8000, "the call in the history of a client that was away")
+    expect(late.fileShows).toEqual([])
+    expect(late.tab("t1").items.find((i) => i.type === "tool" && i.name === "comet.open_file")).toMatchObject({ opened: { kind: "file", path: "README.md", line: 1 }, result: { isError: false } })
   }, 15_000)
 
   test("open_file opens a file from the worktree the thread is about to move to", async () => {

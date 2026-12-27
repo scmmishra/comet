@@ -119,6 +119,11 @@ export interface ImageAttachment {
   readonly data: string
 }
 
+/** What a call of `open_file` or `open_diff` opens. `file.show` and `review.show` reach only the clients connected at that moment. */
+export type Opened =
+  | { readonly kind: "file"; readonly path: string; readonly line?: number }
+  | { readonly kind: "review"; readonly scope: ReviewScope; readonly path?: string }
+
 export type ThreadItem =
   | {
       readonly type: "user"
@@ -145,6 +150,7 @@ export type ThreadItem =
       readonly result?: { readonly output: string; readonly isError: boolean; readonly stopped?: boolean }
       readonly kind: StepKind
       readonly label: string
+      readonly opened?: Opened
     }
   | {
       readonly type: "permission"

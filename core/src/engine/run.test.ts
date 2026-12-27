@@ -7,7 +7,7 @@ test("accumulates text.delta and thought.delta into subagent items and final out
   const fake = fakeAgent("antigravity")
   const seen: ThreadItem[] = []
   const run = startRun(
-    fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => s } }),
+    fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, opened: () => undefined, summary: () => undefined, label: (t, s) => s } }),
     "/repo",
     { settings: { agent: "antigravity", model: "default", permissionMode: "default" } },
     "Investigate",
@@ -37,7 +37,7 @@ test("accumulates text.delta and thought.delta into subagent items and final out
 test("accumulated streaming text serves as completed answer when result arrives", async () => {
   const fake = fakeAgent("antigravity")
   const run = startRun(
-    fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => s } }),
+    fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, opened: () => undefined, summary: () => undefined, label: (t, s) => s } }),
     "/repo",
     { settings: { agent: "antigravity", model: "default", permissionMode: "default" } },
     "Go",
@@ -55,7 +55,7 @@ test("resolves an idle run without owedTurn as soon as last background subagent 
   const fake = fakeAgent("codex")
   let resolved = false
   const run = startRun(
-    fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => s } }),
+    fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, opened: () => undefined, summary: () => undefined, label: (t, s) => s } }),
     "/repo",
     { settings: { agent: "codex", model: "default", permissionMode: "default" } },
     "Work in background",
@@ -81,7 +81,7 @@ test("resolves an idle run without owedTurn as soon as last background subagent 
 
   let owedResolved = false
   const owedRun = startRun(
-    fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => s } }),
+    fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, opened: () => undefined, summary: () => undefined, label: (t, s) => s } }),
     "/repo",
     { settings: { agent: "claude", model: "default", permissionMode: "default" } },
     "Work then wake",
@@ -156,7 +156,7 @@ test("defers events emitted synchronously during driver.open() until session is 
 
 test("two runs on one session each report their own outcome, and startRun closes after its first", async () => {
   const fake = fakeAgent("codex")
-  const driver = fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => s } })
+  const driver = fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, opened: () => undefined, summary: () => undefined, label: (t, s) => s } })
   const settings = { agent: "codex", model: "default", permissionMode: "default" } as const
   const seen: ("began" | RunOutcome)[] = []
   const runs = new SessionRuns(driver, "/repo", { settings, onSessionId: () => {} }, { request: () => {}, began: () => seen.push("began"), ended: (outcome) => seen.push(outcome) })
@@ -186,7 +186,7 @@ test("two runs on one session each report their own outcome, and startRun closes
 
 test("a turn the agent owed the last run does not end the next one", async () => {
   const fake = fakeAgent("claude")
-  const driver = fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => s } })
+  const driver = fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, opened: () => undefined, summary: () => undefined, label: (t, s) => s } })
   const ended: RunOutcome[] = []
   const runs = new SessionRuns(driver, "/repo", { settings: { agent: "claude", model: "default", permissionMode: "default" }, onSessionId: () => {} }, { request: () => {}, ended: (outcome) => ended.push(outcome) })
   runs.send({ text: "Go" })
@@ -205,7 +205,7 @@ test("a turn the agent owed the last run does not end the next one", async () =>
 
 function openRuns(features: Parameters<typeof fakeAgent>[1] = ["steer"], held?: () => boolean) {
   const fake = fakeAgent("claude", features), ended: [RunOutcome, readonly string[]][] = []
-  const driver = fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => s } })
+  const driver = fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, opened: () => undefined, summary: () => undefined, label: (t, s) => s } })
   const runs = new SessionRuns(driver, "/repo", { settings: { agent: "claude", model: "default", permissionMode: "default" }, onSessionId: () => {} }, { request: () => {}, ...(held ? { held } : {}), ended: (outcome, unread) => ended.push([outcome, unread]) })
   runs.send({ text: "Go" })
   const session = fake.sessions[0]!
@@ -300,7 +300,7 @@ test("a queued message the agent cannot take fails the run", async () => {
 
 test("a one-shot run ends with its first run, whatever its session hands back", async () => {
   const fake = fakeAgent("codex")
-  const driver = fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => s } })
+  const driver = fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, opened: () => undefined, summary: () => undefined, label: (t, s) => s } })
   const run = startRun(driver, "/repo", { settings: { agent: "codex", model: "default", permissionMode: "default" } }, "Go", { request: () => {} })
   fake.slowInterrupt = true
   run.stop()
@@ -451,7 +451,7 @@ test("a message that restarts the turn is told once its own turn ends, and is le
 
 test("a one-shot run whose agent exits with a subagent still at work fails, and names the subagent", async () => {
   const fake = fakeAgent("claude")
-  const driver = fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => s } })
+  const driver = fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, opened: () => undefined, summary: () => undefined, label: (t, s) => s } })
   const run = startRun(driver, "/repo", { settings: { agent: "claude", model: "default", permissionMode: "default" } }, "Go", { request: () => {} }), session = fake.sessions[0]!
   const look = (status: "running" | "stopped") => session.emit({ kind: "subagent.meta", subagent: { id: "s1", description: "Look", status, background: true, startedAt: 1, toolUses: 0 } })
   look("running")
