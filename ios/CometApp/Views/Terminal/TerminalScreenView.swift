@@ -1,7 +1,7 @@
 import CometKit
 import SwiftUI
 
-// What a terminal on the Mac shows, over its thread. The phone only reads it, so its size on the Mac stays.
+// What a terminal on the Mac shows, over its thread. The phone reads it without opening it, so its size on the Mac stays.
 struct TerminalScreenView: View {
     let store: CometStore
     let terminal: TerminalReference
@@ -24,6 +24,12 @@ struct TerminalScreenView: View {
                         .accessibilityAddTraits(.isHeader)
                 } trailing: {}
                     .background { GroundFade(edge: .top) }
+            }
+            .safeAreaBar(edge: .bottom, spacing: 0) {
+                VStack(spacing: 8) {
+                    if let notice = store.notice { NoticeToast(notice: notice, onDismiss: store.dismissNotice) }
+                    if screen?.running == true, store.canSend { TerminalField(store: store, terminalId: terminal.id) }
+                }
             }
             .toolbar(.hidden, for: .navigationBar)
             .background { EdgeSwipeBack().frame(width: 0, height: 0) }
@@ -90,6 +96,7 @@ private struct TerminalLines: View {
             .defaultScrollAnchor(.bottomLeading)
             .defaultScrollAnchor(.topLeading, for: .alignment)
             .scrollEdgeEffectStyle(.soft, for: .top)
+            .scrollDismissesKeyboard(.interactively)
         }
         .task(id: text) {
             let text = text

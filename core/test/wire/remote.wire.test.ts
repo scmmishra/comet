@@ -121,7 +121,7 @@ describe("Phase 1 remote bridge black-box suite", () => {
     remote2.close()
   }, 20_000)
 
-  test("7. Terminal bytes go only to clients that opened that terminal, and a remote device can read one without opening it", async () => {
+  test("7. Terminal bytes go only to clients that opened that terminal, and a remote device can read one and type into it without opening it", async () => {
     const { world: w, local } = await startRemoteWorld()
     const { client: remote } = await pairThroughMac(local)
     local.send({ type: "tabs.save", tabs: [tab({ id: "t-pty", project: w.repoDir, terminals: [{ id: "term-local", title: "sh" }] })], active: "t-pty" })
@@ -129,8 +129,12 @@ describe("Phase 1 remote bridge black-box suite", () => {
     local.send({ type: "terminal.open", id: "term-local", cols: 80, rows: 24 })
     local.sendBinary(encodePtyInput("term-local", "echo typed-on-the-mac\r"))
     await local.waitFor(() => (local.ptyOutput.get("term-local") ?? "").includes("typed-on-the-mac"), 5_000, "local terminal output")
-    const shot = await remote.request<Extract<CoreMessage, { type: "terminal.screen" }>>({ type: "terminal.read", id: "term-local" })
+    const read = () => remote.request<Extract<CoreMessage, { type: "terminal.screen" }>>({ type: "terminal.read", id: "term-local" })
+    const shot = await read()
     expect(shot).toMatchObject({ cols: 80, rows: 24, running: true, text: expect.stringContaining("typed-on-the-mac") })
+    remote.sendBinary(encodePtyInput("term-local", "echo phone-$((40+2))\r"))
+    await local.waitFor(() => (local.ptyOutput.get("term-local") ?? "").includes("phone-42"), 5_000, "what the phone typed")
+    expect(await read()).toMatchObject({ cols: 80, rows: 24, text: expect.stringContaining("phone-42") })
     expect(remote.ptyOutput.size).toBe(0); remote.close()
   }, 15_000)
 

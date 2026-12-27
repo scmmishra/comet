@@ -490,6 +490,7 @@ public final class CometStore {
     private var demoPastThreadsAnswer: DemoPastThreads = .listed
     // Tests read the messages the store sends here, in order, instead of over a connection.
     var sentForTesting: [String]?
+    var sentBytesForTesting: [Data]?
     var failNextSendForTesting = false
 
     // A saved new-thread draft, until the new-thread card first opens.
@@ -2800,6 +2801,17 @@ public final class CometStore {
             report(error.localizedDescription)
             return false
         }
+    }
+
+    func sendBytes(_ bytes: Data) -> Bool {
+        guard connectionState.isConnected else { return false }
+        if sentBytesForTesting != nil {
+            sentBytesForTesting?.append(bytes)
+            return true
+        }
+        guard let transport else { return false }
+        Task { await transport.send(bytes) }
+        return true
     }
 
     private func resetRuntimeState() {

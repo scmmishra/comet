@@ -232,7 +232,7 @@ enum DebugScene: String, CaseIterable {
         self == .terminal ? DebugScene.shells.first : nil
     }
 
-    private static let shells = [TerminalReference(id: "s1", title: "Terminal", isCommand: false), TerminalReference(id: "s2", title: "Terminal 2", isCommand: false)]
+    private static let shells = [TerminalReference(id: "command-test", title: "Terminal", isCommand: false), TerminalReference(id: "s2", title: "Terminal 2", isCommand: false)]
 
     var subagent: String? {
         switch self {
