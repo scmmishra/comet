@@ -874,6 +874,7 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
             row()
                 .key(format!("option-{i}"))
                 .w_full()
+                .items_start()
                 .gap(10.0)
                 .px(6.0)
                 .py(6.0)
@@ -887,10 +888,10 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
                         .grow(1.0)
                         .min_w(0.0)
                         .gap(2.0)
-                        .child(text(option.label.clone()).font(crate::theme::medium(13.0)).color(if picked { k.c.text_base } else { k.c.text_muted }))
-                        .children(option.description.clone().map(|d| small(d, k.c.text_faint).wrap())),
+                        .child(text(option.label.clone()).font(crate::theme::medium(13.0)).color(if picked { k.c.text_base } else { k.c.text_muted }).wrap_anywhere())
+                        .children(option.description.clone().map(|d| small(d, k.c.text_faint).wrap_anywhere())),
                 )
-                .children((i < NUMBERED_OPTIONS).then(|| Keybind::new(&[(i + 1).to_string()]).build(k)))
+                .children((i < NUMBERED_OPTIONS).then(|| Keybind::new(&[(i + 1).to_string()]).build(k).mt(3.0)))
         });
         let own = (!s.drafts.answers.in_field(request) && !s.drafts.answers.sent(request)).then(|| {
             let (tab, request) = (tab.to_owned(), request.to_owned());

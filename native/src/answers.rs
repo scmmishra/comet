@@ -215,6 +215,12 @@ mod tests {
         rt.state.sent().into_iter().filter(|m| m["type"] == kind).collect()
     }
 
+    fn asked_of(options: serde_json::Value, multi_select: bool) -> Event {
+        message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "item", "item": { "type": "question", "id": "item-r", "requestId": "r", "answered": false, "questions": [
+            { "header": "Tests", "question": "Which tests?", "options": options, "multiSelect": multi_select }
+        ] } } }))
+    }
+
     #[test]
     fn a_question_takes_an_empty_field_and_gives_it_back() {
         for end in [asked("r", true), message(json!({ "type": "session.history", "tabId": "t", "items": [] }))] {
@@ -439,6 +445,23 @@ mod tests {
         get(&mut rt, asked("r", false));
         assert!(bottom(&rt, "composer") <= 480.0 && bottom(&rt, "answer") <= 480.0);
         assert!(rect(&rt, "queue-list")[3] > 0.0, "the queue still shows");
+    }
+
+    #[test]
+    fn a_long_option_wraps_beside_its_number_at_every_width() {
+        let long = ["Keep the old endpoint and add a new one beside it"; 5].join(", ");
+        for (width, label) in [(1280.0, long.clone()), (720.0, long), (720.0, "x".repeat(400))] {
+            let mut rt = window();
+            rt.set_viewport((width, 820.0), 2.0);
+            get(&mut rt, asked_of(json!([{ "label": label }, { "label": "Browser" }]), false));
+            let [long, short] = ["option-0", "option-1"].map(|key| rect(&rt, key));
+            assert!(long[3] > short[3], "{width}: it takes more lines");
+            let elements: Vec<_> = rt.elements().into_iter().filter(|e| e.path.contains("/option-0/")).collect();
+            let [words, number] = [&label, "1"].map(|text| elements.iter().find(|e| e.text.as_deref() == Some(text)).expect("it shows").rect);
+            assert!(words[0] + words[2] <= number[0], "{width}: the words end before the number");
+            assert!(words[1] + words[3] <= long[1] + long[3] && number[0] + number[2] <= long[0] + long[2], "{width}: both stay in the row");
+            assert!(number[1] + number[3] <= long[1] + short[3], "{width}: the number stays beside the first line");
+        }
     }
 
     #[test]
