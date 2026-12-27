@@ -135,6 +135,23 @@ struct CometStoreHomeTests {
         #expect(store.sessions["a"] == nil)
     }
 
+    @Test func `a search shows its matches in a collapsed project, which is collapsed again after it`() {
+        let store = store([
+            TabInfo(id: "a", title: "Alpha", project: desk, agent: .claude),
+            TabInfo(id: "b", title: "Beta", project: "/repo/other", agent: .claude),
+        ])
+        func shown() -> [String] {
+            store.groupedProjectPaths.filter { !store.isCollapsed($0, in: [desk]) }.flatMap(store.tabs(inProject:)).map(\.id)
+        }
+        #expect(shown() == ["b"])
+        store.searchQuery = "alpha"
+        #expect(shown() == ["a"])
+        store.searchQuery = "  "
+        #expect(shown() == ["b"], "A search with nothing typed has no matches to show yet")
+        store.searchQuery = ""
+        #expect(shown() == ["b"])
+    }
+
     @Test func `a first connect to a paired Mac is not a lost connection`() {
         let mac = PairedMac(deviceId: "d", deviceName: "iPhone", hostname: "Shivam’s Laptop", host: "mac", ip: nil, port: 7420, serverId: "s")
         let credentials = InMemoryCredentialStore()

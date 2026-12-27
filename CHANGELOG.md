@@ -112,6 +112,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - When a thread moves to another agent, or you fork or rewind it, the agent also gets the tables, charts, diagrams and buttons shown so far, as text. Before, they were missing, so “as the table shows” pointed to nothing.
 - In a Codex thread, `/compact` with more text after it, such as `/compact keep the plan`, now compacts the thread. Codex cannot use the text, so a note says so. Before, Codex got it as a normal message.
 - Settings, the iPhone and iPad app and `comet core status` show the version of Comet that the running core came with. Before, they always showed 0.0.1.
+- On iPhone and iPad, a search of your threads also shows the matches in a project you collapsed. The project is collapsed again when the search ends. Before, only the project's name showed.
 
 ## 0.7.1
 
