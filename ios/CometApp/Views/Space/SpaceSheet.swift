@@ -25,7 +25,6 @@ struct SpaceSheet: View {
     @Environment(\.openTarget) private var openTarget
 
     private var space: Space? { store.spaces[tab.project] }
-    private var entries: [CommandEntry] { store.commandEntries(project: tab.project) }
     private var session: TabSessionState { store.session(for: tab.id) }
     private var pluginCards: [DrawnView] { store.plugins.visibleCards(for: tab.id) }
 
@@ -139,18 +138,7 @@ struct SpaceSheet: View {
                         }
                     }
                 }
-                if !entries.isEmpty {
-                    SheetGroup(label: "Commands") {
-                        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                            if index > 0 { SheetDivider() }
-                            ScriptRow(entry: entry, canSend: store.canSend) {
-                                store.runCommands(project: tab.project, ids: entry.ids)
-                            } onStop: {
-                                store.stopCommands(project: tab.project, ids: entry.ids)
-                            }
-                        }
-                    }
-                }
+                CommandsGroup(store: store, project: tab.project)
                 SheetGroup(label: "Thread") {
                     let model = store.modelLabel(for: tab)
                     SessionRows(agent: tab.agent, model: model.name, effort: model.effort, fast: store.isFast(for: tab), mode: tab.permissionMode, context: session.context)

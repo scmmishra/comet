@@ -1443,13 +1443,18 @@ public enum OutboundMessage {
         try commands("commands.stop", project: project, ids: ids)
     }
 
-    private static func commands(_ type: String, project: String, ids: [String]) throws -> String {
+    static func commandsRemove(project: String, ids: [String], reqId: String) throws -> String {
+        try commands("commands.remove", project: project, ids: ids, reqId: reqId)
+    }
+
+    private static func commands(_ type: String, project: String, ids: [String], reqId: String? = nil) throws -> String {
         struct Payload: Encodable {
             let type: String
             let project: String
             let ids: [String]
+            let reqId: String?
         }
-        return try encodeEncodable(Payload(type: type, project: project, ids: ids))
+        return try encodeEncodable(Payload(type: type, project: project, ids: ids, reqId: reqId))
     }
 
     public static func reviewGet(tabId: String, scope: ReviewScope, rev: String?, reqId: String) throws -> String {

@@ -394,7 +394,8 @@ public final class CometStore {
     }
     public private(set) var projectSkills: [String: [AgentId: [Skill]]] = [:]
     private var projectModels: [String: [AgentId: [ModelOption]]] = [:]
-    public private(set) var projectCommands: [String: [CommandInfo]] = [:]
+    var projectCommands: [String: ManagedList<CommandInfo>] = [:]
+    public var commandDraft: CommandDraft?
     // By the project's folder, with the request that looks now.
     var iconSearches: [String: (reqId: String, state: IconSearch)] = [:]
     public internal(set) var mcpServers = ManagedList<McpServerListing>()
@@ -1691,7 +1692,7 @@ public final class CometStore {
     }
 
     public func commandEntries(project: String) -> [CommandEntry] {
-        CommandEntry.entries(projectCommands[project] ?? [])
+        CommandEntry.entries(self[commands: project].items ?? [])
     }
 
     public func runCommands(project: String, ids: [String]) {
@@ -1705,11 +1706,11 @@ public final class CometStore {
     }
 
     private func setDemoRun(_ run: CommandRun, project: String, ids: [String]) {
-        guard var commands = projectCommands[project] else { return }
+        guard var commands = self[commands: project].items else { return }
         for index in commands.indices where ids.contains(commands[index].id) {
             commands[index].run = run
         }
-        projectCommands[project] = commands
+        takeCommands(commands, project: project)
     }
 
     // A review of the scope already shown stays on screen while the core checks it, and the core answers `unchanged`
@@ -2140,7 +2141,7 @@ public final class CometStore {
         skillLibrary.take(DemoSettings.skills)
         pluginLibrary.take(DemoSettings.plugins)
         projectSkills = demo.skills
-        projectCommands = demo.commands
+        for (project, commands) in demo.commands { takeCommands(commands, project: project) }
         demoReviews = demo.reviews
         demoReview = review
         demoFiles = demo.files
@@ -2245,7 +2246,7 @@ public final class CometStore {
             projectModels[project] = models
 
         case .projectCommands(let project, let commands):
-            projectCommands[project] = commands
+            takeCommands(commands, project: project)
 
         case .projectIcons(let project, let icons):
             iconSearches[project]?.state = .found(icons)
@@ -2590,6 +2591,7 @@ public final class CometStore {
         switch event {
         case .connecting, .connected, .reconnecting, .disconnected:
             clearSettingsLists()
+            loseCommandChanges()
             worktreeRemoval = nil
         case .pairingPending, .message, .unreadable: break
         }
@@ -2811,6 +2813,7 @@ public final class CometStore {
         projectSkills = [:]
         projectModels = [:]
         projectCommands = [:]
+        commandDraft = nil
         iconSearches = [:]
         clearSettingsLists()
         reviews = [:]

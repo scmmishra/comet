@@ -15,6 +15,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On iPhone and iPad, when an agent opens a file or a diff for you, its thread now has a button that opens it there too. The button stays in the thread, so it is still there if your phone was away.
 - On iPhone and iPad, tap a line in Review to comment on it, and tap another to comment on every line up to it. Your comments go in front of your next message, as on the Mac. They show above the message box, where you can remove them.
 - On iPhone and iPad, code in a reply, diffs and files now have syntax colours, the same ones as on the Mac.
+- On iPhone and iPad, you can add, edit and delete a project's commands in the thread's details. Hold a command for Edit and Delete. A command that runs goes on while you edit it.
 - On iPhone and iPad, a new thread can start in a new worktree: tap the branch in the new-thread card. The details of a thread in a worktree have a button that removes the worktree. Comet says first what would be lost.
 - On iPhone and iPad, Comet now tells you when a thread's folder is on another branch than the one the thread last ran on. It shows once you type a message. Restore switches the folder back, and asks first if you have uncommitted changes.
 - On Mac, a subagent that has ended has a button, “Continue in a new tab”. It copies the subagent's thread into a thread of your own, on the same agent and in the same folder. The subagent stays as it was.

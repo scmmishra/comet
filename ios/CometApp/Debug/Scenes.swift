@@ -137,6 +137,8 @@ enum DebugScene: String, CaseIterable {
     case spaceSheet = "space-sheet"
     case spaceSheetEmpty = "space-sheet-empty"
     case spaceWorktree = "space-worktree"
+    case commandAdd = "command-add"
+    case commandEdit = "command-edit"
     case review
     case reviewLoading = "review-loading"
     case reviewEmpty = "review-empty"
@@ -178,7 +180,7 @@ enum DebugScene: String, CaseIterable {
         switch self {
         case .thread, .threadError, .threadMention, .threadMentionEmpty, .threadSkills, .threadSkillPicked, .threadSkillPick, .modelSheet, .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts,
              .spaceSheet, .review, .reviewLoading, .reviewEmpty, .reviewError, .threadImages, .composerImages, .imageViewer, .threadScrollEnd, .threadScrollEndNew, .threadRefreshError,
-             .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys, .threadVisual, .threadRewind, .threadForked, .threadClosedFold, .threadFind, .reviewAtFile, .reviewComment, .composerComments, .file, .fileFinder, .threadBranch, .spaceWorktree:
+             .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys, .threadVisual, .threadRewind, .threadForked, .threadClosedFold, .threadFind, .reviewAtFile, .reviewComment, .composerComments, .file, .fileFinder, .threadBranch, .spaceWorktree, .commandAdd, .commandEdit:
             .conversation
         case .threadRich: .rich
         case .threadWorking, .threadBranchStop, .threadSendSwipe, .threadSendArmed, .ipadThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSpace, .ipadSpaceSwipe,
@@ -270,7 +272,7 @@ enum DebugScene: String, CaseIterable {
         case .folders, .foldersError: .folders
         case .fileFinder: .files(tabId: tabId)
         case .macSheet, .macSheetDemo: .mac
-        case .spaceSheet, .spaceRunning, .spaceWorktree: .space(tabId: tabId)
+        case .spaceSheet, .spaceRunning, .spaceWorktree, .commandAdd, .commandEdit: .space(tabId: tabId)
         case .spaceSheetEmpty: .space(tabId: "labels")
         case .pairManual, .pairConnecting, .pairConfirm, .pairFailed: .pairing
         default: nil
@@ -546,6 +548,14 @@ enum DebugScene: String, CaseIterable {
             {"type": "project", "project": "\(main)", "part": "space", "value": {"name": "\(folder)", "root": "\(store.macHome)/.comet/worktrees/desk/\(folder)",
               "branch": "comet/\(folder)", "worktree": {"main": "\(main)"}, "changes": {"files": 2, "additions": 12, "deletions": 3}}}
             """, on: store)
+        case .commandAdd, .commandEdit:
+            guard let project = store.tabs.first(where: { $0.id == tabId })?.project else { break }
+            if self == .commandEdit, let entry = store.commandEntries(project: project).last {
+                store.editCommands(entry, project: project)
+                store.commandDraft?.addProcess()
+            } else {
+                store.addCommand(project: project)
+            }
         case .newThreadSkills:
             store.startNewThread()
             store.editNewThread(ComposerDraft(text: "/"))

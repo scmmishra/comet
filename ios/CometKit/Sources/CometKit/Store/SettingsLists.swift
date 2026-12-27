@@ -28,6 +28,7 @@ extension CometStore {
     func settleList(reqId: String, message: String? = nil, detail: String? = nil) -> Bool {
         let failure = message.map { ManagedListFailure(message: $0, detail: detail) }
         return mcpServers.settle(reqId: reqId, failure: failure) || skillLibrary.settle(reqId: reqId, failure: failure) || pluginLibrary.settle(reqId: reqId, failure: failure)
+            || settleCommands(reqId: reqId, failure: failure)
     }
 
     // What the last connection sent and asked. A server's environment and headers hold secrets, so they never outlive
