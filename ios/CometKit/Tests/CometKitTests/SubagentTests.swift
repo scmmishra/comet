@@ -31,21 +31,27 @@ struct SubagentTests {
      "items": [{"type": "tool", "id": "i1", "name": "Read", "summary": "a.swift", "kind": "read", "label": "Read a.swift"}]}}
     """
 
-    @Test func `the five events decode, and a status the phone does not know reads as stopped`() throws {
+    @Test func `the events decode, and a status the phone does not know reads as stopped`() throws {
         guard case .subagent(let subagent) = try event(running) else { Issue.record("not a subagent"); return }
         #expect(subagent.state == .running)
-        #expect(subagent.items.map(\.id) == ["i1"])
+        #expect(subagent.items?.map(\.id) == ["i1"])
 
         let meta = try event(#"{"kind": "subagent.meta", "subagent": {"id": "s1", "description": "Review", "status": "paused", "background": false, "startedAt": 1000, "toolUses": 0}}"#)
         guard case .subagentMeta(let next) = meta else { Issue.record("not a meta"); return }
         #expect(next.state == .stopped)
-        #expect(next.items.isEmpty)
+        #expect(next.items == nil)
 
         #expect(try event(#"{"kind": "subagent.items", "id": "s1", "items": [{"type": "text", "id": "i2", "text": "Hi"}], "toolUses": 3}"#)
             == .subagentItems(id: "s1", items: [.text(id: "i2", text: "Hi", done: false, at: nil, interrupted: nil)], toolUses: 3))
         #expect(try event(#"{"kind": "subagent.items.remove", "id": "s1", "ids": ["i1"]}"#) == .subagentItemsRemove(id: "s1", ids: ["i1"]))
         #expect(try event(#"{"kind": "background", "tasks": [{"id": "b1", "label": "mise run dev", "startedAt": 5}]}"#)
             == .background([BackgroundCommand(id: "b1", label: "mise run dev", startedAt: 5)]))
+
+        #expect(try event(#"{"kind": "subagents.drop", "ids": ["s1"]}"#) == .subagentsDrop(ids: ["s1"]))
+        let task = #"{"id": "s1", "parentId": "s0", "description": "Review", "agent": "newcomer", "effort": "low", "role": "review", "dir": "/w", "branch": "b", "asks": "Bash", "status": "running", "background": true, "startedAt": 1, "toolUses": 0}"#
+        #expect(try event(#"{"kind": "subagents.earlier", "subagents": [\#(task)]}"#) == .subagentsEarlier([
+            Subagent(id: "s1", parentId: "s0", description: "Review", agent: "newcomer", effort: "low", role: "review", dir: "/w", branch: "b", status: "running", asks: "Bash", startedAt: 1),
+        ]))
     }
 
     @Test func `the events apply as the Mac app applies them`() throws {
@@ -59,11 +65,11 @@ struct SubagentTests {
 
         let session = store.session(for: "t1")
         let s1 = try #require(session.subagent("s1"))
-        #expect(s1.items.map(\.id) == ["i2"], "a meta keeps the items")
+        #expect(s1.items?.map(\.id) == ["i2"], "a meta keeps the items")
         #expect((s1.state, s1.summary, s1.toolUses) == (.done, "Done.", 2))
         #expect(session.subagentsByStart.map(\.id) == ["s0", "s1"])
         let fresh = try #require(session.subagent("s0"))
-        #expect(Subagent(id: "x", description: "", type: "Explore", agent: .claude, model: "Opus 5.5", state: .running, startedAt: fresh.startedAt, toolUses: 1)
+        #expect(Subagent(id: "x", description: "", type: "Explore", agent: "claude", model: "Opus 5.5", status: "running", startedAt: fresh.startedAt, toolUses: 1)
             .facts(agentName: store.agentName, now: Date(timeIntervalSince1970: 3.5)) == "Claude Code Opus 5.5 · Explore · Running · 3 s · 1 tool use")
         #expect(s1.elapsed(now: .now) == "1 min 5 s")
         #expect(s1.facts(agentName: store.agentName, now: .now) == "Done · 1 min 5 s · 2 tool uses", "a meta replaces every field, the agent too")
@@ -87,17 +93,69 @@ struct SubagentTests {
         #expect(session.subagentsHeading == "Subagents")
     }
 
-    @Test func `a new turn drops the finished subagents, and a repeated busy keeps them`() throws {
+    @Test func `only the core says which subagents leave the list`() throws {
         let store = store()
-        try apply(store, #"{"kind": "status", "busy": true}"#)
-        try apply(store, running)
-        try apply(store, #"{"kind": "subagent", "subagent": {"id": "s2", "description": "Done", "status": "completed", "background": false, "startedAt": 1, "toolUses": 0, "items": []}}"#)
+        try apply(store, #"{"kind": "subagent", "subagent": \#(task("s1"))}"#)
+        try apply(store, #"{"kind": "subagent", "subagent": \#(task("s2"))}"#)
         try apply(store, #"{"kind": "status", "busy": true}"#)
         #expect(store.session(for: "t1").subagents.map(\.id) == ["s1", "s2"])
-        try apply(store, #"{"kind": "status", "busy": false}"#)
-        #expect(store.session(for: "t1").subagents.map(\.id) == ["s1", "s2"], "the turn's end keeps them on screen")
-        try apply(store, #"{"kind": "status", "busy": true}"#)
-        #expect(store.session(for: "t1").subagents.map(\.id) == ["s1"])
+        try apply(store, #"{"kind": "subagents.drop", "ids": ["s1"]}"#)
+        #expect(store.session(for: "t1").subagents.map(\.id) == ["s2"])
+    }
+
+    private func task(_ id: String, items: Bool = true) -> String {
+        #"{"id": "\#(id)", "description": "Review", "agent": "codex", "status": "completed", "startedAt": 1, "endedAt": 2, "toolUses": 0\#(items ? #", "items": []"# : "")}"#
+    }
+
+    private func loads(_ store: CometStore) throws -> [[String: String]] {
+        try #require(store.sentForTesting).map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] ?? [:] }
+            .filter { $0["type"] as? String == "subagent.load" }.map { $0.compactMapValues { $0 as? String } }
+    }
+
+    private func answer(_ store: CometStore, _ json: String) throws {
+        store.handleIncoming(try JSONDecoder().decode(IncomingMessage.self, from: Data(json.utf8)))
+    }
+
+    @Test func `an earlier task loads once, and again after it went on`() throws {
+        let store = store()
+        let record = { try apply(store, #"{"kind": "subagents.earlier", "subagents": [\#(task("e", items: false))]}"#) }
+        let session = { store.session(for: "t1") }
+        try record()
+        #expect(session().subagent("e")?.items == nil && session().needsLoad(subagent: "e"))
+        store.loadSubagent(tabId: "t1", id: "e")
+        store.loadSubagent(tabId: "t1", id: "e")
+        let load = try #require(loads(store).first)
+        #expect(try loads(store).count == 1 && load["tabId"] == "t1" && load["id"] == "e")
+
+        try answer(store, #"{"type": "subagent.loaded", "tabId": "t1", "subagent": \#(task("e")), "reqId": "stale"}"#)
+        #expect(session().subagent("e")?.items == nil)
+        try answer(store, #"{"type": "subagent.loaded", "tabId": "t1", "subagent": \#(task("e")), "reqId": "\#(load["reqId"]!)"}"#)
+        try record()
+        #expect(session().subagent("e")?.items == [], "the next record keeps what was loaded")
+
+        try apply(store, #"{"kind": "subagent", "subagent": \#(task("e"))}"#)
+        try apply(store, #"{"kind": "subagents.earlier", "subagents": []}"#)
+        #expect(!session().needsLoad(subagent: "e"), "one in this turn's list has its steps")
+        try apply(store, #"{"kind": "subagents.drop", "ids": ["e"]}"#)
+        try record()
+        #expect(session().needsLoad(subagent: "e"))
+    }
+
+    @Test func `a load that fails says why and can be asked for again, and a new connection asks afresh`() throws {
+        let store = store()
+        let record = { try apply(store, #"{"kind": "subagents.earlier", "subagents": [\#(task("e", items: false))]}"#) }
+        try record()
+        store.loadSubagent(tabId: "t1", id: "e")
+        try answer(store, #"{"type": "error", "message": "Not found.", "reqId": "\#(loads(store)[0]["reqId"]!)"}"#)
+        #expect(store.session(for: "t1").subagentLoads["e"]?.error == "Not found.")
+        #expect(store.notice == nil && !store.session(for: "t1").needsLoad(subagent: "e"))
+        store.loadSubagent(tabId: "t1", id: "e")
+        #expect(try loads(store).count == 2)
+
+        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me", features: [CometProtocol.threadLoad]))
+        #expect(store.session(for: "t1").earlierSubagents.isEmpty)
+        try record()
+        #expect(store.session(for: "t1").needsLoad(subagent: "e"))
     }
 
     // The core sends each subagent it still holds, whole, and the background commands only while some run.
@@ -200,7 +258,7 @@ struct SubagentTests {
     }
 
     @Test func `the steps are the subagent's tools, thoughts and texts`() {
-        let subagent = Subagent(id: "s", description: "a\n  b", state: .running, startedAt: 0, items: [
+        let subagent = Subagent(id: "s", description: "a\n  b", status: "running", startedAt: 0, items: [
             .tool(id: "t", name: "Read", summary: "", file: nil, edits: nil, result: nil, kind: "read", label: "Read"),
             .notice(id: "n", text: "Hi", warning: false, stopsTurn: nil),
             .thinking(id: "th", text: nil, kind: "thought", label: "Thinking"),
@@ -212,9 +270,9 @@ struct SubagentTests {
 
     @Test func `subagent stop is offered for delegated tasks or stop-subagents agents and sends tasks.stop`() throws {
         let withFeature = store(features: ["stop-subagents"])
-        let delegated = Subagent(id: "d1", description: "Delegated", agent: .codex, state: .running, startedAt: 1)
-        let own = Subagent(id: "o1", description: "Own", agent: nil, state: .running, startedAt: 2)
-        let done = Subagent(id: "x1", description: "Done", agent: .codex, state: .done, startedAt: 3)
+        let delegated = Subagent(id: "d1", description: "Delegated", agent: "codex", status: "running", startedAt: 1)
+        let own = Subagent(id: "o1", description: "Own", status: "running", startedAt: 2)
+        let done = Subagent(id: "x1", description: "Done", agent: "codex", status: "completed", startedAt: 3)
 
         #expect(withFeature.canStopSubagent(delegated, in: tab))
         #expect(withFeature.canStopSubagent(own, in: tab))

@@ -3,7 +3,7 @@ import SwiftUI
 
 struct SubagentRow: View {
     let subagent: Subagent
-    let agent: AgentId
+    let agent: AgentId?
     var onStop: (() -> Void)? = nil
     let onOpen: () -> Void
 
@@ -17,7 +17,7 @@ struct SubagentRow: View {
                             .cometFont(16)
                             .foregroundStyle(CometTheme.fg)
                         TimelineView(.periodic(from: .now, by: 1)) { context in
-                            Text("\(subagent.state.label) · \(subagent.elapsed(now: context.date))")
+                            Text(subagent.statusLine(now: context.date))
                                 .cometFont(13)
                                 .monospacedDigit()
                                 .foregroundStyle(subagent.state == .running ? CometTheme.accent : CometTheme.fg2)
@@ -57,7 +57,7 @@ struct SubagentRow: View {
 // The agent's tile, with a dot for the subagent's state.
 struct SubagentMark: View {
     let state: SubagentState
-    let agent: AgentId
+    let agent: AgentId?
     let size: CGFloat
 
     var body: some View {
@@ -77,6 +77,7 @@ extension SubagentState {
     // As the Mac app's `cards::status` colours each state.
     var color: Color {
         switch self {
+        case .needsYou: CometTheme.amber
         case .running: CometTheme.accent
         case .done: CometTheme.green
         case .failed: CometTheme.red

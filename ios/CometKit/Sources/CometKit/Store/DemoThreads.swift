@@ -321,7 +321,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
         return [
             Subagent(
                 id: "s1", description: pick("Review the swipe fix for edge cases", "Review the swipe fix for edge cases, including a project with one row and a row that closes mid-swipe"),
-                type: "general-purpose", agent: .claude, model: "Opus 5.5", state: .running, startedAt: at - 72_000, toolUses: 4,
+                type: "general-purpose", agent: "claude", model: "Opus 5.5", status: "running", startedAt: at - 72_000, toolUses: 4,
                 prompt: pick(
                     "Review the swipe fix in TabsHomeView.swift. Look for rows that close while a swipe is in flight, and for a project with one row.",
                     "Review the swipe fix in TabsHomeView.swift. Look for rows that close while a swipe is in flight, and for a project with one row. Then check every other list that has swipe actions, in light and dark mode, at the largest Dynamic Type size, and with VoiceOver on. Report each case you find with the file and the line."
@@ -333,10 +333,10 @@ public enum DemoThread: String, Sendable, CaseIterable {
                     .tool(id: "s1-t1", name: "Bash", summary: "swift test --filter HomeTests", file: nil, edits: nil, result: nil, kind: "command", label: "Running swift test --filter HomeTests"),
                 ]
             ),
-            Subagent(id: "s2", description: "Port the file icon mapping", agent: .codex, model: "gpt-5-codex", state: .running, startedAt: at - 48_000, toolUses: 2),
+            Subagent(id: "s2", description: "Port the file icon mapping", agent: "codex", model: "gpt-5-codex", status: "running", startedAt: at - 48_000, toolUses: 2),
             Subagent(
                 id: "s3", description: pick("Find every use of TabsHomeView", "Find every use of TabsHomeView across the app, the widgets and the share extension, and list the ones that set their own swipe"),
-                type: "Explore", agent: .claude, state: .done, startedAt: at - 300_000, endedAt: at - 175_000,
+                type: "Explore", agent: "claude", status: "completed", startedAt: at - 300_000, endedAt: at - 175_000,
                 summary: pick(
                     "TabsHomeView is used in two places: HomeView and the debug scenes.",
                     "TabsHomeView is used in HomeView, the debug scenes, the widget's preview and the share extension. Only HomeView sets its own swipe, and it does so on the card, which is the bug."
@@ -349,7 +349,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
                     .text(id: "s3-a1", text: "TabsHomeView is used in **two** places: `HomeView` and the debug scenes.", done: true, at: nil, interrupted: nil),
                 ]
             ),
-            Subagent(id: "s4", description: "Check the Catalyst build", agent: .claude, state: .failed, startedAt: at - 200_000, endedAt: at - 169_000),
+            Subagent(id: "s4", description: "Check the Catalyst build", agent: "claude", status: "failed", startedAt: at - 200_000, endedAt: at - 169_000),
         ]
     }
 

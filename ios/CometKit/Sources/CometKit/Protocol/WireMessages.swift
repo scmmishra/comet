@@ -1,7 +1,8 @@
 import Foundation
 
 public enum CometProtocol {
-    public static let version = 1
+    // From version 2 the core says which subagents leave a thread's list. An older one drops none, and so still works.
+    public static let version = 2
     public static let minVersion = 1
     public static let defaultPort = 7420
 
@@ -473,12 +474,15 @@ public enum ThreadEvent: Sendable, Equatable, Decodable {
     case subagentMeta(Subagent)
     case subagentItems(id: String, items: [ThreadItem], toolUses: Int?)
     case subagentItemsRemove(id: String, ids: [String])
+    case subagentsDrop(ids: [String])
+    // The delegated tasks of earlier turns, whole trees at a time, with no prompt and no items. It replaces the last one.
+    case subagentsEarlier([Subagent])
     case background([BackgroundCommand])
     case unknown(kind: String)
 
     private enum CodingKeys: String, CodingKey {
         case kind, item, id, delta, label, ids, busy, canStop, model, reading, since, unresponsive, attempt, maxRetries, delayMs, error
-        case subagent, items, toolUses, tasks
+        case subagent, subagents, items, toolUses, tasks
     }
 
     public init(from decoder: Decoder) throws {
@@ -524,6 +528,10 @@ public enum ThreadEvent: Sendable, Equatable, Decodable {
             )
         case "subagent.items.remove":
             self = .subagentItemsRemove(id: try c.decode(String.self, forKey: .id), ids: try c.decode([String].self, forKey: .ids))
+        case "subagents.drop":
+            self = .subagentsDrop(ids: try c.decode([String].self, forKey: .ids))
+        case "subagents.earlier":
+            self = .subagentsEarlier(try c.decode([Subagent].self, forKey: .subagents))
         case "background":
             self = .background(try c.decode([BackgroundCommand].self, forKey: .tasks))
         default:
@@ -990,6 +998,7 @@ public enum IncomingMessage: Sendable, Decodable {
     case sessionRows(tabId: String, rows: [ThreadRow])
     case sessionRowsPatch(tabId: String, from: Int, rows: [ThreadRow])
     case sessionEvent(tabId: String, event: ThreadEvent)
+    case subagentLoaded(tabId: String, subagent: Subagent, reqId: String?)
     case sessionUnsent(tabId: String, text: String, images: [ImageAttachment], newWorktree: Bool, clientId: String? = nil)
     case queue(tabId: String, messages: [QueuedMessage], held: Bool)
     case tabTitle(tabId: String, title: String)
@@ -1014,7 +1023,7 @@ public enum IncomingMessage: Sendable, Decodable {
         case tabId, items, context, event, messages, held, title, permissionMode, branch
         case text, images, newWorktree, clientId
         case path, parent, entries, error, reqId, message, detail, query, paths, sessionId, agent
-        case scope, files, rev, unchanged, rows, from, older, before
+        case scope, files, rev, unchanged, rows, from, older, before, subagent
         case setups, layout, plugin, ops, reset
         case key, mediaType, data, missing
         case tab, index
@@ -1202,6 +1211,12 @@ public enum IncomingMessage: Sendable, Decodable {
                 mediaType: try c.decodeIfPresent(String.self, forKey: .mediaType),
                 data: try c.decodeIfPresent(String.self, forKey: .data),
                 missing: try c.decodeIfPresent(Bool.self, forKey: .missing) ?? false,
+                reqId: try c.decodeIfPresent(String.self, forKey: .reqId)
+            )
+        case "subagent.loaded":
+            self = .subagentLoaded(
+                tabId: try c.decode(String.self, forKey: .tabId),
+                subagent: try c.decode(Subagent.self, forKey: .subagent),
                 reqId: try c.decodeIfPresent(String.self, forKey: .reqId)
             )
         case "files.found":
@@ -1402,6 +1417,10 @@ public enum OutboundMessage {
 
     public static func threadOlder(tabId: String, before: String, reqId: String) throws -> String {
         try encodeJSON(["type": "thread.older", "tabId": tabId, "before": before, "reqId": reqId])
+    }
+
+    public static func subagentLoad(tabId: String, id: String, reqId: String) throws -> String {
+        try encodeJSON(["type": "subagent.load", "tabId": tabId, "id": id, "reqId": reqId])
     }
 
     public static func queueSend(tabId: String, id: String) throws -> String {

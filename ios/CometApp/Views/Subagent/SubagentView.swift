@@ -55,7 +55,7 @@ struct SubagentPopover: View {
         VStack(alignment: .leading, spacing: 8) {
             if let subagent {
                 HStack(spacing: 10) {
-                    SubagentMark(state: subagent.state, agent: subagent.agent ?? tab.agent, size: 24)
+                    SubagentMark(state: subagent.state, agent: subagent.mark(in: tab), size: 24)
                     Text(subagent.description.oneLine)
                         .cometFont(16, weight: .semibold)
                         .tracking(-0.24)
@@ -104,7 +104,7 @@ struct SubagentSteps: View {
         if let subagent {
             steps(of: subagent)
         } else {
-            // A new turn drops a finished subagent, and a reconnect drops each one until the core sends it again.
+            // The core drops an agent's own subagent once a new turn starts, and a reconnect drops each one until the core sends it again.
             CenteredMessage(title: "No subagent", message: "This subagent is no longer in the thread.")
         }
     }
@@ -129,7 +129,7 @@ struct SubagentSteps: View {
             .padding(.top, top)
             .padding(.bottom, 24)
         }
-        .environment(\.stepsEnded, subagent.state != .running)
+        .environment(\.stepsEnded, !subagent.isRunning)
         .environment(\.assetContext, AssetContext(store: store, project: project))
         // Follows the newest step while the subagent runs, as the Mac app's popover does.
         .defaultScrollAnchor(.bottom, for: .initialOffset)

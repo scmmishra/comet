@@ -4,7 +4,7 @@ import SwiftUI
 // The top of a subagent's screen: who runs it and for how long, its summary once it ends, and its task.
 struct SubagentFacts: View {
     let subagent: Subagent
-    let agentName: (AgentId) -> String
+    let agentName: (String) -> String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {

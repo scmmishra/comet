@@ -155,6 +155,10 @@ public struct TabSessionState: Sendable, Equatable {
     public var context: ContextReading?
     // In the order the core sent them. `subagentsByStart` is the order to show them in.
     public var subagents: [Subagent] = []
+    // The delegated tasks of earlier turns, the newest first.
+    public var earlierSubagents: [Subagent] = []
+    // The requests for an earlier task's prompt and items, by the task's id.
+    public var subagentLoads: [String: SubagentLoad] = [:]
     public var background: [BackgroundCommand] = []
     public var queued: [QueuedMessage] = []
     public var queueHeld: Bool = false
@@ -167,6 +171,11 @@ public struct TabSessionState: Sendable, Equatable {
     var olderRequest: OlderRequest?
 
     public init() {}
+
+    public struct SubagentLoad: Sendable, Equatable {
+        let reqId: String
+        public var error: String?
+    }
 
     struct OlderRequest: Sendable, Equatable {
         let before: String
@@ -236,6 +245,8 @@ public struct TabSessionState: Sendable, Equatable {
         stoppingState = nil
         retry = nil
         subagents = []
+        earlierSubagents = []
+        subagentLoads = [:]
         background = []
     }
 
@@ -258,7 +269,11 @@ public struct TabSessionState: Sendable, Equatable {
     }
 
     public func subagent(_ id: String) -> Subagent? {
-        subagents.first { $0.id == id }
+        (subagents + earlierSubagents).first { $0.id == id }
+    }
+
+    public func needsLoad(subagent id: String) -> Bool {
+        subagentLoads[id] == nil && earlierSubagents.contains { $0.id == id && $0.items == nil }
     }
 
     public var runningSubagents: Int {
@@ -282,14 +297,17 @@ public struct TabSessionState: Sendable, Equatable {
     mutating func apply(subagentEvent event: ThreadEvent) {
         switch event {
         case .subagent(let subagent):
+            // A task that goes on is loaded again once it is back in the record, since it has done more by then.
+            subagentLoads[subagent.id] = nil
             if let index = subagents.firstIndex(where: { $0.id == subagent.id }) {
                 subagents[index] = subagent
             } else {
                 subagents.append(subagent)
             }
-        case .subagentMeta(let meta):
+        case .subagentMeta(var meta):
             if let index = subagents.firstIndex(where: { $0.id == meta.id }) {
-                subagents[index].takeMeta(meta)
+                meta.items = subagents[index].items
+                subagents[index] = meta
             } else {
                 subagents.append(meta)
             }
@@ -299,7 +317,11 @@ public struct TabSessionState: Sendable, Equatable {
         case .subagentItemsRemove(let id, let ids):
             guard let index = subagents.firstIndex(where: { $0.id == id }) else { return }
             let gone = Set(ids)
-            subagents[index].items.removeAll { gone.contains($0.id) }
+            subagents[index].items?.removeAll { gone.contains($0.id) }
+        case .subagentsDrop(let ids):
+            subagents.removeAll { ids.contains($0.id) }
+        case .subagentsEarlier(let record):
+            earlierSubagents = record.map { task in earlierSubagents.first { $0.id == task.id && $0.items != nil } ?? task }
         case .background(let commands):
             background = commands
         default:
@@ -676,6 +698,10 @@ public final class CometStore {
 
     public func agentName(_ id: AgentId) -> String {
         agent(id)?.name ?? id.displayName
+    }
+
+    public func agentName(_ id: String) -> String {
+        AgentId(rawValue: id).map(agentName) ?? id
     }
 
     // Under the background commands, as the Mac app's background card says it: only an agent that wakes itself when
@@ -1105,8 +1131,7 @@ public final class CometStore {
             sessions.mutate(tabId) { s in
                 s.busy = false
                 for index in s.subagents.indices where s.subagents[index].isRunningTask {
-                    s.subagents[index].state = .stopped
-                    s.subagents[index].endedAt = Date().timeIntervalSince1970 * 1000
+                    s.subagents[index].stop()
                 }
             }
             return
@@ -1130,20 +1155,27 @@ public final class CometStore {
     }
 
     public func canStopSubagent(_ subagent: Subagent, in tab: TabInfo) -> Bool {
-        subagent.state == .running && (subagent.agent != nil || agent(tab.agent)?.features.contains("stop-subagents") == true)
+        subagent.isRunning && (subagent.agent != nil || agent(tab.agent)?.features.contains("stop-subagents") == true)
     }
 
     public func stopSubagent(tabId: String, id: String) {
         if demoMode {
             sessions.mutate(tabId) { s in
-                if let idx = s.subagents.firstIndex(where: { $0.id == id }) {
-                    s.subagents[idx].state = .stopped
-                    s.subagents[idx].endedAt = Date().timeIntervalSince1970 * 1000
-                }
+                if let index = s.subagents.firstIndex(where: { $0.id == id }) { s.subagents[index].stop() }
             }
             return
         }
         sendOutbound { try OutboundMessage.tasksStop(tabId: tabId, ids: [id]) }
+    }
+
+    // Asks once for the prompt and the items of an earlier task, which the record leaves out. One that failed is asked
+    // for again.
+    public func loadSubagent(tabId: String, id: String) {
+        let session = session(for: tabId)
+        guard session.needsLoad(subagent: id) || session.subagentLoads[id]?.error != nil else { return }
+        let reqId = "subagent-\(UUID().uuidString.prefix(8))"
+        sessions.mutate(tabId) { $0.subagentLoads[id] = .init(reqId: reqId) }
+        sendOutbound { try OutboundMessage.subagentLoad(tabId: tabId, id: id, reqId: reqId) }
     }
 
     public func stopBackgroundCommand(tabId: String, id: String) {
@@ -1907,6 +1939,12 @@ public final class CometStore {
             review.phase = .loaded
             reviews[tabId] = review
 
+        case .subagentLoaded(let tabId, let subagent, let reqId):
+            guard let reqId, session(for: tabId).subagentLoads[subagent.id]?.reqId == reqId else { break }
+            sessions.mutate(tabId) { s in
+                if let index = s.earlierSubagents.firstIndex(where: { $0.id == subagent.id }) { s.earlierSubagents[index] = subagent }
+            }
+
         case .filesFound(let project, let query, let paths, let reqId):
             fileSearch.take(project: project, query: query, paths: paths, reqId: reqId)
 
@@ -2019,6 +2057,12 @@ public final class CometStore {
                     s.older = nil
                 }
             }
+            if let reqId, let tabId = sessions.id(where: { $0.subagentLoads.values.contains { $0.reqId == reqId } }) {
+                sessions.mutate(tabId) { s in
+                    for (id, load) in s.subagentLoads where load.reqId == reqId { s.subagentLoads[id]?.error = message }
+                }
+                break
+            }
             if let reqId, reqId == folderRequest?.reqId {
                 fsLoading = false
                 fsError = message
@@ -2088,9 +2132,6 @@ public final class CometStore {
                 s.items.removeAll { set.contains($0.id) }
 
             case .status(let busy, let canStop):
-                // A new turn drops the subagents the last one finished, as the core's `LiveState` does. A repeated
-                // `busy` keeps them.
-                if busy && !s.busy { s.subagents.removeAll { $0.state != .running } }
                 s.busy = busy
                 s.coreCanStop = canStop
                 s.retry = nil
@@ -2106,7 +2147,7 @@ public final class CometStore {
             case .context(let reading):
                 s.context = reading
 
-            case .subagent, .subagentMeta, .subagentItems, .subagentItemsRemove, .background:
+            case .subagent, .subagentMeta, .subagentItems, .subagentItemsRemove, .subagentsDrop, .subagentsEarlier, .background:
                 s.apply(subagentEvent: event)
 
             case .started, .unknown:

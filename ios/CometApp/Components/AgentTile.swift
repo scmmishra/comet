@@ -2,7 +2,7 @@ import CometKit
 import SwiftUI
 
 struct AgentTile: View {
-    let agent: AgentId
+    let agent: AgentId?
     var badge: Attention?
     var size: CGFloat = 32
     var badgeRing: Color = CometTheme.card
@@ -22,9 +22,11 @@ struct AgentTile: View {
                 shape.fill(Self.codexFill).overlay(shape.strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
             case .antigravity:
                 shape.fill(Self.antigravityFill).overlay(shape.strokeBorder(Self.antigravityEdge, lineWidth: 0.5))
+            case nil:
+                shape.fill(CometTheme.fill2)
             }
             AgentGlyph(agent: agent, size: (size * 0.54).rounded())
-                .foregroundStyle(.white)
+                .foregroundStyle(agent == nil ? CometTheme.fg2 : .white)
         }
         .frame(width: size, height: size)
         .overlay(alignment: .topTrailing) {

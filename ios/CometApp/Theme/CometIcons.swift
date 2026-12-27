@@ -2,11 +2,12 @@ import CometKit
 import SwiftUI
 
 struct AgentGlyph: View {
-    let agent: AgentId
+    // Nil for an agent the phone has no mark for.
+    let agent: AgentId?
     var size: CGFloat = 15
 
     var body: some View {
-        Image(decorative: Self.asset(agent))
+        (agent.map { Image(decorative: Self.asset($0)) } ?? Image(systemName: "sparkle"))
             .resizable()
             .interpolation(.high)
             .frame(width: size, height: size)
