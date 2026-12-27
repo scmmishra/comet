@@ -1,7 +1,7 @@
 name: CI
 
-# Runs 3 parallel jobs: OS-independent Bun checks on fast Linux runners alongside macOS
-# native checks/tests and macOS app packaging on macos-26 runners.
+# Runs 4 parallel jobs: OS-independent Bun checks on fast Linux runners alongside macOS
+# native checks/tests, CometKit's tests and macOS app packaging on macos-26 runners.
 on:
   push:
     branches: [main]
@@ -70,6 +70,16 @@ jobs:
 
       # Some tests start a real core, which the bun install above makes ready.
       - run: cargo test --manifest-path native/Cargo.toml
+
+  ios-kit:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v6
+
+      - run: sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
+
+      # CometKit builds for the Mac too, so its tests need no simulator.
+      - run: swift test --package-path ios/CometKit
 
   package:
     runs-on: macos-26
