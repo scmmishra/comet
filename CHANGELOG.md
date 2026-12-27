@@ -107,6 +107,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On the Mac, the tooltip of the panel button shows its shortcut, ⌘\\, with one backslash.
 - On the Mac, a long answer to a question wraps onto more lines. Before, it ran under its number and was cut off.
 - On the Mac, the number beside an answer to a question now picks it. While you type in a text box, hold Control and press the number, so a plain number still types. The label beside each answer shows the keys that work.
+- A skill installs from an address with an `@` in it, such as `ssh://git@github.com/owner/repo.git`. Before, Comet took the part after the `@` for a skill's name. A local folder whose own name has an `@` needs a `/` at its end.
 
 ## 0.7.1
 

@@ -49,6 +49,10 @@ test("splits a skill off a source only after the repo's path", () => {
   expect(splitSkill("git@github.com:owner/repo.git")).toEqual({ from: "git@github.com:owner/repo.git" })
   expect(splitSkill("owner/repo@")).toEqual({ from: "owner/repo@" })
   expect(splitSkill("notion")).toEqual({ from: "notion" })
+  expect(splitSkill("owner/repo#main@one")).toEqual({ from: "owner/repo#main", skill: "one" })
+  expect(splitSkill("git@github.com:owner/repo.git@one")).toEqual({ from: "git@github.com:owner/repo.git", skill: "one" })
+  expect(splitSkill("ssh://git@github.com/owner/repo.git@one")).toEqual({ from: "ssh://git@github.com/owner/repo.git", skill: "one" })
+  for (const whole of ["ssh://git@github.com/owner/repo.git", "https://user@git.example.com/owner/repo", "git@host:repo.git", "/Users/maya/work@home/skills", "./skills@work/", "../@work"]) expect(splitSkill(whole)).toEqual({ from: whole })
 })
 
 test("adds an installed skill to one more agent from its source", async () => {
