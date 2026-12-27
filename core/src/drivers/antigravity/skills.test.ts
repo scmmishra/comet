@@ -86,6 +86,15 @@ test("keeps a user's skill for the other projects when one project has a skill o
   expect(await new CommandCache(commandsPath).of(a)).toEqual([GOAL, own("review", shadow)])
 })
 
+test("keeps the user's skills for the other projects when a project links to their folder", async () => {
+  const project = tempFolder("project"), folder = join(geminiHome(), "config", "skills"), review = skill(join(folder, "review"))
+  mkdirSync(join(project, ".agents"))
+  symlinkSync(folder, join(project, ".agents", "skills"))
+  const cache = new CommandCache(commandsPath)
+  await cache.learn(project, offered("review"))
+  for (const dir of [project, tempFolder("other")]) expect(await new CommandCache(commandsPath).of(dir)).toEqual([GOAL, user("review", review)])
+})
+
 test("leaves the list of an older Comet to it, and does not read it, since it holds the skills of its last project too", async () => {
   const project = tempFolder("project"), older = join(antigravityHome(), "commands.json"), list = [GOAL, { name: "ship", description: "Does ship", builtin: true, ownProject: false, group: "Antigravity" }]
   mkdirSync(antigravityHome(), { recursive: true })

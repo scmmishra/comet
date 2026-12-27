@@ -65,9 +65,10 @@ async function skillAt(at: string, repo: string | undefined): Promise<Found | un
 async function findSkills(dir: string): Promise<{ readonly found: ReadonlyMap<string, Found>; readonly users: ReadonlyMap<string, Found> }> {
   const found = new Map<string, Found>(), users = new Map<string, Found>(), read = new Set<string>(), at = resolve(dir), root = checkoutRoot(at) ?? at, repo = await realpath(root).catch(() => root)
   for (const [folder, ownProject] of await folders(at, root)) {
-    const real = await realpath(folder).catch(() => undefined)
-    if (!real || read.has(real)) continue
-    read.add(real)
+    // A project may link to the user's folder, whose skills count only from there.
+    const real = await realpath(folder).catch(() => undefined), key = `${ownProject}:${real}`
+    if (!real || read.has(key)) continue
+    read.add(key)
     const names = (await readdir(folder).catch(() => [])).sort().slice(0, MAX_ENTRIES), places = [folder, ...names.map((name) => join(folder, name))]
     for (let i = 0; i < places.length; i += READS_AT_ONCE) {
       const skills = await Promise.all(places.slice(i, i + READS_AT_ONCE).map((at) => skillAt(at, ownProject ? repo : undefined)))
