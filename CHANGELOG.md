@@ -146,6 +146,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - The Mac and the iPhone and iPad apps now use the same names. Settings → Providers is now Settings → Agents. What you start, rename and delete is a thread, not a session. The project's commands are Commands, not Scripts, on iPhone and iPad too.
 - On the Mac, a Review or a file that could not load says why in its pane, with a Retry button. Before, the pane said “Loading changes…” or “Reading the file…” forever.
 - On the Mac, Settings works again after the connection to Comet's core drops while it installs or saves something. What you typed stays, so you can send it again. Before, its buttons could stay off.
+- On the Mac, if Comet's core does not start, or its version does not match the app, the window has a Retry button. Before, you had to quit Comet and open it again.
 
 ## 0.7.1
 

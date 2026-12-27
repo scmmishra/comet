@@ -440,7 +440,7 @@ mod tests {
         assert!(!shows(&texts, "Moving after this turn") && shows(&texts, "7 files"), "{texts:?}");
 
         texts_after(moving("/w/side".into()));
-        texts_after(Event::Ready(crate::shell::local_core()));
+        texts_after(Event::Reconnecting { reason: "restarting".into(), attempt: 1 });
         let texts = texts_after(Event::Ready(crate::shell::local_core()));
         assert!(!shows(&texts, "Moving after this turn"), "a core that started again has no move waiting: {texts:?}");
     }

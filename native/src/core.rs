@@ -81,7 +81,7 @@ enum RunOutcome {
 #[derive(Default)]
 struct ControlState {
     stopped: bool,
-    // The user stopped the core, so the app waits for Start Core instead of starting another.
+    // The core stopped or did not start, so the app waits for the user to start it.
     paused: bool,
     // The user asked the core to stop once idle, so its exit pauses the app instead of starting another.
     stop_when_idle: bool,
@@ -195,6 +195,7 @@ impl Core {
         let home = self.home_override();
         let (socket, external) = self.socket_target(setup, home.as_deref());
         let mut attempt = 0;
+        let mut why_paused = Event::Stopped;
         loop {
             {
                 let (state, woken) = &*self.control;
@@ -204,7 +205,7 @@ impl Core {
                 }
                 if state.paused {
                     drop(state);
-                    on_event(Event::Stopped);
+                    on_event(std::mem::replace(&mut why_paused, Event::Stopped));
                     state = woken.wait_while(self.control.0.lock().unwrap(), |s| s.paused && !s.stopped).unwrap();
                     if state.stopped {
                         return;
@@ -212,36 +213,25 @@ impl Core {
                     attempt = 0;
                 }
             }
-            let reason = match connect_and_run(setup, home.as_deref(), &socket, external, queued, &mut attempt, on_event) {
-                RunOutcome::Incompatible(reason) => return on_event(Event::Incompatible(reason)),
-                RunOutcome::Failed(reason) => return on_event(Event::Failed(reason)),
-                RunOutcome::Stopped => {
-                    let mut state = self.control.0.lock().unwrap();
-                    if state.stopped {
-                        return;
-                    }
+            let outcome = connect_and_run(setup, home.as_deref(), &socket, external, queued, &mut attempt, on_event);
+            let mut state = self.control.0.lock().unwrap();
+            let reason = match outcome {
+                RunOutcome::Disconnected(reason) if !state.paused && !state.stop_when_idle => reason,
+                ended => {
                     state.paused = true;
                     state.stop_when_idle = false;
                     drop(state);
+                    why_paused = match ended {
+                        RunOutcome::Incompatible(reason) => Event::Incompatible(reason),
+                        RunOutcome::Failed(reason) => Event::Failed(reason),
+                        RunOutcome::Stopped | RunOutcome::Disconnected(_) => Event::Stopped,
+                    };
                     drain_unsent(queued, on_event);
                     continue;
                 }
-                RunOutcome::Disconnected(reason) => reason,
             };
-            let seen_seq = {
-                let mut state = self.control.0.lock().unwrap();
-                if state.stopped {
-                    return;
-                }
-                if state.paused || state.stop_when_idle {
-                    state.paused = true;
-                    state.stop_when_idle = false;
-                    drop(state);
-                    drain_unsent(queued, on_event);
-                    continue;
-                }
-                state.retry_seq
-            };
+            let seen_seq = state.retry_seq;
+            drop(state);
             attempt += 1;
             on_event(Event::Reconnecting { reason, attempt });
             drain_unsent(queued, on_event);
@@ -517,10 +507,14 @@ pub(crate) mod tests {
     }
 
     fn fake_core(listener: &std::os::unix::net::UnixListener) -> WebSocket<UnixStream> {
+        welcoming(listener, true)
+    }
+
+    fn welcoming(listener: &std::os::unix::net::UnixListener, ok: bool) -> WebSocket<UnixStream> {
         use tungstenite::Message;
         let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
         let Message::Text(_hello) = socket.read().unwrap() else { panic!("hello first") };
-        let welcome = serde_json::json!({ "type": "welcome", "ok": true, "protocol": PROTOCOL_VERSION, "minProtocol": MIN_PROTOCOL_VERSION, "maxProtocol": PROTOCOL_VERSION, "coreVersion": "0.0.0", "features": [], "home": "/h", "hostname": "h", "instance": "main" });
+        let welcome = serde_json::json!({ "type": "welcome", "ok": ok, "protocol": PROTOCOL_VERSION, "minProtocol": MIN_PROTOCOL_VERSION, "maxProtocol": PROTOCOL_VERSION, "coreVersion": "0.0.0", "features": [], "home": "/h", "hostname": "h", "instance": "main" });
         socket.send(Message::text(welcome.to_string())).unwrap();
         socket
     }
@@ -557,6 +551,51 @@ pub(crate) mod tests {
         assert!(!core.control.0.lock().unwrap().stop_when_idle);
         core.stop();
         let _ = std::fs::remove_file(core.socket.as_ref().unwrap());
+    }
+
+    #[test]
+    fn a_core_of_another_version_is_tried_again_only_when_the_user_asks() {
+        use std::os::unix::net::UnixListener;
+        let core = Core { socket: Some(short_socket("version")), ..Core::default() };
+        let listener = UnixListener::bind(core.socket.as_ref().unwrap()).unwrap();
+        let (send, receive) = mpsc::channel();
+        core.start(move |event| {
+            let _ = send.send(event);
+        });
+        for _ in 0..2 {
+            let _old = welcoming(&listener, false);
+            assert!(matches!(receive.recv_timeout(START_TIMEOUT), Ok(Event::Incompatible(_))));
+            listener.set_nonblocking(true).unwrap();
+            std::thread::sleep(reconnect_delay(1) * 2);
+            assert!(listener.accept().is_err(), "the app does not connect again on its own");
+            listener.set_nonblocking(false).unwrap();
+            core.start_again();
+        }
+        let _new = fake_core(&listener);
+        assert!(matches!(receive.recv_timeout(START_TIMEOUT), Ok(Event::Ready(_))));
+        core.stop();
+        let _ = std::fs::remove_file(core.socket.as_ref().unwrap());
+    }
+
+    #[test]
+    fn a_core_that_did_not_start_is_started_again_when_the_user_asks() {
+        let home = std::env::temp_dir().join(format!("comet-native-start-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let core = Core { home: Some(home.clone()), socket: Some(home.join("run").join("core.sock")), ..Core::default() };
+        let setup = Setup { bun: PathBuf::from("/usr/bin/false"), dir: std::env::temp_dir(), args: SOURCE_CORE, instance: None };
+        let queued = core.queued.lock().unwrap().take().unwrap();
+        let (send, receive) = mpsc::channel();
+        let supervised = core.clone();
+        let supervisor = std::thread::spawn(move || supervised.supervise(&setup, &queued, &move |event| drop(send.send(event))));
+        for _ in 0..3 {
+            assert!(matches!(receive.recv_timeout(START_TIMEOUT), Ok(Event::Failed(reason)) if reason.contains("core.log")));
+            // A second event would be a start the user did not ask for, or a state that hides the reason.
+            assert!(receive.recv_timeout(Duration::from_millis(300)).is_err());
+            core.start_again();
+        }
+        core.stop();
+        supervisor.join().unwrap();
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
