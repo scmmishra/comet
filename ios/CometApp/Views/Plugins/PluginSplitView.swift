@@ -44,6 +44,7 @@ struct PluginSplitView: View {
             store: store, tabId: tabId, covered: covered, focusComposer: focusComposer, viewing: viewing, scrolledTo: scrolledTo,
             jumpToEnd: jumpToEnd, leading: leading, spaceShown: nil, showsHeader: true, onOpenSheet: onOpenSheet
         )
+        .linksOpenTargets()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 

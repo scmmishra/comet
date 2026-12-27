@@ -13,15 +13,15 @@ struct FileScreen: View {
     var body: some View {
         Group {
             switch read?.phase {
-            case .loaded(.text(let text, let truncated)):
+            case .loaded(.text(let text, let truncated), _):
                 FileText(text: text, path: reference.path, truncated: truncated, line: reference.line)
-            case .loaded(.image(let attachment)):
+            case .loaded(.image(let attachment), _):
                 FileImage(attachment: attachment, key: "\(read?.file ?? reference.path)")
-            case .loaded(.imageTooLarge):
+            case .loaded(.imageTooLarge, _):
                 CenteredMessage(title: "Image too large", message: "This image is too large to preview.")
-            case .loaded(.binary):
+            case .loaded(.binary, _):
                 CenteredMessage(title: "Binary file", message: "Open it on your Mac to see it.")
-            case .loaded(.missing):
+            case .loaded(.missing, _):
                 CenteredMessage(title: "No file", message: "No file is at this path.")
             case .failed(let reason):
                 CenteredMessage(title: "Could not read the file", message: reason) {
@@ -86,7 +86,7 @@ private struct FileText: View {
         if source.lines.isEmpty {
             CenteredMessage(title: "Empty file", message: "This file has no text.")
         } else {
-            let digit = Self.digit(at: dynamicTypeSize)
+            let digit = CodeText.digit(at: dynamicTypeSize)
             let numbers = CGFloat(String(source.lines.count).count) * digit
             GeometryReader { proxy in
                 ScrollView([.horizontal, .vertical]) {
@@ -132,11 +132,6 @@ private struct FileText: View {
         .padding(.vertical, Self.vertical)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(index + 1 == line ? CometTheme.fill2 : .clear)
-    }
-
-    private static func digit(at size: DynamicTypeSize) -> CGFloat {
-        let font = UIFont.monospacedSystemFont(ofSize: CometType.scaled(ThreadMetrics.codeSize, at: size), weight: .regular)
-        return ("0" as NSString).size(withAttributes: [.font: font]).width
     }
 }
 

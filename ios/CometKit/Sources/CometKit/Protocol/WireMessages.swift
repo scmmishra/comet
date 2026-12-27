@@ -1016,7 +1016,7 @@ public enum IncomingMessage: Sendable, Decodable {
     case layout(tabId: String, layout: TabLayout)
     case pluginOps(plugin: String, ops: [UiOp], reset: Bool)
     case panelShow(tabId: String, id: String)
-    case review(tabId: String, scope: String, files: [ReviewFile], rev: String?, unchanged: Bool, reqId: String?)
+    case review(tabId: String, scope: String, dir: String, files: [ReviewFile], rev: String?, unchanged: Bool, reqId: String?)
     case filesFound(project: String, query: String, paths: [String], reqId: String?)
     // `older` is set when the core holds items above these, and is what the phone sends back for them.
     case sessionHistory(tabId: String, items: [ThreadItem], context: ContextReading?, rows: [ThreadRow]?, older: String? = nil, forkedFrom: ForkSource? = nil)
@@ -1054,7 +1054,7 @@ public enum IncomingMessage: Sendable, Decodable {
         case tabId, items, context, event, messages, held, title, permissionMode, branch
         case text, images, newWorktree, clientId
         case path, parent, entries, error, reqId, message, detail, query, paths, sessionId, agent
-        case scope, files, rev, unchanged, rows, from, older, before, subagent
+        case scope, dir, files, rev, unchanged, rows, from, older, before, subagent
         case setups, layout, plugin, ops, reset
         case key, mediaType, data, missing
         case tab, index
@@ -1147,6 +1147,7 @@ public enum IncomingMessage: Sendable, Decodable {
             self = .review(
                 tabId: try c.decode(String.self, forKey: .tabId),
                 scope: try c.decode(String.self, forKey: .scope),
+                dir: try c.decode(String.self, forKey: .dir),
                 files: try c.decode([FileChange].self, forKey: .files).map(ReviewFile.init),
                 rev: try c.decodeIfPresent(String.self, forKey: .rev),
                 unchanged: try c.decodeIfPresent(Bool.self, forKey: .unchanged) ?? false,

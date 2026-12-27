@@ -35,6 +35,7 @@ struct ReviewView: View {
 
     private var tab: TabInfo? { store.tabs.first { $0.id == tabId } }
     private var scope: ReviewScope { store.reviewScope(for: tabId, default: initialScope) }
+    private var namedFile: ReviewFile? { path.flatMap { review?.file(named: $0, in: tab?.project ?? "") } }
     private var review: ReviewState? { store.reviews[tabId].flatMap { $0.scope == scope ? $0 : nil } }
 
     var body: some View {
@@ -82,7 +83,7 @@ struct ReviewView: View {
             for await _ in hold {}
         }
         // Once, as soon as a review holds the file, since a review from before may show until the core sends the new one.
-        .onChange(of: path.flatMap { review?.files.named($0) }?.id, initial: true) { _, id in
+        .onChange(of: namedFile?.id, initial: true) { _, id in
             guard !openedAtPath, let file = review?.files.first(where: { $0.id == id }) else { return }
             openedAtPath = true
             pick(file)

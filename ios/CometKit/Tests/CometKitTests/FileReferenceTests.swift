@@ -97,7 +97,7 @@ struct FileReferenceTests {
         ```
         `src/a.ts`
         ```
-        """)
+        """, linkingFiles: true)
         guard case .paragraph(let paragraph) = blocks[0], case .list(let items) = blocks[1], case .table(_, let rows) = blocks[2] else { Issue.record("other blocks"); return }
         #expect(String(paragraph.characters) == "See login.ts · L12, a.md and parse, or src/kept.ts.")
         #expect(links(paragraph) == ["login.ts · L12": "comet-file:src/login.ts:12", "a.md": "comet-file:docs/a.md", "src/kept.ts": "https://x.dev"])
@@ -105,5 +105,13 @@ struct FileReferenceTests {
         #expect(links(items[0].text) == ["__init__.py": "comet-file:pkg/__init__.py"])
         #expect(links(rows[0][0]) == ["a.ts": "comet-file:x/a.ts"])
         #expect(blocks[3] == .code(language: nil, text: "`src/a.ts`"))
+    }
+
+    @MainActor @Test func `only a reply links its files, so a plugin's text keeps its code as it is`() {
+        let markdown = "Edit `config/app.yml`"
+        guard case .paragraph(let plugin) = MarkdownBlocks.parse(markdown).first, case .paragraph(let reply) = ParsedMarkdown().blocks(id: "a", text: markdown).first else { Issue.record("no text"); return }
+        #expect(String(plugin.characters) == "Edit config/app.yml")
+        #expect(links(plugin).isEmpty)
+        #expect(links(reply) == ["app.yml": "comet-file:config/app.yml"])
     }
 }

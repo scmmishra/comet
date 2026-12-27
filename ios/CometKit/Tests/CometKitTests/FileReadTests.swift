@@ -50,7 +50,7 @@ struct FileReadTests {
         #expect(store.file(project: desk, path: "a.ts")?.phase == .loading)
         try answer(store, view)
         let read = try #require(store.file(project: desk, path: "a.ts"))
-        #expect(read.phase == .loaded(content))
+        #expect(read.phase == .loaded(content, stamp: read.stamp))
         #expect(read.file == "\(desk)/src/a.ts")
     }
 
@@ -65,6 +65,21 @@ struct FileReadTests {
         store.handleIncoming(.fileFound(file: "\(desk)/src/a.ts", reqId: find["reqId"]))
         #expect(try sent(store)["stamp"] == "7")
         store.handleIncoming(try decode(#"{"type": "file", "project": "\#(desk)", "path": "a", "file": {"path": "/a.png", "image": true, "stamp": "7", "unchanged": true}, "reqId": "\#(try #require(try sent(store)["reqId"]))"}"#))
+        #expect(store.file(project: desk, path: "a.ts")?.phase == shown)
+    }
+
+    @Test func `an image read again after a failure comes whole, since the phone no longer holds it`() throws {
+        let store = store(), image = #"{"path": "/a.png", "image": true, "stamp": "7", "mediaType": "image/png", "data": "iVBORw=="}"#
+        store.loadFile(project: desk, path: "a.ts")
+        try answer(store, image)
+        let shown = store.file(project: desk, path: "a.ts")?.phase
+        store.loadFile(project: desk, path: "a.ts")
+        store.handleIncoming(.error(message: "The search timed out.", detail: nil, reqId: try sent(store)["reqId"]))
+        #expect(store.file(project: desk, path: "a.ts")?.phase == .failed("The search timed out."))
+        store.loadFile(project: desk, path: "a.ts")
+        store.handleIncoming(.fileFound(file: "\(desk)/src/a.ts", reqId: try sent(store)["reqId"]))
+        #expect(try sent(store)["stamp"] == nil)
+        store.handleIncoming(try decode(#"{"type": "file", "project": "\#(desk)", "path": "a", "file": \#(image), "reqId": "\#(try #require(try sent(store)["reqId"]))"}"#))
         #expect(store.file(project: desk, path: "a.ts")?.phase == shown)
     }
 
@@ -84,7 +99,7 @@ struct FileReadTests {
         try answer(store, #"{"path": "/a.ts", "text": "one"}"#)
         store.connectionState = .disconnected(mac, reason: "Gone")
         for path in ["a.ts", "b.ts"] { store.loadFile(project: desk, path: path) }
-        #expect(store.file(project: desk, path: "a.ts")?.phase == .loaded(.text("one", truncated: false)), "a file on screen stays when the connection drops")
+        #expect(store.file(project: desk, path: "a.ts")?.phase == .loaded(.text("one", truncated: false), stamp: nil), "a file on screen stays when the connection drops")
         #expect(store.file(project: desk, path: "b.ts")?.phase == .failed(CometStore.unreachable))
     }
 
@@ -105,6 +120,16 @@ struct FileReadTests {
         #expect(SourceText("let a\nfunc go", path: "a.swift").longest == 7)
         #expect(SourceText("let a\n\n", path: "a.swift").spans?.map(\.count) == [1, 0])
         #expect(SourceText("let a", path: "a.txt").spans == nil)
+    }
+
+    @Test func `tabs are spaces up to the next stop, and a line is as wide as its cells`() {
+        func read(_ text: String) -> SourceText { SourceText(text, path: "a.go") }
+        #expect(read("\tif x\t{").lines == ["    if x    {"])
+        #expect(read("a\tb\nabcd\te\n\t").lines == ["a   b", "abcd    e", "    "])
+        #expect(read("世\t界").lines == ["世  界"], "a wide character takes two cells up to the stop")
+        #expect(["\t\tx", "世界", "ｆｕ", "한글", "🎉!", "❤️", "👨‍👩‍👧", "é", "“…”"].map { read($0).longest } == [9, 4, 4, 4, 3, 2, 2, 1, 3])
+        let source = read("\tfunc a() {}\n\treturn 世 // x")
+        #expect(source.spans?.enumerated().map { index, spans in SyntaxSpan.pieces(of: source.lines[index], spans).first { $0.role == .keyword }?.text } == ["func", "return"])
     }
 
     @Test func `a file and a review open over the thread, and the review on its scope`() {

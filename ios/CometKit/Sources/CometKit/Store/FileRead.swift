@@ -15,7 +15,7 @@ public struct SourceText: Sendable {
     static let maxLineLength = 2_000
 
     public let lines: [String]
-    // In characters.
+    // In cells.
     public let longest: Int
     public let spans: [[SyntaxSpan]]?
 
@@ -23,8 +23,8 @@ public struct SourceText: Sendable {
         // Swift reads "\r\n" as one character, so a line break is either.
         var split = text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" }
         if split.last?.isEmpty == true { split.removeLast() }
-        lines = split.map { $0.utf8.count > Self.maxLineLength && $0.count > Self.maxLineLength ? $0.prefix(Self.maxLineLength) + "…" : String($0) }
-        longest = lines.map(\.count).max() ?? 0
+        lines = split.map { CodeCells.expandingTabs(in: $0.utf8.count > Self.maxLineLength && $0.count > Self.maxLineLength ? $0.prefix(Self.maxLineLength) + "…" : String($0)) }
+        longest = lines.map(CodeCells.count).max() ?? 0
         spans = Highlighter(path: path)?.spans(of: lines)
     }
 }
@@ -64,7 +64,8 @@ public struct FileView: Decodable, Sendable, Equatable {
 public struct FileRead: Sendable, Equatable {
     public enum Phase: Sendable, Equatable {
         case loading
-        case loaded(FileContent)
+        // The core answers a read with the stamp of the content the phone holds with no content, if it did not change.
+        case loaded(FileContent, stamp: String?)
         case failed(String)
     }
 
@@ -73,7 +74,7 @@ public struct FileRead: Sendable, Equatable {
     // The file's own path, once found.
     public internal(set) var file: String?
     public internal(set) var phase = Phase.loading
-    var stamp: String?
+    var stamp: String? { if case .loaded(_, let stamp) = phase { stamp } else { nil } }
     // The request not yet answered.
     var reqId: String?
 }

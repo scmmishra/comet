@@ -129,6 +129,7 @@ struct PluginWorkspaceView: View {
             store: store, tabId: tabId, covered: covered, focusComposer: focusComposer, viewing: viewing, scrolledTo: scrolledTo,
             jumpToEnd: jumpToEnd, leading: leading, spaceShown: spaceShown, showsHeader: false, onOpenSheet: onOpenSheet
         )
+        .linksOpenTargets()
     }
 
     private func panelPage(_ panel: DrawnView) -> some View {

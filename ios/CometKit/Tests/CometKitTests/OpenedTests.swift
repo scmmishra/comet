@@ -48,16 +48,30 @@ struct OpenedTests {
         #expect(targets().isEmpty)
     }
 
+    // The cases of `open_diff` in `core/src/desktop/view-pane.ts`, with a tab in the folder `web` of its repo.
     @Test(arguments: [
-        ("web/src/a.ts", "web/src/a.ts"),
-        ("/Users/me/repo/web/src/a.ts", "web/src/a.ts"),
         ("src/a.ts", "web/src/a.ts"),
-        ("a.ts", "a.ts"),
-        ("b/a.ts", nil),
-        ("eb/src/a.ts", nil),
+        ("./src/a.ts", "web/src/a.ts"),
+        ("../api/src/a.ts", "api/src/a.ts"),
+        ("/Users/me/repo/api/src/a.ts", "api/src/a.ts"),
+        ("web/src/a.ts", "web/src/a.ts"),
+        ("api/src/a.ts", "api/src/a.ts"),
+        ("a.ts", "web/a.ts"),
+        ("b.ts", "b.ts"),
+        ("../b.ts", "b.ts"),
+        ("c/b.ts", nil),
+        ("/elsewhere/repo/web/src/a.ts", nil),
+        ("../../../../../../a.ts", nil),
     ] as [(String, String?)])
-    func `a review finds the file an agent named by its path from the repo, the project or the disk`(path: String, found: String?) {
-        let files = ["web/src/a.ts", "a.ts"].map { ReviewFile(patchFile: PatchFile(oldPath: $0, newPath: $0)) }
-        #expect(files.named(path)?.path == found)
+    func `a review finds the file an agent named as the core does, from the tab's folder and then from the repo`(path: String, found: String?) {
+        let files = ["api/src/a.ts", "web/src/a.ts", "web/a.ts", "a.ts", "b.ts"].map { ReviewFile(patchFile: PatchFile(oldPath: $0, newPath: $0)) }
+        let review = ReviewState(scope: .git, phase: .loaded, files: files, dir: "/Users/me/repo", rev: nil, reqId: "r")
+        #expect(review.file(named: path, in: "/Users/me/repo/web")?.path == found)
+    }
+
+    @Test func `a review in another checkout than the tab's folder takes a path from its own root`() {
+        let review = ReviewState(scope: .git, phase: .loaded, files: [ReviewFile(patchFile: PatchFile(oldPath: "a.ts", newPath: "a.ts"))], dir: "/Users/me/repo-wt", rev: nil, reqId: "r")
+        #expect(review.file(named: "a.ts", in: "/Users/me/repo")?.path == "a.ts")
+        #expect(review.file(named: "/Users/me/repo-wt/a.ts", in: "/Users/me/repo")?.path == "a.ts")
     }
 }

@@ -7,13 +7,20 @@ extension EnvironmentValues {
 }
 
 extension View {
-    // A link in the text below that names a file goes the same way. Any other link goes to the system.
-    func opensTargets(_ open: @escaping (OpenTarget) -> Void) -> some View {
-        environment(\.openTarget, open)
-            .environment(\.openURL, OpenURLAction { url in
-                guard let file = FileReference(target: url.absoluteString) else { return .systemAction }
-                open(.file(file))
-                return .handled
-            })
+    // A link in the agent's text below that names a file goes to `openTarget`. Any other link goes to the system.
+    func linksOpenTargets() -> some View {
+        modifier(LinksOpenTargets())
+    }
+}
+
+private struct LinksOpenTargets: ViewModifier {
+    @Environment(\.openTarget) private var openTarget
+
+    func body(content: Content) -> some View {
+        content.environment(\.openURL, OpenURLAction { url in
+            guard let openTarget, let file = FileReference(target: url.absoluteString) else { return .systemAction }
+            openTarget(.file(file))
+            return .handled
+        })
     }
 }

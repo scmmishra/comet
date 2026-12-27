@@ -45,7 +45,8 @@ public enum MarkdownBlocks {
         case image(MarkdownImageRef)
     }
 
-    public static func parse(_ markdown: String) -> [MarkdownBlock] {
+    // `linkingFiles` is for a reply of an agent, which names the files of its project.
+    public static func parse(_ markdown: String, linkingFiles: Bool = false) -> [MarkdownBlock] {
         let options = AttributedString.MarkdownParsingOptions(allowsExtendedAttributes: false, interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
         guard let document = try? AttributedString(markdown: markingEmptyAlts(in: markdown), options: options) else {
             return [.paragraph(AttributedString(markdown))]
@@ -59,7 +60,8 @@ public enum MarkdownBlocks {
                 groups.append((outer, [(intent, range)]))
             }
         }
-        return groups.flatMap { outer, runs in blocks(outer?.kind, runs: runs, in: document) }
+        let blocks = groups.flatMap { outer, runs in blocks(outer?.kind, runs: runs, in: document) }
+        return linkingFiles ? blocks.map(self.linkingFiles) : blocks
     }
 
     private static func blocks(_ kind: PresentationIntent.Kind?, runs: [(PresentationIntent?, Range<AttributedString.Index>)], in document: AttributedString) -> [MarkdownBlock] {
@@ -182,7 +184,18 @@ public enum MarkdownBlocks {
                 out += stripped
             }
         }
-        return linkingFiles(in: out)
+        return out
+    }
+
+    private static func linkingFiles(in block: MarkdownBlock) -> MarkdownBlock {
+        switch block {
+        case .paragraph(let text): .paragraph(linkingFiles(in: text))
+        case .heading(let level, let text): .heading(level: level, linkingFiles(in: text))
+        case .quote(let text): .quote(linkingFiles(in: text))
+        case .list(let items): .list(items.map { MarkdownListItem(depth: $0.depth, ordinal: $0.ordinal, text: linkingFiles(in: $0.text), images: $0.images) })
+        case .table(let header, let rows): .table(header: header.map(linkingFiles), rows: rows.map { $0.map(linkingFiles) })
+        case .code, .image, .rule: block
+        }
     }
 
     // Inline code that names a file shows the file's name and opens it, as in the Mac app.
@@ -318,7 +331,7 @@ public final class ParsedMarkdown {
 
     public func blocks(id: String, text: String) -> [MarkdownBlock] {
         if let kept = parsed[id], kept.text == text { return kept.blocks }
-        let blocks = MarkdownBlocks.parse(text)
+        let blocks = MarkdownBlocks.parse(text, linkingFiles: true)
         if parsed.updateValue((text, blocks), forKey: id) == nil { order.append(id) }
         if order.count > Self.kept { parsed[order.removeFirst()] = nil }
         return blocks

@@ -1668,7 +1668,7 @@ public final class CometStore {
     public func requestReview(tabId: String, scope: ReviewScope) {
         let reqId = "review-\(UUID().uuidString.prefix(8))"
         let shown = reviews[tabId].flatMap { $0.scope == scope ? $0 : nil }
-        var review = shown ?? ReviewState(scope: scope, phase: .loading, files: [], rev: nil, reqId: reqId)
+        var review = shown ?? ReviewState(scope: scope, phase: .loading, files: [], dir: "", rev: nil, reqId: reqId)
         review.reqId = reqId
         if case .failed = review.phase { review.phase = .loading }
         reviews[tabId] = review
@@ -1705,6 +1705,7 @@ public final class CometStore {
         switch demoReview {
         case .changes:
             reviews[tabId]?.files = demoReviews[project] ?? []
+            reviews[tabId]?.dir = project
             reviews[tabId]?.phase = .loaded
         case .empty:
             reviews[tabId]?.files = []
@@ -1727,7 +1728,7 @@ public final class CometStore {
         read.reqId = reqId
         if case .failed = read.phase { read.phase = .loading }
         if demoMode {
-            read.phase = .loaded(DemoFixture.file(path))
+            read.phase = .loaded(DemoFixture.file(path), stamp: nil)
         } else if !connectionState.isConnected, read.phase == .loading {
             read.phase = .failed(Self.unreachable)
         }
@@ -2213,9 +2214,10 @@ public final class CometStore {
             guard let asked = askedRewinds.first(where: { $0.tabId == tabId && $0.messageId == messageId }) else { break }
             returnRewound(asked)
 
-        case .review(let tabId, let scope, let files, let rev, let unchanged, let reqId):
+        case .review(let tabId, let scope, let dir, let files, let rev, let unchanged, let reqId):
             guard var review = reviews[tabId], review.scope.rawValue == scope, reqId == nil || reqId == review.reqId else { break }
             if !unchanged { review.files = files }
+            review.dir = dir
             if let rev { review.rev = rev }
             review.phase = .loaded
             reviews[tabId] = review
@@ -2334,8 +2336,7 @@ public final class CometStore {
 
         case .file(let view, let reqId):
             answerFile(reqId) { read in
-                read.stamp = view.stamp
-                if let content = view.content { read.phase = .loaded(content) }
+                if let content = view.content { read.phase = .loaded(content, stamp: view.stamp) }
             }
 
         case .asset(let key, let mediaType, let data, let missing, _):

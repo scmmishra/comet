@@ -53,16 +53,6 @@ public struct ReviewFile: Sendable, Equatable, Identifiable {
     }
 }
 
-extension [ReviewFile] {
-    // An agent names a file from the disk, the repo or the project, which may be a folder of the repo.
-    public func named(_ path: String) -> ReviewFile? {
-        if let exact = first(where: { $0.path == path }) { return exact }
-        if path.hasPrefix("/") { return filter { path.hasSuffix("/\($0.path)") }.max { $0.path.count < $1.path.count } }
-        let ending = filter { $0.path.hasSuffix("/\(path)") }
-        return ending.count == 1 ? ending[0] : nil
-    }
-}
-
 public struct ReviewState: Sendable, Equatable {
     public enum Phase: Sendable, Equatable {
         case loading
@@ -73,9 +63,23 @@ public struct ReviewState: Sendable, Equatable {
     public let scope: ReviewScope
     public internal(set) var phase: Phase
     public internal(set) var files: [ReviewFile]
+    // The root of the checkout the changes are in, which the files' paths start from.
+    var dir: String
     var rev: String?
     var reqId: String
 
     public var additions: Int { files.reduce(0) { $0 + $1.additions } }
     public var deletions: Int { files.reduce(0) { $0 + $1.deletions } }
+
+    // The file an agent opened with `open_diff`, by the core's rule in `view-pane.ts`: its path counts from the project's
+    // folder, and then from the repo's root. While a thread moves, the review is of a checkout its project is not in yet.
+    public func file(named path: String, in project: String) -> ReviewFile? {
+        let root = dir.split(separator: "/"), folder = project.split(separator: "/")
+        var parts = path.hasPrefix("/") ? [] : folder.starts(with: root) ? folder : root
+        for part in path.split(separator: "/") where part != "." {
+            if part == ".." { _ = parts.popLast() } else { parts.append(part) }
+        }
+        let wanted = parts.starts(with: root) ? parts.dropFirst(root.count).joined(separator: "/") : nil
+        return files.first { $0.path == wanted } ?? files.first { $0.path == path }
+    }
 }

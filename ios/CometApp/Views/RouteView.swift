@@ -15,7 +15,7 @@ struct RouteView: View {
     let onOpenSheet: (ActiveSheet) -> Void
 
     var body: some View {
-        screen.opensTargets { nav.show($0, tabId: route.tabId, on: store) }
+        screen.environment(\.openTarget) { nav.show($0, tabId: route.tabId, on: store) }
     }
 
     @ViewBuilder
@@ -51,6 +51,7 @@ struct RouteView: View {
                     spaceShown: spaceShown,
                     onOpenSheet: onOpenSheet
                 )
+                .linksOpenTargets()
                 .navigationBarBackButtonHidden(true)
             }
         case .workspaceSidebar(let tabId):
