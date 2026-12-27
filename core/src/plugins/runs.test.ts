@@ -92,7 +92,7 @@ test("rejects when the run fails, ends without an answer, or is stopped", async 
 test("refuses an empty prompt, and an agent that is not ready, before it opens a session", async () => {
   const { agents: found, codex } = await agents({ state: "signed-out", problem: "Sign in to use your ChatGPT plan." })
   expect(() => runForPlugin(found, TAB, "  ")).toThrow("needs a prompt")
-  expect(() => runForPlugin(found, TAB, "Write a guide.")).toThrow("Fake codex is not ready: Sign in to use your ChatGPT plan. Set it up in Settings, under Providers.")
+  expect(() => runForPlugin(found, TAB, "Write a guide.")).toThrow("Fake codex is not ready: Sign in to use your ChatGPT plan. Set it up in Settings, under Agents.")
   expect(codex.sessions).toEqual([])
 })
 

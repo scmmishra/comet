@@ -234,7 +234,7 @@ export class Delegations {
   private target(host: DelegationHost, asked: Pick<DelegateInput, "agent" | "model" | "effort">) {
     const parent = host.settings(), own = asked.agent ? undefined : parent, id = (asked.agent ?? parent.agent) as AgentId, found = this.agents.info(id)
     if (!found) throw new Error(`Comet runs no agent called "${id}". Call list_agents to see the agents it runs.`)
-    if (found.state !== "ready") throw new Error(`${notReady(found)} The user can set it up in Comet's Settings, under Providers.`)
+    if (found.state !== "ready") throw new Error(`${notReady(found)} The user can set it up in Comet's Settings, under Agents.`)
     const { agent: driver, info, model, effort: chosen } = resolveRunAgent(this.agents, id, asked.model ?? own?.model, asked.effort)
     // The model asked for may not take the parent's effort.
     const effort = chosen ?? (own?.effort && model.efforts.includes(own.effort) ? own.effort : undefined)

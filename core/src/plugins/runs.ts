@@ -17,7 +17,7 @@ export function runForPlugin(agents: Pick<Agents, "get" | "info">, tab: TabInfo,
   const ownAgent = named === undefined, id = (named as AgentId | undefined) ?? tab.agent, info = agents.info(id)
   if (!info) throw new Error(`Comet runs no agent called "${id}".`)
   const blocked = notReady(info)
-  if (blocked) throw new Error(`${blocked} Set it up in Settings, under Providers.`)
+  if (blocked) throw new Error(`${blocked} Set it up in Settings, under Agents.`)
   const agent = agents.get(id)
   if (schema !== undefined) requireFeature(agent, "structured-output", "give a reply that follows a JSON schema")
 
