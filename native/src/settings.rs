@@ -1,10 +1,9 @@
 
-use crate::account::ProjectSave;
 use crate::agents::{mark, state_label, status_line};
 use crate::confirm::question;
 use crate::format;
 use crate::models::{effort_label, permission, permission_for, permission_modes};
-use crate::protocol::{AgentDefaults, AgentInfo, AgentState, AgentVersion, ClientMessage, ColorTheme, PluginKind, PluginListing, ProjectSettings, REQUEST_DONE, SkillListing, ThemeChoice};
+use crate::protocol::{AgentDefaults, AgentInfo, AgentState, AgentVersion, ClientMessage, ColorTheme, PluginKind, PluginListing, PROJECT_MERGE, ProjectSettings, REQUEST_DONE, SkillListing, ThemeChoice};
 use crate::shell::Comet;
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{Badge, BadgeVariant, ButtonVariant, IconButton, IconButtonVariant, Kit, SegmentedControl, Select, Spinner, Switch, TextInput};
@@ -174,8 +173,8 @@ impl Comet {
         self.settings.drafts.values_mut().filter(|draft| draft.unanswered.is_some()).for_each(|draft| (draft.saved, draft.unanswered) = (None, None));
     }
 
-    /// With no core to take it, the text waits for one, and for that core's settings: a project is saved whole,
-    /// so an old copy would undo what another client changed.
+    /// With no core to take it, the text waits for one, and for its settings and tabs. By then a field that the lost
+    /// connection hid has the keyboard back, so text the user still types is not saved.
     fn save_draft(&mut self, key: &str) {
         let (ready, answers, req_id) = (self.caught_up(), self.core_has(REQUEST_DONE), self.next_req_id());
         let Some(draft) = self.settings.drafts.get_mut(key).filter(|draft| ready && draft.unsaved()) else { return };
@@ -192,7 +191,6 @@ impl Comet {
             draft.refused = !done;
             draft.saved.take_if(|_| !done);
         }
-        self.account.project_saves.retain(|save| done || save.req_id != req_id);
     }
 
     pub fn set_theme(&self, theme: &str) {
@@ -215,12 +213,16 @@ impl Comet {
         self.account.settings.as_ref().and_then(|s| s.projects.get(dir).cloned()).unwrap_or_default()
     }
 
-    fn save_project(&mut self, dir: &str, req_id: String, change: impl FnOnce(&mut ProjectSettings)) {
-        let unanswered = self.account.project_saves.iter().rfind(|save| save.dir == dir);
-        let mut settings = unanswered.map_or_else(|| self.project_settings(dir), |save| save.settings.clone());
-        change(&mut settings);
-        self.tell(ClientMessage::SettingsUpdate { change: json!({ "project": { "dir": dir, "settings": settings } }), req_id: Some(req_id.clone()) });
-        self.account.project_saves.push(ProjectSave { req_id, dir: dir.to_owned(), settings });
+    fn save_project(&self, dir: &str, field: &str, value: Option<String>, req_id: Option<String>) {
+        let project = if self.core_has(PROJECT_MERGE) {
+            json!({ "dir": dir, "merge": { field: value } })
+        } else {
+            let mut settings = json!(self.project_settings(dir));
+            settings[field] = value.into();
+            settings.as_object_mut().unwrap().retain(|_, saved| !saved.is_null());
+            json!({ "dir": dir, "settings": settings })
+        };
+        self.tell(ClientMessage::SettingsUpdate { change: json!({ "project": project }), req_id });
     }
 
     fn toggle_select(&mut self, key: &str) {
@@ -627,7 +629,7 @@ fn projects(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
         let settings = s.project_settings(dir);
         let save_dir = dir.clone();
         let name = field(s, k, format!("name:{dir}"), settings.name.clone().unwrap_or_default(), format::project_name(dir), "Project name", move |s, typed, id| {
-            s.save_project(&save_dir, id, |p| p.name = (!typed.is_empty()).then_some(typed));
+            s.save_project(&save_dir, "name", (!typed.is_empty()).then_some(typed), Some(id));
         });
         let initial = s.account.project_label(dir).chars().next().unwrap_or(' ').to_uppercase().to_string();
         let swatches = row().gap(6.0).role("radiogroup").label("Project color").children(PROJECT_COLORS.iter().map(|color| {
@@ -641,10 +643,7 @@ fn projects(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
                 .checked(picked)
                 .label(*color)
                 .help(format!("{}{}", color[..1].to_uppercase(), &color[1..]))
-                .on_press(move |s: &mut Comet| {
-                    let id = s.next_req_id();
-                    s.save_project(&dir, id, |p| p.color = Some(color.to_string()));
-                })
+                .on_press(move |s: &mut Comet| s.save_project(&dir, "color", Some(color.to_string()), None))
                 .child(crate::shell::avatar(&initial, color, 24.0, k));
             if picked { swatch.border(2.0, k.c.text_accent) } else { swatch }
         }));
@@ -1049,9 +1048,7 @@ fn icon_picker(s: &Comet, dir: &str, current: Option<&str>, k: &Kit, layer: &mut
     let pick = |icon: Option<String>| {
         let dir = dir.to_owned();
         move |s: &mut Comet| {
-            let icon = icon.clone();
-            let id = s.next_req_id();
-            s.save_project(&dir, id, |p| p.icon = icon);
+            s.save_project(&dir, "icon", icon.clone(), None);
             s.settings.icon_picker = None;
         }
     };
@@ -1145,15 +1142,6 @@ mod tests {
         let changes: Vec<_> = sent.iter().filter(|m| m["type"] == "settings.update").collect();
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0]["change"], json!({ "appearance": { "colorTheme": "verdigris", "theme": "light" } }));
-    }
-
-    #[test]
-    fn a_project_change_keeps_the_settings_it_does_not_touch() {
-        let mut s = comet();
-        s.save_project("/code/web", "r-1".into(), |p| p.name = Some("Web".into()));
-        let sent = s.sent();
-        let change = sent.iter().find(|m| m["type"] == "settings.update").expect("a settings update");
-        assert_eq!(change["change"], json!({ "project": { "dir": "/code/web", "settings": { "name": "Web", "color": "blue", "icon": "web.png" } } }));
     }
 
     #[test]
@@ -1258,7 +1246,7 @@ mod tests {
         [
             ("appearance", "Interface font", json!({ "type": "settings.update", "change": { "appearance": { "uiFont": "Ava" } } })),
             ("appearance", "Code font", json!({ "type": "settings.update", "change": { "appearance": { "codeFont": "Ava" } } })),
-            ("projects", "Project name", json!({ "type": "settings.update", "change": { "project": { "dir": "/code/y", "settings": { "name": "Ava" } } } })),
+            ("projects", "Project name", json!({ "type": "settings.update", "change": { "project": { "dir": "/code/y", "merge": { "name": "Ava" } } } })),
             ("plugins", "Repository", json!({ "type": "plugin.setting", "name": "reviews", "key": "repo", "value": "Ava" })),
             ("plugins", "Extra context", json!({ "type": "plugin.setting", "name": "reviews", "key": "context", "value": "Ava" })),
         ]
@@ -1348,9 +1336,9 @@ mod tests {
         rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(words))
     }
 
-    fn older_core() -> Event {
+    fn core_without(feature: &str) -> Event {
         let mut info = crate::shell::local_core();
-        info.features.retain(|f| f != crate::protocol::REQUEST_DONE);
+        info.features.retain(|f| f != feature);
         Event::Ready(info)
     }
 
@@ -1422,7 +1410,7 @@ mod tests {
     fn nothing_waits_for_an_answer_from_a_core_that_sends_none() {
         for (page, field, expected) in text_settings() {
             let mut rt = window();
-            back_to(&mut rt, older_core(), json!({}));
+            back_to(&mut rt, core_without(REQUEST_DONE), json!({}));
             reopen(&mut rt, page);
             press_on(&mut rt, field);
             type_words(&mut rt, "Ava");
@@ -1433,7 +1421,7 @@ mod tests {
             assert!(saves(&rt).is_empty(), "{field}: no answer was due");
         }
         let mut rt = window();
-        back_to(&mut rt, older_core(), json!({}));
+        back_to(&mut rt, core_without(REQUEST_DONE), json!({}));
         reopen(&mut rt, "plugins");
         press_on(&mut rt, "Show drafts");
         assert!(shows(&rt, "Saving…"));
@@ -1506,11 +1494,11 @@ mod tests {
     }
 
     #[test]
-    fn a_name_that_waited_for_the_core_keeps_the_color_another_client_set_meanwhile() {
+    fn a_name_that_waited_for_a_core_that_cannot_merge_keeps_the_color_another_client_set_meanwhile() {
         let mut rt = typing("projects", "Project name", "Ava");
         get(&mut rt, Event::Reconnecting { reason: "restarting".into(), attempt: 1 });
         click(&mut rt, "tab-u");
-        back(&mut rt, json!({ "/code/y": { "color": "green" } }));
+        back_to(&mut rt, core_without(PROJECT_MERGE), json!({ "/code/y": { "color": "green" } }));
         assert_eq!(saves(&rt), [json!({ "type": "settings.update", "change": { "project": { "dir": "/code/y", "settings": { "name": "Ava", "color": "green" } } } })]);
     }
 
@@ -1523,8 +1511,8 @@ mod tests {
         message(json!({ "type": "settings", "settings": { "appearance": { "theme": "dark", "fontSize": 14 }, "threads": { "agent": "claude", "followUp": "steer" }, "agents": {}, "projects": projects } }))
     }
 
-    fn project_saves(rt: &Runtime<Comet>) -> Vec<(String, serde_json::Value)> {
-        requests(rt).into_iter().map(|(id, save)| (id.expect("a project save has an id"), save["change"]["project"]["settings"].clone())).collect()
+    fn project_changes(rt: &Runtime<Comet>) -> Vec<serde_json::Value> {
+        saves(rt).into_iter().map(|save| save["change"]["project"].clone()).collect()
     }
 
     fn click_at_once(rt: &mut Runtime<Comet>, label: &str) {
@@ -1535,49 +1523,50 @@ mod tests {
     }
 
     #[test]
-    fn a_color_clicked_right_after_a_typed_name_keeps_both_whatever_the_core_has_answered() {
-        for click_on in [click_at_once as fn(&mut Runtime<Comet>, &str), press_on] {
+    fn a_project_change_names_only_its_own_field() {
+        let merge = |fields: serde_json::Value| json!({ "dir": "/code/y", "merge": fields });
+        let (name, color) = (json!({ "name": "Ava" }), json!({ "color": "green" }));
+        for (click_on, first, second) in [(click_at_once as fn(&mut Runtime<Comet>, &str), &color, &name), (press_on, &name, &color)] {
             let mut rt = typing("projects", "Project name", "Ava");
             click_on(&mut rt, "green");
-            let first = project_saves(&rt);
-            assert_eq!(first.len(), 2);
-            assert_eq!(first[1].1, json!({ "name": "Ava", "color": "green" }));
-
-            answer(&mut rt, first[0].1.clone());
-            click_on(&mut rt, "red");
-            let second = project_saves(&rt);
-            assert_eq!(second[0].1, json!({ "name": "Ava", "color": "red" }), "the core has answered only the first save");
-
-            answer(&mut rt, first[1].1.clone());
-            answer(&mut rt, second[0].1.clone());
-            answer(&mut rt, json!({ "name": "Web", "color": "red", "icon": "web.png" }));
-            click_on(&mut rt, "blue");
-            assert_eq!(project_saves(&rt)[0].1, json!({ "name": "Web", "color": "blue", "icon": "web.png" }), "another client's change stays");
+            assert_eq!(project_changes(&rt), [merge(first.clone()), merge(second.clone())]);
+            answer(&mut rt, first.clone());
+            answer(&mut rt, json!({ "name": "Ava", "color": "green" }));
+            assert!(shows(&rt, "Ava") && rt.state.account.project_color("/code/y") == Some("green"));
         }
+
+        let mut rt = on_page("projects");
+        answer(&mut rt, json!({ "name": "Y", "color": "blue", "icon": "web.png" }));
+        clear_name(&mut rt);
+        clear_icon(&mut rt);
+        assert_eq!(project_changes(&rt), [merge(json!({ "name": null })), merge(json!({ "icon": null }))]);
     }
 
     #[test]
-    fn a_project_save_builds_on_no_change_the_core_refused_or_lost() {
-        let refused: Way = ("refused", |rt| {
-            let id = project_saves(rt).remove(0).0;
-            get(rt, message(json!({ "type": "error", "message": "The disk is full.", "reqId": id })));
-        });
-        let lost: Way = ("lost", |rt| {
-            let _ = project_saves(rt);
-            get(rt, Event::Reconnecting { reason: "restarting".into(), attempt: 1 });
-            back(rt, json!({ "/code/y": { "name": "Web" } }));
-        });
-        for (way, end) in [refused, lost] {
-            let mut rt = on_page("projects");
-            answer(&mut rt, json!({ "name": "Web" }));
-            press_on(&mut rt, "green");
-            end(&mut rt);
-            rt.update(|s, _| {
-                let id = s.next_req_id();
-                s.save_project("/code/y", id, |p| p.icon = Some("web.png".into()));
-            });
-            assert_eq!(project_saves(&rt)[0].1, json!({ "name": "Web", "icon": "web.png" }), "{way}");
+    fn a_core_that_cannot_merge_gets_a_project_s_settings_whole() {
+        let changes: [(Way, serde_json::Value); 3] = [
+            (("no name", clear_name), json!({ "color": "blue", "icon": "web.png" })),
+            (("a color", |rt| press_on(rt, "green")), json!({ "name": "Y", "color": "green", "icon": "web.png" })),
+            (("no icon", clear_icon), json!({ "name": "Y", "color": "blue" })),
+        ];
+        for ((way, change), settings) in changes {
+            let mut rt = window();
+            back_to(&mut rt, core_without(PROJECT_MERGE), json!({ "/code/y": { "name": "Y", "color": "blue", "icon": "web.png" } }));
+            reopen(&mut rt, "projects");
+            change(&mut rt);
+            assert_eq!(project_changes(&rt), [json!({ "dir": "/code/y", "settings": settings })], "{way}");
         }
+    }
+
+    fn clear_name(rt: &mut Runtime<Comet>) {
+        press_on(rt, "Project name");
+        press(rt, Key::Backspace);
+        press(rt, Key::Enter);
+    }
+
+    fn clear_icon(rt: &mut Runtime<Comet>) {
+        press_on(rt, "Change");
+        press_on(rt, "No icon");
     }
 
     #[test]

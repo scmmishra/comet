@@ -213,7 +213,6 @@ impl Comet {
         self.worktrees.forget_moves();
         self.plugins.forget_asked();
         self.forget_subagent_load();
-        self.account.project_saves.clear();
         self.resync_settings();
         self.start.forget_read();
         self.resync_folder_picker();
@@ -832,7 +831,7 @@ fn local_uid() -> u32 {
 
 #[cfg(test)]
 pub fn local_core() -> crate::protocol::CoreInfo {
-    crate::protocol::CoreInfo { uid: Some(local_uid()), features: vec![crate::protocol::REQUEST_DONE.into()], ..Default::default() }
+    crate::protocol::CoreInfo { uid: Some(local_uid()), features: vec![crate::protocol::REQUEST_DONE.into(), crate::protocol::PROJECT_MERGE.into()], ..Default::default() }
 }
 
 pub fn ime(s: &mut Comet, event: &rune::Ime, _: &mut Tx) -> bool {
