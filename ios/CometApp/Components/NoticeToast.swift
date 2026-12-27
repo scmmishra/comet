@@ -8,7 +8,7 @@ struct NoticeToast: View {
     let onDismiss: (UUID) -> Void
 
     var body: some View {
-        ToastView(kind: notice.kind, message: notice.message)
+        ToastView(kind: notice.kind, message: notice.message, detail: notice.detail)
             .padding(.horizontal, 20)
             .onTapGesture(perform: dismiss)
             .accessibilityAddTraits(.isButton)

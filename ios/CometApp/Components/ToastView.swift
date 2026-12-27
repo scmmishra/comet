@@ -4,16 +4,27 @@ import SwiftUI
 struct ToastView: View {
     let kind: StoreNotice.Kind
     let message: String
+    var detail: String?
+
+    private static let detailLines = 5
 
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: mark.symbol)
                 .cometFont(15, weight: .semibold)
                 .foregroundStyle(mark.color)
-            Text(message)
-                .cometFont(14.5, weight: .medium)
-                .foregroundStyle(CometTheme.fg)
-                .lineLimit(kind == .error ? 3 : 1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(message)
+                    .cometFont(14.5, weight: .medium)
+                    .foregroundStyle(CometTheme.fg)
+                    .lineLimit(kind == .error ? 3 : 1)
+                if let detail {
+                    Text(detail)
+                        .cometFont(13)
+                        .foregroundStyle(CometTheme.fg2)
+                        .lineLimit(Self.detailLines)
+                }
+            }
         }
         .padding(.leading, 12)
         .padding(.trailing, 16)

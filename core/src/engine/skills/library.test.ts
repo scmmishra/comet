@@ -75,7 +75,7 @@ test("removes skills from every agent, and updates one source or all", async () 
   ])
 })
 
-test("the manager says what a change did or why it failed, drops the agents' cached lists, then lists the skills again", async () => {
+test("the manager says what a change did, tells the asker why one failed, drops the agents' cached lists, then lists the skills again", async () => {
   const sent: CoreMessage[] = []
   let failing = false
   const cli: SkillsCli = async (args) => {
@@ -84,16 +84,17 @@ test("the manager says what a change did or why it failed, drops the agents' cac
   }
   let changes = 0
   const manager = skillManager((message) => sent.push(message), () => changes++, cli)
+  const replied: CoreMessage[] = [], reply = (message: CoreMessage) => replied.push(message)
 
-  await manager.remove(["animate"])
+  await manager.remove(["animate"], reply)
   failing = true
-  await manager.add("owner/repo")
+  await manager.add("owner/repo", reply)
 
   expect(sent).toEqual([
     { type: "notice", message: "Removed animate." },
     { type: "skills", skills: [] },
-    { type: "error", message: "Comet could not install owner/repo", detail: "no network" },
     { type: "skills", skills: [], problem: "no network" },
   ])
+  expect(replied).toEqual([{ type: "error", message: "Comet could not install owner/repo", detail: "no network" }])
   expect(changes).toBe(2)
 })

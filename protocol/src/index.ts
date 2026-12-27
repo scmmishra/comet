@@ -823,8 +823,8 @@ export type ClientMessage =
   | { readonly type: "terminal.resize"; readonly id: string; readonly cols: number; readonly rows: number }
   | ({ readonly type: "terminal.host" } & TerminalHost)
   | { readonly type: "terminal.clear"; readonly id: string }
-  | { readonly type: "commands.save"; readonly project: string; readonly name: string; readonly processes: readonly CommandProcess[]; readonly replacing: readonly string[] }
-  | { readonly type: "commands.remove"; readonly project: string; readonly ids: readonly string[] }
+  | { readonly type: "commands.save"; readonly project: string; readonly name: string; readonly processes: readonly CommandProcess[]; readonly replacing: readonly string[]; readonly reqId?: string }
+  | { readonly type: "commands.remove"; readonly project: string; readonly ids: readonly string[]; readonly reqId?: string }
   | { readonly type: "commands.run"; readonly project: string; readonly ids: readonly string[] }
   | { readonly type: "commands.stop"; readonly project: string; readonly ids: readonly string[] }
   | { readonly type: "review.get"; readonly tabId: string; readonly scope: ReviewScope; readonly rev?: string; readonly reqId?: string }
@@ -890,24 +890,24 @@ export type ClientMessage =
   | { readonly type: "plugin.setting"; readonly name: string; readonly key: string; readonly value: PluginSettingValue; readonly reqId?: string }
   | { readonly type: "skills.get" }
   /** A repo as `owner/repo` or a URL. `owner/repo@skill` installs one skill of it. */
-  | { readonly type: "skill.add"; readonly source: string }
-  | { readonly type: "skill.link"; readonly name: string; readonly source: string; readonly agent: AgentId }
-  | { readonly type: "skill.remove"; readonly names: readonly string[] }
+  | { readonly type: "skill.add"; readonly source: string; readonly reqId?: string }
+  | { readonly type: "skill.link"; readonly name: string; readonly source: string; readonly agent: AgentId; readonly reqId?: string }
+  | { readonly type: "skill.remove"; readonly names: readonly string[]; readonly reqId?: string }
   /** Updates the skills from one source, or all without one. */
-  | { readonly type: "skills.update"; readonly source?: string }
+  | { readonly type: "skills.update"; readonly source?: string; readonly reqId?: string }
   | { readonly type: "mcp.servers.get" }
   /** Adds a server, or changes the one named `previous`. The core answers with `mcp.server.saved`. */
   | { readonly type: "mcp.server.save"; readonly previous?: string; readonly name: string; readonly form: McpServerForm }
-  | { readonly type: "mcp.server.remove"; readonly name: string }
-  | { readonly type: "mcp.server.enable"; readonly name: string; readonly enabled: boolean }
+  | { readonly type: "mcp.server.remove"; readonly name: string; readonly reqId?: string }
+  | { readonly type: "mcp.server.enable"; readonly name: string; readonly enabled: boolean; readonly reqId?: string }
   /** With `redirectUri`, the client opens the browser and catches the answer, then sends `mcp.server.signInComplete`. */
   | { readonly type: "mcp.server.signIn"; readonly name: string; readonly redirectUri?: string }
   | { readonly type: "mcp.server.signInComplete"; readonly name: string; readonly state: string; readonly code?: string; readonly error?: string }
-  | { readonly type: "mcp.server.signOut"; readonly name: string }
+  | { readonly type: "mcp.server.signOut"; readonly name: string; readonly reqId?: string }
   /** Starts a server that no thread has started, so Settings can list its tools. Tries a failed one again at once. */
-  | { readonly type: "mcp.server.start"; readonly name: string }
+  | { readonly type: "mcp.server.start"; readonly name: string; readonly reqId?: string }
   /** Stops waiting for a sign-in to finish in the browser. */
-  | { readonly type: "mcp.server.cancel"; readonly name: string }
+  | { readonly type: "mcp.server.cancel"; readonly name: string; readonly reqId?: string }
   | { readonly type: "devices.get"; readonly reqId?: string }
   | { readonly type: "devices.toggle"; readonly enabled: boolean }
   | { readonly type: "devices.awake"; readonly stayAwakePluggedIn: boolean }

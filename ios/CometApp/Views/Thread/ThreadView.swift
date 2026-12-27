@@ -89,7 +89,7 @@ struct ThreadView: View {
             } else if session.history == .notLoaded {
                 ThreadLoadingView()
             } else if session.items.isEmpty, session.older == nil, let tab {
-                ThreadEmptyView(agent: tab.agent, projectName: tab.projectName)
+                ThreadEmptyView(agent: tab.agent, projectName: store.project(tab.project).name)
             } else {
                 thread
             }

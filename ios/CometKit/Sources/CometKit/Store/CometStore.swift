@@ -81,6 +81,8 @@ public struct StoreNotice: Sendable, Equatable, Identifiable {
     public let id: UUID
     public let kind: Kind
     public let message: String
+    // What went wrong underneath, in the words of the tool that failed.
+    public var detail: String?
 }
 
 public enum DraftTarget: Sendable, Equatable {
@@ -610,7 +612,7 @@ public final class CometStore {
                 if !ThreadMatch.matches(
                     q,
                     title: tab.title,
-                    projectName: tab.projectName,
+                    projectName: project(tab.project).name,
                     branch: branch,
                     prNumber: pr?.number,
                     prTitle: pr?.title,
@@ -639,19 +641,25 @@ public final class CometStore {
         WorkspaceDockPrefs.workspaceKey(tab: tab, sidebar: plugins.layouts[tab.id]?.sidebar)
     }
 
+    // The folder of each project. A thread in a worktree goes under its main project.
     public var groupedProjectPaths: [String] {
         var seen = Set<String>()
         var result: [String] = []
         for tab in filteredTabs where !plugins.isWorkspace(tab.id) {
-            if seen.insert(tab.project).inserted {
-                result.append(tab.project)
+            let dir = project(tab.project).dir
+            if seen.insert(dir).inserted {
+                result.append(dir)
             }
         }
         return result
     }
 
     public func tabs(inProject project: String) -> [TabInfo] {
-        filteredTabs.filter { $0.project == project && !plugins.isWorkspace($0.id) }
+        filteredTabs.filter { isThread($0, inProject: project) }
+    }
+
+    private func isThread(_ tab: TabInfo, inProject project: String) -> Bool {
+        self.project(tab.project).dir == project && !plugins.isWorkspace(tab.id)
     }
 
     public var hasSearchQuery: Bool { !ThreadMatch.normalized(searchQuery).isEmpty }
@@ -692,8 +700,9 @@ public final class CometStore {
 
     // The project and the branch a thread works on, as the line under its title.
     public func place(of tab: TabInfo) -> String {
-        guard let branch = branchFor(tab: tab), !branch.isEmpty else { return tab.projectName }
-        return "\(tab.projectName) · \(branch)"
+        let name = project(tab.project).name
+        guard let branch = branchFor(tab: tab), !branch.isEmpty else { return name }
+        return "\(name) · \(branch)"
     }
 
     public func status(for tab: TabInfo) -> TabStatus {
@@ -950,12 +959,12 @@ public final class CometStore {
     }
 
     public func openTabCount(inProject project: String) -> Int {
-        tabs.count { $0.project == project && !plugins.isWorkspace($0.id) }
+        tabs.count { isThread($0, inProject: project) }
     }
 
     @discardableResult
     public func closeAllTabs(inProject project: String) -> Bool {
-        closeTabs(Set(tabs.filter { $0.project == project && !plugins.isWorkspace($0.id) }.map(\.id)))
+        closeTabs(Set(tabs.filter { isThread($0, inProject: project) }.map(\.id)))
     }
 
     @discardableResult
@@ -985,8 +994,8 @@ public final class CometStore {
         return true
     }
 
-    private func report(_ message: String) {
-        notice = StoreNotice(id: UUID(), kind: .error, message: message)
+    func report(_ message: String, detail: String? = nil) {
+        notice = StoreNotice(id: UUID(), kind: .error, message: message, detail: detail)
     }
 
     public func dismissNotice(_ id: UUID) {
@@ -1567,7 +1576,7 @@ public final class CometStore {
         let runsSkills = agent(id)?.features.contains("slash-commands") == true
         let skills = runsSkills ? skills(project: project, agent: id) : []
         let own = trigger.startsMessage ? commands : []
-        return CommandList.sections(commands: own, skills: skills, query: trigger.query, projectName: URL(fileURLWithPath: project).lastPathComponent)
+        return CommandList.sections(commands: own, skills: skills, query: trigger.query, projectName: self.project(project).name)
     }
 
     public func skills(project: String, agent: AgentId) -> [Skill] {
@@ -1839,7 +1848,7 @@ public final class CometStore {
             case .listed: PastThreads(phase: .loaded, threads: demoPastThreads[project] ?? [])
             case .empty: PastThreads(phase: .loaded)
             case .loading: PastThreads(phase: .loading)
-            case .failed: PastThreads(phase: .failed("Comet could not list the threads of \(TabInfo.name(ofProject: project))."))
+            case .failed: PastThreads(phase: .failed("Comet could not list the threads of \(self.project(project).name)."))
             }
             return
         }
@@ -1882,7 +1891,7 @@ public final class CometStore {
             where ThreadMatch.matches(
                 q,
                 title: thread.title,
-                projectName: thread.projectName,
+                projectName: self.project(thread.project).name,
                 branch: thread.branch,
                 prNumber: thread.pr?.number,
                 prTitle: thread.pr?.title,
@@ -2169,6 +2178,8 @@ public final class CometStore {
         case .projectSpace(let project, let space):
             if let space {
                 spaces[project] = space
+                // The list groups a worktree under its main project, which may have no tab of its own.
+                if let main = space.worktree?.main { requestProjectPluginsIfNeeded(main) }
             } else {
                 spaces.removeValue(forKey: project)
             }
@@ -2343,7 +2354,7 @@ public final class CometStore {
         case .asset(let key, let mediaType, let data, let missing, _):
             sendAssetRequests(assets.receive(key: key, mediaType: mediaType, data: data, missing: missing))
 
-        case .error(let message, _, let reqId):
+        case .error(let message, let detail, let reqId):
             if let reqId, fileSearch.fail(reqId: reqId) { break }
             // The core holds no such part of the thread any more, so the phone stops asking and keeps what it has.
             if let reqId, let tabId = sessions.id(where: { $0.olderRequest?.reqId == reqId }) {
@@ -2377,7 +2388,7 @@ public final class CometStore {
                 sessions.mutate(tabId) { $0.historyError = message }
                 break
             }
-            report(message)
+            report(message, detail: detail)
 
         case .notice(let message):
             notice = StoreNotice(id: UUID(), kind: .success, message: message)

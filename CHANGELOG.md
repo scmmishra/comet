@@ -17,6 +17,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On iPhone and iPad, code in a reply, diffs and files now have syntax colours, the same ones as the Comet theme on the Mac.
 - On Mac, a subagent that has ended has a button, “Continue in a new tab”. It copies the subagent's thread into a thread of your own, on the same agent and in the same folder. The subagent stays as it was.
 - You can now choose Plan for Claude Code, next to the other modes. It plans first, and asks before it runs commands or changes files. Once you approve its plan, the thread goes to Supervised, whatever mode it had before. A subagent on Codex or Antigravity, which have no plan mode, runs Supervised.
+- On iPhone and iPad, a project now shows the name you gave it on your Mac. A thread in a worktree is listed under its main project.
 
 ### Fixed
 
@@ -43,6 +44,8 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - A reply that was cut short now says why: your message cut it, you stopped it, or an error did. Before, the Mac always named your message, and iPhone and iPad always said “Stopped”.
 - On iPhone and iPad, if an agent has more than one question open, the oldest now shows first, as on the Mac.
 - On Mac, when you type your own answer to a question, the options you picked before no longer show as picked, since only your words are sent. Before, a click on one of them then took it away. Now it picks it.
+- On iPhone and iPad, an error now also says what went wrong underneath, when Comet knows it.
+- When a change to your skills or MCP servers fails, only the device that asked for it shows the error.
 
 ## 0.8.0
 

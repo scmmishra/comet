@@ -28,9 +28,9 @@ struct CometStoreHomeTests {
         store.dismissNotice(second.id)
         #expect(store.notice == nil)
 
-        store.handleIncoming(.error(message: "Boom", detail: nil, reqId: nil))
+        store.handleIncoming(.error(message: "Comet could not update the skills", detail: "npx skills exited with code 1.", reqId: nil))
         let error = try #require(store.notice)
-        #expect((error.kind, error.message) == (.error, "Boom"))
+        #expect((error.kind, error.message, error.detail) == (.error, "Comet could not update the skills", "npx skills exited with code 1."))
         store.dismissNotice(error.id)
         #expect(store.notice == nil)
     }

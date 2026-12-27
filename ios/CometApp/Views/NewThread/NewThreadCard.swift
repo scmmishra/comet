@@ -66,6 +66,7 @@ struct NewThreadCard: View {
                             ProjectChip(
                                 chosen: draft.project,
                                 projects: store.newThreadProjects,
+                                project: store.project,
                                 detail: store.displayPath,
                                 onPick: store.chooseNewThreadProject,
                                 onBrowse: onBrowse

@@ -67,7 +67,7 @@ struct SpaceSheet: View {
                 let branch = store.branchFor(tab: tab)
                 let matched = store.spaceForBranch(of: tab)
                 SpaceHeader(
-                    name: space?.name ?? tab.projectName,
+                    name: store.project(tab.project).name,
                     branch: branch,
                     upstream: matched?.upstream,
                     path: store.displayPath(space?.root ?? tab.project)

@@ -104,8 +104,8 @@ extension WorkspaceDockPrefs {
         return letters.uppercased()
     }
 
-    public nonisolated static func shortLabel(for tab: TabInfo, among all: [TabInfo]) -> String {
-        if all.contains(where: { $0.id != tab.id && $0.title == tab.title }) { return tab.projectName }
+    public nonisolated static func shortLabel(for tab: TabInfo, among all: [TabInfo], projectName: (TabInfo) -> String) -> String {
+        if all.contains(where: { $0.id != tab.id && $0.title == tab.title }) { return projectName(tab) }
         guard tab.title.count > maxLabelLength,
             let last = tab.title.split(separator: " ").last, last.count <= maxLabelLength
         else { return tab.title }
@@ -118,7 +118,7 @@ extension WorkspaceDockPrefs {
     }
 
     public func layout(
-        workspaces: [TabInfo], active: HomePage, sidebar: (String) -> DrawnView?,
+        workspaces: [TabInfo], active: HomePage, sidebar: (String) -> DrawnView?, projectName: (TabInfo) -> String,
         attention: (String) -> Attention?, threadsAttention: Attention?
     ) -> DockLayout {
         guard !workspaces.isEmpty else { return DockLayout(slots: [], overflowTabIds: []) }
@@ -126,7 +126,7 @@ extension WorkspaceDockPrefs {
         func slot(_ tab: TabInfo, transient: Bool = false) -> DockSlot {
             let key = Self.workspaceKey(tab: tab, sidebar: sidebar(tab.id))
             return .workspace(
-                tabId: tab.id, key: key, label: Self.shortLabel(for: tab, among: workspaces),
+                tabId: tab.id, key: key, label: Self.shortLabel(for: tab, among: workspaces, projectName: projectName),
                 monogram: Self.monogram(for: tab.title), icon: icon(for: key), attention: attention(tab.id),
                 transient: transient)
         }

@@ -8,7 +8,7 @@ struct PastThreadRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let thread: ThreadSummary
     // Across projects, the row names its project before the branch.
-    let namesProject: Bool
+    let projectName: String?
     let highlight: String
     let onOpen: () -> Void
 
@@ -52,8 +52,7 @@ struct PastThreadRow: View {
 
     private var line: String? {
         let branch = thread.branch.flatMap { $0.isEmpty ? nil : $0 }
-        guard namesProject else { return branch }
-        return [thread.projectName, branch].compactMap(\.self).joined(separator: " · ")
+        return projectName.map { [$0, branch].compactMap(\.self).joined(separator: " · ") } ?? branch
     }
 }
 
@@ -64,7 +63,7 @@ struct PastThreadCard: View {
 
     let threads: [ThreadSummary]
     let fill: Color
-    var namesProject = false
+    var projectName: ((ThreadSummary) -> String)?
     var highlight = ""
     let onOpen: (ThreadSummary) -> Void
 
@@ -76,7 +75,7 @@ struct PastThreadCard: View {
                         .frame(height: 0.5)
                         .padding(.leading, Self.separatorInset)
                 }
-                PastThreadRow(thread: thread, namesProject: namesProject, highlight: highlight) { onOpen(thread) }
+                PastThreadRow(thread: thread, projectName: projectName?(thread), highlight: highlight) { onOpen(thread) }
             }
         }
         .background(fill)

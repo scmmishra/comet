@@ -12,7 +12,7 @@ export function dispatch(handlers: Partial<Handlers<ClientMessage["type"]>>, mes
 
 export function actionQueue(broadcast: Send, after: () => Promise<void> | void) {
   let queue = Promise.resolve()
-  return (failure: string, change: () => Promise<string | undefined> | string | undefined, refuse = broadcast) => {
+  return (failure: string, change: () => Promise<string | undefined> | string | undefined, refuse: Send) => {
     queue = queue.then(async () => {
       try {
         const done = await change()

@@ -42,7 +42,7 @@ struct PastThreadsView: View {
     private var list: PastThreads { store.pastThreads(project: project) }
     private var connected: Bool { store.connectionState.isConnected }
     private var offline: Bool { store.connectionState.isStale }
-    private var projectName: String { TabInfo.name(ofProject: project) }
+    private var projectName: String { store.project(project).name }
 
     var body: some View {
         VStack(spacing: 0) {

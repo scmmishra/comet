@@ -82,7 +82,7 @@ struct CustomizeDockView: View {
                 Text(tab.title)
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(CometTheme.fg)
-                Text(tab.projectName)
+                Text(store.project(tab.project).name)
                     .font(.system(size: 12.5))
                     .foregroundStyle(CometTheme.fg2)
             }

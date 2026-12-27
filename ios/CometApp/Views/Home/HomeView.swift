@@ -317,7 +317,7 @@ struct HomeView: View {
                 ForEach(store.groupedProjectPaths, id: \.self) { project in
                     let isCollapsed = store.isCollapsed(project, in: collapsed)
                     ProjectHeader(
-                        name: Self.projectName(project),
+                        name: store.project(project).name,
                         collapsed: isCollapsed,
                         setups: store.plugins.contributions[project]?.setups ?? [],
                         onNewThread: { startNewThread(in: project) },
@@ -336,6 +336,7 @@ struct HomeView: View {
                 if let pastSearch {
                     PastThreadSearchResults(
                         search: pastSearch, query: store.searchQuery, offline: store.connectionState.isStale,
+                        projectName: { store.project($0.project).name },
                         onOpen: openPastThread, onRetry: store.loadPastThreadsForSearch
                     )
                 }
@@ -529,6 +530,7 @@ struct HomeView: View {
             workspaces: store.allWorkspaceTabs,
             active: activePage,
             sidebar: { store.plugins.layouts[$0]?.sidebar },
+            projectName: { store.project($0.project).name },
             attention: { store.attention(for: $0) },
             threadsAttention: store.threadsAttention
         )
@@ -603,7 +605,7 @@ struct HomeView: View {
     private var closeAllTitle: String {
         guard let project = closingProject else { return "" }
         let count = store.openTabCount(inProject: project)
-        return "Close \(count) \(count == 1 ? "thread" : "threads") in \(Self.projectName(project))?"
+        return "Close \(count) \(count == 1 ? "thread" : "threads") in \(store.project(project).name)?"
     }
 
     private var closeAllPresented: Binding<Bool> {
@@ -651,10 +653,6 @@ struct HomeView: View {
         } else {
             searchFocused = false
         }
-    }
-
-    private static func projectName(_ path: String) -> String {
-        URL(fileURLWithPath: path).lastPathComponent
     }
 }
 

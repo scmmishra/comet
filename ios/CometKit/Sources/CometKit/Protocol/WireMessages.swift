@@ -28,6 +28,8 @@ public enum CometProtocol {
     public static let partialLayouts = "partial-layouts"
     // Said in the hello by an app that knows the permission mode `plan`. The core sends any other `default` in its place.
     public static let planMode = "plan-mode"
+    // Said in the hello, so the core answers `done` to a request that ended with no reply of its own.
+    public static let requestDone = "request-done"
 }
 
 // MARK: - Lossless JSONValue (preserves desktop-only TabInfo fields)
@@ -189,13 +191,6 @@ public struct TabInfo: Codable, Sendable, Identifiable, Equatable {
         self.panelActive = panelActive
         self.reviewScope = reviewScope
         self.panelOpen = panelOpen
-    }
-
-    public var projectName: String { Self.name(ofProject: project) }
-
-    public static func name(ofProject project: String) -> String {
-        let trimmed = project.hasSuffix("/") && project.count > 1 ? String(project.dropLast()) : project
-        return URL(fileURLWithPath: trimmed).lastPathComponent
     }
 }
 
@@ -622,6 +617,12 @@ public struct Space: Codable, Sendable, Equatable {
     public let upstream: SpaceUpstream?
     public let changes: SpaceChanges?
     public let pr: SpacePR?
+    // Set for a folder that is a worktree of another checkout.
+    public var worktree: SpaceWorktree?
+}
+
+public struct SpaceWorktree: Codable, Sendable, Equatable {
+    public let main: String
 }
 
 public struct ThreadPullRequest: Decodable, Sendable, Equatable {
@@ -657,8 +658,6 @@ public struct ThreadSummary: Decodable, Sendable, Equatable, Identifiable {
         self.project = project
         self.forkedFrom = forkedFrom
     }
-
-    public var projectName: String { TabInfo.name(ofProject: project) }
 
     // A thread of an agent the app does not know is dropped, and the rest of the list stays.
     static func decodeList<Key: CodingKey>(from c: KeyedDecodingContainer<Key>, forKey key: Key) throws -> [ThreadSummary] {
@@ -995,6 +994,21 @@ public struct ThreadDefaults: Codable, Sendable, Equatable {
 public struct CometSettings: Codable, Sendable, Equatable {
     public var threads: ThreadDefaults
     public var agents: [String: AgentDefaults]
+    // By the project's folder.
+    public var projects: [String: ProjectSettings]
+
+    public init(threads: ThreadDefaults, agents: [String: AgentDefaults], projects: [String: ProjectSettings] = [:]) {
+        self.threads = threads
+        self.agents = agents
+        self.projects = projects
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        threads = try c.decode(ThreadDefaults.self, forKey: .threads)
+        agents = try c.decode([String: AgentDefaults].self, forKey: .agents)
+        projects = try c.decodeIfPresent([String: ProjectSettings].self, forKey: .projects) ?? [:]
+    }
 }
 
 // MARK: - Incoming Server Messages
@@ -1058,6 +1072,7 @@ public enum IncomingMessage: Sendable, Decodable {
     case fileFound(file: String, reqId: String?)
     case file(FileView, reqId: String?)
     case error(message: String, detail: String?, reqId: String?)
+    case done(reqId: String)
     case notice(message: String)
     case unknown(type: String)
 
@@ -1296,6 +1311,8 @@ public enum IncomingMessage: Sendable, Decodable {
                 detail: try c.decodeIfPresent(String.self, forKey: .detail),
                 reqId: try c.decodeIfPresent(String.self, forKey: .reqId)
             )
+        case "done":
+            self = .done(reqId: try c.decode(String.self, forKey: .reqId))
         case "notice":
             self = .notice(message: try c.decode(String.self, forKey: .message))
         default:
@@ -1332,7 +1349,7 @@ public enum OutboundMessage {
             let `protocol` = CometProtocol.version
             let minProtocol = CometProtocol.minVersion
             let appVersion: String
-            let features = [CometProtocol.historyOnRequest, CometProtocol.partialLayouts, CometProtocol.planMode]
+            let features = [CometProtocol.historyOnRequest, CometProtocol.partialLayouts, CometProtocol.planMode, CometProtocol.requestDone]
         }
         return try encodeEncodable(Payload(appVersion: appVersion))
     }
@@ -1612,7 +1629,7 @@ public enum OutboundMessage {
         try encodeEncodable(dict)
     }
 
-    private static func encodeEncodable<T: Encodable>(_ value: T) throws -> String {
+    static func encodeEncodable<T: Encodable>(_ value: T) throws -> String {
         let data = try JSONEncoder().encode(value)
         return String(decoding: data, as: UTF8.self)
     }

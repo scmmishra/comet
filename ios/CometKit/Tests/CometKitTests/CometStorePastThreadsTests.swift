@@ -57,7 +57,6 @@ struct CometStorePastThreadsTests {
         guard case .projectThreads(let project, let threads) = message else { Issue.record("not a threads list"); return }
         #expect(project == "/d")
         #expect(threads == [ThreadSummary(id: "s1", agent: .codex, title: "Fix it", branch: "main", pr: ThreadPullRequest(number: 4, title: "Fix", url: "https://x/4"), updatedAt: 1_700_000_000_000, project: "/d-wt", forkedFrom: "s0")])
-        #expect(threads.first?.projectName == "d-wt")
 
         guard case .threadSession(let tabId, let sessionId, let agent) = try decode(#"{"type": "thread.session", "tabId": "t1", "sessionId": "s1", "agent": "claude"}"#) else { Issue.record("not a session"); return }
         #expect([tabId, sessionId] == ["t1", "s1"])

@@ -132,7 +132,7 @@ struct PluginSidebarView: View {
     }
 
     private var title: some View {
-        HeaderTitle(title: sidebar?.title ?? tab?.title ?? "Workspace", subtitle: tab?.projectName ?? "", fills: true)
+        HeaderTitle(title: sidebar?.title ?? tab?.title ?? "Workspace", subtitle: tab.map { store.project($0.project).name } ?? "", fills: true)
     }
 
     private func menu<Items: View>(size: CGFloat, iconSize: CGFloat, @ViewBuilder items: () -> Items) -> some View {
