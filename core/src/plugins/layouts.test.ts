@@ -190,11 +190,11 @@ async function withSlow(startMs: number, drawMs: number, options?: Parameters<ty
   await run.offers(run.project)
   turnOn({ everywhere: ["slow", "support"] })
   run.saved["tab-1"] = SAVED
-  const shape = (message: CoreMessage) => (message.type === "layout" ? [{ ...run.ids(message.layout), late: message.layout.late }] : [])
+  const shape = (message: CoreMessage) => (message.type === "layout" ? [{ ...run.ids(message.layout), lateSidebar: message.layout.lateSidebar, latePanels: message.layout.latePanels }] : [])
   return { ...run, shapes: (messages: readonly CoreMessage[] = run.sent) => messages.flatMap(shape) }
 }
-const FIRST = { sidebar: undefined, panels: ["support.notes"], cards: ["support.status"], late: ["slow.side", "slow.page"] }
-const WHOLE = { sidebar: "slow.side", panels: ["support.notes", "slow.page"], cards: ["support.status"], late: undefined }
+const FIRST = { sidebar: undefined, panels: ["support.notes"], cards: ["support.status"], lateSidebar: "slow.side", latePanels: ["slow.page"] }
+const WHOLE = { sidebar: "slow.side", panels: ["support.notes", "slow.page"], cards: ["support.status"], lateSidebar: undefined, latePanels: undefined }
 
 for (const [what, startMs, drawMs] of [["start", 400, 0], ["draw", 0, 400]] as const) {
   test(`a plugin slow to ${what} gets its views in a later layout for all, and what is saved stays`, async () => {
@@ -222,7 +222,7 @@ test("a client that got the first layout gets the rest, also when another client
 test("a plugin that never draws is closed once its time is over, and only then", async () => {
   const { plugins, layouts, saved, errors, shapes } = await withSlow(0, 1_000, { showTimeoutMs: 300 })
   await layouts.send("tab-1")
-  expect(shapes()).toEqual([FIRST, { ...FIRST, late: undefined }])
+  expect(shapes()).toEqual([FIRST, { ...FIRST, lateSidebar: undefined, latePanels: undefined }])
   expect(saved["tab-1"]).toEqual({ panels: [{ panel: "support.notes", params: {} }], hiddenCards: SAVED.hiddenCards })
   expect(errors().map((error) => error.split(",")[0])).toEqual(["slow.side could not be drawn", "slow.page could not be drawn"])
   plugins.stop()

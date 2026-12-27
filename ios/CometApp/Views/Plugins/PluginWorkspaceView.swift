@@ -69,7 +69,7 @@ struct PluginWorkspaceView: View {
                 if let id { select(.panel(id)) }
             }
             .onChange(of: panels.map(\.id)) { _, ids in
-                if case .panel(let id) = page, !ids.contains(id), store.plugins.layouts[tabId]?.waits(for: id) != true {
+                if case .panel(let id) = page, !ids.contains(id), store.plugins.layouts[tabId]?.waits(forPanel: id) != true {
                     page = ids.first.map(Page.panel) ?? .agent
                 }
             }

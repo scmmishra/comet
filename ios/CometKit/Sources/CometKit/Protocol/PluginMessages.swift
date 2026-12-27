@@ -21,16 +21,18 @@ public struct TabLayout: Decodable, Sendable, Equatable {
     public let panels: [DrawnView]
     public let cards: [DrawnView]
     // The sidebar and panels whose plugin is not ready yet. A later layout has them.
-    public let late: [String]?
+    public let lateSidebar: String?
+    public let latePanels: [String]?
 
-    public init(sidebar: DrawnView? = nil, panels: [DrawnView] = [], cards: [DrawnView] = [], late: [String]? = nil) {
+    public init(sidebar: DrawnView? = nil, panels: [DrawnView] = [], cards: [DrawnView] = [], lateSidebar: String? = nil, latePanels: [String]? = nil) {
         self.sidebar = sidebar
         self.panels = panels
         self.cards = cards
-        self.late = late
+        self.lateSidebar = lateSidebar
+        self.latePanels = latePanels
     }
 
-    public func waits(for id: String) -> Bool { late?.contains(id) == true }
+    public func waits(forPanel id: String) -> Bool { latePanels?.contains(id) == true }
 }
 
 // MARK: - Contributions

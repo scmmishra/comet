@@ -265,7 +265,7 @@ impl Comet {
         let drawn = self.plugins.layouts.get(&tab.id).is_some_and(|l| l.panels.iter().any(|p| Some(&p.id) == active));
         let file = tab.files.iter().find(|f| Some(&f.id) == active);
         let view = match file {
-            _ if drawn || tab.terminals.iter().any(|t| Some(&t.id) == active) => View::Other,
+            _ if drawn || awaits_plugin(self, &tab) || tab.terminals.iter().any(|t| Some(&t.id) == active) => View::Other,
             Some(file) => View::File(file.id.clone()),
             None => View::Review { scope: Comet::scope(&tab).to_owned(), thread: self.threads.get(&tab.id).and_then(|t| t.session_id.clone()) },
         };
@@ -518,6 +518,10 @@ pub fn toggle(open: bool, k: &Kit) -> El {
     crate::keyboard::returning(button)
 }
 
+fn awaits_plugin(s: &Comet, tab: &TabInfo) -> bool {
+    s.plugins.layouts.get(&tab.id).is_some_and(|l| l.late_panels.iter().any(|id| Some(id) == tab.panel_active.as_ref()))
+}
+
 pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
     let shown = tab.files.iter().find(|f| Some(&f.id) == tab.panel_active.as_ref());
     let terminal = tab.terminals.iter().find(|t| Some(&t.id) == tab.panel_active.as_ref());
@@ -539,7 +543,8 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
             .child(on)
     };
     let review_id = tab.id.clone();
-    let on_review = shown.is_none() && terminal.is_none() && plugin_panel.is_none();
+    let late = awaits_plugin(s, tab);
+    let on_review = shown.is_none() && terminal.is_none() && plugin_panel.is_none() && !late;
     let review = tab_button(
         format!("panel-{REVIEW_TAB}"),
         row().gap(7.0).items_center().child(icon(&ic::REVIEW, 15.0).color(k.c.text_muted)).child(text("Review").font(crate::theme::medium(13.0)).color(if on_review { k.c.text_base } else { k.c.text_muted })),
@@ -638,13 +643,14 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
     // parts into the next one's, and keyed with its default fade, it would crossfade them.
     let body = match (terminal, shown) {
         _ if plugin_panel.is_some() => col().w_full().grow(1.0).min_h(0.0).child(crate::plugins::view(s, plugin_panel.expect("checked"), &tab.project, crate::plugins::Frame::Panel, k)),
+        _ if late => centred(k, "Waiting for the plugin…"),
         (Some(t), _) => crate::terminal_view::terminal(s, &t.id, k, layer),
         (None, Some(file)) => file_view(s, tab, file, k),
         (None, None) => review_view(s, tab, k, layer),
     };
     let body = col().key(body_key(tab.panel_active.as_deref())).transition(rune::Transition::none()).w_full().grow(1.0).min_h(0.0).child(body);
     // Review and a file take the keyboard from a click, as a terminal does, so ⌘F finds in them.
-    let body = if terminal.is_some() || plugin_panel.is_some() {
+    let body = if terminal.is_some() || plugin_panel.is_some() || late {
         body
     } else {
         body.focusable(true).no_focus_ring().label(shown.map_or("Review", |file| file.path.as_str()))
@@ -1501,15 +1507,20 @@ mod tests {
     }
 
     #[test]
-    fn a_plugin_panel_whose_plugin_is_late_comes_back_to_the_front() {
-        use crate::keyboard::tests::{get, message, window};
-        let layout = |panels: serde_json::Value, late: serde_json::Value| message(serde_json::json!({ "type": "layout", "tabId": "t", "layout": { "panels": panels, "cards": [], "late": late } }));
-        let guide = || layout(serde_json::json!([{ "id": "guide.p", "title": "Guide", "plugin": "guide", "root": 1 }]), serde_json::Value::Null);
+    fn a_plugin_panel_whose_plugin_is_late_keeps_the_front() {
+        use crate::keyboard::tests::{get, message, sent, window};
+        let layout = |panels: serde_json::Value, late: serde_json::Value| message(serde_json::json!({ "type": "layout", "tabId": "t", "layout": { "panels": panels, "cards": [], "latePanels": late } }));
+        let guide = || layout(serde_json::json!([{ "id": "guide.p", "title": "Guide", "plugin": "guide", "root": 1 }]), serde_json::json!([]));
         let mut rt = window();
         get(&mut rt, guide());
         get(&mut rt, message(serde_json::json!({ "type": "panel.show", "tabId": "t", "id": "guide.p" })));
+        let _ = rt.state.sent();
         get(&mut rt, layout(serde_json::json!([]), serde_json::json!(["guide.p"])));
-        assert!(shows_key(&rt, "review-scope-trigger"));
+        assert!(!shows_key(&rt, "review-scope-trigger"), "Review does not take the late panel's place");
+        assert!(sent(&rt, "review.get").is_empty());
+        get(&mut rt, layout(serde_json::json!([]), serde_json::json!([])));
+        assert!(shows_key(&rt, "review-scope-trigger"), "a panel that is gone gives way to Review");
+        assert_eq!(sent(&rt, "review.get").len(), 1);
         get(&mut rt, guide());
         assert!(!shows_key(&rt, "review-scope-trigger"));
     }

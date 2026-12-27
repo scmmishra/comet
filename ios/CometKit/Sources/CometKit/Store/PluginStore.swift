@@ -25,8 +25,8 @@ public final class PluginStore {
     public private(set) var activePanel: [String: String] = [:]
     public private(set) var contributions: [String: PluginContributions] = [:]
     public private(set) var setups: [ProjectSetup] = []
-    // Tabs that are workspaces though their layout has no sidebar yet: a setup is opening, or the sidebar's plugin is late.
-    private var awaitingSidebar: Set<String> = []
+    // Tabs that open with a setup, and so are workspaces before their first layout comes.
+    private var openingSetups: Set<String> = []
 
     nonisolated init() {}
 
@@ -42,13 +42,13 @@ public final class PluginStore {
     }
 
     public func markOpeningSetup(_ tabId: String) {
-        awaitingSidebar.insert(tabId)
+        openingSetups.insert(tabId)
     }
 
     public func setLayout(tabId: String, layout: TabLayout) {
-        if layout.sidebar == nil, layout.late != nil, isWorkspace(tabId) { awaitingSidebar.insert(tabId) } else { awaitingSidebar.remove(tabId) }
+        openingSetups.remove(tabId)
         if layouts[tabId] != layout { layouts[tabId] = layout }
-        if let active = activePanel[tabId], !layout.waits(for: active), !layout.panels.contains(where: { $0.id == active }) {
+        if let active = activePanel[tabId], !layout.waits(forPanel: active), !layout.panels.contains(where: { $0.id == active }) {
             activePanel[tabId] = layout.panels.first?.id
         }
     }
@@ -68,7 +68,7 @@ public final class PluginStore {
     public func prune(keepingTabIds valid: Set<String>) {
         for id in layouts.keys where !valid.contains(id) { layouts[id] = nil }
         for id in activePanel.keys where !valid.contains(id) { activePanel[id] = nil }
-        awaitingSidebar.formIntersection(valid)
+        openingSetups.formIntersection(valid)
     }
 
     public func clear() {
@@ -77,7 +77,7 @@ public final class PluginStore {
         activePanel = [:]
         contributions = [:]
         setups = []
-        awaitingSidebar = []
+        openingSetups = []
     }
 }
 
@@ -85,7 +85,12 @@ public final class PluginStore {
 
 extension PluginStore {
     public func isWorkspace(_ tabId: String) -> Bool {
-        layouts[tabId]?.sidebar != nil || awaitingSidebar.contains(tabId)
+        layouts[tabId]?.sidebar != nil || layouts[tabId]?.lateSidebar != nil || openingSetups.contains(tabId)
+    }
+
+    // A thread with only plugin panels opens as a workspace too, though the lists keep it with the threads.
+    public func showsWorkspace(_ tabId: String) -> Bool {
+        isWorkspace(tabId) || layouts[tabId]?.panels.isEmpty == false || layouts[tabId]?.latePanels != nil
     }
 
     public func isEmpty(_ view: DrawnView) -> Bool {

@@ -22,6 +22,8 @@ public enum CometProtocol {
     public static let projectModels = "project-models"
     // Said in the hello, so the core sends a thread's history only when the phone asks for it.
     public static let historyOnRequest = "history-on-request"
+    // Said in the hello, so the core sends a layout before every plugin is ready, and names what is still to come.
+    public static let partialLayouts = "partial-layouts"
 }
 
 // MARK: - Lossless JSONValue (preserves desktop-only TabInfo fields)
@@ -1311,7 +1313,7 @@ public enum OutboundMessage {
             let `protocol` = CometProtocol.version
             let minProtocol = CometProtocol.minVersion
             let appVersion: String
-            let features = [CometProtocol.historyOnRequest]
+            let features = [CometProtocol.historyOnRequest, CometProtocol.partialLayouts]
         }
         return try encodeEncodable(Payload(appVersion: appVersion))
     }

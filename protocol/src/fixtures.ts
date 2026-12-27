@@ -293,7 +293,7 @@ export const CORE_MESSAGES = [
     tabId: "tab-1",
     layout: { sidebar: { id: "support.inbox", title: "Inbox", plugin: "support", root: 1 }, panels: [], cards: [{ id: "support.summary", title: "Summary", plugin: "support", root: 9 }] },
   },
-  { type: "layout", tabId: "tab-1", layout: { panels: [], cards: [], late: ["support.inbox", "support.conversation?id=1001"] } },
+  { type: "layout", tabId: "tab-1", layout: { panels: [], cards: [], lateSidebar: "support.inbox", latePanels: ["support.conversation?id=1001"] } },
   { type: "panel.show", tabId: "tab-1", id: "support.conversation?id=1001" },
   { type: "file.show", tabId: "tab-1", path: "/Users/me/code/web/src/login.ts", line: 42 },
   { type: "review.show", tabId: "tab-1", scope: "git", path: "src/login.ts" },

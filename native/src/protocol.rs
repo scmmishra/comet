@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 pub const PROTOCOL_VERSION: u32 = 2;
 // A core kept across an update may still speak version 1. It never says which subagents leave a thread's list, so the list only grows until that core is replaced.
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
-pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE, PROJECT_MODELS, FORK_SUBAGENT];
+pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE, PROJECT_MODELS, FORK_SUBAGENT, PARTIAL_LAYOUTS];
 // The core answers a request with a `reqId` that has no reply of its own with `done`. An older core says nothing then.
 pub const REQUEST_DONE: &str = "request-done";
 // The core takes one field of a project's settings. An older core would clear the others.
@@ -15,6 +15,8 @@ pub const PROJECT_MERGE: &str = "project-merge";
 pub const PROJECT_MODELS: &str = "project-models";
 // The core forks a delegated task. An older core would fork the tab's own thread.
 pub const FORK_SUBAGENT: &str = "fork-subagent";
+// The app takes a layout that names the panels still to come. The core sends any other client only whole layouts.
+pub const PARTIAL_LAYOUTS: &str = "partial-layouts";
 pub const TERMINAL_ANSWERS: &str = "terminal-answers";
 pub const TERMINAL_SNAPSHOT: &str = "terminal-snapshot";
 
@@ -570,6 +572,8 @@ pub struct TabLayout {
     pub sidebar: Option<DrawnView>,
     pub panels: Vec<DrawnView>,
     pub cards: Vec<DrawnView>,
+    #[serde(default, rename = "latePanels")]
+    pub late_panels: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

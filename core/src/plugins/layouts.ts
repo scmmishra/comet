@@ -7,6 +7,8 @@ export interface LayoutStore {
   projectOf(tabId: string): string; layout(tabId: string): PluginLayout | undefined
   setLayout(tabId: string, layout: PluginLayout): void; threadKeyOf(tabId: string): string | undefined; activeTab(): TabInfo | undefined
 }
+/** The same target, less the clients that take only whole layouts. */
+export type PartialSend = (target: Send) => Send
 const EMPTY: PluginLayout = { panels: [], hiddenCards: [] }
 const panelId = (open: { readonly panel: string; readonly params: PanelParams }) => panelInstanceId(open.panel, open.params)
 const pluginOf = (id: string) => splitContributionId(id).plugin
@@ -24,11 +26,12 @@ export class Layouts {
   private readonly clientFocus = new Map<unknown, boolean>()
   // A client in here names the views it shows. One that never did shows the active tab while it has focus.
   private readonly clientVisible = new Map<unknown, { readonly tabId: string; readonly views: readonly string[] } | null>()
-  constructor(private readonly plugins: Plugins, private readonly store: LayoutStore, private readonly broadcast: Send) {}
+  constructor(private readonly plugins: Plugins, private readonly store: LayoutStore, private readonly broadcast: Send, private readonly partial: PartialSend) {}
 
   /**
    * Sends what is ready soon, then the whole layout again as each late plugin is done, and resolves once none is.
    * The first layout answers those who asked. After one that lacks something, all clients get the next.
+   * A client that takes only whole layouts gets the last alone.
    */
   async send(tabId: string, target: Send = this.broadcast): Promise<void> {
     const send = (this.sends.get(tabId) ?? 0) + 1, latest = () => this.sends.get(tabId) === send
@@ -49,8 +52,8 @@ export class Layouts {
     const before = this.shown.get(tabId), drawn = new Map(before?.project === project ? viewsOf(before.layout).map((v) => [v.id, v]) : [])
     const unready = new Set([...late.keys(), ...asked.keys()]), draw = (views: readonly ViewRequest[]) => views.flatMap((v) => drawn.get(v.key) ?? [])
     const tell = () => {
-      const [side] = draw(sidebar), waits = [...(saved.sidebar ? [saved.sidebar] : []), ...saved.panels.map(panelId)].filter((id) => unready.has(pluginOf(id)) && !drawn.has(id))
-      this.tell(tabId, project, { ...(side ? { sidebar: side } : {}), panels: draw(panels), cards: draw(cards), ...(waits.length ? { late: waits } : {}) }, unready.size > 0)
+      const [side] = draw(sidebar), waits = (id: string) => unready.has(pluginOf(id)) && !drawn.has(id), latePanels = saved.panels.map(panelId).filter(waits)
+      this.tell(tabId, project, { ...(side ? { sidebar: side } : {}), panels: draw(panels), cards: draw(cards), ...(saved.sidebar && waits(saved.sidebar) ? { lateSidebar: saved.sidebar } : {}), ...(latePanels.length ? { latePanels } : {}) }, unready.size > 0)
     }
     let told = false
     const answers = [...asked].map(async ([plugin, answer]) => {
@@ -70,8 +73,8 @@ export class Layouts {
     const waiting = this.waiting.get(tabId) ?? new Set([this.broadcast]), opening = this.opening.get(tabId)
     this.shown.set(tabId, { project, layout })
     if (more) this.waiting.set(tabId, new Set([this.broadcast])); else this.waiting.delete(tabId)
-    for (const reply of waiting.has(this.broadcast) ? [this.broadcast] : waiting) reply({ type: "layout", tabId, layout })
-    for (const id of opening ?? []) if (!layout.late?.includes(id)) { opening!.delete(id); this.broadcast({ type: "panel.show", tabId, id }) }
+    for (const reply of waiting.has(this.broadcast) ? [this.broadcast] : waiting) (more ? this.partial(reply) : reply)({ type: "layout", tabId, layout })
+    for (const id of opening ?? []) if (!layout.latePanels?.includes(id)) { opening!.delete(id); this.broadcast({ type: "panel.show", tabId, id }) }
     this.sendVisible()
   }
   private leaveOut(tabId: string, id: string, card: boolean, why: string) {

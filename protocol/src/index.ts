@@ -33,9 +33,11 @@ export const PROJECT_MERGE = "project-merge"
 export const PROJECT_MODELS = "project-models"
 // A core that lists this takes `subagentId` in `thread.fork`. An older core would fork the tab's own thread.
 export const FORK_SUBAGENT = "fork-subagent"
+// A client that lists this in its hello takes a layout whose `lateSidebar` and `latePanels` are still to come. Another gets only whole layouts.
+export const PARTIAL_LAYOUTS = "partial-layouts"
 // A core that lists `thread-load` answers `thread.load`. A core that lists `thread-pages` sends a thread in pages.
 // A core that lists `send-client-id` echoes a client's `clientId` on `session.send` user items, queue entries, and `session.unsent`.
-export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE, PROJECT_MODELS, FORK_SUBAGENT] as const
+export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE, PROJECT_MODELS, FORK_SUBAGENT, PARTIAL_LAYOUTS] as const
 
 export interface ProtocolRange {
   readonly min: number
@@ -635,8 +637,9 @@ export interface TabLayout {
   readonly sidebar?: DrawnView
   readonly panels: readonly DrawnView[]
   readonly cards: readonly DrawnView[]
-  /** The tab's sidebar and panels whose plugin is not ready yet, by id. A later layout has them. Absent when none is. */
-  readonly late?: readonly string[]
+  /** The tab's sidebar and panels whose plugin is not ready yet, by id. A later layout has them. */
+  readonly lateSidebar?: string
+  readonly latePanels?: readonly string[]
 }
 
 export interface TerminalInfo {

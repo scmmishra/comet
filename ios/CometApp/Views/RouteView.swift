@@ -22,7 +22,7 @@ struct RouteView: View {
     private var screen: some View {
         switch route {
         case .thread(let tabId):
-            if showsWorkspace(tabId) {
+            if store.plugins.showsWorkspace(tabId) {
                 PluginWorkspaceView(
                     store: store,
                     tabId: tabId,
@@ -70,10 +70,6 @@ struct RouteView: View {
             FileScreen(store: store, project: store.tabs.first { $0.id == tabId }?.project, reference: file, onBack: { nav.back() })
                 .navigationBarBackButtonHidden(true)
         }
-    }
-
-    private func showsWorkspace(_ tabId: String) -> Bool {
-        store.plugins.isWorkspace(tabId) || !(store.plugins.layouts[tabId]?.panels.isEmpty ?? true)
     }
 
     private var sceneFocusesComposer: Bool {

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { applyOps, PROTOCOL_FEATURES, REQUEST_DONE, type CoreMessage, type TabInfo, type UiNode } from "@comet/protocol"
+import { applyOps, PARTIAL_LAYOUTS, PROTOCOL_FEATURES, REQUEST_DONE, type CoreMessage, type TabInfo, type UiNode } from "@comet/protocol"
 import type { ReferenceWireClient } from "./client"
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -75,6 +75,7 @@ test("the panel of a quick plugin shows while a slow one still starts, and the s
   for (const [name, folder] of [["counter", COUNTER_PLUGIN], ["slow", SLOW_PLUGIN]] as const) cpSync(folder, join(world.cometHome, "plugins", name), { recursive: true })
   writeFileSync(join(world.cometHome, "plugins.json"), JSON.stringify({ everywhere: ["slow", "counter"] }))
   await world.restart()
+  const older = await world.connect({ features: PROTOCOL_FEATURES.filter((f) => f !== PARTIAL_LAYOUTS) })
   const c = await world.connect(), late = await world.connect(), project = world.repoDir
   c.send({ type: "tabs.save", tabs: [newTab(project)], active: "t1" })
   c.send({ type: "panel.open", tabId: "t1", panel: "counter.main" })
@@ -86,10 +87,15 @@ test("the panel of a quick plugin shows while a slow one still starts, and the s
   await c.waitFor(() => c.received.some((m) => m.type === "panel.show") && offered().at(-1)?.length === 1 && setups().length === 1, 10_000, "the quick plugin")
   expect([layouts(c).at(-1), offered().at(-1), setups()]).toEqual([["counter.main"], ["counter.main"], [["s-1"]]])
   await c.waitFor(() => drawn(c, "counter").some((node) => node.text === "Count 0"), 5000, "the drawn panel")
+  older.send({ type: "layout.get", tabId: "t1" })
+  await Bun.sleep(400)
+  expect(layouts(older), "an older client takes only whole layouts").toEqual([])
 
   writeFileSync(join(world.cometHome, "start-slow"), "")
   await c.waitFor(() => offered().length > 1 && setups().length > 1 && layouts(late).at(-1)?.length === 2, 10_000, "the slow plugin")
   expect([layouts(c).at(-1), offered().at(-1), setups().at(-1)]).toEqual([["counter.main", "slow.main"], ["counter.main", "slow.slow"], ["s-1", "slow.slow"]])
+  await older.waitFor(() => layouts(older).length > 0, 5000, "the whole layout")
+  expect(layouts(older).filter((ids) => ids.length !== 2)).toEqual([])
   expect(c.errors).toEqual([])
 }, 40_000)
 

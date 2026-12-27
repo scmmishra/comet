@@ -56,10 +56,7 @@ struct WideLayout: View {
 
     private var tab: TabInfo? { nav.tabId.flatMap { id in store.tabs.first { $0.id == id } } }
 
-    private var showsPluginViews: Bool {
-        guard let tab else { return false }
-        return store.plugins.isWorkspace(tab.id) || !(store.plugins.layouts[tab.id]?.panels.isEmpty ?? true)
-    }
+    private var showsPluginViews: Bool { tab.map { store.plugins.showsWorkspace($0.id) } ?? false }
 
     // What the thread's own column does not report: a workspace page in the sidebar beside another thread, or no plugin
     // view at all.

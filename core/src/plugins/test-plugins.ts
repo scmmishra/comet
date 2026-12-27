@@ -32,6 +32,7 @@ export function harness(options: { readonly startTimeoutMs?: number; readonly sh
   }
   const ui = startPlugins({
     broadcast,
+    partial: (target) => target,
     openThread: (tabId, thread) => threads.push({ tabId, ...thread }),
     run: (tabId, prompt, options) => {
       const { promise, resolve, reject } = Promise.withResolvers<unknown>()

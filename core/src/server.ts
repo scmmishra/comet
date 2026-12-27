@@ -1,4 +1,4 @@
-import { decodePtyFrame, encodePtyOutput, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, HISTORY_ON_REQUEST, REQUEST_DONE, TERMINAL_ANSWERS, type AgentId, type ClientMessage, type CoreMessage, type CoreUpdate, type ProjectPart, type ProjectParts } from "@comet/protocol"
+import { decodePtyFrame, encodePtyOutput, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, HISTORY_ON_REQUEST, PARTIAL_LAYOUTS, REQUEST_DONE, TERMINAL_ANSWERS, type AgentId, type ClientMessage, type CoreMessage, type CoreUpdate, type ProjectPart, type ProjectParts } from "@comet/protocol"
 import { join } from "node:path"
 import cargo from "../../native/Cargo.toml"
 import { Delegations } from "./delegate/delegations"
@@ -155,7 +155,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   let ui: ReturnType<typeof startPlugins> | undefined
   const binaryReplies = new WeakMap<Send, (frame: Uint8Array) => void>()
   // A client of another Ghostty commit may not read this core's snapshots, as during an update with turns running.
-  const snapshotReaders = new WeakSet<Send>(), doneReaders = new WeakSet<Send>()
+  const snapshotReaders = new WeakSet<Send>(), doneReaders = new WeakSet<Send>(), partialReaders = new Set<Socket>()
   const startedAt = Date.now()
   let draining = false, stopped = false, shutdownRequested = false, drainWaiting = false, intentionalStop = false
   let update: CoreUpdate | undefined
@@ -215,6 +215,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   })
   ui = startPlugins({
     broadcast, store: desktop.store, report,
+    partial: (target) => (message) => { if (target === broadcast) clients.sendTo(partialReaders, message); else if (partialReaders.has(replyToSocket.get(target)!)) target(message) },
     openThread: (tabId, thread) => void desktop.sessions.openKey(tabId, thread).catch(report),
     run: (tabId, prompt, options) => runForPlugin(agents, desktop.store.tab(tabId), prompt, options),
     onActiveRunsChanged: onWorkChanged,
@@ -370,6 +371,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
         terminals.unwatch(id)
       }
     }
+    partialReaders.delete(ws)
     clients.remove(ws)
     if (clients.empty) terminals.unwatchAll()
     else if (!stopped) publishStatus()
@@ -392,6 +394,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
       const snapshots = snapshotFeature()
       if (snapshots && features.includes(snapshots)) snapshotReaders.add(reply)
       if (features.includes(REQUEST_DONE)) doneReaders.add(reply)
+      if (features.includes(PARTIAL_LAYOUTS)) partialReaders.add(ws)
       reply({ type: "settings", settings })
       plugins.resend(reply)
       void desktop.tabs.greet(reply, features.includes(HISTORY_ON_REQUEST))
