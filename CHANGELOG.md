@@ -4,6 +4,10 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 ## Unreleased
 
+### New
+
+- On Mac, a subagent's steps now open up as they do in a thread. You see a command's output, an edit or a whole thought. A failed step shows in red, and notices show too.
+
 ### Fixed
 
 - With Review, a file or a terminal open beside a thread, the button at the top now lists the subagents too. It says how many run or wait for you, and a click on one opens it. A long list scrolls inside the window.

@@ -484,13 +484,13 @@ pub struct ContextReading {
     pub total: Option<ContextTokenBreakdown>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Hash, PartialEq)]
 pub struct TextEdit {
     pub before: String,
     pub after: String,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Hash, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolResult {
     pub output: String,

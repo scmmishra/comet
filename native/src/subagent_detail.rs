@@ -3,13 +3,15 @@ use crate::protocol::{ChangedFile, ClientMessage, Subagent, SubagentMeta, TabInf
 use crate::shell::Comet;
 use crate::subagents::{self, Status};
 use crate::theme;
-use rune::{Color, El, ScrollSpec, col, el, icon, memo, row, text};
+use crate::thread_view::{error_view, notice_view, step_view};
+use rune::{Color, El, ScrollSpec, Tx, col, el, icon, memo, row, text};
 use rune_kit::{ButtonVariant, Kit, Link, LinkVariant, Placement, popover};
 use rune_theme_opencode::icons as ic;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::collections::HashSet;
 
 const WIDTH: f32 = 460.0;
 const PADDING: f32 = 16.0;
+const TEXT: f32 = 13.0;
 const TASK_LINES: usize = 3;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -24,6 +26,7 @@ pub struct Detail {
     id: String,
     from: From,
     whole_task: bool,
+    open_steps: HashSet<String>,
     /// The request for an earlier task's prompt and steps, and its answer.
     asked: Option<String>,
     loaded: Option<Subagent>,
@@ -37,7 +40,7 @@ impl Detail {
 
 impl Comet {
     pub fn open_subagent(&mut self, tab: &str, id: &str, from: From) {
-        self.detail = Some(Detail { tab: tab.to_owned(), id: id.to_owned(), from, whole_task: false, asked: None, loaded: None });
+        self.detail = Some(Detail { tab: tab.to_owned(), id: id.to_owned(), from, whole_task: false, open_steps: HashSet::new(), asked: None, loaded: None });
         self.cards.close_chip();
         self.sync_subagent();
     }
@@ -113,7 +116,7 @@ fn content(s: &Comet, tab: &TabInfo, detail: &Detail, k: &Kit) -> Option<El> {
         .scroll(ScrollSpec { stick_bottom: true })
         .children(whole.and_then(|x| x.meta.prompt.as_deref()).map(|prompt| task(prompt, detail.whole_task, k)))
         .children(inside(s, tab, detail, &list, k))
-        .child(activity(s, meta, whole, k));
+        .child(activity(s, detail, meta, whole, k));
     Some(col().key("subagent-detail").w(WIDTH).max_h(560.0).child(header).child(body))
 }
 
@@ -205,11 +208,11 @@ fn inside(s: &Comet, tab: &TabInfo, detail: &Detail, list: &[&SubagentMeta], k: 
     (!nodes.is_empty()).then(|| col().w_full().child(section(subagents::heading("Subagents", &nodes), k)).child(col().ml(-8.0).mr(-8.0).children(rows.collect::<Vec<_>>())))
 }
 
-fn activity(s: &Comet, meta: &SubagentMeta, whole: Option<&Subagent>, k: &Kit) -> El {
+fn activity(s: &Comet, detail: &Detail, meta: &SubagentMeta, whole: Option<&Subagent>, k: &Kit) -> El {
     let faint = |words: &str| text(words.to_owned()).font(theme::text(13.0)).color(k.c.text_faint);
     let list = col().w_full().child(section("Activity", k));
     let Some(Subagent { items, .. }) = whole else { return list.child(faint("Loading the steps…")) };
-    let mut steps: Vec<El> = items.iter().filter_map(|item| step(s, meta, item, k)).collect();
+    let mut steps: Vec<El> = items.iter().filter_map(|item| step(s, detail, item, k)).collect();
     let told = items.iter().any(|item| matches!(item, ThreadItem::Text { .. } | ThreadItem::Error { .. }));
     let status = Status::of(meta);
     steps.extend(match (status, &meta.asks, &meta.summary) {
@@ -226,15 +229,34 @@ fn activity(s: &Comet, meta: &SubagentMeta, whole: Option<&Subagent>, k: &Kit) -
     list.children(steps).children((!files.is_empty()).then(|| col().w_full().child(section("Changes", k)).children(files.into_iter().map(|x| changed(x, k)).collect::<Vec<_>>())))
 }
 
-fn step(s: &Comet, meta: &SubagentMeta, item: &ThreadItem, k: &Kit) -> Option<El> {
+fn step(s: &Comet, detail: &Detail, item: &ThreadItem, k: &Kit) -> Option<El> {
+    let key = format!("subagent-step-{}-{}", detail.id, item.id());
     match item {
-        ThreadItem::Tool { label, .. } | ThreadItem::Thinking { label, .. } => Some(text(label.clone()).font(theme::text(13.0)).color(k.c.text_muted).truncate().h(24.0)),
-        ThreadItem::Text { id, text: words, .. } => {
-            let mut h = DefaultHasher::new();
-            (words.as_str(), theme::look_key(k, s.account.color_theme(), 13.0)).hash(&mut h);
-            Some(memo(format!("subagent-md-{}-{id}", meta.id), h.finish(), || crate::reply::document(words).style(theme::markdown(k, 13.0)).build(k).my(4.0)))
+        ThreadItem::Tool { id, .. } | ThreadItem::Thinking { id, .. } => {
+            let (step, row) = (id.clone(), key.clone());
+            let toggle = move |s: &mut Comet, tx: &mut Tx| {
+                let Some(Detail { open_steps, .. }) = &mut s.detail else { return };
+                if !open_steps.remove(&step) {
+                    open_steps.insert(step.clone());
+                }
+                // The steps stick to their end, so without this the one that opens would jump up.
+                tx.keep_on_screen(row.clone());
+            };
+            let open = detail.open_steps.contains(id);
+            let look = theme::look_key(k, s.account.color_theme(), TEXT);
+            Some(match item {
+                // The detail redraws every second while a subagent runs, and a large edit is slow to lay out.
+                ThreadItem::Tool { kind, label, file, edits: Some(edits), result, .. } if open => {
+                    memo(key, (kind, label, file, edits, result, look), || step_view(k, item, open, toggle))
+                }
+                _ => step_view(k, item, open, toggle).key(key),
+            })
         }
-        ThreadItem::Error { message, .. } => Some(ended(message, k.c.danger.fg)),
+        ThreadItem::Text { text: words, .. } => {
+            Some(memo(key, (words, theme::look_key(k, s.account.color_theme(), TEXT)), || crate::reply::document(words).style(theme::markdown(k, TEXT)).build(k).my(4.0)))
+        }
+        ThreadItem::Error { message, .. } => Some(error_view(k, TEXT, message).key(key).my(4.0)),
+        ThreadItem::Notice { text: words, warning, .. } => Some(notice_view(k, words, *warning).key(key).my(4.0)),
         _ => None,
     }
 }
@@ -255,6 +277,7 @@ fn changed(file: &ChangedFile, k: &Kit) -> El {
 #[cfg(test)]
 mod tests {
     use crate::core::Event;
+    use crate::keyboard::tests::settle;
     use crate::shell::{Comet, CoreState, view};
     use rune::{Env, Runtime};
     use serde_json::{Value, json};
@@ -381,6 +404,64 @@ mod tests {
         }
         let (_, said) = opened("a", json!({ "items": [{ "type": "changes", "id": "1", "files": [{ "path": "src/login.ts", "status": "modified", "additions": 1200, "deletions": 3 }] }] }));
         assert!(has(&said, "Changes") && has(&said, "src/login.ts") && has(&said, "+1,200"), "{said:?}");
+    }
+
+    fn press_words(rt: &mut Runtime<Comet>, words: &str) {
+        let [x, y, w, h] = rt.elements().into_iter().find(|e| e.text.as_deref() == Some(words)).unwrap_or_else(|| panic!("{words} shows")).rect;
+        rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        settle(rt);
+    }
+
+    fn command(id: &str, label: &str, output: &str, failed: bool) -> Value {
+        json!({ "type": "tool", "id": id, "name": "Bash", "summary": format!("run {id}"), "label": label, "kind": "command", "result": { "output": output, "isError": failed } })
+    }
+
+    #[test]
+    fn each_step_opens_on_its_own_as_it_does_in_a_thread() {
+        let (mut rt, first) = opened("a", json!({ "items": [
+            command("1", "Ran the tests", "812 pass", false),
+            command("2", "Failed the build", "no such crate", true),
+            { "type": "tool", "id": "3", "name": "Edit", "summary": "src/login.ts", "label": "Edited login.ts", "kind": "edit", "file": "src/login.ts", "edits": [{ "before": "a\nkept", "after": "b\nkept" }], "result": { "output": "ok", "isError": false } },
+            { "type": "thinking", "id": "4", "label": "Weighing two ways", "text": "Weighing two ways. The second one is smaller.", "kind": "thought" },
+            { "type": "thinking", "id": "5", "label": "Thinking", "kind": "thought" },
+            { "type": "notice", "id": "6", "text": "The context was compacted.", "warning": false },
+        ] }));
+        assert!(has(&first, "The context was compacted.") && !has(&first, "812 pass"), "{first:?}");
+        let button = |rt: &Runtime<Comet>, label: &str| {
+            let all = rt.elements();
+            let words = all.iter().find(|e| e.text.as_deref() == Some(label)).unwrap();
+            all.iter().find(|e| e.role == "button" && words.path.starts_with(&format!("{}/", e.path))).and_then(|e| e.expanded)
+        };
+        assert_eq!(button(&rt, "Thinking"), None, "a thought with no text has nothing to open");
+        for (label, inside) in [
+            ("Ran the tests", vec!["$ run 1", "812 pass"]),
+            ("Failed the build", vec!["$ run 2", "no such crate"]),
+            ("Edited login.ts", vec!["src/login.ts", "a", "b", "kept"]),
+            ("Weighing two ways", vec!["Weighing two ways. The second one is smaller."]),
+        ] {
+            assert_eq!(button(&rt, label), Some(false), "{label}");
+            press_words(&mut rt, label);
+            assert_eq!(button(&rt, label), Some(true), "{label}");
+            for words in &inside {
+                assert!(has(&said(&rt), words), "{words} in {:?}", said(&rt));
+            }
+            press_words(&mut rt, label);
+            assert!(!has(&said(&rt), inside[0]), "{label} closes again");
+        }
+    }
+
+    #[test]
+    fn a_step_that_opens_at_the_end_stays_where_it_is() {
+        let steps: Vec<Value> = (0..40).map(|i| command(&i.to_string(), &format!("Step {i}"), &"out\n".repeat(30), false)).collect();
+        let (mut rt, _) = opened("a", json!({ "items": steps }));
+        let at = |rt: &Runtime<Comet>| rt.elements().into_iter().find(|e| e.text.as_deref() == Some("Step 38")).map(|e| e.rect[1]);
+        let before = at(&rt).expect("the last steps show");
+        for open in [true, false] {
+            press_words(&mut rt, "Step 38");
+            assert_eq!(has(&said(&rt), "$ run 38"), open);
+            assert!((at(&rt).unwrap() - before).abs() < 1.0, "it was at {before} and is at {:?}", at(&rt));
+        }
     }
 
     #[test]
