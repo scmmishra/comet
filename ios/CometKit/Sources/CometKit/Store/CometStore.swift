@@ -1390,7 +1390,8 @@ public final class CometStore {
     }
 
     @discardableResult
-    private func ask(_ message: @escaping () throws -> String) -> Bool {
+    func ask(_ message: @escaping () throws -> String) -> Bool {
+        guard !demoMode else { return false }
         guard connectionState.isConnected else {
             report(Self.unreachable)
             return false
@@ -2660,7 +2661,7 @@ public final class CometStore {
 
     // Messages built together go out in one task, so they reach the core in order.
     @discardableResult
-    private func sendOutbound(_ builders: (() throws -> String)...) -> Bool {
+    func sendOutbound(_ builders: (() throws -> String)...) -> Bool {
         sendOutbound(builders)
     }
 

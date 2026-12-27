@@ -2,6 +2,8 @@ import CometKit
 import SwiftUI
 
 enum SettingsPage: Hashable {
+    case agents
+    case agent(AgentId)
     case appearance
     case dock
     case usage
@@ -41,6 +43,13 @@ struct SettingsSheet: View {
                             IconRowLabel(systemImage: "laptopcomputer", tint: Color(hex: 0x5E6AD2), title: "Mac", value: "Not Paired")
                         }
                     }
+                    if store.settings != nil {
+                        Section {
+                            NavigationLink(value: SettingsPage.agents) {
+                                IconRowLabel(systemImage: "cpu", tint: Color(hex: 0xC65C3B), title: "Agents", value: store.settings.map { store.agentName($0.threads.agent) })
+                            }
+                        }
+                    }
                     Section {
                         if !store.planUsageAgents.isEmpty {
                             NavigationLink(value: SettingsPage.usage) {
@@ -74,13 +83,8 @@ struct SettingsSheet: View {
                 }
                 .listRowBackground(CometTheme.card2)
             }
-            .listStyle(.insetGrouped)
-            .listSectionSpacing(14)
-            .scrollContentBackground(.hidden)
-            .background(CometTheme.sheet)
             .task(id: store.connectionState.isConnected) { store.refreshPlanUsage() }
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
+            .settingsPage("Settings")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(role: .close) { dismiss() }
@@ -88,6 +92,10 @@ struct SettingsSheet: View {
             }
             .navigationDestination(for: SettingsPage.self) { page in
                 switch page {
+                case .agents:
+                    AgentsView(store: store)
+                case .agent(let id):
+                    AgentSettingsView(store: store, id: id)
                 case .appearance:
                     AppearanceView(appearance: $appearance)
                 case .dock:
@@ -95,6 +103,13 @@ struct SettingsSheet: View {
                 case .usage:
                     UsageView(agents: store.planUsageAgents)
                 }
+            }
+        }
+        // The window's own toast is under this sheet.
+        .overlay(alignment: .bottom) {
+            if !showingMac, let notice = store.notice {
+                NoticeToast(notice: notice, onDismiss: store.dismissNotice)
+                    .padding(.bottom, 8)
             }
         }
         .sheet(isPresented: $showingMac) {

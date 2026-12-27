@@ -22,6 +22,14 @@ public enum PatchField: Sendable, Equatable {
         self = value.map(PatchField.set) ?? .clear
     }
 
+    fileprivate func applied(to saved: String?) -> String? {
+        switch self {
+        case .keep: saved
+        case .set(let value): value
+        case .clear: nil
+        }
+    }
+
     // The core reads a missing field as no change, and only an explicit null as cleared.
     fileprivate var json: JSONValue? {
         switch self {
@@ -64,5 +72,29 @@ extension OutboundMessage {
             let reqId: String?
         }
         return try encodeEncodable(Payload(change: change.json, reqId: reqId))
+    }
+
+    public static func agentInstall(_ id: AgentId) throws -> String { try encodeJSON(["type": "agent.install", "agent": id.rawValue]) }
+    public static func agentUpdate(_ id: AgentId) throws -> String { try encodeJSON(["type": "agent.update", "agent": id.rawValue]) }
+    public static func agentCancel(_ id: AgentId) throws -> String { try encodeJSON(["type": "agent.cancel", "agent": id.rawValue]) }
+}
+
+extension CometSettings {
+    // As the core's `updateSettings`.
+    mutating func apply(_ change: SettingsChange) {
+        switch change {
+        case .threads(let agent, let followUp):
+            threads.agent = agent ?? threads.agent
+            threads.followUp = followUp ?? threads.followUp
+        case .agent(let id, let model, let effort, let mode):
+            guard var defaults = agents[id.rawValue] else { return }
+            defaults.model = model ?? defaults.model
+            defaults.effort = effort.applied(to: defaults.effort)
+            defaults.permissionMode = mode ?? defaults.permissionMode
+            agents[id.rawValue] = defaults
+        case .project(let dir, let name, let color, let icon):
+            let saved = projects[dir] ?? ProjectSettings()
+            projects[dir] = ProjectSettings(name: name.applied(to: saved.name), color: color.applied(to: saved.color), icon: icon.applied(to: saved.icon))
+        }
     }
 }

@@ -18,6 +18,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On Mac, a subagent that has ended has a button, “Continue in a new tab”. It copies the subagent's thread into a thread of your own, on the same agent and in the same folder. The subagent stays as it was.
 - You can now choose Plan for Claude Code, next to the other modes. It plans first, and asks before it runs commands or changes files. Once you approve its plan, the thread goes to Supervised, whatever mode it had before. A subagent on Codex or Antigravity, which have no plan mode, runs Supervised.
 - On iPhone and iPad, a project now shows the name you gave it on your Mac. A thread in a worktree is listed under its main project.
+- On iPhone and iPad, Settings has an Agents page. You choose the default agent, what a follow-up does, and the model, effort and mode a new thread on each agent starts with. You see each agent’s version, update it, and install one that is missing. To sign in to an agent, you still use the Mac.
 
 ### Fixed
 

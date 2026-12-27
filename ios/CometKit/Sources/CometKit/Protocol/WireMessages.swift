@@ -840,6 +840,7 @@ public struct AgentInfo: Codable, Sendable, Equatable, Identifiable {
     public var name: String
     public var state: String
     public var problem: String?
+    public var version: AgentVersion?
     public var models: [ModelOption]
     public var features: [String]
     public var account: AgentAccount?
@@ -847,13 +848,14 @@ public struct AgentInfo: Codable, Sendable, Equatable, Identifiable {
     public var usageProblem: String?
 
     public init(
-        id: AgentId, name: String, state: String, problem: String? = nil, models: [ModelOption], features: [String],
+        id: AgentId, name: String, state: String, problem: String? = nil, version: AgentVersion? = nil, models: [ModelOption], features: [String],
         account: AgentAccount? = nil, usage: PlanUsage? = nil, usageProblem: String? = nil
     ) {
         self.id = id
         self.name = name
         self.state = state
         self.problem = problem
+        self.version = version
         self.models = models
         self.features = features
         self.account = account
@@ -895,24 +897,28 @@ public struct AgentPatch: Decodable, Sendable, Equatable {
     public var state: String?
     public var name: String?
     public var problem: String??
+    public var version: AgentVersion??
     public var models: [ModelOption]?
+    public var features: [String]?
     public var account: AgentAccount??
     public var usage: PlanUsage??
     public var usageProblem: String??
 
-    public init(id: AgentId, state: String? = nil, name: String? = nil, problem: String?? = nil, models: [ModelOption]? = nil, account: AgentAccount?? = nil, usage: PlanUsage?? = nil, usageProblem: String?? = nil) {
+    public init(id: AgentId, state: String? = nil, name: String? = nil, problem: String?? = nil, version: AgentVersion?? = nil, models: [ModelOption]? = nil, features: [String]? = nil, account: AgentAccount?? = nil, usage: PlanUsage?? = nil, usageProblem: String?? = nil) {
         self.id = id
         self.state = state
         self.name = name
         self.problem = problem
+        self.version = version
         self.models = models
+        self.features = features
         self.account = account
         self.usage = usage
         self.usageProblem = usageProblem
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, state, name, problem, models, account, usage, usageProblem
+        case id, state, name, problem, version, models, features, account, usage, usageProblem
     }
 
     public init(from decoder: Decoder) throws {
@@ -925,7 +931,9 @@ public struct AgentPatch: Decodable, Sendable, Equatable {
         state = try c.decodeIfPresent(String.self, forKey: .state)
         name = try c.decodeIfPresent(String.self, forKey: .name)
         problem = try clearable(.problem)
+        version = try clearable(.version)
         models = try c.decodeIfPresent([ModelOption].self, forKey: .models)
+        features = try c.decodeIfPresent([String].self, forKey: .features)
         account = try clearable(.account)
         usage = try clearable(.usage)
         usageProblem = try clearable(.usageProblem)
@@ -935,7 +943,9 @@ public struct AgentPatch: Decodable, Sendable, Equatable {
         if let state { agent.state = state }
         if let name { agent.name = name }
         if let problem { agent.problem = problem }
+        if let version { agent.version = version }
         if let models { agent.models = models }
+        if let features { agent.features = features }
         if let account { agent.account = account }
         if let usage { agent.usage = usage }
         if let usageProblem { agent.usageProblem = usageProblem }
@@ -1625,7 +1635,7 @@ public enum OutboundMessage {
         return try encodeEncodable(Payload(key: key, kind: kind, project: project, path: path, reqId: reqId))
     }
 
-    private static func encodeJSON(_ dict: [String: String]) throws -> String {
+    static func encodeJSON(_ dict: [String: String]) throws -> String {
         try encodeEncodable(dict)
     }
 

@@ -20,12 +20,7 @@ struct UsageView: View {
                 .listRowBackground(CometTheme.card2)
             }
         }
-        .listStyle(.insetGrouped)
-        .listSectionSpacing(14)
-        .scrollContentBackground(.hidden)
-        .background(CometTheme.sheet)
-        .navigationTitle("Usage")
-        .navigationBarTitleDisplayMode(.inline)
+        .settingsPage("Usage")
     }
 }
 
