@@ -120,8 +120,8 @@ export const TASK_ANSWER: CometTool = {
     type: "object", required: ["task", "requestId", "answers"], additionalProperties: false,
     properties: {
       task: taskId,
-      requestId: str("The `requestId` of the `pendingQuestion` in the task's status."),
-      answers: { type: "object", additionalProperties: { type: "string" }, description: "One answer for every question in `pendingQuestion`. The key is the question's `id`, or its `question` text if it has no `id`. The value is the exact `label` of an option, or your own words. If the question has `multiSelect`, join several labels with a comma and a space." },
+      requestId: str("The `requestId` of one of the `pendingQuestions` in the task's status."),
+      answers: { type: "object", additionalProperties: { type: "string" }, description: "One answer for each of its `questions`. The key is the question's `id`, or its `question` text if it has no `id`. The value is the exact `label` of an option, or your own words. If the question has `multiSelect`, join several labels with a comma and a space." },
     },
   },
   summary: () => "a task's question",

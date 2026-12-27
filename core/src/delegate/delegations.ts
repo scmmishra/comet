@@ -290,14 +290,13 @@ export class Delegations {
     throw new Error(`Task ${id} is not a task of this thread. Only the thread that delegated a task can use the task tools on it.${known ? `\n\nThis thread's tasks:${known}` : " This thread has no tasks."}`)
   }
   private statusOf(row: MirroredThreadMeta, live: LiveTask | undefined, options?: Parameters<typeof taskStatus>[3]) { return taskStatus(row, taskResults(this.agents.store, [row])(row), live, options) }
-  /** The status a tool returns. The agent has then seen the result in it, unless it gave up on the call. */
+  /** The status a tool returns. The agent has then seen the result or the questions in it, unless it gave up on the call. */
   private read(thread: ThreadTasks, id: string, { timedOut: waitTimedOut, gaveUp }: WaitEnd = { timedOut: false, gaveUp: false }): TaskStatus {
-    const row = this.find(thread, id), task = this.live.get(id)
-    if (!gaveUp) {
-      if (!task?.running) this.agents.store.markTaskRunDelivered(id, row.task!.run)
-      else for (const { type, requestId } of task.pending) if (type === "question") task.hear(requestId, true)
-    }
-    return this.statusOf(row, task, { waitTimedOut })
+    const row = this.find(thread, id), task = this.live.get(id), status = this.statusOf(row, task, { waitTimedOut })
+    if (gaveUp) return status
+    if (!task?.running) this.agents.store.markTaskRunDelivered(id, row.task!.run)
+    for (const { requestId } of status.pendingQuestions ?? []) task?.hear(requestId, true)
+    return status
   }
   private readRun(thread: ThreadTasks, id: string, run: number): TaskStatus {
     const { store } = this.agents, row = this.find(thread, id), task = row.task!
