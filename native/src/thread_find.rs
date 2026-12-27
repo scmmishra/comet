@@ -1,8 +1,10 @@
 use crate::find::{FindKey, step};
-use crate::protocol::{ThreadItem, ThreadRow};
+use crate::protocol::{StepKind, ThreadItem, ThreadRow, VisualPart};
 use crate::shell::Comet;
+use crate::thread_view::{AREA, DETAIL, STEPS, command_line, edit_lines, row_key};
 use rune::{El, KeyEvent, TextEdit, Tx};
 use rune_kit::Kit;
+use rune_kit::search::Fold;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -12,78 +14,159 @@ const BAR: &str = "thread-find-bar";
 pub const CURRENT: &str = "find-current";
 const INSET: f32 = 8.0;
 
-type ItemMatchCache = HashMap<String, (u64, Vec<Vec<Range<usize>>>)>;
+/// Which of the texts an item draws holds a match, in the order it draws them.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Part {
+    Label,
+    Words,
+    Output,
+    Row(usize),
+}
+
+type Match = (Part, Vec<Range<usize>>);
+type ItemMatchCache = HashMap<String, (u64, Vec<Match>)>;
 
 pub struct ThreadFind {
     tab: String,
     edit: TextEdit,
+    places: Vec<Place>,
     matches: Vec<Found>,
-    by_item: HashMap<String, Vec<usize>>,
+    by_item: HashMap<String, Range<usize>>,
     item_cache: ItemMatchCache,
     cached_query: String,
     current: Option<usize>,
+    /// The folds, groups and steps this search opened. A new search folds them again, since each letter is one.
+    opened: Vec<String>,
     of: u64,
 }
 
-#[derive(Hash)]
-struct Found {
+struct Place {
     item: String,
-    row: String,
-    fold: Option<String>,
+    path: Vec<String>,
+    opens: Vec<String>,
+}
+
+struct Found {
+    place: usize,
+    part: Part,
     ranges: Vec<Range<usize>>,
 }
 
-fn item_matches(item: &ThreadItem, query: &str) -> Vec<Vec<Range<usize>>> {
-    match item {
-        ThreadItem::User { text, .. } if item.is_message() => rune_kit::search::Fold::default().find(text, query).into_iter().map(|r| vec![r]).collect(),
-        ThreadItem::Text { text, done, .. } => crate::reply::find(text, *done, query),
-        _ => Vec::new(),
+/// The matches in one item.
+#[derive(Default)]
+pub struct Marks<'a> {
+    found: &'a [Found],
+    current: Option<usize>,
+}
+
+impl<'a> Marks<'a> {
+    pub fn of(&self, part: Part) -> impl Iterator<Item = (&'a [Range<usize>], bool)> + 'a {
+        let (found, current) = (self.found, self.current);
+        let first = found.partition_point(|m| m.part < part);
+        found[first..].iter().take_while(move |m| m.part == part).enumerate().map(move |(i, m)| (m.ranges.as_slice(), current == Some(first + i)))
     }
 }
 
-fn search(
-    s: &Comet,
-    tab: &str,
-    query: &str,
-    cache: &mut ItemMatchCache,
-) -> (Vec<Found>, HashMap<String, Vec<usize>>) {
+fn item_matches(item: &ThreadItem, query: &str) -> Vec<Match> {
+    let plain = |part: Part, text: &str| -> Vec<Match> { Fold::default().find(text, query).into_iter().map(|r| (part, vec![r])).collect() };
+    let prose = |part: Part, text: &str, done: bool| -> Vec<Match> { crate::reply::find(text, done, query).into_iter().map(|ranges| (part, ranges)).collect() };
+    match item {
+        ThreadItem::User { text, self_started: true, .. } => plain(Part::Words, &crate::format::one_line(text)),
+        ThreadItem::User { text, .. } | ThreadItem::Error { message: text, .. } | ThreadItem::Notice { text, .. } => plain(Part::Words, text),
+        ThreadItem::Text { text, done, .. } => prose(Part::Words, text, *done),
+        ThreadItem::Thinking { text: Some(text), .. } => prose(Part::Words, text, true),
+        ThreadItem::Thinking { label, .. } => plain(Part::Label, label),
+        ThreadItem::Tool { file, edits: Some(edits), .. } if !edits.is_empty() => {
+            let mut found = plain(Part::Words, file.as_deref().unwrap_or(""));
+            // The lines take long to work out, and most edits hold no match.
+            if edits.iter().any(|e| crate::search::contains(&e.before, query) || crate::search::contains(&e.after, query)) {
+                found.extend(edit_lines(edits).iter().enumerate().flat_map(|(i, (_, line))| plain(Part::Row(i), line)));
+            }
+            found
+        }
+        ThreadItem::Tool { kind, label, summary, result, .. } => {
+            let mut found = if *kind == StepKind::Command { plain(Part::Words, &command_line(summary)) } else { plain(Part::Label, label) };
+            found.extend(result.iter().flat_map(|r| plain(Part::Output, &r.output)));
+            found
+        }
+        ThreadItem::Changes { files, .. } => files.iter().enumerate().flat_map(|(i, file)| plain(Part::Row(i), &file.path)).collect(),
+        ThreadItem::Visual { title, parts, .. } => {
+            let mut found = plain(Part::Words, title.as_deref().unwrap_or(""));
+            found.extend(parts.iter().enumerate().flat_map(|(i, part)| match part {
+                VisualPart::Markdown { text } => prose(Part::Row(i), text, true),
+                VisualPart::Actions { .. } => Vec::new(),
+            }));
+            found
+        }
+        ThreadItem::Permission { .. } | ThreadItem::Question { .. } | ThreadItem::Compaction { .. } | ThreadItem::Result { .. } | ThreadItem::Handoff { .. } => Vec::new(),
+    }
+}
+
+/// What stands around an item: the folds and groups that open to show it, and the keys of its elements.
+#[derive(Default)]
+struct Around<'a> {
+    opens: Vec<&'a str>,
+    path: Vec<&'a str>,
+}
+
+fn each_item<'a>(row: &'a ThreadRow, around: &mut Around<'a>, see: &mut dyn FnMut(&str, &Around)) {
+    around.path.push(row.id());
+    match row {
+        ThreadRow::Item { id } => see(id, around),
+        ThreadRow::Group { id, steps, live, .. } if *live || steps.len() > 1 => {
+            around.opens.push(id);
+            around.path.push(STEPS);
+            for step in steps {
+                around.path.push(step);
+                see(step, around);
+                around.path.pop();
+            }
+            around.path.pop();
+            around.opens.pop();
+        }
+        ThreadRow::Group { steps, .. } => steps.iter().for_each(|step| see(step, around)),
+        ThreadRow::Fold { id, rows, .. } => {
+            around.opens.push(id);
+            rows.iter().for_each(|inner| each_item(inner, around, see));
+            around.opens.pop();
+        }
+        ThreadRow::Working { .. } => {}
+    }
+    around.path.pop();
+}
+
+#[derive(Default)]
+struct Results {
+    places: Vec<Place>,
+    matches: Vec<Found>,
+    by_item: HashMap<String, Range<usize>>,
+}
+
+fn search(s: &Comet, tab: &str, query: &str, cache: &mut ItemMatchCache) -> Results {
+    let mut all = Results::default();
     let Some(thread) = s.threads.get(tab).filter(|_| !query.is_empty()) else {
         cache.clear();
-        return (Vec::new(), HashMap::new());
-    };
-    let mut found = Vec::new();
-    let mut by_item: HashMap<String, Vec<usize>> = HashMap::new();
-    let mut add = |id: &str, row: &str, fold: Option<&str>| {
-        let Some(item) = thread.item(id) else { return };
-        let rev = thread.revision(id);
-        let ranges_list = match cache.get(id) {
-            Some((cached_rev, cached)) if *cached_rev == rev => cached,
-            _ => {
-                let computed = item_matches(item, query);
-                cache.insert(id.to_owned(), (rev, computed));
-                &cache[id].1
-            }
-        };
-        for ranges in ranges_list {
-            let idx = found.len();
-            by_item.entry(id.to_owned()).or_default().push(idx);
-            found.push(Found { item: id.to_owned(), row: row.to_owned(), fold: fold.map(str::to_owned), ranges: ranges.clone() });
-        }
+        return all;
     };
     for row in &thread.rows {
-        match row {
-            ThreadRow::Item { id } => add(id, id, None),
-            ThreadRow::Fold { id: fold, rows, .. } => {
-                for inner in rows {
-                    if let ThreadRow::Item { id } = inner {
-                        add(id, fold, Some(fold));
-                    }
-                }
+        each_item(row, &mut Around::default(), &mut |id, Around { opens, path }| {
+            let Some(item) = thread.item(id) else { return };
+            let rev = thread.revision(id);
+            if cache.get(id).is_none_or(|(cached, _)| *cached != rev) {
+                cache.insert(id.to_owned(), (rev, item_matches(item, query)));
             }
-            ThreadRow::Group { .. } | ThreadRow::Working { .. } => {}
-        }
+            let found = &cache[id].1;
+            if found.is_empty() {
+                return;
+            }
+            let (place, first) = (all.places.len(), all.matches.len());
+            let owned = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
+            all.places.push(Place { item: id.to_owned(), path: owned(path), opens: owned(opens) });
+            all.matches.extend(found.iter().map(|(part, ranges)| Found { place, part: *part, ranges: ranges.clone() }));
+            all.by_item.insert(id.to_owned(), first..all.matches.len());
+        });
     }
-    (found, by_item)
+    all
 }
 
 impl Comet {
@@ -97,11 +180,13 @@ impl Comet {
             self.threads.find = Some(ThreadFind {
                 tab,
                 edit: TextEdit::new(""),
+                places: Vec::new(),
                 matches: Vec::new(),
                 by_item: HashMap::new(),
                 item_cache: HashMap::new(),
                 cached_query: String::new(),
                 current: None,
+                opened: Vec::new(),
                 of: 0,
             });
         }
@@ -118,6 +203,8 @@ impl Comet {
         self.refind();
         let Some(find) = &mut self.threads.find else { return };
         find.current = find.matches.len().checked_sub(1);
+        let (tab, opened) = (find.tab.clone(), std::mem::take(&mut find.opened));
+        self.threads.get_mut(&tab).open.retain(|id| !opened.contains(id));
         self.show_current(tx);
     }
 
@@ -132,13 +219,14 @@ impl Comet {
         let (tab, query) = (find.tab.clone(), find.edit.text.clone());
         let mut cache = if find.cached_query == query { std::mem::take(&mut find.item_cache) } else { HashMap::new() };
         let of = self.threads.get(&tab).map_or(0, |t| t.version());
-        let (matches, by_item) = search(self, &tab, &query, &mut cache);
+        let Results { places, matches, by_item } = search(self, &tab, &query, &mut cache);
         let Some(find) = &mut self.threads.find else { return };
-        let was = find.current.and_then(|at| find.matches.get(at)).map(|m| (m.item.clone(), m.ranges.clone()));
-        find.current = match was {
-            Some(was) => matches.iter().position(|m| (&m.item, &m.ranges) == (&was.0, &was.1)).or(find.current.filter(|&at| at < matches.len())),
-            None => None,
-        };
+        find.current = find.current.and_then(|at| {
+            let was = find.matches.get(at)?;
+            let same = by_item.get(&find.places[was.place].item).and_then(|of| of.clone().find(|&i| (matches[i].part, &matches[i].ranges) == (was.part, &was.ranges)));
+            same.or(Some(at).filter(|&at| at < matches.len()))
+        });
+        find.places = places;
         find.matches = matches;
         find.by_item = by_item;
         find.item_cache = cache;
@@ -149,11 +237,31 @@ impl Comet {
     fn show_current(&mut self, tx: &mut Tx) {
         let Some(find) = &self.threads.find else { return };
         let Some(found) = find.current.and_then(|at| find.matches.get(at)) else { return };
-        let (tab, row, fold) = (find.tab.clone(), found.row.clone(), found.fold.clone());
-        if let Some(fold) = fold {
-            self.threads.get_mut(&tab).open.insert(fold);
+        let Place { item, path, opens } = &find.places[found.place];
+        let (tab, mut opens) = (find.tab.clone(), opens.clone());
+        let Some(item) = self.threads.get(&tab).and_then(|t| t.item(item)) else { return };
+        // A step shows its label folded too.
+        if found.part != Part::Label && matches!(item, ThreadItem::Tool { .. } | ThreadItem::Thinking { .. }) {
+            opens.push(item.id().to_owned());
         }
-        tx.scroll_center(format!("{}/{CURRENT}", crate::thread_view::row_key(&tab, &row)));
+        let area = match (item, found.part) {
+            (ThreadItem::Tool { edits: Some(edits), .. }, Part::Words) if !edits.is_empty() => None,
+            (_, Part::Label) => None,
+            (ThreadItem::Tool { .. }, _) => Some(format!("{DETAIL}/{AREA}")),
+            (ThreadItem::Changes { .. }, _) => Some(AREA.to_owned()),
+            _ => None,
+        };
+        // Rune centres a match only in the innermost area that scrolls, so each area around it is centred too.
+        tx.scroll_center(format!("{}/{CURRENT}", row_key(&tab, &path[0])));
+        if let Some(steps) = path.iter().position(|key| key == STEPS) {
+            tx.scroll_center(row_key(&tab, &path[..=steps].join("/")));
+        }
+        if let Some(area) = area {
+            tx.scroll_center(format!("{}/{area}", row_key(&tab, &path.join("/"))));
+        }
+        let open = &mut self.threads.get_mut(&tab).open;
+        opens.retain(|id| open.insert(id.clone()));
+        self.threads.find.as_mut().expect("the bar is open").opened.extend(opens);
     }
 
     pub fn thread_find_on(&mut self) -> bool {
@@ -177,25 +285,16 @@ impl Comet {
     }
 }
 
-pub fn marks(s: &Comet, tab: &str, id: &str) -> Vec<(Vec<Range<usize>>, bool)> {
-    let Some(find) = s.thread_find(tab) else { return Vec::new() };
-    let Some(indices) = find.by_item.get(id) else { return Vec::new() };
-    indices.iter().map(|&at| (find.matches[at].ranges.clone(), find.current == Some(at))).collect()
+pub fn marks<'a>(s: &'a Comet, tab: &str, id: &str) -> Marks<'a> {
+    let Some((find, of)) = s.thread_find(tab).and_then(|find| Some((find, find.by_item.get(id)?.clone()))) else { return Marks::default() };
+    Marks { current: find.current.filter(|at| of.contains(at)).map(|at| at - of.start), found: &find.matches[of] }
 }
 
 pub fn hash_marks(s: &Comet, tab: &str, id: &str, h: &mut impl Hasher) {
-    let Some(find) = s.thread_find(tab) else {
-        0usize.hash(h);
-        return;
-    };
-    let Some(indices) = find.by_item.get(id) else {
-        0usize.hash(h);
-        return;
-    };
-    indices.len().hash(h);
-    for &at in indices {
-        find.matches[at].ranges.hash(h);
-        (find.current == Some(at)).hash(h);
+    let Marks { found, current } = marks(s, tab, id);
+    (found.len(), current).hash(h);
+    for Found { part, ranges, .. } in found {
+        (part, ranges).hash(h);
     }
 }
 
@@ -315,6 +414,120 @@ mod tests {
         rt.update(|s, _| s.edit(|w| w.active = Some("t".into())));
         settle(&mut rt);
         assert_eq!(found(&rt), "38 of 40", "another tab's thread is not the one it searches");
+    }
+
+    fn search(rt: &mut Runtime<Comet>, words: &str) {
+        find(rt);
+        type_words(rt, words);
+    }
+
+    fn command(id: &str, label: &str, summary: &str, output: &str) -> serde_json::Value {
+        json!({ "type": "tool", "id": id, "name": "Bash", "summary": summary, "label": label, "kind": "command", "result": { "output": output, "isError": false } })
+    }
+
+    /// Whether the current match shows in every area around the text that holds it.
+    fn shows_in_every_area(rt: &Runtime<Comet>, words: &str) -> bool {
+        let Some((_, y)) = rt.find(super::CURRENT) else { return false };
+        let all = rt.elements();
+        let around = |text: &rune::ElementInfo| all.iter().filter(|e| format!("{}/", text.path).starts_with(&format!("{}/", e.path))).all(|e| (e.rect[1]..e.rect[1] + e.rect[3]).contains(&y));
+        all.iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains(words)) && around(e))
+    }
+
+    #[test]
+    fn the_search_reads_everything_the_thread_draws_and_opens_what_hides_it() {
+        let items = json!([
+            { "type": "user", "id": "u", "text": "Fix it" },
+            { "type": "thinking", "id": "thought", "label": "Weighing apples", "text": "Weighing apples against pears.", "kind": "thought" },
+            command("run", "Ran a check", "grep mango list.txt", "no kiwi here"),
+            { "type": "tool", "id": "read", "name": "Read", "summary": "/code/x/orange.ts", "label": "Read orange.ts", "kind": "read", "result": { "output": "peel()", "isError": false } },
+            { "type": "tool", "id": "edit", "name": "Edit", "summary": "melon.ts", "label": "Edited melon.ts", "kind": "edit", "file": "src/melon.ts", "edits": [{ "before": "same line\nold plum", "after": "same line\nnew fig" }], "result": { "output": "ok", "isError": false } },
+            { "type": "text", "id": "reply", "text": "Done.", "done": true },
+            command("alone", "Ran it again", "make", "one cherry"),
+            { "type": "user", "id": "self", "text": "A command ended: lychee", "selfStarted": true },
+            { "type": "user", "id": "report", "text": "The subagent “Pick quince” finished.", "task": true },
+            { "type": "notice", "id": "notice", "text": "The context lost its guava.", "warning": true },
+            { "type": "error", "id": "error", "message": "The papaya server said no." },
+            { "type": "changes", "id": "changes", "files": [{ "path": "src/fruit/apricot.ts", "status": "modified", "additions": 1, "deletions": 0 }] },
+            { "type": "visual", "id": "visual", "title": "Harvest", "parts": [{ "type": "markdown", "text": "A **raisin** and a date." }] },
+        ]);
+        let rows = json!([
+            { "type": "item", "id": "u" },
+            { "type": "fold", "id": "fold:u", "durationMs": 1000.0, "stopped": false, "rows": [{ "type": "group", "id": "group:run", "steps": ["thought", "run", "read", "edit"], "live": false, "summary": "Ran a check" }] },
+            { "type": "item", "id": "reply" },
+            { "type": "group", "id": "group:alone", "steps": ["alone"], "live": false, "summary": "Ran it again" },
+            { "type": "item", "id": "self" }, { "type": "item", "id": "report" }, { "type": "item", "id": "notice" }, { "type": "item", "id": "error" }, { "type": "item", "id": "changes" }, { "type": "item", "id": "visual" },
+        ]);
+        for (words, opens) in [
+            ("weighing apples", &["fold:u", "group:run", "thought"][..]),
+            ("$ grep mango", &["fold:u", "group:run", "run"]),
+            ("kiwi", &["fold:u", "group:run", "run"]),
+            ("orange.ts", &["fold:u", "group:run"]),
+            ("peel()", &["fold:u", "group:run", "read"]),
+            ("src/melon", &["fold:u", "group:run", "edit"]),
+            ("same line", &["fold:u", "group:run", "edit"]),
+            ("new fig", &["fold:u", "group:run", "edit"]),
+            ("cherry", &["alone"]),
+            ("lychee", &[]),
+            ("quince", &[]),
+            ("guava", &[]),
+            ("papaya", &[]),
+            ("apricot", &[]),
+            ("src/fruit/apr", &[]),
+            ("harvest", &[]),
+            ("raisin", &[]),
+        ] {
+            let mut rt = window();
+            get(&mut rt, message(json!({ "type": "session.history", "tabId": "t", "items": items })));
+            get(&mut rt, message(json!({ "type": "session.rows", "tabId": "t", "rows": rows })));
+            search(&mut rt, words);
+            assert_eq!(found(&rt), "1 of 1", "{words}");
+            assert!(in_view(&rt), "{words} is marked and in view");
+            let mut open: Vec<&str> = rt.state.threads.get("t").unwrap().open.iter().map(String::as_str).collect();
+            let mut opens = opens.to_vec();
+            open.sort_unstable();
+            opens.sort_unstable();
+            assert_eq!(open, opens, "{words}");
+        }
+    }
+
+    #[test]
+    fn a_match_deep_in_an_output_an_edit_or_a_list_of_files_scrolls_into_view_through_every_area_around_it() {
+        for (at, name) in [(0, "a.ts"), (200, "a.ts"), (299, "a.ts"), (150, "needle.ts")] {
+            let deep = (0..300).map(|i| if i == at { "line with needle".to_owned() } else { format!("line {i}") }).collect::<Vec<_>>().join("\n");
+            let mut items = vec![json!({ "type": "user", "id": "u", "text": "Go" })];
+            let mut steps = Vec::new();
+            for i in 0..30 {
+                items.push(match i {
+                    10 => command("s10", "Ran ten", "ten", &deep),
+                    20 => json!({ "type": "tool", "id": "s20", "name": "Edit", "summary": name, "label": "Edited a file", "kind": "edit", "file": name, "edits": [{ "before": "", "after": deep }], "result": { "output": "ok", "isError": false } }),
+                    _ => command(&format!("s{i}"), &format!("Ran {i}"), "true", ""),
+                });
+                steps.push(format!("s{i}"));
+            }
+            let files: Vec<_> = (0..60).map(|i| json!({ "path": if i == at / 5 { "src/needle.ts".to_owned() } else { format!("src/{i}.ts") }, "status": "modified", "additions": 1, "deletions": 0 })).collect();
+            items.push(json!({ "type": "changes", "id": "c", "files": files }));
+            let mut rows = vec![
+                json!({ "type": "item", "id": "u" }),
+                json!({ "type": "fold", "id": "fold:u", "durationMs": 1000.0, "stopped": false, "rows": [{ "type": "group", "id": "g", "steps": steps, "live": false, "summary": "Ran 30 commands" }] }),
+                json!({ "type": "item", "id": "c" }),
+            ];
+            for i in 0..40 {
+                items.push(json!({ "type": "text", "id": format!("r{i}"), "text": format!("Reply {i}."), "done": true }));
+                rows.push(json!({ "type": "item", "id": format!("r{i}") }));
+            }
+            let mut rt = window();
+            get(&mut rt, message(json!({ "type": "session.history", "tabId": "t", "items": items })));
+            get(&mut rt, message(json!({ "type": "session.rows", "tabId": "t", "rows": rows })));
+            search(&mut rt, "needle");
+            let count = if name == "needle.ts" { 4 } else { 3 };
+            for back in [true, false] {
+                for _ in 0..count {
+                    assert!(shows_in_every_area(&rt, "needle"), "{} with the words at line {at}, back: {back}", found(&rt));
+                    next(&mut rt, back);
+                }
+            }
+            assert_eq!(found(&rt), format!("{count} of {count}"));
+        }
     }
 
     #[test]

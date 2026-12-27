@@ -8,6 +8,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 - On Mac, a subagent's steps now open up as they do in a thread. You see a command's output, an edit or a whole thought. A failed step shows in red, and notices show too.
 - On Mac, ⌘G goes to the next match while you search a thread, and ⇧⌘G to the one before, as in a terminal.
+- On Mac, ⌘F now searches everything in a thread: commands and their output, thoughts, edits, errors, notices, subagent reports, changed files and visuals. If a match is in a folded turn or step, it opens.
 
 ### Fixed
 

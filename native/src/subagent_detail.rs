@@ -3,6 +3,7 @@ use crate::protocol::{ChangedFile, ClientMessage, Subagent, SubagentMeta, TabInf
 use crate::shell::Comet;
 use crate::subagents::{self, Status};
 use crate::theme;
+use crate::thread_find::Marks;
 use crate::thread_view::{error_view, notice_view, step_view};
 use rune::{Color, El, ScrollSpec, Tx, col, el, icon, memo, row, text};
 use rune_kit::{ButtonVariant, Kit, Link, LinkVariant, Placement, popover};
@@ -247,16 +248,16 @@ fn step(s: &Comet, detail: &Detail, item: &ThreadItem, k: &Kit) -> Option<El> {
             Some(match item {
                 // The detail redraws every second while a subagent runs, and a large edit is slow to lay out.
                 ThreadItem::Tool { kind, label, file, edits: Some(edits), result, .. } if open => {
-                    memo(key, (kind, label, file, edits, result, look), || step_view(k, item, open, toggle))
+                    memo(key, (kind, label, file, edits, result, look), || step_view(k, item, &Marks::default(), open, toggle))
                 }
-                _ => step_view(k, item, open, toggle).key(key),
+                _ => step_view(k, item, &Marks::default(), open, toggle).key(key),
             })
         }
         ThreadItem::Text { text: words, .. } => {
             Some(memo(key, (words, theme::look_key(k, s.account.color_theme(), TEXT)), || crate::reply::document(words).style(theme::markdown(k, TEXT)).build(k).my(4.0)))
         }
-        ThreadItem::Error { message, .. } => Some(error_view(k, TEXT, message).key(key).my(4.0)),
-        ThreadItem::Notice { text: words, warning, .. } => Some(notice_view(k, words, *warning).key(key).my(4.0)),
+        ThreadItem::Error { message, .. } => Some(error_view(k, TEXT, message, &Marks::default()).key(key).my(4.0)),
+        ThreadItem::Notice { text: words, warning, .. } => Some(notice_view(k, words, *warning, &Marks::default()).key(key).my(4.0)),
         _ => None,
     }
 }
