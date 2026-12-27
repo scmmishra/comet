@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test"
 import type { ClientMessage, CoreMessage, TabInfo, ThreadItem } from "@comet/protocol"
-import { writeFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { fakeAgent, tempFolder } from "../test-support"
+import { fakeAgent, repoWithWorktree, tempFolder, until } from "../test-support"
 import { Agents } from "../engine/registry"
 import { LoopStore, loopDbPath } from "../engine/store"
 import { Delegations } from "../delegate/delegations"
@@ -21,6 +21,7 @@ beforeEach(() => (process.env.COMET_HOME = tempFolder("home")))
 afterEach(() => {
   for (const window of windows.splice(0)) window.stop()
   for (const store of stores.splice(0)) store.close()
+  mock.restore()
 })
 
 const tab = (id: string, project: string, agent: TabInfo["agent"] = "claude"): TabInfo => ({ id, title: "New session", project, terminals: [], agent, model: "default", permissionMode: "default" })
@@ -34,7 +35,7 @@ const turns = (count: number, editBytes?: (n: number) => number) => Array.from({
 
 function open(state: object) {
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify(state))
-  const claude = fakeAgent("claude", ["steer", "rewind", "fork"]), codex = fakeAgent("codex")
+  const claude = fakeAgent("claude", ["steer", "rewind", "fork"], [], true), codex = fakeAgent("codex")
   const store = new LoopStore(loopDbPath()); stores.push(store)
   const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { claude: claude.make, codex: codex.make, antigravity: fakeAgent("antigravity").make }, { store })
   const rows = new Map<Send, ThreadRows>()
@@ -225,4 +226,282 @@ test("a client that asks for each history gets none for the front tab, on connec
   await window.tabs.whenSettled(() => {})
   await Bun.sleep(10)
   expect(phone.got.some((m) => m.type === "session.history")).toBe(false)
+})
+
+const outside = (n: number): ThreadItem[] => [
+  { type: "user", id: `n${n}`, text: `Outside ${n}` }, { type: "text", id: `n${n}:0`, text: `Outside reply ${n}`, done: true }, { type: "result", id: `result:n${n}`, durationMs: 1, isError: false },
+]
+type Fake = ReturnType<typeof open>["claude"]
+let stamps = 0
+// The agent's record changes a moment after whatever Comet did last, and before Comet looks again.
+async function writes(agent: Fake, ...items: ThreadItem[]) {
+  await Bun.sleep(4)
+  agent.history = [...(agent.history ?? []), ...items]
+  agent.changed = { stamp: `${++stamps}`, at: Date.now() - 1 }
+  await Bun.sleep(2)
+}
+const histories = (got: readonly CoreMessage[], tabId = "a") => got.filter((m): m is History => m.type === "session.history" && m.tabId === tabId)
+const lastIds = (got: readonly CoreMessage[], n: number) => histories(got).at(-1)!.items.slice(-n).map((i) => i.id)
+const mirrored = (window: Desktop, tabId = "a") => window.loopStore.getItemsById(window.store.threadIdOf(tabId)!).map((i) => i.id)
+const sendText = (window: Desktop, text: string, tabId = "a") => dispatch(window.handlers, { type: "session.send", tabId, text }, () => {})
+
+test("an opened thread shows what Comet has at once, then the turns its agent's own CLI added, to each client as it asked for the thread", async () => {
+  const { claude, client } = open({ tabs: [tab("a", tempFolder("outside"))], active: "a", threads: { a: { sessionId: "s1" } }, recent: [] })
+  await writes(claude, ...turns(20))
+  const mac = await client(false), phone = await client()
+  await phone.ask({ type: "thread.load", tabId: "a", turns: 10 })
+  expect(claude.historyReads).toBe(1)
+
+  await writes(claude, ...outside(1))
+  const read = Promise.withResolvers<void>()
+  claude.holdHistory = read.promise
+  const late = await client()
+  await late.ask({ type: "thread.load", tabId: "a", turns: 2 })
+  expect(lastIds(late.got, 1)).toEqual(["result:u19"])
+  read.resolve()
+  await until(() => [mac, phone, late].every(({ got }) => lastIds(got, 1)[0] === "result:n1"))
+  expect([mac, phone, late].map(({ got }) => histories(got).length)).toEqual([2, 2, 2])
+  expect(histories(mac.got)[1]!.items).toHaveLength(turns(20).length + 3)
+  expect([phone, late].map(({ got }) => histories(got)[1]!.items[0]!.id)).toEqual(["u11", "u19"])
+  expect(histories(phone.got)[1]!.older).toBe("u11")
+
+  await (await client()).ask({ type: "thread.load", tabId: "a", turns: 2 })
+  await Bun.sleep(10)
+  expect(claude.historyReads).toBe(2)
+  expect(histories(phone.got)).toHaveLength(2)
+})
+
+test("a tab that comes to the front looks for the turns its agent's own CLI added", async () => {
+  const project = tempFolder("front"), tabs = [tab("a", project), tab("b", project, "codex")]
+  const { window, claude, client } = open({ tabs, active: "a", threads: { a: { sessionId: "s1" } }, recent: [] })
+  await writes(claude, ...turns(1))
+  const mac = await client(false), front = (active: string) => dispatch(window.handlers, { type: "tabs.save", tabs, active }, () => {})
+  await front("b")
+  await writes(claude, ...outside(1))
+  await front("a")
+  await until(() => lastIds(mac.got, 1)[0] === "result:n1")
+})
+
+test("a message sent after a turn outside Comet goes to a session read from disk, and shows below that turn", async () => {
+  const { window, claude, client } = open({ tabs: [tab("a", tempFolder("outside"))], active: "a", threads: {}, recent: [] })
+  const mac = await client(false)
+  await sendText(window, "one")
+  claude.changed = { stamp: `${++stamps}`, at: Date.now() - 1 }
+  claude.sessions[0]!.finish()
+  await writes(claude, user("u1"), { type: "text", id: "native", text: "One.", done: true }, { type: "result", id: "result:u1", durationMs: 1, isError: false }, ...outside(1))
+  await sendText(window, "two")
+  expect(claude.calls).toEqual(["send one", "close", "send two"])
+  expect(claude.sessions[1]!.options.resume).toBe("claude-session")
+  expect(mirrored(window)).toEqual(["u1", "r1", "n1", "n1:0", "result:n1", "u3"])
+  expect(histories(mac.got).at(-1)!.items.map((i) => i.id).slice(0, 5)).toEqual(["u1", "r1", "n1", "n1:0", "result:n1"])
+
+  // Comet's own turn is no change from outside, so the session goes on.
+  claude.changed = { stamp: `${++stamps}`, at: Date.now() - 1 }
+  claude.sessions[1]!.finish()
+  await Bun.sleep(5)
+  await sendText(window, "three")
+  expect(claude.calls.slice(2)).toEqual(["send two", "send three"])
+  expect(claude.historyReads).toBe(1)
+})
+
+test("a turn that still ran outside Comet when it was read fills in, and a change that adds nothing sends nothing", async () => {
+  const { window, claude, client } = open({ tabs: [tab("a", tempFolder("cut"))], active: "a", threads: { a: { sessionId: "s1" } }, recent: [] })
+  const [asked, reply, result] = outside(1) as [ThreadItem, ThreadItem, ThreadItem]
+  await writes(claude, ...turns(1), asked, result)
+  const mac = await client(false), look = async () => { await (await client()).ask({ type: "thread.load", tabId: "a" }) }
+  await writes(claude)
+  await look()
+  await until(() => claude.historyReads === 2)
+  await Bun.sleep(5)
+  expect(histories(mac.got)).toHaveLength(1)
+
+  claude.history = [...turns(1), asked, reply, { type: "text", id: "n1:1", text: "And more.", done: true }, { ...result, durationMs: 9 } as ThreadItem, ...outside(2)]
+  await writes(claude)
+  await look()
+  await until(() => histories(mac.got).length === 2)
+  expect(histories(mac.got)[1]!.items).toEqual(claude.history)
+  expect(mirrored(window)).toEqual(claude.history.map((i) => i.id))
+})
+
+test("a turn Comet ran by itself is not taken for one from outside, and a compacted history adds only what came later", async () => {
+  const { window, claude, client } = open({ tabs: [tab("a", tempFolder("self"))], active: "a", threads: {}, recent: [] })
+  await client(false)
+  await sendText(window, "one")
+  const { emit, finish } = claude.sessions[0]!, asked = { ...user("u1"), at: 1_000 } as ThreadItem
+  emit({ kind: "item", item: asked }); finish()
+  emit({ kind: "item", item: { type: "user", id: "self-started:x", text: "A command ended.", selfStarted: true, at: 2_000 } })
+  emit({ kind: "item", item: { type: "text", id: "streamed", text: "Noted.", done: true, at: 3_000 } })
+  const own = mirrored(window)
+  const later = (n: number) => outside(n).map((i) => (i.type === "user" || i.type === "text" ? { ...i, at: 4_000 + n } : i))
+  const woke: ThreadItem[] = [{ type: "user", id: "native-wake", text: "A command ended.", selfStarted: true, at: 1_990 }, { type: "text", id: "native-wake:0", text: "Noted.", done: true, at: 2_990 }]
+  await writes(claude, asked, ...woke, ...later(1))
+  await (await client()).ask({ type: "thread.load", tabId: "a" })
+  await until(() => mirrored(window).includes("n1"))
+  expect(mirrored(window)).toEqual([...own, "n1", "n1:0", "result:n1"])
+
+  // The refilled turn is known by its id. A history cut by a compaction knows none.
+  claude.history = [{ type: "compaction", id: "compaction:1", status: "done" }, { ...woke[0]!, id: "again" }]
+  await writes(claude, ...later(2))
+  await (await client()).ask({ type: "thread.load", tabId: "a" })
+  await until(() => mirrored(window).includes("n2"))
+  expect(mirrored(window)).toEqual([...own, ...[1, 2].flatMap((n) => outside(n).map((i) => i.id))])
+})
+
+const subagent = { id: "s", description: "Look", status: "running", background: true, startedAt: 1, toolUses: 0, items: [] } as const
+const holds: Record<string, (made: ReturnType<typeof open> & { readonly side: string }) => unknown> = {
+  "a turn": ({ claude }) => claude.sessions[0]!.begin("goes on"),
+  "a subagent": ({ claude }) => claude.sessions[0]!.emit({ kind: "subagent", subagent }),
+  "a background command": ({ claude }) => claude.sessions[0]!.emit({ kind: "background", tasks: [{ id: "b1", label: "bun dev", startedAt: 1 }] }),
+  "a move to a worktree": ({ claude, side }) => claude.sessions[0]!.options.onMoved!(side),
+  "a rewind its agent has not taken in": ({ window }) => window.store.updateThread("a", { rewind: { at: "x", from: "u9" } }),
+  "a mirror its next session starts from": ({ window }) => window.loopStore.updateThreadById(window.store.threadIdOf("a")!, { replayReason: "rewind" }),
+  "a rewind that runs": ({ window }) => void window.sessions.pause("a", () => new Promise(() => {})),
+}
+
+test.each(Object.keys(holds))("leaves a thread alone that has %s", async (name) => {
+  const { repo, worktree } = repoWithWorktree(), made = open({ tabs: [tab("a", repo.dir)], active: "a", threads: {}, recent: [] }), { window, claude, client } = made
+  await sendText(window, "one")
+  claude.sessions[0]!.finish()
+  await holds[name]!({ ...made, side: worktree })
+  await writes(claude, user("u1"), ...outside(1))
+  const calls = [...claude.calls]
+  await client(false)
+  await Bun.sleep(10)
+  expect(claude.historyReads).toBe(0)
+  expect(claude.calls).toEqual(calls)
+  expect(mirrored(window)).not.toContain("n1")
+})
+
+test("leaves a thread alone while a task it handed off still has work", async () => {
+  const start = Delegations.prototype.open
+  let idle = false
+  spyOn(Delegations.prototype, "open").mockImplementation(function (this: Delegations, host) { return { ...start.call(this, host), idle: () => idle } })
+  const { window, claude, client } = open({ tabs: [tab("a", tempFolder("task"))], active: "a", threads: {}, recent: [] })
+  await sendText(window, "one")
+  claude.sessions[0]!.finish()
+  await writes(claude, user("u1"), ...outside(1))
+  await client(false)
+  await Bun.sleep(10)
+  expect(claude.historyReads).toBe(0)
+  idle = true
+  await client(false)
+  await until(() => mirrored(window).includes("n1"))
+  expect(claude.calls.at(-1)).toBe("close")
+})
+
+test("adds nothing if a turn started while the agent's history was read", async () => {
+  const { window, claude, client } = open({ tabs: [tab("a", tempFolder("race"))], active: "a", threads: {}, recent: [] })
+  await sendText(window, "one")
+  claude.sessions[0]!.finish()
+  await writes(claude, user("u1"), ...outside(1))
+  const read = Promise.withResolvers<void>()
+  claude.holdHistory = read.promise
+  const mac = await client(false)
+  await until(() => claude.historyReads === 1)
+  claude.sessions[0]!.begin("woke")
+  claude.sessions[0]!.finish()
+  read.resolve()
+  await Bun.sleep(10)
+  expect(mirrored(window)).toEqual(["u1", "r1", "u2", "r2"])
+  expect(claude.calls).not.toContain("close")
+  expect(histories(mac.got)).toHaveLength(1)
+})
+
+test("a message sent while an opened thread is checked waits for the check, and takes its turns along", async () => {
+  const { window, claude, client } = open({ tabs: [tab("a", tempFolder("quick"))], active: "a", threads: { a: { sessionId: "s1", threadStart: "abc" } }, recent: [] })
+  await writes(claude, ...turns(1))
+  const mac = await client(false)
+  await writes(claude, ...outside(1))
+  const read = Promise.withResolvers<void>()
+  claude.holdHistory = read.promise
+  await client(false)
+  await until(() => claude.historyReads === 2)
+  const sending = sendText(window, "two")
+  await Bun.sleep(5)
+  expect(claude.calls).toEqual([])
+  read.resolve()
+  await sending
+  expect(claude.historyReads).toBe(2)
+  expect(mirrored(window).slice(-4)).toEqual(["n1", "n1:0", "result:n1", "u1"])
+  expect(histories(mac.got)).toHaveLength(2)
+})
+
+test("a thread handed to another agent, and a fork, take the turns from outside along", async () => {
+  const project = tempFolder("source"), codexTab = tab("a", project, "codex")
+  const { window, claude, codex, client } = open({ tabs: [codexTab, tab("b", project)], active: "a", threads: { a: { sessionId: "x1", agent: "codex" }, b: { sessionId: "s1" } }, recent: [] })
+  await Promise.all([writes(codex, ...turns(1)), writes(claude, ...turns(1))])
+  const mac = await client(false)
+  await mac.ask({ type: "thread.load", tabId: "b" })
+  await Promise.all([writes(codex, ...outside(1)), writes(claude, ...outside(2))])
+
+  await dispatch(window.handlers, { type: "tabs.save", tabs: [tab("a", project), tab("b", project)], active: "a" }, () => {})
+  await sendText(window, "Go on")
+  expect(claude.calls[0]).toContain("Outside reply 1")
+  expect(histories(mac.got).at(-1)!.items.map((i) => i.id)).toContain("n1")
+
+  await mac.ask({ type: "thread.fork", tabId: "b" })
+  const forked = mac.got.findLast((m) => m.type === "thread.forked")
+  const row = window.loopStore.findByNative("claude", forked?.type === "thread.forked" ? forked.threadId : "")!
+  expect(window.loopStore.getItemsById(row.id).map((i) => i.id).slice(-3)).toEqual(["n2", "n2:0", "result:n2"])
+})
+
+test("a subagent that goes on in a new tab takes the turns from outside along", async () => {
+  const project = tempFolder("subagent"), { window, claude, client } = open({ tabs: [tab("a", project)], active: "a", threads: { a: { sessionId: "s1" } }, recent: [] })
+  const ls = window.loopStore, parent = window.store.threadIdOf("a")!, task = ls.createThread({ project, agent: "claude", nativeSessionId: "k1", title: "Look", parentThreadId: parent, task: { model: "default", run: 1, startedAt: 1 } })
+  ls.importItemsById(task, turns(1))
+  await writes(claude, ...turns(1), ...outside(1))
+  const mac = await client(false), reads = claude.historyReads
+  await mac.ask({ type: "thread.fork", tabId: "a", subagentId: task })
+  expect(claude.historyReads).toBe(reads + 1)
+  expect(ls.getItemsById(ls.findByNative("claude", "k1-fork")!.id).map((i) => i.id)).toEqual([...turns(1), ...outside(1)].map((i) => i.id))
+})
+
+test("a Mac that has not brought a tab to the front gets its new turns only then", async () => {
+  const project = tempFolder("pending"), tabs = [tab("a", project, "codex"), tab("b", project)]
+  const { window, claude, client } = open({ tabs, active: "a", threads: { b: { sessionId: "s1" } }, recent: [] })
+  await writes(claude, ...turns(1))
+  const mac = await client(false), phone = await client()
+  await phone.ask({ type: "thread.load", tabId: "b", turns: 10 })
+  await writes(claude, ...outside(1))
+  await (await client()).ask({ type: "thread.load", tabId: "b", turns: 10 })
+  await until(() => histories(phone.got, "b").length === 2)
+  await Bun.sleep(5)
+  expect(histories(mac.got, "b")).toEqual([])
+  await dispatch(window.handlers, { type: "tabs.save", tabs, active: "b" }, () => {})
+  await until(() => histories(mac.got, "b").length === 1)
+  expect(histories(mac.got, "b")[0]!.items.at(-1)!.id).toBe("result:n1")
+})
+
+test("after a restart, Comet reads a thread's history again only if its agent wrote to it since", async () => {
+  const first = open({ tabs: [tab("a", tempFolder("restart"))], active: "a", threads: { a: { sessionId: "s1" } }, recent: [] })
+  await writes(first.claude, ...turns(1))
+  await first.client(false)
+  const restart = (history: ThreadItem[], changed: Fake["changed"]) => {
+    first.window.store.flush()
+    const next = open(JSON.parse(readFileSync(join(process.env.COMET_HOME!, "window.json"), "utf8")))
+    Object.assign(next.claude, { history, changed })
+    return next
+  }
+  const same = restart(turns(1), first.claude.changed)
+  await same.client(false)
+  await Bun.sleep(10)
+  expect(same.claude.historyReads).toBe(0)
+
+  await writes(first.claude, ...outside(1))
+  const changed = restart(first.claude.history!, first.claude.changed)
+  const mac = await changed.client(false)
+  await until(() => lastIds(mac.got, 1)[0] === "result:n1")
+  expect(changed.claude.historyReads).toBe(1)
+})
+
+test("a check the agent cannot answer changes nothing, and a message still goes out", async () => {
+  const { window, claude, client } = open({ tabs: [tab("a", tempFolder("fails"))], active: "a", threads: { a: { sessionId: "s1" } }, recent: [] })
+  await writes(claude, ...turns(1))
+  await client(false)
+  await writes(claude, ...outside(1))
+  claude.holdHistory = Promise.reject(new Error("No rollout found"))
+  claude.holdHistory.catch(() => undefined)
+  await sendText(window, "two")
+  expect(claude.calls).toEqual(["send two"])
+  expect(mirrored(window)).toEqual([...turns(1).map((i) => i.id), "u1"])
 })

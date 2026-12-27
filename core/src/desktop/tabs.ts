@@ -92,7 +92,7 @@ export class Tabs {
     const page = turns === undefined ? undefined : { turns, live: () => this.sessions.liveItemIds(tabId), ...(seed ? { rows: (items: readonly ThreadItem[]) => seed(reply, tabId, items) } : {}) }
     // A client that asks waits for an answer, so it gets one for an empty thread too.
     const show = () => this.transcripts.show(tabId, reply, merge, state.asks || this.sessions.hasLive(tabId), page)
-      .then(() => { if (this.clients.get(reply) === state && this.store.findTab(tabId)) this.sessions.catchUp(tabId, reply) })
+      .then(() => { if (this.clients.get(reply) === state && this.store.findTab(tabId)) { this.sessions.catchUp(tabId, reply); void this.sessions.catchUpWithAgent(tabId) } })
     // A load that comes while a resume reads waits for it. It would otherwise read the agent's history a second time,
     // and the bind would drop what it read. A resume that fails answers the client that sent it.
     const resuming = this.resuming.get(tabId)
@@ -106,17 +106,17 @@ export class Tabs {
       if (!items.length && !this.sessions.hasLive(tabId)) throw new Error(GONE)
       return items
     })
-    if (await this.resend(tabId, reply, reading)) this.transcripts.fillContext(tabId)
+    if (await this.resend(tabId, reply, reading)) { this.transcripts.fillContext(tabId); void this.sessions.catchUpWithAgent(tabId) }
   }
   /** Sends the thread again to the clients that hold it, once what it already sent them is no longer what the thread says. */
   async reload(tabId: string, reply: Send) {
-    // A page still on its way was read before the change.
+    // A page still on its way was read before the change. A tab the Mac has yet to bring to the front is read then.
     await Promise.all([...this.clients.values()].map((state) => state.inFlight.get(tabId)))
-    await this.resend(tabId, reply, this.transcripts.readOrThrow(tabId))
+    await this.resend(tabId, reply, this.transcripts.readOrThrow(tabId), (state) => !state.pending.has(tabId))
   }
   // A client that does not ask gets the thread whole. A client that asks gets nothing until it loads the tab, and
   // then the first page. One that held the tab before gets the first page again, with the turns it asked for.
-  private async resend(tabId: string, reply: Send, reading: Promise<readonly ThreadItem[]>): Promise<boolean> {
+  private async resend(tabId: string, reply: Send, reading: Promise<readonly ThreadItem[]>, wants: (state: ClientHydration) => boolean = () => true): Promise<boolean> {
     const still = this.store.watch(tabId), read = reading.then(() => true, () => false)
     this.resuming.set(tabId, read)
     const holders: { readonly client: Send; readonly state: ClientHydration; readonly turns?: number }[] = []
@@ -126,7 +126,7 @@ export class Tabs {
     }
     // A message sent while the thread was read may have started its session.
     const show = (client: Send, items: readonly ThreadItem[]) => { client(this.transcripts.message(tabId, this.sessions.mergeLiveItems(tabId, items))); this.sessions.catchUp(tabId, client) }
-    const whole = (items: readonly ThreadItem[]) => { for (const [client, state] of this.clients) if (!state.asks) show(client, items) }
+    const whole = (items: readonly ThreadItem[]) => { for (const [client, state] of this.clients) if (!state.asks && wants(state)) show(client, items) }
     const current = () => { if (this.resuming.get(tabId) === read) this.resuming.delete(tabId); return still() }
     let items: readonly ThreadItem[]
     try { items = await reading } catch (error) {
@@ -138,6 +138,8 @@ export class Tabs {
     }
     if (!current()) return false
     whole(items)
+    // A client that has the thread whole need not read it again once the tab comes to the front.
+    for (const state of this.clients.values()) if (wants(state)) state.pending.delete(tabId)
     for (const { client, state, turns } of holders) if (this.clients.get(client) === state) void this.hydrateOne(client, state, tabId, turns)
     return true
   }
@@ -195,6 +197,7 @@ export class Tabs {
       this.clients.get(reply)?.hydrated.set(tab.id, undefined); void this.transcripts.show(tab.id, reply, (items) => this.sessions.mergeLiveItems(tab.id, items)).then(() => this.sessions.catchUp(tab.id, reply))
     }
     if (active !== saved.active || !sameTabs(tabs, saved.tabs)) this.mirror(reply, [...tabs.filter((t) => !before.has(t.id)), ...back.map(({ tab }) => tab)])
+    if (active && active !== saved.active) void this.sessions.catchUpWithAgent(active)
     if (active) { this.sessions.flush(active); for (const [c, s] of this.clients) if (s.pending.has(active)) void this.hydrateOne(c, s, active) }
     if (refused.length) { this.send(reply); throw cannotOpen(refused[0]!.project) }
   }

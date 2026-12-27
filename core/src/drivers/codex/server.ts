@@ -7,7 +7,7 @@ export type Launch = (() => Transport) & { readonly binary?: () => string | unde
 export type ThreadParams = { readonly threadId?: string; readonly conversationId?: string } & Record<string, unknown>
 export interface ThreadOwner { notify(method: string, params: ThreadParams): void; request(method: string, params: ThreadParams, id: RequestId): Promise<unknown> | undefined; lost(error: Error): void }
 export class RequestTimeoutError extends Error {}
-export interface RequestOptions<T = unknown> { readonly owner?: ThreadOwner; readonly onLate?: (settlement: LateSettlement<T>) => void }
+export interface RequestOptions<T = unknown> { readonly owner?: ThreadOwner; readonly onLate?: (settlement: LateSettlement<T>) => void; /** Gives up on a request Comet can do without, and never closes Codex for it. */ readonly withinMs?: number }
 
 const IGNORED = ["turn/diff/updated", "item/commandExecution/outputDelta", "item/fileChange/outputDelta", "item/reasoning/summaryTextDelta", "item/reasoning/summaryPartAdded", "item/reasoning/textDelta", "item/plan/delta"]
 const DEADLINE_METHODS = new Set(["thread/start", "thread/resume", "turn/start", "config/read"])
@@ -35,18 +35,18 @@ export class AppServer {
 
   request<T>(method: string, params?: unknown, options?: RequestOptions<T>): Promise<T> {
     return this.using(async () => {
-      const { rpc } = await this.connect()
-      if (!DEADLINE_METHODS.has(method)) return rpc.request<T>(method, params)
+      const { rpc } = await this.connect(), withinMs = options?.withinMs
+      if (!withinMs && !DEADLINE_METHODS.has(method)) return rpc.request<T>(method, params)
       const abort = new AbortController()
       const asked = rpc.request<T>(method, params, { signal: abort.signal, ...(options?.onLate ? { onLate: options.onLate } : {}) })
-      return withTimeout(asked, REQUEST_TIMEOUT_MS, () => {
+      return withTimeout(asked, withinMs ?? REQUEST_TIMEOUT_MS, () => {
         // Close the app-server only if nothing else uses it; otherwise fail only this request so other tabs keep running.
-        if (this.soleUser(options?.owner)) {
+        if (!withinMs && this.soleUser(options?.owner)) {
           const err = new Error(`Codex did not answer ${method} in ${REQUEST_TIMEOUT_MS / 60_000} minutes, so Comet stopped it. The next request starts it again.`)
           rpc.close(err)
           return err
         }
-        const err = new RequestTimeoutError(`Codex did not answer ${method} in ${REQUEST_TIMEOUT_MS / 60_000} minutes.`)
+        const err = new RequestTimeoutError(`Codex did not answer ${method} in ${withinMs ? `${withinMs / 1000} seconds` : `${REQUEST_TIMEOUT_MS / 60_000} minutes`}.`)
         abort.abort(err)
         return err
       })

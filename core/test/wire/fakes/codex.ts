@@ -469,6 +469,8 @@ async function handleRequest(id: number | string, method: string, params: Record
       return sendResult(id, { data, nextCursor: null })
     }
     case "thread/read": {
+      // The user's own `codex` may have written to the thread since.
+      if (!activeTurns.size) state = loadJsonState<PersistedCodexState>(statePath(), () => state)
       const threadId = String(params.threadId)
       const thread = state.threads[threadId]
       if (!thread) return sendError(id, -32600, `no rollout found for thread id ${threadId}`)

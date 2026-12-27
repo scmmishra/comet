@@ -32,17 +32,68 @@ export function firstPageStart(items: readonly ThreadItem[], turns: number, live
   return items[start]?.type === "changes" ? start - 1 : start
 }
 
+// What the agent's own history holds that the mirror lacks, as whole turns. A live item and the same one read back have different ids. Only a message Comet sent
+// keeps its id, and in a fork not even that. A turn the agent started by itself has another id too, so one from before the mirror's end counts as known.
+function turnsOutside(mirrored: readonly ThreadItem[], native: readonly ThreadItem[], importedFrom: (messageId: string) => boolean): readonly ThreadItem[] {
+  const users = new Set(mirrored.flatMap((i) => (i.type === "user" ? [i.id] : []))), known = native.findLastIndex((i) => i.type === "user" && users.has(i.id))
+  if (known >= 0 && importedFrom(native[known]!.id)) {
+    // It may have run on since it was read.
+    const read = native.slice(known).map(unwrapUserItem), at = mirrored.findIndex((i) => i.id === read[0]!.id)
+    return Bun.deepEquals(mirrored.slice(at), read) ? [] : read
+  }
+  const end = mirrored.flatMap((i) => ((i.type === "user" || i.type === "text") && i.at !== undefined ? [i.at] : [])).at(-1)
+  if (known < 0 && end === undefined) return []
+  const from = native.findIndex((i, n) => n > known && i.type === "user" && (i.at ?? Infinity) > (end ?? 0))
+  return from < 0 ? [] : native.slice(from)
+}
+
 export interface FirstPage { readonly turns: number; readonly live: () => ReadonlySet<string>; readonly rows?: (items: readonly ThreadItem[]) => readonly ThreadRow[] | undefined }
 
 export class Transcripts {
+  // The last state seen of each agent's own record of a thread, by thread id.
+  private readonly seen = new Map<string, string>()
   constructor(private readonly store: Store, private readonly agents: Pick<Agents, "get">, private readonly turns: Turns, private readonly broadcast: Send) {}
 
   async readThread(threadId: string | undefined, agentId: AgentId, project: string, nativeSessionId?: string): Promise<ThreadItem[]> {
     const ls = this.store.loopStore, mirrored = threadId ? ls.getItemsById(threadId) : []
     if (mirrored.length || !nativeSessionId) return mirrored
-    const items = await this.agents.get(agentId).threads.history(project, nativeSessionId)
-    if (items.length) ls.importItemsById(threadId ?? ls.ensureByNative(agentId, nativeSessionId, project), items)
+    const { threads } = this.agents.get(agentId), begun = Date.now(), change = await threads.changedAt?.(project, nativeSessionId).catch(() => undefined)
+    const items = await threads.history(project, nativeSessionId)
+    if (items.length) {
+      const id = threadId ?? ls.ensureByNative(agentId, nativeSessionId, project)
+      ls.importItemsById(id, items, undefined, change && this.keepSeen(id, change, begun))
+    }
     return items
+  }
+  // The agent may write more within the time a stamp covers, so a stamp whose time is not over yet is not kept.
+  private keepSeen(threadId: string, { stamp, at }: { readonly stamp: string; readonly at: number }, begun: number) { if (at < begun) this.seen.set(threadId, stamp); return Math.min(at, begun - 1) }
+
+  /**
+   * Adds the turns the agent's own CLI wrote to a thread since Comet last looked, and says whether there were any. The agent's history also holds the turns
+   * Comet runs, so nothing is added unless `atRest` holds once it is read. The mirror is never replaced: it holds what the agent leaves out or drops.
+   */
+  async catchUp({ id, agent, project, nativeSessionId, rewind, replayReason, updatedAt }: MirroredThreadMeta, atRest: () => boolean): Promise<boolean> {
+    const ls = this.store.loopStore
+    if (!agent || !nativeSessionId || rewind || replayReason || !ls.hasItemsById(id) || !atRest()) return false
+    try {
+      const { threads } = this.agents.get(agent), begun = Date.now(), change = await threads.changedAt?.(project, nativeSessionId)
+      if (!change) return false
+      const seen = this.seen.get(id)
+      if (seen === undefined ? change.at <= updatedAt : change.stamp === seen) { this.seen.set(id, change.stamp); return false }
+      const native = await threads.history(project, nativeSessionId)
+      // Any turn, rewind or rename sets a new time.
+      if (!atRest() || ls.getThreadById(id)?.updatedAt !== updatedAt) return false
+      const added = turnsOutside(ls.getItemsById(id), native, (messageId) => ls.importedFrom(id, messageId))
+      ls.appendItemsById(id, added, this.keepSeen(id, change, begun))
+      return added.length > 0
+    } catch { return false }
+  }
+  /** Comet's own turn changed the agent's record too, and the mirror has it already. */
+  async sawOwnTurn(threadId: string) {
+    const row = this.store.loopStore.getThreadById(threadId)
+    if (!row?.agent || !row.nativeSessionId) return
+    const change = await this.agents.get(row.agent).threads.changedAt?.(row.project, row.nativeSessionId).catch(() => undefined)
+    if (change) this.seen.set(threadId, change.stamp)
   }
   resolveHandoffSource(from: string): MirroredThreadMeta | undefined {
     const ls = this.store.loopStore

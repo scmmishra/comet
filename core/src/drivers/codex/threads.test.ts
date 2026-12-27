@@ -58,6 +58,32 @@ test("rebuilds a thread from Codex's turns, with the ids Comet gave its messages
   ])
 })
 
+test("says when a thread last changed, to the end of the second Codex names, without reading its turns", async () => {
+  const { codex, threads } = setup()
+  codex.answer("thread/read", { thread: { id: THREAD, updatedAt: 1794213133, turns: [] } })
+  expect(await threads.changedAt!(DIR, THREAD)).toEqual({ stamp: "1794213133", at: 1794213133999 })
+  expect(codex.sent("thread/read")).toEqual([{ threadId: THREAD, includeTurns: false }])
+})
+
+test("gives up on when a thread last changed if Codex does not say, and leaves Codex running", async () => {
+  const { codex, threads, server } = setup()
+  codex.answer("thread/read", () => new Promise(() => {}))
+  await server.version()
+  jest.useFakeTimers()
+  let failure: Error | undefined
+  try {
+    const asked = threads.changedAt!(DIR, THREAD).catch((error: Error) => (failure = error))
+    for (let i = 0; i < 20 && codex.sent("thread/read").length === 0; i++) await Promise.resolve()
+    await Promise.resolve()
+    jest.advanceTimersByTime(5_000)
+    await asked
+  } finally {
+    jest.useRealTimers()
+  }
+  expect(failure?.message).toBe("Codex did not answer thread/read in 5 seconds.")
+  expect(codex.running).toBe(1)
+})
+
 test("lists a project's threads by name, else by first line, newest first", async () => {
   const { codex, threads } = setup()
   codex.answer("thread/list", {

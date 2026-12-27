@@ -1978,6 +1978,18 @@ test("the note about a task stopped in the subagents menu survives a forced stop
 
 const subagentEvents = (sent: readonly CoreMessage[]) => sent.flatMap((m) => (m.type === "session.event" && m.event.kind.startsWith("subagent") ? [m.event] : []))
 
+test("a subagent that works is not read for turns from outside, and one that has ended is", async () => {
+  const delegating = await openDelegating(), { window, codex } = delegating, { answer, task } = await delegate(delegating), id = JSON.parse((await answer).text).task as string
+  const look = () => window.sessions.catchUpThread(window.loopStore.getThreadById(id)!)
+  codex.changed = { stamp: "1", at: Date.now() + 60_000 }
+  await look()
+  expect(codex.historyReads).toBe(0)
+  task.finish()
+  codex.history = [...window.loopStore.getItemsById(id), { type: "user", id: "n1", text: "From outside" }]
+  await look()
+  expect(window.loopStore.getItemsById(id).at(-1)).toMatchObject({ id: "n1" })
+})
+
 test("a new turn moves a finished task to the earlier record, and the thread's next session starts with it", async () => {
   const delegating = await openDelegating({}, []), { window, claude, sent, tools } = delegating
   const { answer, task } = await delegate(delegating), id = JSON.parse((await answer).text).task as string
@@ -3616,6 +3628,7 @@ function openWithCodex(state: object) {
   })
   server.answer("turn/interrupt", {})
   server.answer("config/read", { config: {}, layers: null })
+  server.answer("thread/read", { thread: { id: "thread-1", updatedAt: 1, turns: [] } })
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify(state))
   const sent: CoreMessage[] = []
   const fake = fakeAgent("codex", ["steer"])
@@ -3720,7 +3733,7 @@ test("a steered Codex turn keeps its changed files in the thread read back, and 
   const [first, steer, second, , held] = users()
   const message = (clientId: string | undefined) => ({ type: "userMessage", id: `codex-${clientId}`, clientId, content: [] })
   const stored = [[first, steer], [second], [held]].map((ids, i) => ({ id: `t${i}`, items: ids.map(message), status: "completed", error: null, startedAt: 1, completedAt: 2, durationMs: 1 }))
-  server.answer("thread/read", { thread: { id: "thread-1", turns: stored } })
+  server.answer("thread/read", { thread: { id: "thread-1", updatedAt: 1, turns: stored } })
   const items = (await shown(window, "a")).flatMap((found) => (found.type === "session.history" ? found.items : []))
   const listed = items.map((item) => (item.type === "changes" ? item.files.map((file) => file.path).join() : `${item.type} ${item.id}`))
   expect(listed).toEqual([`user ${first}`, `user ${steer}`, `result result:${first}`, "1.txt", `user ${second}`, `result result:${second}`, "2.txt", `user ${held}`, `result result:${held}`, "3.txt"])

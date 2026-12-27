@@ -116,6 +116,8 @@ export class Threads {
   private async fork(tabId: string, reply: Send, messageId?: string) {
     const { agent, project, row } = this.started(tabId)
     requireFeature(agent, "fork", "fork a thread")
+    // The agent's copy holds the turns its own CLI added, so the mirror's copy must too.
+    await this.sessions.catchUpThread(row)
     if (messageId) await this.requireSinceHandoff(tabId, messageId, "fork")
     const title = `${this.store.tab(tabId).title} (fork)`
     reply({ type: "thread.forked", tabId, agent: agent.id, threadId: await this.copy({ agent, project, row, title, forkedFrom: row.id }, messageId), title })
@@ -125,6 +127,8 @@ export class Threads {
     const { threadId, task: row } = this.sessions.taskOf(tabId, subagentId), { project, title } = row
     const agent = this.hooks.agents.get(row.agent!)
     requireFeature(agent, "fork", "fork a thread")
+    // As in `fork`, and before the check, since the task may start again meanwhile.
+    await this.sessions.catchUpThread(row)
     if (this.hooks.delegations.running(row.id)) throw new Error("This subagent is still working. Continue it in a new tab once it has ended.")
     if (!publicSessionId(row)) throw new Error("This subagent never started, so it has nothing to continue.")
     if (!isProjectFolder(project)) throw new Error(`This subagent cannot continue, since its folder ${project} is gone.`)

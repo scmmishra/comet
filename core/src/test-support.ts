@@ -261,10 +261,12 @@ export function fakeAgent(
     threads: {
       list: async (dir) => (mirrorBacked ? (host.mirror?.list(id, dir) ?? []) : [...threads]),
       history: async (_dir, threadId) => {
+        fake.historyReads++
         await fake.holdHistory
         if (mirrorBacked) return host.mirror?.history(id, threadId) ?? []
         return fake.history ?? [{ type: "user", id: `${threadId}-u1`, text: `From ${id}` }]
       },
+      changedAt: async () => fake.changed,
       context: async () => (fake.contextReads++, fake.reading),
       ...(has("rename") && !mirrorBacked ? { rename: async (_dir: string, threadId: string, title: string) => void calls.push(`rename ${threadId} ${title}`) } : {}),
       ...(has("fork") && !mirrorBacked
@@ -288,13 +290,14 @@ export function fakeAgent(
     ...(has("sign-in") ? { signIn: async () => void calls.push("signIn") } : {}),
     close: () => void calls.push("closed"),
   })
-  const fake: { make: typeof make; calls: FakeCalls; sessions: typeof sessions; rewound: Rewound; unsent: QueuedMessage[]; reading?: ContextReading; contextReads: number; history?: ThreadItem[]; holdHistory?: Promise<void>; holdDelete?: Promise<void>; failSend?: boolean; slowInterrupt?: boolean } = {
+  const fake: { make: typeof make; calls: FakeCalls; sessions: typeof sessions; rewound: Rewound; unsent: QueuedMessage[]; reading?: ContextReading; contextReads: number; historyReads: number; changed?: { readonly stamp: string; readonly at: number }; history?: ThreadItem[]; holdHistory?: Promise<void>; holdDelete?: Promise<void>; failSend?: boolean; slowInterrupt?: boolean } = {
     make,
     calls,
     sessions,
     rewound: { empty: false },
     unsent: [],
     contextReads: 0,
+    historyReads: 0,
   }
   return fake
 }

@@ -25,7 +25,7 @@ export function openDesktop(hooks: DesktopHooks) {
   let sessions!: Sessions
   const store = new Store({ ...hooks, projectsLeft: (projects) => { for (const project of projects) sessions.releaseProjectIfUnused(project) } })
   const turns = new Turns(store, broadcast, (tabId) => sessions.movingTo(tabId)), transcripts = new Transcripts(store, hooks.agents, turns, broadcast)
-  sessions = new Sessions(store, turns, transcripts, hooks)
+  sessions = new Sessions(store, turns, transcripts, { ...hooks, reload: (tabId) => tabs.reload(tabId, broadcast) })
   const terminalHandlers: Handlers<"terminal.open" | "terminal.resize" | "terminal.host" | "terminal.clear"> = {
     "terminal.open": ({ id, cols, rows }, reply) => {
       const tab = store.saved.tabs.find((t) => t.terminals.some((term) => term.id === id))

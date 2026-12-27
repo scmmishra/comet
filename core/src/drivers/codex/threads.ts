@@ -4,6 +4,9 @@ import { historyItems, messageId } from "./history"
 import type { CodexThread, CodexTurn } from "./protocol"
 import type { AppServer } from "./server"
 
+// A message waits for this read, so a Codex that hangs must not hold it.
+const CHANGED_AT_MS = 5_000
+
 async function turnOf(server: AppServer, threadId: string, message: string) {
   let found: { id: string; first: boolean } | undefined
   await server.paginate<CodexTurn>("thread/turns/list", { threadId, itemsView: "full", sortDirection: "desc", limit: 20 }, (page) => {
@@ -27,6 +30,11 @@ export const codexThreads = (server: AppServer, presenter: CometToolPresenter = 
   list: async (dir) => (await server.request<{ data: CodexThread[] }>("thread/list", { cwd: dir, limit: THREAD_LIMIT, sortKey: "updated_at" }).catch(() => ({ data: [] }))).data
     .map((t) => ({ id: t.id, title: t.name ?? firstLine(t.preview), ...(t.gitInfo?.branch ? { branch: t.gitInfo.branch } : {}), updatedAt: t.updatedAt * 1000 })),
   history: async (dir, threadId) => historyItems(dir, (await server.request<{ thread: CodexThread }>("thread/read", { threadId, includeTurns: true })).thread.turns, presenter),
+  async changedAt(_dir, threadId) {
+    const { updatedAt } = (await server.request<{ thread: CodexThread }>("thread/read", { threadId, includeTurns: false }, { withinMs: CHANGED_AT_MS })).thread
+    // Codex names only the second.
+    return { stamp: `${updatedAt}`, at: updatedAt * 1000 + 999 }
+  },
   context: async () => undefined,
   rename: async (_dir, threadId, name) => void (await server.request("thread/name/set", { threadId, name })),
   async fork(_dir, threadId, { title, messageId: message }) {

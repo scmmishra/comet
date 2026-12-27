@@ -1,6 +1,6 @@
 import { getSessionMessages } from "@anthropic-ai/claude-agent-sdk"
 import { expect, test } from "bun:test"
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder } from "../../test-support"
 import { claudeThreads as createClaudeThreads } from "./threads"
@@ -85,4 +85,18 @@ test("reads a thread's history back, with a compaction at its boundary", async (
     ["text", "Added one."],
   ])
   expect(items.filter((item) => item.type === "compaction").map((item) => item.id)).toEqual([`compaction:${uuids[2]}`])
+})
+
+test("says when a thread last changed, and gives another stamp once the CLI adds a turn to it", async () => {
+  const before = Date.now(), { project, sessionId, file, uuids } = claudeTranscript(TWO_TURNS)
+  const first = await claudeThreads.changedAt!(project, sessionId)
+  expect(first!.at).toBeGreaterThanOrEqual(before - 1)
+  expect(first!.at).toBeLessThanOrEqual(Date.now())
+  expect(await claudeThreads.changedAt!(project, sessionId)).toEqual(first)
+
+  const uuid = crypto.randomUUID()
+  appendFileSync(file, `${JSON.stringify({ type: "user", uuid, parentUuid: uuids.at(-1), sessionId, cwd: project, timestamp: new Date().toISOString(), message: { role: "user", content: "From the terminal" } })}\n`)
+  expect((await claudeThreads.changedAt!(project, sessionId))!.stamp).not.toBe(first!.stamp)
+  expect((await claudeThreads.history(project, sessionId)).at(-1)).toMatchObject({ type: "user", id: uuid, text: "From the terminal" })
+  expect(await claudeThreads.changedAt!(project, crypto.randomUUID())).toBeUndefined()
 })

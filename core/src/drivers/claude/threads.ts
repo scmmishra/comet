@@ -31,6 +31,10 @@ export const claudeThreads = (presenter: CometToolPresenter = NULL_PRESENTER): D
     id: s.sessionId, title: s.summary, ...(s.gitBranch ? { branch: s.gitBranch } : {}), ...(s.cwd ? { dir: s.cwd } : {}), updatedAt: s.lastModified,
   })),
   history: async (dir, id) => new ThreadMapper(dir, presenter).history(await (await claudeSdk()).getSessionMessages(id, { dir, includeSystemMessages: true })),
+  async changedAt(dir, id) {
+    const info = await (await claudeSdk()).getSessionInfo(id, { dir })
+    return info && { stamp: `${info.lastModified}:${info.fileSize}`, at: info.lastModified }
+  },
   context: (dir, id) => probe(dir, readContext, { thread: id }),
   rename: async (dir, id, title) => (await claudeSdk()).renameSession(id, title, { dir }),
   async fork(dir, id, { title, messageId }) {

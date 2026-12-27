@@ -403,7 +403,22 @@ export class LoopStore implements ThreadMirror {
     const firstUser = items.find((i): i is Extract<ThreadItem, { type: "user" }> => i.type === "user"), cleaned = firstUser ? unwrapUserItem(firstUser) : undefined
     const resolvedTitle = title ?? (cleaned?.type === "user" ? firstLine(cleaned.text) : "")
     if (resolvedTitle || updatedAt !== undefined) this.q("UPDATE threads SET title = CASE WHEN title = '' AND ? != '' THEN ? ELSE title END, updated_at = MAX(updated_at, ?) WHERE id = ?").run(resolvedTitle, resolvedTitle, updatedAt ?? 0, threadId)
-    let seq = 1
+    this.insertImported(threadId, items, 1)
+  }
+
+  /** Adds items from the agent's own history after what the thread has. One it has already moves there too, so a turn read again keeps the agent's order. */
+  appendItemsById(threadId: string, items: readonly ThreadItem[], updatedAt: number) {
+    if (this.closed) return
+    this.tx(() => {
+      this.insertImported(threadId, items, this.q<{ next: number }>("SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM items WHERE thread_id = ?").get(threadId)!.next)
+      this.q("UPDATE threads SET updated_at = MAX(updated_at, ?) WHERE id = ?").run(updatedAt, threadId)
+    })
+  }
+  /** Whether the message and all after it came from the agent's own history. Only an item of a session that Comet ran names its turn. */
+  importedFrom = (threadId: string, messageId: string) => !this.closed && this.q("SELECT 1 FROM items WHERE thread_id = ?1 AND turn_id IS NOT NULL AND seq >= (SELECT seq FROM items WHERE thread_id = ?1 AND id = ?2) LIMIT 1").get(threadId, messageId) === null
+
+  private insertImported(threadId: string, items: readonly ThreadItem[], from: number) {
+    let seq = from
     for (const raw of items) {
       if (UNSAVED.has(raw.type)) continue
       const clean = unwrapUserItem(raw), { item: stored } = this.blobs.externalizeItem(clean)
@@ -656,7 +671,7 @@ export class LoopStore implements ThreadMirror {
       else if (event.kind === "item") {
         const item = event.item
         if (item.type !== "thinking" && streamingThoughts.size) flushStreaming()
-        if (item.type === "user" && !item.steered && !item.selfStarted) turnId = item.id
+        if (item.type === "user" && !item.steered) turnId = item.id
         if (item.type === "text") { if (!item.done) { streaming.set(item.id, { text: item.text }); return this.upsertItemById(threadId, item, turnId) } streaming.delete(item.id) }
         if (item.type === "thinking") streamingThoughts.set(item.id, { text: item.text ?? "", label: item.label, dirty: false })
         this.upsertItemById(threadId, item, turnId)
