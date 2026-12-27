@@ -70,6 +70,9 @@ Each device keeps this state. It never goes through the core.
 - A client sends `merge` only if the core's `welcome` lists `project-merge`. An older core would clear the project's settings.
 - A client asks for the `models` part of a project only if the core's `welcome` lists `project-models`. The part holds the models of each agent whose own list a project's config can change, such as Codex. An agent that is not in it, or is null, keeps the list in `agents`.
 - A client sends `subagentId` in `thread.fork` only if the core's `welcome` lists `fork-subagent`. The core then copies that delegated task's thread, and `thread.forked` names the `project` to open it in. An older core would copy the tab's own thread.
+- `thread.delete` can name the thread the user was asked about, by its `sessionId`. The core refuses if the tab shows another thread by then. An older core ignores the field, and deletes the thread the tab shows.
+- A core whose `welcome` lists `delete-retitles` gives every tab of a deleted thread the title of a new one. With an older core, the client that deletes the thread does so.
+- A `layout` can come before every plugin is ready. It then names the tab's sidebar in `lateSidebar` and its panels in `latePanels`, and a later `layout` has them. A client keeps such a view's place, and does not take it as closed. The core sends such a layout only to a client that lists `partial-layouts` in its `hello`. Any other client gets only the whole layout.
 - After the welcome, the core sends `settings`, the plugin state, `widths`, `recent`, `tabs`, the thread facts of each tab and `agents`.
 - `widths` is a legacy copy of the pane widths. A client uses it once, only if it has no `panes.json` yet, and saves it there. It ignores every later `widths`.
 - If no protocol fits, the core sends `welcome` with `ok: false` and a reason that names the versions. It then closes with code 4000.
