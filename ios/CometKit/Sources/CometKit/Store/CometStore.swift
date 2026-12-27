@@ -376,6 +376,7 @@ public final class CometStore {
     public private(set) var macColorTheme: ColorTheme?
     public var spaces: [String: Space] = [:]
     public var tabBranches: [String: String] = [:]
+    var branchNotices = BranchNotices()
     public let sessions = Sessions()
     public let finder: ThreadFinder
     public let plugins = PluginStore()
@@ -803,8 +804,9 @@ public final class CometStore {
         } else {
             requestOlder(tabId)
         }
+        // Read afresh each time, since the core sends a new Space by itself only for the project in the Mac's front tab.
         if let tab = tabs.first(where: { $0.id == tabId }), !demoMode {
-            requestSpaceIfNeeded(tab.project)
+            if fetchedSpaces.contains(tab.project) { readSpace(tab.project) } else { requestSpaceIfNeeded(tab.project) }
         }
     }
 
@@ -2204,6 +2206,7 @@ public final class CometStore {
             patch.apply(to: &agents[idx])
 
         case .projectSpace(let project, let space):
+            branchNotices.restoring.remove(project)
             if let space {
                 spaces[project] = space
                 // The list groups a worktree under its main project, which may have no tab of its own.
@@ -2360,6 +2363,10 @@ public final class CometStore {
         case .threadBranch(let tabId, let branch):
             if let branch {
                 tabBranches[tabId] = branch
+                // A turn of the open thread switched the branch, so the Space the phone holds is out of date.
+                if tabId == viewedTabId, let project = tabs.first(where: { $0.id == tabId })?.project, let space = spaces[project], space.branch != branch {
+                    readSpace(project)
+                }
             } else {
                 tabBranches.removeValue(forKey: tabId)
             }
@@ -2698,8 +2705,12 @@ public final class CometStore {
 
     private func requestSpaceIfNeeded(_ project: String) {
         guard fetchedSpaces.insert(project).inserted else { return }
-        sendOutbound { try OutboundMessage.projectGet(project: project, part: "space") }
+        readSpace(project)
         requestModels(project: project)
+    }
+
+    private func readSpace(_ project: String) {
+        sendOutbound { try OutboundMessage.projectGet(project: project, part: "space") }
     }
 
     private func requestLayoutIfNeeded(_ tabId: String) {
@@ -2748,6 +2759,7 @@ public final class CometStore {
         agents = []
         spaces = [:]
         tabBranches = [:]
+        branchNotices = BranchNotices()
         sessions.replace(with: [:])
         finder.close()
         restoreDrafts()

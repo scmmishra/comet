@@ -62,6 +62,8 @@ enum DebugScene: String, CaseIterable {
     case threadApproveArmed = "thread-approve-armed"
     case threadQuestion = "thread-question"
     case threadQueued = "thread-queued"
+    case threadBranch = "thread-branch"
+    case threadBranchStop = "thread-branch-stop"
     case threadSystem = "thread-system"
     case threadChangesLong = "thread-changes-long"
     case threadScrolled = "thread-scrolled"
@@ -173,10 +175,10 @@ enum DebugScene: String, CaseIterable {
         switch self {
         case .thread, .threadError, .threadMention, .threadMentionEmpty, .threadSkills, .threadSkillPicked, .threadSkillPick, .modelSheet, .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts,
              .spaceSheet, .review, .reviewLoading, .reviewEmpty, .reviewError, .threadImages, .composerImages, .imageViewer, .threadScrollEnd, .threadScrollEndNew, .threadRefreshError,
-             .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys, .threadVisual, .threadRewind, .threadForked, .threadClosedFold, .threadFind, .reviewAtFile, .reviewComment, .composerComments, .file, .fileFinder:
+             .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys, .threadVisual, .threadRewind, .threadForked, .threadClosedFold, .threadFind, .reviewAtFile, .reviewComment, .composerComments, .file, .fileFinder, .threadBranch:
             .conversation
         case .threadRich: .rich
-        case .threadWorking, .threadSendSwipe, .threadSendArmed, .ipadThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSpace, .ipadSpaceSwipe,
+        case .threadWorking, .threadBranchStop, .threadSendSwipe, .threadSendArmed, .ipadThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSpace, .ipadSpaceSwipe,
              .ipadPastThreads, .ipadPastOpened, .ipadResizePast: .working
         case .threadPermission, .threadApproveSlide, .threadApproveArmed: .permission
         case .threadQuestion: .question
@@ -515,6 +517,10 @@ enum DebugScene: String, CaseIterable {
         case .threadSkillPicked:
             store.drafts[tabId] = ComposerDraft(text: "/code-review ", picked: ["/code-review"])
         case .threadSendSwipe, .threadSendArmed:
+            store.drafts[tabId] = ComposerDraft(text: "Also check light mode")
+        case .threadBranch, .threadBranchStop:
+            let branch = pick("comet/swipe-close", "shivam/fix/run-the-login-tests-on-safari-with-the-new-retry-9f8e7d6c")
+            store.handleIncoming(.threadBranch(tabId: tabId, branch: branch))
             store.drafts[tabId] = ComposerDraft(text: "Also check light mode")
         case .newThread, .ipadNewThread, .ipadResizeNewThread, .ipadNewThreadModel:
             store.startNewThread()

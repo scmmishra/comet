@@ -130,6 +130,9 @@ struct ComposerDock: View {
                         removal: .opacity.animation(Self.rowOut)
                     ))
                 }
+                if let notice = store.branchNotice(for: tab) {
+                    BranchNoticeRow(store: store, tabId: tab.id, notice: notice).id(tab.id)
+                }
                 ComposerCard(
                     draft: draft,
                     placeholder: "Message \(tab.agent.displayName)",

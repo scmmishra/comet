@@ -1530,6 +1530,10 @@ public enum OutboundMessage {
         try encodeJSON(["type": "thread.clear", "tabId": tabId])
     }
 
+    public static func branchRestore(tabId: String) throws -> String {
+        try encodeJSON(["type": "branch.restore", "tabId": tabId])
+    }
+
     public static func threadRename(tabId: String, title: String) throws -> String {
         try encodeJSON(["type": "thread.rename", "tabId": tabId, "title": title])
     }
