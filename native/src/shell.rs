@@ -93,6 +93,7 @@ pub struct Comet {
     pub projects: crate::projects::Projects,
     pub start: crate::start_screen::Start,
     pub images: crate::images::Images,
+    pub viewer: crate::image_viewer::ImageViewer,
     pub panel: crate::panel::Panel,
     pub terminals: crate::terminal_view::Terminals,
     pub copied: Copied,
@@ -151,6 +152,7 @@ impl Comet {
             projects: Default::default(),
             start: Default::default(),
             images: Default::default(),
+            viewer: Default::default(),
             panel: Default::default(),
             terminals: Default::default(),
             copied: Default::default(),
@@ -345,6 +347,7 @@ impl Comet {
         self.plugins.forget_tab(id);
         self.panel.forget_tab(id);
         self.drafts.tab_closed(id);
+        self.close_image_of(id);
     }
 
     fn keep_threads(&mut self) {
@@ -718,7 +721,7 @@ pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     crate::window_frame::poll(s, tx);
     crate::appearance::poll(s, tx);
     crate::panes::poll(s, tx);
-    let composed = composer::poll(s, tx) | crate::keyboard::answers_poll(s, tx) | s.copied.state.poll(clock) | toasts_poll(s, tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | crate::approvals::poll(s, clock, tx) | s.images.landed() | tab_numbers_poll(s, clock, tx);
+    let composed = composer::poll(s, tx) | crate::keyboard::answers_poll(s, tx) | s.copied.state.poll(clock) | toasts_poll(s, tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | crate::approvals::poll(s, clock, tx) | s.images.landed() | s.viewer.zoom.poll(clock, tx) | tab_numbers_poll(s, clock, tx);
     if s.status == CoreState::Ready {
         let next = s.refresh_usage();
         tx.wake_after(next);
@@ -922,7 +925,11 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
     };
     let main = col().key("main").w_full().grow(1.0).min_h(0.0).px(PANEL_INSET).pb(PANEL_INSET).children(banner).child(cards).children(settings);
     crate::terminal_view::paste_dialog(s, k, &mut layer);
-    let window_height = cx.layout_size("window").map_or(820.0, |size| size[1]);
+    let window_size = cx.layout_size("window").unwrap_or([1280.0, 820.0]);
+    let window_height = window_size[1];
+    if let Some(tab) = w.active_tab().filter(|_| !settings_open) {
+        crate::image_viewer::viewer(s, &tab.id, window_size, cx.is_reduced_motion(), k, &mut layer);
+    }
     crate::folder_picker::modal(s, window_height, k, &mut layer);
     crate::palette::palette(s, window_height, k, &mut layer);
     layer.extend(crate::toasts::region(s, k));

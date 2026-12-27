@@ -320,7 +320,12 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
         ThreadItem::Text { text: words, done, interrupted, .. } => {
             let copied = c.s.copied.key();
             let document = if *done { crate::reply::document(words) } else { crate::reply::arriving(words) };
-            let document = document.images(reply_images(c, item.id()));
+            let tab = c.tab.to_owned();
+            let document = document.images(reply_images(c, item.id())).image_frame(move |image, frame| {
+                let Some(path) = crate::reply::image_path(frame.src) else { return image };
+                let (tab, small) = (tab.clone(), frame.image.clone());
+                image.role("button").on_press(move |s: &mut Comet| s.view_reply_image(&tab, path.clone(), small.clone()))
+            });
             let marks = find_marks(c, item.id()).into_iter().map(|(ranges, current)| (ranges, if current { Highlight::current().key(crate::thread_find::CURRENT) } else { Highlight::new() }));
             let reply = crate::reply::interactive(document, c.tab, item.id(), None, copied, k).highlights(marks).style(theme::markdown(k, c.size)).selectable(true).build(k).selection_group(false);
             let cut = interrupted.then(|| text("Cut short by your message").font(crate::theme::text(12.0)).color(k.c.text_faint));
@@ -418,7 +423,12 @@ fn message_image(c: &Ctx, message: &str, index: usize, image: &crate::protocol::
     };
     let scale = (MESSAGE_IMAGE[0] / w as f32).min(MESSAGE_IMAGE[1] / h as f32).min(1.0);
     let [w, h] = [w as f32 * scale, h as f32 * scale];
+    let (tab, message) = (c.tab.to_owned(), message.to_owned());
     el().key(format!("picture-{index}")).size(w, h).radius(BOX_RADIUS).clip_rounded(BOX_RADIUS).border(1.0, k.c.border_base).pixels(decoded.pixels())
+        .role("button")
+        .label("Open image")
+        .cursor(rune::Cursor::ZoomIn)
+        .on_press(move |s: &mut Comet| s.view_attached_image(&tab, &message, index))
 }
 
 fn working_view(c: &Ctx, since: Option<f64>) -> El {

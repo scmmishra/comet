@@ -23,6 +23,7 @@ mod folder_picker;
 mod format;
 mod icons;
 mod ids;
+mod image_viewer;
 mod images;
 mod instance;
 mod keyboard;
