@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   release:
-    runs-on: macos-26
+    runs-on: avrea-macos-26-8-vcpu
     permissions:
       contents: write
     steps:
