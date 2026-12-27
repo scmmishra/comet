@@ -13,7 +13,7 @@ struct ErrorBlock: View {
                 Text("The turn failed")
                     .cometFont(14.5, weight: .semibold)
                     .foregroundStyle(CometTheme.fg)
-                Text(BareLinks.attributed(message))
+                FindableText(BareLinks.attributed(message))
                     .cometFont(14.5)
                     .foregroundStyle(CometTheme.fg2)
                     .tint(CometTheme.accent)

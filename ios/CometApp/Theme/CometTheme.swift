@@ -36,6 +36,10 @@ enum CometTheme {
     static let purple = Color(theme: \.purple)
     static let addBg = Color(theme: \.green, light: 0.12, dark: 0.13)
     static let delBg = Color(theme: \.red, light: 0.10, dark: 0.13)
+    // The words Find in Thread found, and the match it is at.
+    static let found = Color(theme: \.amber, light: ThemeColors.foundTint.light, dark: ThemeColors.foundTint.dark)
+    static let foundCurrent = Color(theme: \.amber)
+    static let onFoundCurrent = Color(theme: \.onAmber)
     static let claude = Color(hex: 0xD97757)
 }
 

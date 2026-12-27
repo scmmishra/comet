@@ -33,6 +33,11 @@ public enum MarkdownBlock: Sendable, Equatable {
     case image(alt: String, source: String)
     case quote(AttributedString)
     case rule
+
+    // A Mermaid block shows as a picture, not as its source.
+    public var isDiagram: Bool {
+        if case .code(let language, _) = self { language?.lowercased() == "mermaid" } else { false }
+    }
 }
 
 // Splits an agent's reply into the blocks the thread draws. Inline styles (strong, emphasis, code, links) stay on the text.

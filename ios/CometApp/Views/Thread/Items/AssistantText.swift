@@ -17,8 +17,8 @@ struct AssistantText: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(parsedMarkdown.blocks(id: id, text: text).enumerated()), id: \.offset) { _, block in
-                MarkdownBlockView(block: block)
+            ForEach(Array(parsedMarkdown.blocks(id: id, text: text).enumerated()), id: \.offset) { index, block in
+                MarkdownBlockView(block: block).findPlace(index)
             }
             if let interrupted {
                 Text(interrupted.words)

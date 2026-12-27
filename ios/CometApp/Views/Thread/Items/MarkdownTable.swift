@@ -21,7 +21,8 @@ struct MarkdownTable: View {
         Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 0) {
             GridRow {
                 ForEach(header.indices, id: \.self) { column in
-                    Text(header[column])
+                    FindableText(header[column])
+                        .findPlace(0, column)
                         .cometFont(12, weight: .semibold)
                         .foregroundStyle(CometTheme.fg2)
                         .lineLimit(1)
@@ -34,7 +35,8 @@ struct MarkdownTable: View {
                 Hairline().gridCellUnsizedAxes(.horizontal)
                 GridRow {
                     ForEach(rows[row].indices, id: \.self) { column in
-                        Text(rows[row][column])
+                        FindableText(rows[row][column])
+                            .findPlace(row + 1, column)
                             .cometFont(14)
                             .monospacedDigit()
                             .foregroundStyle(CometTheme.fg)

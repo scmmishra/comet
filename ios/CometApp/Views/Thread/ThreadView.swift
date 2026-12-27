@@ -16,6 +16,8 @@ struct ThreadView: View {
     // Apple's smallest tappable size.
     private static let touchTarget: CGFloat = 44
     private static let unseenDot: CGFloat = 10
+    // How far down the thread a match shows, clear of the find bar, and of the on-screen keyboard.
+    private static let foundAt: CGFloat = 0.35
     private static let endButtonIn = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.16)
     private static let endButtonOut = Animation.easeOut(duration: 0.12)
 
@@ -48,6 +50,7 @@ struct ThreadView: View {
     @State private var asking: ThreadDialog?
     @Environment(\.wideLayout) private var wide
     @Environment(\.openTarget) private var openTarget
+    @Environment(\.hardwareKeyboard) private var keyboard
 
     init(
         store: CometStore, tabId: String, covered: Bool, focusComposer: Bool = false, viewing: ImageGallery? = nil, scrolledTo: ScrollPosition? = nil,
@@ -73,6 +76,7 @@ struct ThreadView: View {
 
     private var tab: TabInfo? { store.tabs.first { $0.id == tabId } }
     private var session: TabSessionState { store.session(for: tabId) }
+    private var finder: ThreadFinder? { store.finder.tabId == tabId ? store.finder : nil }
     private var listOpen: Bool { composerFocused && dock?.triggers.isOpen == true }
     private var dock: ComposerDock? {
         tab.map { ComposerDock(store: store, tab: $0, focused: $composerFocused, openModel: openModel) }
@@ -102,6 +106,16 @@ struct ThreadView: View {
         // edge effect, which took their taps. Outside the tap that closes the keyboard, so a pick keeps it open.
         .overlay(alignment: .bottom) {
             if let dock, composerFocused { TriggerOverlay(dock: dock) }
+        }
+        .overlay(alignment: .top) {
+            if let finder {
+                FindBar(finder: finder, partial: session.older != nil, onClose: closeFind)
+                    .composerColumn()
+            }
+        }
+        // The message field gives up the keyboard first, or it takes it back from the bar.
+        .onChange(of: finder?.asks) { _, asks in
+            if asks != nil { composerFocused = false }
         }
         .background(CometTheme.ground.ignoresSafeArea())
         .topBar(shown: showsHeader) {
@@ -159,6 +173,7 @@ struct ThreadView: View {
         let reviewable = session.reviewableChanges
         let lines = store.sessions.lines(tabId)
         keeper.see(lines.map(\.id))
+        if let finder { keeper.seek(finder.current?.item, shows: finder.shows) }
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: Self.lineSpacing) {
                 if session.forkedFrom != nil, let tab {
@@ -181,6 +196,8 @@ struct ThreadView: View {
                     ) { images, start in
                         gallery = ImageGallery(id: line.id, images: images, index: start)
                     }
+                    .environment(\.findMarks, finder?.marks(line.id) ?? FindMarks())
+                    .coordinateSpace(.named(FoundSpot.line))
                     // Padded inside a narrower stack, a scroll to a line moved the thread sideways by the inset.
                     .threadLine()
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { frame in
@@ -206,7 +223,7 @@ struct ThreadView: View {
         }
         // Not padding on the lines. When the space for the thread changes, the scroll view lines up its first line with
         // the top, and would scroll the padding away.
-        .contentMargins(.top, 12, for: .scrollContent)
+        .contentMargins(.top, 12 + (finder == nil ? 0 : FindBar.height), for: .scrollContent)
         .environment(\.lineDiffs, lineDiffs)
         .environment(\.parsedMarkdown, parsedMarkdown)
         .environment(\.agents, store.agents)
@@ -214,6 +231,17 @@ struct ThreadView: View {
         .environment(\.messageMenu, MessageMenuContext(store: store, tabId: tabId) { onOpenSheet(.rewind(tabId: tabId, messageId: $0)) })
         .environment(\.skillNames, Set(tab.map { store.skills(project: $0.project, agent: $0.agent).map(\.name) } ?? []))
         .scrollPosition($position)
+        .onChange(of: finder.map { _ in store.sessions.version(tabId) }, initial: true) { finder?.search() }
+        .onChange(of: finder?.shows) { _, shows in
+            guard shows != nil else { return }
+            pinned = false
+            scrollToFound()
+        }
+        .onPreferenceChange(FoundSpotKey.self) { spot in
+            guard let spot, let found = keeper.found, spot.shows == keeper.shows else { return }
+            keeper.found = (found.id, spot)
+            scrollToFound()
+        }
         // A debug scene's stand-in for a tap on the scroll-to-end button.
         .task {
             guard let jumpToEnd else { return }
@@ -229,7 +257,12 @@ struct ThreadView: View {
         // moves the end, and that must not unpin it.
         .onScrollPhaseChange { _, phase in
             scrolling = phase == .tracking || phase == .interacting || phase == .decelerating
-            if scrolling { pinned = atEnd } else { farFromEnd = far }
+            if scrolling {
+                pinned = atEnd
+                keeper.found = nil
+            } else {
+                farFromEnd = far
+            }
         }
         .onScrollGeometryChange(for: Bool.self) { $0.viewport.atEnd(slack: Self.pinSlack) } action: { _, end in
             atEnd = end
@@ -239,7 +272,7 @@ struct ThreadView: View {
         .onScrollGeometryChange(for: Bool.self) { $0.viewport.far(screens: Self.farScreens) } action: { _, isFar in
             far = isFar
             // The button goes once the thread reaches its end, which a tap on it does without a scroll by the user.
-            if scrolling || !measuredFar || (pinned && !isFar) { farFromEnd = isFar }
+            if scrolling || !measuredFar || finder != nil || (pinned && !isFar) { farFromEnd = isFar }
             measuredFar = true
         }
         .onChange(of: session.items.last?.id) {
@@ -263,11 +296,17 @@ struct ThreadView: View {
         // grow over it. The opening scroll to the end leaves a thread that fits above or below its place, so that one
         // goes to its top.
         .onScrollGeometryChange(for: Fit.self) { Fit(content: $0.contentSize.height, visible: $0.containerSize.height) } action: { old, new in
+            guard pinned, keeper.found == nil else { return }
             if new.content <= new.visible {
-                if pinned { position.scrollTo(edge: .top) }
-            } else if pinned {
+                position.scrollTo(edge: .top)
+            } else {
                 position.scrollTo(id: Self.endId, anchor: .bottom)
             }
+        }
+        // The scroll to a match in a thread that just opened can go past an end of it, and would stay there.
+        .onScrollGeometryChange(for: ThreadViewport.End?.self) { $0.viewport.past } action: { _, past in
+            guard let past, keeper.found != nil, !scrolling else { return }
+            position.scrollTo(edge: past == .top ? .top : .bottom)
         }
         // Inside the thread's frame, above the dock. Drawn outside the dock's bar, it sat over the scroll view's edge
         // effect, which took its taps.
@@ -314,6 +353,7 @@ struct ThreadView: View {
     // Once pinned, the thread follows the end as the rows near it are measured.
     private func scrollToEnd() {
         pinned = true
+        keeper.found = nil
         unseen = false
         position.scrollTo(id: Self.endId, anchor: .bottom)
     }
@@ -325,11 +365,29 @@ struct ThreadView: View {
     private func settleHold() {
         guard let change = keeper.change else { return }
         keeper.change = nil
+        if keeper.found != nil { return scrollToFound() }
         let hold = ScrollKeep.hold(before: change.before, after: change.after, onScreen: keeper.lines, pinned: pinned, scrolling: scrolling)
         let kept = Set(change.after)
         keeper.lines = keeper.lines.filter { kept.contains($0.key) }
         guard let (held, line) = hold else { return }
         position.scrollTo(id: held, anchor: UnitPoint(x: 0.5, y: ScrollKeep.unitY(for: line, in: keeper.height)))
+    }
+
+    // Holds the current match in view until the user scrolls. The line comes first, since the lazy stack draws one far
+    // away only then, and its match says where it shows after that. A change of lines scrolls here again, not to the
+    // reader's line: a match in a fold has no line until the fold opens.
+    private func scrollToFound() {
+        guard let found = keeper.found else { return }
+        let y = found.spot.map { spot in
+            ScrollKeep.unitY(for: ScrollKeep.Line(top: keeper.height * Self.foundAt - spot.y, height: spot.lineHeight), in: keeper.height)
+        }
+        position.scrollTo(id: found.id, anchor: UnitPoint(x: 0.5, y: y ?? Self.foundAt))
+    }
+
+    private func closeFind() {
+        store.finder.close()
+        keeper.found = nil
+        if keyboard { composerFocused = true }
     }
 
     // Kept in the store, not in the line, so a line that the lazy stack drops off screen comes back as it was left.
@@ -345,6 +403,7 @@ struct ThreadView: View {
     // end until the user scrolls back to it.
     private func toggle(_ id: String) {
         pinned = false
+        keeper.found = nil
         withAnimation(.snappy(duration: 0.2)) { store.setOpen(!session.open.contains(id), id: id, tabId: tabId) }
     }
 
@@ -352,14 +411,24 @@ struct ThreadView: View {
     private final class LineKeeper {
         var lines: [String: ScrollKeep.Line] = [:]
         var height: CGFloat = 0
+        // The line of the match the search is at, and where the match shows once it is drawn.
+        var found: (id: String, spot: FoundSpot?)?
         // The line ids before and after the latest change that no layout has reported yet.
         var change: (before: [String], after: [String])?
         private var ids: [String] = []
+        private(set) var shows = 0
 
         func see(_ now: [String]) {
             guard now != ids else { return }
             change = (change?.before ?? ids, now)
             ids = now
+        }
+
+        // Noted by the body, as the lines are, so the layout that opens a match's fold already knows the match.
+        func seek(_ id: String?, shows now: Int) {
+            guard now != shows else { return }
+            shows = now
+            found = id.map { ($0, nil) }
         }
     }
 

@@ -57,7 +57,7 @@ struct ColorThemeTests {
         let mac = try mac(theme, dark: dark), colors = ThemeColors.of(theme, dark: dark)
         let named: [(UInt32, String)] = [
             (colors.ground, "panel"), (colors.code, "code"), (colors.fg, "fg"), (colors.fg2, "fg_2"), (colors.fg3, "fg_3"), (colors.accent, "accent"), (colors.accentFill, "ready"),
-            (colors.green, "added"), (colors.red, "removed"), (colors.amber, "amber"), (colors.purple, "terminal5"),
+            (colors.green, "added"), (colors.red, "removed"), (colors.amber, "amber"), (colors.onAmber, "panel"), (colors.purple, "terminal5"),
         ]
         for (color, field) in named { #expect(color == mac[field], "\(field)") }
         let surfaces = Set(["ground", "panel", "card", "raised", "hover", "line", "well", "tab"].compactMap { mac[$0] })
@@ -85,5 +85,20 @@ struct ColorThemeTests {
         #expect(contrast(0xFFFFFF, c.accentFill) >= 3, "white on a filled button")
         #expect(contrast(c.accent, c.ground) >= 4)
         #expect(c.home != c.card && c.side != c.card && c.card != c.selectedRow && c.sheet != c.card2 && c.ground != c.bubble)
+    }
+
+    @Test(arguments: ColorTheme.allCases, [true, false])
+    func `words a search found read on their mark, and the mark shows`(theme: ColorTheme, dark: Bool) {
+        let c = ThemeColors.of(theme, dark: dark), tint = dark ? ThemeColors.foundTint.dark : ThemeColors.foundTint.light
+        #expect(contrast(c.onAmber, c.amber) >= 4.5)
+        for (name, surface) in [("ground", c.ground), ("bubble", c.bubble), ("code", c.code)] {
+            let mark = [16, 8, 0].reduce(UInt32(0)) { mixed, part in
+                let (over, under) = (Double((c.amber >> part) & 0xFF), Double((surface >> part) & 0xFF))
+                return mixed | UInt32((over * tint + under * (1 - tint)).rounded()) << part
+            }
+            #expect(contrast(c.fg, mark) >= 5.5, "\(name)")
+            #expect(contrast(mark, surface) >= 1.35, "\(name)")
+            #expect(contrast(c.amber, mark) >= 2, "the current match stands out, \(name)")
+        }
     }
 }

@@ -32,4 +32,19 @@ struct ThreadViewportTests {
         #expect(ThreadViewport(content: Self.content, offset: 54_627, topInset: 118, height: 626).atEnd(slack: 48))
         #expect(!ThreadViewport(content: Self.content, offset: 54_626, topInset: 118, height: 626).atEnd(slack: 48))
     }
+
+    @Test func `a scroll goes past an end of the thread, and a thread that fits stays at its top`() {
+        func past(_ offset: CGFloat, content: CGFloat = Self.content) -> ThreadViewport.End? {
+            ThreadViewport(content: content, offset: offset, topInset: 118, height: 626).past
+        }
+        #expect(past(-118) == nil)
+        #expect(past(-118.5) == nil, "a rounding is no scroll")
+        #expect(past(-200) == .top)
+        #expect(past(2_000) == nil)
+        #expect(past(54_675) == nil)
+        #expect(past(54_800) == .bottom)
+        #expect(past(-118, content: 300) == nil)
+        #expect(past(-200, content: 300) == .top)
+        #expect(past(0, content: 300) == .top)
+    }
 }

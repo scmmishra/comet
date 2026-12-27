@@ -8,6 +8,7 @@ struct CometApp: App {
     @AppStorage(ColorTheme.storageKey) private var colorTheme: ColorTheme = .comet
 
     init() {
+        CometCommands.takeFindKeys()
         #if DEBUG
         if let scene = DebugScene.current {
             _store = State(initialValue: scene.makeStore())

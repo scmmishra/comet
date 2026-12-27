@@ -68,6 +68,10 @@ struct PluginWorkspaceView: View {
             .onChange(of: store.plugins.activePanel[tabId]) { _, id in
                 if let id { select(.panel(id)) }
             }
+            // Find in Thread needs the thread's page.
+            .onChange(of: store.finder.asks) {
+                if store.finder.tabId == tabId, splitPanel == nil, currentPage != .agent { select(.agent) }
+            }
             .onChange(of: panels.map(\.id)) { _, ids in
                 if case .panel(let id) = page, !ids.contains(id), store.plugins.layouts[tabId]?.waits(forPanel: id) != true {
                     page = ids.first.map(Page.panel) ?? .agent

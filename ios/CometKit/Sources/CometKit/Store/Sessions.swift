@@ -49,6 +49,11 @@ public final class Sessions {
         boxes[id]?.lines ?? []
     }
 
+    // Goes up with every change to the session.
+    public func version(_ id: String) -> Int {
+        boxes[id]?.version ?? 0
+    }
+
     public func replace(with sessions: [String: TabSessionState]) {
         boxes = sessions.mapValues(Box.init)
     }
@@ -65,7 +70,7 @@ public final class Sessions {
         var state: TabSessionState
         // Observed apart from the state, so a dot that shows a tab needs you redraws only when the dot changes.
         private(set) var attention: Attention?
-        @ObservationIgnored private var version = 0
+        @ObservationIgnored fileprivate var version = 0
         @ObservationIgnored private var cached: (version: Int, lines: [ThreadLine])?
 
         init(_ state: TabSessionState) {

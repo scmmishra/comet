@@ -51,7 +51,7 @@ struct UserMessage: View {
     }
 
     private var bubbleText: some View {
-        Text(marked)
+        FindableText(marked)
             .cometFont(ThreadMetrics.bodySize)
             .tracking(ThreadMetrics.bodyTracking)
             .lineSpacing(3)

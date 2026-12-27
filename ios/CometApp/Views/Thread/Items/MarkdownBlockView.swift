@@ -46,7 +46,7 @@ struct MarkdownBlockView: View {
                 .padding(.top, 4)
         case .list(let items):
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                     // An image has no text baseline, so a bullet with only images would sit at the bottom of the first one.
                     HStack(alignment: item.text.characters.isEmpty ? .top : .firstTextBaseline, spacing: 8) {
                         Text(item.ordinal.map { "\($0)." } ?? "•")
@@ -55,7 +55,7 @@ struct MarkdownBlockView: View {
                             .foregroundStyle(CometTheme.fg3)
                             .frame(minWidth: 12, alignment: .leading)
                         VStack(alignment: .leading, spacing: 6) {
-                            if !item.text.characters.isEmpty { BodyText(text: item.text) }
+                            if !item.text.characters.isEmpty { BodyText(text: item.text).findPlace(index) }
                             ForEach(Array(item.images.enumerated()), id: \.offset) { _, image in
                                 MarkdownImage(alt: image.alt, source: image.source)
                             }
@@ -64,7 +64,7 @@ struct MarkdownBlockView: View {
                     .padding(.leading, 6 + CGFloat(item.depth) * 18)
                 }
             }
-        case .code(let language, let text) where language?.lowercased() == "mermaid":
+        case .code(_, let text) where block.isDiagram:
             MermaidBlock(source: text)
         case .code(let language, let text):
             CodeBlock(language: language, code: text)
@@ -197,7 +197,7 @@ struct BodyText: View {
     var weight: Font.Weight = .regular
 
     var body: some View {
-        Text(styled)
+        FindableText(styled)
             .cometFont(size, weight: weight)
             .tracking(ThreadMetrics.bodyTracking)
             .lineSpacing(ThreadMetrics.bodyLineSpacing)

@@ -377,6 +377,7 @@ public final class CometStore {
     public var spaces: [String: Space] = [:]
     public var tabBranches: [String: String] = [:]
     public let sessions = Sessions()
+    public let finder: ThreadFinder
     public let plugins = PluginStore()
     public let dock = WorkspaceDockPrefs()
     public var drafts: [String: ComposerDraft] = [:] {
@@ -495,6 +496,7 @@ public final class CometStore {
     public init(credentials: CredentialStoring = KeychainCredentialStore(), drafts: DraftStoring = InMemoryDraftStore()) {
         self.credentials = credentials
         self.draftStore = drafts
+        finder = ThreadFinder(sessions: sessions)
         restoreDrafts()
         if let mac = credentials.loadPairedMac() {
             connectionState = .connectingToMac(mac)
@@ -2744,6 +2746,7 @@ public final class CometStore {
         spaces = [:]
         tabBranches = [:]
         sessions.replace(with: [:])
+        finder.close()
         restoreDrafts()
         projectSkills = [:]
         projectModels = [:]

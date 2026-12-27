@@ -96,6 +96,7 @@ enum DebugScene: String, CaseIterable {
     case threadRewind = "thread-rewind"
     case threadForked = "thread-forked"
     case threadClosedFold = "thread-closed-fold"
+    case threadFind = "thread-find"
     case reviewAtFile = "review-at-file"
     case reviewComment = "review-comment"
     case composerComments = "composer-comments"
@@ -171,7 +172,7 @@ enum DebugScene: String, CaseIterable {
         switch self {
         case .thread, .threadError, .threadMention, .threadMentionEmpty, .threadSkills, .threadSkillPicked, .threadSkillPick, .modelSheet, .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts,
              .spaceSheet, .review, .reviewLoading, .reviewEmpty, .reviewError, .threadImages, .composerImages, .imageViewer, .threadScrollEnd, .threadScrollEndNew, .threadRefreshError,
-             .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys, .threadVisual, .threadRewind, .threadForked, .threadClosedFold, .reviewAtFile, .reviewComment, .composerComments, .file:
+             .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys, .threadVisual, .threadRewind, .threadForked, .threadClosedFold, .threadFind, .reviewAtFile, .reviewComment, .composerComments, .file:
             .conversation
         case .threadRich: .rich
         case .threadWorking, .threadSendSwipe, .threadSendArmed, .ipadThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSpace, .ipadSpaceSwipe,
@@ -600,6 +601,9 @@ enum DebugScene: String, CaseIterable {
             }
         case .threadClosedFold:
             store.sessions[tabId]?.open = []
+        case .threadFind:
+            store.finder.open(tabId)
+            store.finder.query = pick("close", "a search with no match in the thread, longer than the bar")
         case .threadRewind:
             store.sessions[tabId]?.background = [BackgroundCommand(id: "b1", label: pick("bun run dev", "bun run dev --filter @comet/website --port 4321 --host 0.0.0.0"), startedAt: 0)]
         case .subagentLoading:

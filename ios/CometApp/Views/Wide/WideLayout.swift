@@ -256,7 +256,7 @@ struct WideLayout: View {
         let space = tab.flatMap { tab in
             reviewing ? nil : WindowActions.Toggle(shown: spaceOpen) { openSheet(.space(tabId: tab.id)) }
         }
-        return WindowActions(store: store, nav: $nav, layout: .wide(docked: docked, spaceColumn: spaceColumn), open: open, search: reviewing ? nil : { openSearch() }, sidebar: sidebar, space: space)
+        return WindowActions(store: store, nav: $nav, layout: .wide(docked: docked, spaceColumn: spaceColumn), open: open, search: reviewing ? nil : { openSearch() }, sidebar: sidebar, space: space, clearPanels: hidePanels)
     }
 
     private var leading: ThreadHeader.Leading {

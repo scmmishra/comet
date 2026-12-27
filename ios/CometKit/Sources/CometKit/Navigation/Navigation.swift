@@ -46,6 +46,15 @@ public struct Navigation<Sheet: Hashable>: Equatable {
         set { path = roots + newValue }
     }
 
+    // The thread on screen, with nothing over it.
+    public func shownThread(in layout: WindowLayout) -> String? {
+        switch path.last {
+        case .thread(let id): id
+        case .workspaceSidebar(let id): layout == .phone ? nil : id
+        case .review, .subagent, .file, nil: nil
+        }
+    }
+
     private var roots: [Route] {
         Array(path.prefix {
             switch $0 {
