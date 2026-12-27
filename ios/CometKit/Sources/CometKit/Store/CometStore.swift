@@ -387,6 +387,8 @@ public final class CometStore {
     public private(set) var projectSkills: [String: [AgentId: [Skill]]] = [:]
     private var projectModels: [String: [AgentId: [ModelOption]]] = [:]
     public private(set) var projectCommands: [String: [CommandInfo]] = [:]
+    // By the project's folder, with the request that looks now.
+    var iconSearches: [String: (reqId: String, state: IconSearch)] = [:]
     public private(set) var reviews: [String: ReviewState] = [:]
     public private(set) var reviewScopes: [String: ReviewScope] = [:]
     // Comments on lines of a review, by tab, until the next message takes them.
@@ -424,7 +426,7 @@ public final class CometStore {
     private var transport: RemoteConnection?
     // The thread on the phone's screen.
     private var viewedTabId: String?
-    private var coreFeatures: Set<String> = []
+    private(set) var coreFeatures: Set<String> = []
     // The turns at the end of a thread that come first. The rest follow in pages.
     static let firstPageTurns = 10
     static let keptFiles = 4
@@ -2038,8 +2040,14 @@ public final class CometStore {
         return source.removingPercentEncoding ?? source
     }
 
-    public func imageAssetState(project: String?, path: String) -> ImageAssetState {
-        let key = AssetStore.imageKey(project: project, path: Self.normalizedAssetPath(path))
+    // A project's icon is named by its path on disk, and an image in a reply or a plugin by a link.
+    private static func assetRequest(_ kind: AssetKind, project: String?, path: String) -> AssetRequest {
+        let path = kind == .image ? normalizedAssetPath(path) : path
+        return AssetRequest(key: AssetStore.key(kind, project: project, path: path), kind: kind, project: project, path: path)
+    }
+
+    public func imageAssetState(kind: AssetKind = .image, project: String?, path: String) -> ImageAssetState {
+        let key = Self.assetRequest(kind, project: project, path: path).key
         if let (attachment, generation) = assets.ready(forKey: key) {
             return .ready(attachment, generation: generation)
         }
@@ -2049,19 +2057,18 @@ public final class CometStore {
         return .loading
     }
 
-    public func retainImageAsset(project: String?, path: String) {
+    public func retainImageAsset(kind: AssetKind = .image, project: String?, path: String) {
         guard !demoMode else { return }
-        let normalized = Self.normalizedAssetPath(path)
-        let request = AssetRequest(key: AssetStore.imageKey(project: project, path: normalized), project: project, path: normalized)
+        let request = Self.assetRequest(kind, project: project, path: path)
         sendAssetRequests(assets.retain(request: request, canFetch: connectionState.isConnected))
     }
 
-    public func releaseImageAsset(project: String?, path: String) {
-        assets.release(key: AssetStore.imageKey(project: project, path: Self.normalizedAssetPath(path)))
+    public func releaseImageAsset(kind: AssetKind = .image, project: String?, path: String) {
+        assets.release(key: Self.assetRequest(kind, project: project, path: path).key)
     }
 
-    public func markImageAssetUndecodable(project: String?, path: String) {
-        assets.markUndecodable(key: AssetStore.imageKey(project: project, path: Self.normalizedAssetPath(path)))
+    public func markImageAssetUndecodable(kind: AssetKind = .image, project: String?, path: String) {
+        assets.markUndecodable(key: Self.assetRequest(kind, project: project, path: path).key)
     }
 
     // Every request the asset store hands out must come here. It holds the one in-flight slot until its reply, or
@@ -2069,7 +2076,7 @@ public final class CometStore {
     private func sendAssetRequests(_ requests: [AssetRequest]) {
         guard !demoMode, connectionState.isConnected, !requests.isEmpty else { return }
         for request in requests {
-            sendOutbound { try OutboundMessage.assetGet(key: request.key, kind: "image", project: request.project, path: request.path) }
+            sendOutbound { try OutboundMessage.assetGet(key: request.key, kind: request.kind.rawValue, project: request.project, path: request.path) }
         }
     }
 
@@ -2193,6 +2200,9 @@ public final class CometStore {
 
         case .projectCommands(let project, let commands):
             projectCommands[project] = commands
+
+        case .projectIcons(let project, let icons):
+            iconSearches[project]?.state = .found(icons)
 
         // The core also sends a list nobody asked for, after a thread changes.
         case .projectThreads(let project, let threads):
@@ -2357,6 +2367,7 @@ public final class CometStore {
 
         case .error(let message, let detail, let reqId):
             if let reqId, fileSearch.fail(reqId: reqId) { break }
+            if let reqId, failIconSearch(reqId: reqId, message: message) { break }
             // The core holds no such part of the thread any more, so the phone stops asking and keeps what it has.
             if let reqId, let tabId = sessions.id(where: { $0.olderRequest?.reqId == reqId }) {
                 sessions.mutate(tabId) { s in
@@ -2700,6 +2711,7 @@ public final class CometStore {
         projectSkills = [:]
         projectModels = [:]
         projectCommands = [:]
+        iconSearches = [:]
         reviews = [:]
         diffComments = [:]
         files = []

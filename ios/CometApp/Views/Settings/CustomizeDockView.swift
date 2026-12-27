@@ -82,9 +82,13 @@ struct CustomizeDockView: View {
                 Text(tab.title)
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(CometTheme.fg)
-                Text(store.project(tab.project).name)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(CometTheme.fg2)
+                HStack(spacing: 5) {
+                    let project = store.project(tab.project)
+                    ProjectMark(store: store, project: project, size: 13)
+                    Text(project.name)
+                }
+                .font(.system(size: 12.5))
+                .foregroundStyle(CometTheme.fg2)
             }
             .lineLimit(1)
             Spacer()

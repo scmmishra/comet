@@ -270,10 +270,12 @@ struct PluginWorkspaceView: View {
     }
 
     private func titleButton(fills: Bool) -> some View {
-        Button(action: openSpace) {
+        let waits = activePanel != nil && agentNeedsYou
+        return Button(action: openSpace) {
             HeaderTitle(
                 title: activePanel?.title ?? tab?.title ?? "Thread",
-                subtitle: activePanel != nil && agentNeedsYou ? "Agent needs approval" : tab.map(store.place) ?? "",
+                subtitle: waits ? "Agent needs approval" : tab.map(store.place) ?? "",
+                mark: waits ? nil : tab.map { ProjectMark(store: store, project: store.project($0.project), size: HeaderTitle.markSize) },
                 running: session.runningWork,
                 needYou: session.subagents.needYou,
                 fills: fills

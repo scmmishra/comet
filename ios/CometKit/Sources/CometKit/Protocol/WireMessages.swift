@@ -22,6 +22,8 @@ public enum CometProtocol {
     public static let projectModels = "project-models"
     // A core whose welcome lists this names the tab of a deleted thread anew.
     public static let deleteRetitles = "delete-retitles"
+    // A core whose welcome lists this changes one field of a project's settings and keeps the rest.
+    public static let projectMerge = "project-merge"
     // Said in the hello, so the core sends a thread's history only when the phone asks for it.
     public static let historyOnRequest = "history-on-request"
     // Said in the hello, so the core sends a layout before every plugin is ready, and names what is still to come.
@@ -1050,6 +1052,7 @@ public enum IncomingMessage: Sendable, Decodable {
     case projectSkills(project: String, skills: [AgentId: [Skill]])
     case projectModels(project: String, models: [AgentId: [ModelOption]])
     case projectCommands(project: String, commands: [CommandInfo])
+    case projectIcons(project: String, icons: [String])
     case projectThreads(project: String, threads: [ThreadSummary])
     case projectPlugins(project: String, plugins: PluginContributions)
     case setups([ProjectSetup])
@@ -1158,6 +1161,8 @@ public enum IncomingMessage: Sendable, Decodable {
                 self = .projectModels(project: proj, models: try c.decodeByAgent(forKey: .value))
             } else if part == "commands" {
                 self = .projectCommands(project: proj, commands: try c.decode([CommandInfo].self, forKey: .value))
+            } else if part == "icons" {
+                self = .projectIcons(project: proj, icons: try c.decode([String].self, forKey: .value))
             } else if part == "threads" {
                 self = .projectThreads(project: proj, threads: try ThreadSummary.decodeList(from: c, forKey: .value))
             } else if part == "plugins" {

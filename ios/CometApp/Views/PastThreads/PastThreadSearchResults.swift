@@ -7,10 +7,10 @@ struct PastThreadSearchResults: View {
     static let failedNote = "Comet could not load the past threads of every project, so some may be missing."
     static let offlineNote = "Past threads show once Comet reconnects to your Mac."
 
+    let store: CometStore
     let search: PastThreadSearch
     let query: String
     let offline: Bool
-    let projectName: (ThreadSummary) -> String
     let onOpen: (ThreadSummary) -> Void
     let onRetry: () -> Void
 
@@ -22,7 +22,7 @@ struct PastThreadSearchResults: View {
                     .padding(.top, 14)
                     .padding(.bottom, 4)
                 if !search.threads.isEmpty {
-                    PastThreadCard(threads: search.threads, fill: CometTheme.card, projectName: projectName, highlight: query, onOpen: onOpen)
+                    PastThreadCard(store: store, threads: search.threads, fill: CometTheme.card, namesProject: true, highlight: query, onOpen: onOpen)
                 } else if search.loading || (search.notAsked && !offline) {
                     PastThreadPlaceholder(fill: CometTheme.card)
                 }

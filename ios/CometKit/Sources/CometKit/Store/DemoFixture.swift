@@ -132,6 +132,10 @@ struct DemoFixture {
                 "claude": AgentDefaults(model: "claude-opus-5-5", effort: "high", permissionMode: .auto),
                 "codex": AgentDefaults(model: "gpt-5-codex", effort: "medium", permissionMode: .default),
                 "antigravity": AgentDefaults(model: "default", effort: nil, permissionMode: .default),
+            ],
+            projects: [
+                desk: ProjectSettings(name: pick("Comet", "Comet, the desktop app and its iOS companion"), color: "purple"),
+                chatwoot: ProjectSettings(color: "blue"),
             ]
         )
         skills = [desk: [.claude: Self.skills(worstCase: worstCase)]]

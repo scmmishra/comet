@@ -108,6 +108,7 @@ struct ThreadView: View {
             ThreadHeader(
                 title: tab?.title ?? "Thread",
                 subtitle: tab.map(store.place) ?? "",
+                mark: tab.map { ProjectMark(store: store, project: store.project($0.project), size: HeaderTitle.markSize) },
                 running: session.runningWork,
                 needYou: session.subagents.needYou,
                 attention: store.otherAttention(excluding: tabId),

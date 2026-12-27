@@ -37,6 +37,9 @@ enum DebugScene: String, CaseIterable {
     case agentClaude = "agent-claude"
     case agentCodex = "agent-codex"
     case agentSignedOut = "agent-signed-out"
+    case projects
+    case project
+    case projectIcons = "project-icons"
     case appearance
     case usage
     case thread
@@ -220,6 +223,7 @@ enum DebugScene: String, CaseIterable {
     }
 
     private static let imagesItem = "u1"
+    private static let demoProject = "/Users/shivam/scmmishra/desk"
 
     var sheet: ActiveSheet? {
         let tabId = DemoThread.conversation.tabId
@@ -229,6 +233,8 @@ enum DebugScene: String, CaseIterable {
         case .agentClaude: .settings(page: .agent(.claude))
         case .agentCodex: .settings(page: .agent(.codex))
         case .agentSignedOut: .settings(page: .agent(.antigravity))
+        case .projects: .settings(page: .projects)
+        case .project, .projectIcons: .settings(page: .project(Self.demoProject))
         case .appearance: .settings(page: .appearance)
         case .usage: .settings(page: .usage)
         case .modelSheet, .modelSheetLong, .modelSheetEfforts, .ipadResizeSheet: .model(tabId: tabId)
@@ -458,6 +464,14 @@ enum DebugScene: String, CaseIterable {
                 "Plugin “linear” failed to load.",
                 "Plugin “linear” failed to load: Cannot find module '@linear/sdk' imported from ~/.comet/plugins/linear/index.tsx"
             ), detail: nil, reqId: nil))
+        case .projectIcons:
+            let icons = ["favicon.png", "assets/logo.svg", "ios/icon.png"]
+            store.findIcons(in: Self.demoProject)
+            store.handleIncoming(.projectIcons(project: Self.demoProject, icons: icons))
+            for (path, image) in zip([icons[0], icons[2]], SampleImages.all(worstCase: true).dropFirst(2)) {
+                store.handleIncoming(.asset(key: AssetStore.key(.projectIcon, project: Self.demoProject, path: path), mediaType: image.mediaType, data: image.data, missing: false, reqId: nil))
+            }
+            store.saveProject(Self.demoProject, icon: .set(icons[0]))
         case .threadMention:
             store.drafts[tabId] = ComposerDraft(text: "Fix the swipe in @tabs")
         case .threadMentionEmpty:
@@ -575,7 +589,7 @@ enum DebugScene: String, CaseIterable {
         case .threadRefreshError:
             store.sessions[tabId]?.history = .stale
             store.sessions[tabId]?.historyError = "Comet could not read this thread from your Mac."
-        case .agents, .agentClaude, .agentCodex, .agentSignedOut, .home, .homeWorkspace, .homeWorkspaceSearch, .homeWorkspaceSearchEmpty, .ipadWorkspace, .ipadWorkspaceSearch, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .usage, .thread, .threadRich, .threadWorking, .threadPermission, .threadApproveSlide, .threadApproveArmed, .threadQuestion,
+        case .agents, .agentClaude, .agentCodex, .agentSignedOut, .projects, .project, .home, .homeWorkspace, .homeWorkspaceSearch, .homeWorkspaceSearchEmpty, .ipadWorkspace, .ipadWorkspaceSearch, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .usage, .thread, .threadRich, .threadWorking, .threadPermission, .threadApproveSlide, .threadApproveArmed, .threadQuestion,
              .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadRunning, .threadSelfStarted, .threadForked, .reviewAtFile, .file, .spaceRunning, .subagent, .subagentDone, .subagentWaiting, .subagentWorktree, .subagentDeep, .subagentEarlier, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
              .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts, .spaceSheet, .spaceSheetEmpty,
              .review, .reviewLoading, .reviewEmpty, .reviewError, .ipadThread, .ipadNoThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSplit, .ipadResize, .ipadResizeSheet,

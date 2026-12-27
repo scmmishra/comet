@@ -552,6 +552,8 @@ struct PluginDemoTests {
         store.receive(key: "bad", mediaType: "image/svg+xml", data: "PHN2Zz4=", missing: false, now: t0)
         #expect(store.attachment(forKey: "bad") == nil)
         #expect(store.isMissing(forKey: "bad"))
+        #expect(!store.needsFetch(key: "bad", now: t0.addingTimeInterval(AssetStore.missingTTL * 2)), "an image the phone cannot draw is not fetched again")
+        #expect(store.retryMissing(force: true, now: t0).isEmpty && !store.needsFetch(key: "bad", now: t0))
 
         // True LRU: touching k0 keeps it alive when the cap overflows.
         store.clear()

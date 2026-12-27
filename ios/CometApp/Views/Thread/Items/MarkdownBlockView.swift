@@ -17,15 +17,16 @@ struct AssetDemand: ViewModifier {
     let store: CometStore
     let project: String?
     let path: String
+    var kind = AssetKind.image
 
     private var key: String {
-        AssetStore.imageKey(project: project, path: CometStore.normalizedAssetPath(path))
+        AssetStore.key(kind, project: project, path: path)
     }
 
     func body(content: Content) -> some View {
         content.task(id: key) {
-            store.retainImageAsset(project: project, path: path)
-            defer { store.releaseImageAsset(project: project, path: path) }
+            store.retainImageAsset(kind: kind, project: project, path: path)
+            defer { store.releaseImageAsset(kind: kind, project: project, path: path) }
             // Holds the image until SwiftUI cancels the task, when the view disappears or the key changes.
             let hold = AsyncStream<Void> { _ in }
             for await _ in hold {}

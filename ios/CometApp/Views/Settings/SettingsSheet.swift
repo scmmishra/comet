@@ -4,6 +4,8 @@ import SwiftUI
 enum SettingsPage: Hashable {
     case agents
     case agent(AgentId)
+    case projects
+    case project(String)
     case appearance
     case dock
     case usage
@@ -47,6 +49,9 @@ struct SettingsSheet: View {
                         Section {
                             NavigationLink(value: SettingsPage.agents) {
                                 IconRowLabel(systemImage: "cpu", tint: Color(hex: 0xC65C3B), title: "Agents", value: store.settings.map { store.agentName($0.threads.agent) })
+                            }
+                            NavigationLink(value: SettingsPage.projects) {
+                                IconRowLabel(systemImage: "folder", tint: Color(hex: 0x3250DF), title: "Projects")
                             }
                         }
                     }
@@ -96,6 +101,10 @@ struct SettingsSheet: View {
                     AgentsView(store: store)
                 case .agent(let id):
                     AgentSettingsView(store: store, id: id)
+                case .projects:
+                    ProjectsView(store: store)
+                case .project(let dir):
+                    ProjectSettingsView(store: store, dir: dir)
                 case .appearance:
                     AppearanceView(appearance: $appearance)
                 case .dock:

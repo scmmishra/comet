@@ -3,8 +3,12 @@ import SwiftUI
 // The title and the line under it in the glass pill at the top of a thread, a review or a subagent. A thread's line
 // ends with its running work and the subagents that need the user, in full while the words before it truncate.
 struct HeaderTitle: View {
+    static let markSize: CGFloat = 13
+
     let title: String
     let subtitle: String
+    // Before a line that names a project.
+    var mark: ProjectMark?
     var running = 0
     var needYou: String?
     // The phone's pill fills the space between the side buttons. The wide layout's pill fits its text and centres.
@@ -17,6 +21,7 @@ struct HeaderTitle: View {
                 .tracking(-0.17)
                 .foregroundStyle(CometTheme.fg)
             HStack(spacing: 5) {
+                mark
                 Text(subtitle)
                     .foregroundStyle(CometTheme.fg2)
                 if running > 0 {

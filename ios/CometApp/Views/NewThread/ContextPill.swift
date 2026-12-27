@@ -1,14 +1,14 @@
 import SwiftUI
 
 // One pill in the row above the new-thread message: the project chip and the branch.
-struct ContextPill: View {
-    let systemImage: String
+struct ContextPill<Mark: View>: View {
     let text: String
     var chevron = false
+    @ViewBuilder let mark: Mark
 
     var body: some View {
         HStack(spacing: 5) {
-            Image(systemName: systemImage)
+            mark
                 .cometFont(12.5, weight: .medium)
                 .foregroundStyle(CometTheme.fg3)
             Text(text)
@@ -25,5 +25,11 @@ struct ContextPill: View {
         .frame(minHeight: 28)
         .background(CometTheme.fill, in: Capsule())
         .contentShape(Capsule())
+    }
+}
+
+extension ContextPill where Mark == Image {
+    init(systemImage: String, text: String, chevron: Bool = false) {
+        self.init(text: text, chevron: chevron) { Image(systemName: systemImage) }
     }
 }

@@ -2,7 +2,8 @@ import CometKit
 import SwiftUI
 
 struct SpaceHeader: View {
-    let name: String
+    let store: CometStore
+    let project: ProjectIdentity
     let branch: String?
     var upstream: SpaceUpstream? = nil
     let path: String
@@ -25,14 +26,9 @@ struct SpaceHeader: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "folder")
-                .font(.system(size: 21))
-                .foregroundStyle(CometTheme.fg)
-                .frame(width: 44, height: 44)
-                .background(CometTheme.fill2, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                .accessibilityHidden(true)
+            ProjectMark(store: store, project: project, size: 44)
             VStack(alignment: .leading, spacing: 2) {
-                Text(name)
+                Text(project.name)
                     .cometFont(20, weight: .bold)
                     .tracking(-0.4)
                     .foregroundStyle(CometTheme.fg)

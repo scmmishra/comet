@@ -64,10 +64,8 @@ struct NewThreadCard: View {
                     ) {
                         HStack(spacing: 6) {
                             ProjectChip(
+                                store: store,
                                 chosen: draft.project,
-                                projects: store.newThreadProjects,
-                                project: store.project,
-                                detail: store.displayPath,
                                 onPick: store.chooseNewThreadProject,
                                 onBrowse: onBrowse
                             )

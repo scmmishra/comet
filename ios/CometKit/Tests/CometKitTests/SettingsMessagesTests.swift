@@ -27,8 +27,8 @@ struct SettingsMessagesTests {
         #expect(try object(OutboundMessage.settingsUpdate(.agent(.codex, permissionMode: .auto))) == object("""
         {"type": "settings.update", "change": {"agent": {"id": "codex", "defaults": {"permissionMode": "auto"}}}}
         """))
-        #expect(try object(OutboundMessage.settingsUpdate(.project("/code/web", name: .clear, color: .set("blue")), reqId: "s-1")) == object("""
-        {"type": "settings.update", "reqId": "s-1", "change": {"project": {"dir": "/code/web", "merge": {"name": null, "color": "blue"}}}}
+        #expect(try object(OutboundMessage.settingsUpdate(.project("/code/web", name: .clear, color: .set("blue")))) == object("""
+        {"type": "settings.update", "change": {"project": {"dir": "/code/web", "merge": {"name": null, "color": "blue"}}}}
         """))
     }
 

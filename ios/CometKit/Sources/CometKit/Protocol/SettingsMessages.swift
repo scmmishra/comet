@@ -65,13 +65,12 @@ public enum SettingsChange: Sendable, Equatable {
 }
 
 extension OutboundMessage {
-    public static func settingsUpdate(_ change: SettingsChange, reqId: String? = nil) throws -> String {
+    public static func settingsUpdate(_ change: SettingsChange) throws -> String {
         struct Payload: Encodable {
             let type = "settings.update"
             let change: JSONValue
-            let reqId: String?
         }
-        return try encodeEncodable(Payload(change: change.json, reqId: reqId))
+        return try encodeEncodable(Payload(change: change.json))
     }
 
     public static func agentInstall(_ id: AgentId) throws -> String { try encodeJSON(["type": "agent.install", "agent": id.rawValue]) }

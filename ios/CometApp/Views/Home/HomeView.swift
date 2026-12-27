@@ -317,7 +317,8 @@ struct HomeView: View {
                 ForEach(store.groupedProjectPaths, id: \.self) { project in
                     let isCollapsed = store.isCollapsed(project, in: collapsed)
                     ProjectHeader(
-                        name: store.project(project).name,
+                        store: store,
+                        project: store.project(project),
                         collapsed: isCollapsed,
                         setups: store.plugins.contributions[project]?.setups ?? [],
                         onNewThread: { startNewThread(in: project) },
@@ -335,8 +336,7 @@ struct HomeView: View {
                 }
                 if let pastSearch {
                     PastThreadSearchResults(
-                        search: pastSearch, query: store.searchQuery, offline: store.connectionState.isStale,
-                        projectName: { store.project($0.project).name },
+                        store: store, search: pastSearch, query: store.searchQuery, offline: store.connectionState.isStale,
                         onOpen: openPastThread, onRetry: store.loadPastThreadsForSearch
                     )
                 }

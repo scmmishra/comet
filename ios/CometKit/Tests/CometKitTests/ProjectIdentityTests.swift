@@ -28,7 +28,7 @@ struct ProjectIdentityTests {
 
     @Test func `a project takes its name, color and icon from the settings, else its folder's name`() {
         let store = store()
-        #expect(store.project(web) == ProjectIdentity(dir: web, name: "Web", color: "blue", icon: "logo.png"))
+        #expect(store.project(web) == ProjectIdentity(dir: web, name: "Web", color: .blue, icon: "logo.png"))
         #expect(store.project(api) == ProjectIdentity(dir: api, name: "api"))
         #expect(store.project("/code/api/").name == "api")
         #expect(store.project("/").name == "/")
