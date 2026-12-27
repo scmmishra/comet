@@ -39,3 +39,25 @@ test("keeps the values of a chart with many labels, and closes the block of a di
   for (const kept of [labels.at(-1)!, "Replies", "1199]"]) expect(chart).toContain(kept)
   expect(drawn({ type: "diagram", mermaid: `flowchart TD\n${"  one --> two\n".repeat(1_000)}` })).toMatch(/\n```mermaid\n[^`]+\n```\n\[cut\]$/)
 })
+
+test("a handoff keeps the largest chart `show` accepts whole, whichever of its texts is long", () => {
+  let atLimit = 0
+  for (let seed = 1; seed <= 200; seed++) {
+    const rng = createRng(seed), series = rng.bool() ? rng.int(1, 4) : rng.int(1, 399), labels = rng.int(1, Math.floor(400 / (series + 1)))
+    const long = rng.pick(["labels", "names", "unit"] as const), letter = rng.pick(["w", "語", "`", '"', "😀"])
+    const value = rng.pick([() => rng.int(0, 9), () => rng.next() * 1_000, () => -rng.next() / 1e5])
+    const values = Array.from({ length: series }, () => Array.from({ length: labels }, value))
+    const show = (extra: number) => {
+      const pad = (part: typeof long) => (part === long ? letter.repeat(extra) : "")
+      return shownVisual({ parts: [{ type: "chart", form: "bar", labels: values[0]!.map((_, i) => `${i}${pad("labels")}`), series: values.map((row, i) => ({ name: `s${i}${pad("names")}`, values: row })), unit: `ms${pad("unit")}` }] })
+    }
+    const accepts = (extra: number) => { try { show(extra); return true } catch (error) { expect(String(error)).toContain("Shorten"); return false } }
+    if (!accepts(0)) continue
+    let most = 0, refused = 9_000
+    while (refused - most > 1) { const middle = (most + refused) >> 1; if (accepts(middle)) most = middle; else refused = middle }
+    const visual = show(most), [chart] = visual.parts
+    expect(transcriptEntry({ type: "visual", id: "v", ...visual })!.text).toBe(`[Visual]\n${chart!.type === "markdown" ? chart!.text : ""}`)
+    atLimit++
+  }
+  expect(atLimit).toBeGreaterThan(100)
+})

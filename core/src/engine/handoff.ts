@@ -4,7 +4,7 @@ import { WRAPPERS, type PromptWrapper } from "./prompt-wrappers"
 
 export const HANDOFF_CHARS = 64_000
 const OUTPUT_CHARS = 2_000
-// Room for the 400 labels and values a chart may hold.
+// Room for the largest chart `show` accepts (`CHART_CHARS` in `visuals/catalog.ts`).
 const VISUAL_CHARS = 8_000
 
 export type ContinuationReason = "fork" | "rewind"
