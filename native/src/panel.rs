@@ -763,7 +763,7 @@ fn centred(k: &Kit, words: &str) -> El {
 
 fn unread(k: &Kit, read: Option<&Read>, waiting: &str, failed: &str) -> El {
     let Some(Read::Failed(reason)) = read else { return centred(k, waiting) };
-    let retry = crate::theme::small_button("Retry").variant(ButtonVariant::Ghost).on_press(|s: &mut Comet| s.read_again()).build(k).key("read-retry");
+    let retry = crate::theme::small_button("Retry").variant(ButtonVariant::Contrast).on_press(|s: &mut Comet| s.read_again()).build(k).key("read-retry");
     col().w_full().grow(1.0).center().px(24.0).child(crate::ui::notice(k, failed, Some(reason), retry))
 }
 

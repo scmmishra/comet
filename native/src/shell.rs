@@ -11,7 +11,7 @@ use crate::tabs::NeedsFolder;
 use crate::workspace::{Place, Workspace};
 use rune::{Color, Cx, El, Tx, col, row, text};
 use std::time::Duration;
-use rune_kit::CopyButtonState;
+use rune_kit::{ButtonVariant, CopyButtonState};
 use rune_kit::shell::WindowTitlebar;
 
 pub const TITLEBAR_HEIGHT: f32 = 44.0;
@@ -863,7 +863,6 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
 
     let dark = s.dark(cx);
     s.terminals.drawn(dark);
-    let line = |words: String| text(words).font(crate::theme::text(13.0)).color(k.c.text_muted);
     let card = |key: &str, child: El| col().key(key.to_owned()).w_frac(1.0).grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0).fill(k.c.bg_base).radius(PANEL_RADIUS).clip_rounded(PANEL_RADIUS).border(1.0, k.c.border_muted).padding(1.0).child(child);
     let settings_open = s.status == CoreState::Ready && w.settings_page.is_some();
     let cards = match (&s.status, w.active_tab()) {
@@ -888,13 +887,16 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
         }
         (status, _) => {
             let words = match status {
-                CoreState::Starting => line("Starting…".into()),
-                CoreState::Reconnecting { reason, .. } => crate::ui::notice(k, "Reconnecting to core…", Some(reason), retry_button(k)),
-                CoreState::Incompatible(reason) => crate::ui::notice(k, "Version mismatch", Some(reason), start_button("Retry", k)),
-                CoreState::Failed(reason) => crate::ui::notice(k, "The core did not start", Some(reason), start_button("Retry", k)),
-                CoreState::Stopped => crate::ui::notice(k, CORE_STOPPED, None, start_button("Start Core", k)),
+                CoreState::Starting => text("Starting…").font(crate::theme::text(13.0)).color(k.c.text_muted),
+                CoreState::Reconnecting { reason, .. } => crate::ui::notice(k, "Reconnecting to core…", Some(reason), retry_button(ButtonVariant::Contrast, k)),
+                CoreState::Incompatible(reason) => crate::ui::notice(k, "Version mismatch", Some(reason), start_button("Retry", ButtonVariant::Contrast, k)),
+                CoreState::Failed(reason) => crate::ui::notice(k, "The core did not start", Some(reason), start_button("Retry", ButtonVariant::Contrast, k)),
+                CoreState::Stopped => crate::ui::notice(k, CORE_STOPPED, None, start_button("Start Core", ButtonVariant::Contrast, k)),
                 CoreState::Ready if !s.workspace.restored() => rune::el(),
-                CoreState::Ready => line("No tabs".into()),
+                CoreState::Ready => {
+                    let open = theme::small_button("Open folder…").variant(ButtonVariant::Contrast).on_press(commands::open_folder).build(k).key("open-folder");
+                    crate::ui::notice(k, "No tabs", None, open)
+                }
             };
             row().w_full().grow(1.0).min_h(0.0).child(card("body", col().w_full().h_full().center().child(words.key("status"))))
         }
@@ -953,7 +955,7 @@ fn reconnect_banner(reason: &str, attempt: u32, k: &rune_kit::Kit) -> El {
         .child(text(format!("Connection lost — reconnecting (attempt {attempt})…")).font(crate::theme::medium(13.0)).color(k.c.text_base))
         .child(text(reason.to_owned()).font(crate::theme::text(13.0)).color(k.c.text_muted).truncate().shrink().min_w(0.0))
         .child(row().grow(1.0))
-        .child(retry_button(k))
+        .child(retry_button(ButtonVariant::Ghost, k))
 }
 
 fn stopped_banner(k: &rune_kit::Kit) -> El {
@@ -970,15 +972,15 @@ fn stopped_banner(k: &rune_kit::Kit) -> El {
         .border(1.0, k.c.border_muted)
         .child(text(CORE_STOPPED).font(crate::theme::medium(13.0)).color(k.c.text_base))
         .child(row().grow(1.0))
-        .child(start_button("Start Core", k))
+        .child(start_button("Start Core", ButtonVariant::Ghost, k))
 }
 
-fn start_button(words: &str, k: &rune_kit::Kit) -> El {
-    crate::theme::small_button(words).variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut Comet| s.start_core()).build(k).key("core-start-button")
+fn start_button(words: &str, variant: ButtonVariant, k: &rune_kit::Kit) -> El {
+    crate::theme::small_button(words).variant(variant).on_press(|s: &mut Comet| s.start_core()).build(k).key("core-start-button")
 }
 
-fn retry_button(k: &rune_kit::Kit) -> El {
-    crate::theme::small_button("Retry now").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut Comet| s.retry_core()).build(k).key("reconnect-retry")
+fn retry_button(variant: ButtonVariant, k: &rune_kit::Kit) -> El {
+    crate::theme::small_button("Retry now").variant(variant).on_press(|s: &mut Comet| s.retry_core()).build(k).key("reconnect-retry")
 }
 
 fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window: Option<[f32; 2]>, layer: &mut Vec<El>) -> El {
@@ -1266,6 +1268,19 @@ mod tests {
             s.receive(Event::Ready(local_core())).unwrap();
             assert!(s.sent().iter().any(|m| m["type"] == "agents.get"));
         }
+    }
+
+    #[test]
+    fn the_empty_window_opens_a_folder_as_the_shortcut_does() {
+        use crate::keyboard::tests::{click, get, press};
+        let mut rt = Runtime::new(Comet::default(), view, (1280.0, 820.0), Env { system_dark: true, scale: 2.0 });
+        get(&mut rt, Event::Ready(local_core()));
+        get(&mut rt, Event::Message(CoreMessage::Tabs { tabs: vec![], active: None }));
+        assert!(rt.state.folder_picker.open, "a window with no tabs asks for a folder first");
+        press(&mut rt, rune::Key::Escape);
+        assert!(!rt.state.folder_picker.open);
+        click(&mut rt, "open-folder");
+        assert!(rt.state.folder_picker.open && rt.state.folder_picker.purpose == crate::folder_picker::Purpose::OpenTab);
     }
 
     fn lose_core(rt: &mut Runtime<Comet>) {

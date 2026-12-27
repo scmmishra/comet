@@ -147,6 +147,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On the Mac, a Review or a file that could not load says why in its pane, with a Retry button. Before, the pane said “Loading changes…” or “Reading the file…” forever.
 - On the Mac, Settings works again after the connection to Comet's core drops while it installs or saves something. What you typed stays, so you can send it again. Before, its buttons could stay off.
 - On the Mac, if Comet's core does not start, or its version does not match the app, the window has a Retry button. Before, you had to quit Comet and open it again.
+- On the Mac, a window with no tabs has an “Open folder…” button.
 
 ## 0.7.1
 
