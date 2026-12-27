@@ -650,19 +650,31 @@ test("a start from Settings keeps no server that a project already has", async (
   }
 })
 
-test("a server that exits around the end of its start connects again later", async () => {
+test("a server that has ended by the time its start is done fails the start", async () => {
+  const dir = tempFolder("gw-ended"), ended = new Error("local-mcp exited with code 1.")
+  writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { local: LOCAL } }))
+  const gateway = new McpGateway({ autoImport: false, connect: async (_entry, _cwd, options) => (options!.onClosed!(ended), fakeClient([{ name: "ping", description: "Ping." }])) })
+  try {
+    await expect(gateway.describe(dir, "local", "ping")).rejects.toThrow(ended)
+    expect(gateway.stateOf("local", LOCAL)).toMatchObject({ status: "failed", error: ended.message })
+  } finally {
+    gateway.close()
+  }
+})
+
+test("a server that exits around the end of its start fails with that reason, and connects again later", async () => {
   for (let ticks = 0; ticks < 40; ticks++) {
     const dir = tempFolder("gw-gap"), world = failing(), { gateway, ping, server } = world
     try {
       server.slow = true
-      const first = ping(dir).catch(() => undefined)
+      const first = ping(dir).then(({ text }) => text, (error) => error.message)
       server.slow = false
       const process = server.processes[0]!
       process.wake()
       while (!process.ready) await Promise.resolve()
       for (let i = 0; i < ticks; i++) await Promise.resolve()
       process.crash()
-      await first
+      expect({ ticks, first: await first }).toEqual({ ticks, first: expect.stringMatching(/^pong$|closed the connection|Connection closed/) })
       await Bun.sleep(0)
       world.now += RETRY_WAIT_MS
       expect({ ticks, answer: await ping(dir).catch((error) => error.message) }).toEqual({ ticks, answer: { text: "pong" } })

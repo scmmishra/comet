@@ -183,14 +183,14 @@ export class McpGateway {
     }))().then(
       (client) => {
         if (this.closed || this.pool.get(key) !== pending) { client.close(); throw new Error(`MCP server "${server.name}" was closed before finishing startup.`) }
+        if (ended) throw ended
         connectedClient = client
-        return set(ended ? failure(ended, this.now()) : { kind: "connected", client }), client
+        return set({ kind: "connected", client }), client
       },
-      (error) => {
-        if (!this.closed && this.pool.get(key) === pending) set(failure(error, this.now() + RETRY_WAIT_MS))
-        throw error
-      },
-    )
+    ).catch((error) => {
+      if (!this.closed && this.pool.get(key) === pending) set(failure(error, this.now() + RETRY_WAIT_MS))
+      throw error
+    })
     this.pool.set(key, (pending = { ...base, kind: "pending", abort, promise }))
     return promise
   }
