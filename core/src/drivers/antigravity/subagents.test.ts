@@ -126,6 +126,32 @@ test("polls active subagents automatically until none remain running and stopRun
   expect(h.byId(child2)).toMatchObject({ status: "stopped", endedAt: 90 })
 })
 
+test("ends the steps a subagent left open as it ends", () => {
+  const steps = (status: "completed" | "stopped" | "session closed") => {
+    const childId = "0b1f8d3e-6666-4a5b-8c7d-000000000001"
+    const h = harness({
+      children: [{ id: childId, description: "Worker", status: "running" }],
+      transcript: (_id, state) => {
+        if (!state.seq) {
+          state.waiting.push({ id: `c${++state.seq}`, name: "run_command", args: { CommandLine: "eslint" } })
+          state.running.push({ id: `c${++state.seq}`, name: "run_command", args: { CommandLine: "vite" } })
+        }
+        return { items: [] }
+      },
+    })
+    h.subagents.sync("root-1", 100)
+    if (status === "session closed") h.subagents.stopRunning(200)
+    else {
+      h.setChildren([{ id: childId, description: "Worker", status }])
+      h.subagents.sync("root-1", 200)
+    }
+    return h.byId(childId)?.items.flatMap((item) => (item.type === "tool" ? [item.label] : []))
+  }
+  expect(steps("completed")).toEqual(["Ran eslint"])
+  expect(steps("stopped")).toEqual(["Stopped eslint", "Stopped vite"])
+  expect(steps("session closed")).toEqual(["Stopped eslint", "Stopped vite"])
+})
+
 test("consumes pending launch metadata when tool_call_update delivers conversationId so sibling children stay isolated", () => {
   const id1 = "0b1f8d3e-4444-4a5b-8c7d-000000000001"
   const id2 = "0b1f8d3e-4444-4a5b-8c7d-000000000002"

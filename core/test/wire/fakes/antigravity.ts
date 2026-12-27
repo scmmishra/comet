@@ -104,12 +104,29 @@ function offerCommands(session: AgySessionRecord) {
   notifyUpdate(session.id, { sessionUpdate: "available_commands_update", availableCommands: ["goal", ...skills].map((name) => ({ name, description: `Runs ${name}` })) })
 }
 
-// agy's transcript names the model by an id that ends with its effort.
-function recordModel(sessionId: string, model: string) {
+function record(sessionId: string, path: string, ...lines: object[]) {
   const after = (flag: string) => process.argv[process.argv.indexOf(flag) + 1]!
-  const path = join(after("--gemini-dir"), after("--app-data-dir"), "brain", sessionId, ".system_generated", "logs", "transcript.jsonl")
-  mkdirSync(dirname(path), { recursive: true })
-  appendFileSync(path, `${JSON.stringify({ type: "PLANNER_RESPONSE", model, input_tokens: 900, output_tokens: 100 })}\n`)
+  const file = join(after("--gemini-dir"), after("--app-data-dir"), "brain", sessionId, ".system_generated", path)
+  mkdirSync(dirname(file), { recursive: true })
+  appendFileSync(file, lines.map((line) => `${JSON.stringify(line)}\n`).join(""))
+}
+
+// agy's transcript names the model by an id that ends with its effort.
+const recordModel = (sessionId: string, model: string) => record(sessionId, "logs/transcript.jsonl", { type: "PLANNER_RESPONSE", model, input_tokens: 900, output_tokens: 100 })
+
+// A subagent that read a file, ran a command that failed, and reported.
+function runSubagent(session: AgySessionRecord) {
+  const child = `${session.id}-child`
+  const calls = [{ name: "read_file", args: { Path: '"/repo/a.ts"' } }, { name: "run_command", args: { CommandLine: '"bun test"' } }]
+  record(child, "logs/transcript.jsonl",
+    { step_index: 0, type: "SYSTEM_MESSAGE", status: "DONE", content: "Check the tests" },
+    { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: calls },
+    { step_index: 2, type: "GENERIC", status: "DONE", content: "export const a = 1" },
+    { step_index: 3, type: "GENERIC", status: "DONE", content: "Command exited with code 1.\n\nCommand output:\n1 fail" },
+    { step_index: 4, type: "PLANNER_RESPONSE", status: "DONE", content: "One test fails." })
+  record(session.id, `subagents/${child}.json`, { conversationId: child, state: "SUBAGENT_STATE_ALIVE", subagentDescriptor: { typeName: "research", role: "Tester" } })
+  record(session.id, "messages/report.json", { id: "report", sender: child, timestamp: new Date().toISOString(), content: "One test fails." })
+  notifyUpdate(session.id, { sessionUpdate: "tool_call", toolCallId: `${child}-call`, title: "Run invoke_subagent", kind: "other", status: "completed", rawInput: { Role: "Tester", Prompt: "Check the tests" }, rawOutput: { conversationId: child } })
 }
 
 async function runPrompt(id: number | string, session: AgySessionRecord, rawText: string) {
@@ -174,6 +191,7 @@ async function runPrompt(id: number | string, session: AgySessionRecord, rawText
     return sendResult(id, { stopReason: "end_turn" })
   }
 
+  if (directive.kind === "subagent") runSubagent(session)
   notifyUpdate(session.id, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "**Planning**" } })
   const prefix = parsed.hasContext ? "Context " : parsed.hasHandoff ? "Handoff " : ""
   const reply = `${prefix}Agy: ${parsed.userText}`

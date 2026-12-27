@@ -409,6 +409,19 @@ describe("Wire Protocol v2 black-box suite", () => {
     expect(await skillsOf(world.home)).toEqual([goal])
   }, 15_000)
 
+  test("Journey 7h: each step of Antigravity's own subagent says how it ended, with its output", async () => {
+    world = await startWireWorld()
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir, agent: "antigravity" })], active: "t1" })
+    await client.runTurn("t1", "[subagent]")
+    const subagent = await client.waitFor(() => [...client.tab("t1").subagents.values()].find((s) => s.status === "completed"), 8000, "the subagent's end")
+    expect(subagent.items.flatMap((item) => (item.type === "tool" ? [[item.label, item.result]] : []))).toEqual([
+      ["Read /repo/a.ts", { output: "export const a = 1", isError: false }],
+      ["Failed bun", { output: "Command exited with code 1.\n\nCommand output:\n1 fail", isError: true }],
+    ])
+  }, 15_000)
+
   test("Journey 8: exchanges binary PTY frames with a live terminal session", async () => {
     world = await startWireWorld()
     const client = await world.connect()

@@ -3,7 +3,7 @@ import { lstat, readdir } from "node:fs/promises"
 import { join } from "node:path"
 import type { StepKind, ThreadItem } from "@comet/protocol"
 import type { Emit } from "../../engine/driver"
-import { commandLabel, thought, tool } from "../../engine/steps"
+import { commandLabel, cutOutput, editStep, thought, tool, unfinishedResult } from "../../engine/steps"
 import { SubagentTracker } from "../../engine/subagents"
 import { parseJson, readNewJsonlLines, readNewJsonlLinesAsync, type JsonlCursor } from "../../platform/data-files"
 import { firstLine, isRecord, stringField, trimString } from "../../platform/text"
@@ -18,7 +18,10 @@ const ALL_STOPPED = "[Notice] All your subagents and background tasks have been 
 
 export interface ChildSnapshot { readonly id: string; readonly description: string; readonly type?: string; readonly status: "running" | "completed" | "stopped"; readonly endedAt?: number; readonly summary?: string }
 export interface ChildLaunch { readonly description?: string; readonly type?: string; readonly prompt?: string; readonly ids: readonly string[] }
-export interface ChildTranscriptState extends JsonlCursor { seq: number }
+/** A call in a subagent's transcript that has no result yet. One in the background has the task agy names when it finishes. */
+interface OpenCall { readonly id: string; readonly name: string; readonly args: unknown; readonly task?: string }
+export interface ChildTranscriptState extends JsonlCursor { seq: number; waiting: OpenCall[]; running: OpenCall[] }
+export const newTranscript = (): ChildTranscriptState => ({ offset: 0, seq: 0, waiting: [], running: [] })
 export interface ChildTranscriptDelta { readonly items: readonly ThreadItem[]; readonly model?: string }
 export type MaybePromise<T> = T | Promise<T>
 const isPromise = <T>(v: MaybePromise<T>): v is Promise<T> => typeof v === "object" && v !== null && "then" in v
@@ -84,22 +87,72 @@ export function extractChildLaunch(call: ToolCall): ChildLaunch | undefined {
   return { ...(description ? { description } : {}), ...(type ? { type } : {}), ...(prompt ? { prompt } : {}), ids: [...ids] }
 }
 
+type StepResult = Extract<ThreadItem, { type: "tool" }>["result"]
+const NO_RECORD: StepResult = { output: "", isError: false }
+const NOT_RESULTS = new Set(["PLANNER_RESPONSE", "SYSTEM_MESSAGE", "USER_INPUT", "CHECKPOINT", "ERROR_MESSAGE"])
+const STILL_RUNS = new Set(["RUNNING", "PENDING", "IN_PROGRESS"]), FAILED = new Set(["ERROR", "FAILED", "CANCELED", "CANCELLED"])
+const TIMES = /^(?:(?:Created|Completed) At: .*\n?)+/
+
+export function exitCodeIn(output: string): number | undefined {
+  const m = /^Command exited with code (-?\d+)\.$/m.exec(output)
+  return m ? Number(m[1]) : undefined
+}
+
+function stepItem({ id, name, args }: OpenCall, result?: StepResult): ThreadItem {
+  const spec = TRANSCRIPT_TOOLS.get(name), done = result ? { result } : {}
+  if (!spec) return tool({ type: "tool", id, name, summary: "", ...done }, "other", name)
+  const arg = spec.argKeys.map((k) => argument(args, k)).find((v) => v !== undefined) ?? "", step = { type: "tool" as const, id, name: spec.name, summary: arg, ...done }
+  if (spec.kind === "edit") return editStep(step, "edit", arg)
+  return tool(step, spec.kind, spec.kind === "command" ? commandLabel(arg || spec.name, result) : `${spec.verb} ${arg}`.trim())
+}
+const resultOf = ({ name }: OpenCall, output: string, failed = false): StepResult =>
+  ({ output: cutOutput(output), isError: failed || (TRANSCRIPT_TOOLS.get(name)?.kind === "command" && (exitCodeIn(output) ?? 0) !== 0) })
+
+/** Ends the calls a subagent left open as it ends. One that reported may leave a command running in the background. */
+function endCalls(state: ChildTranscriptState, stopped: boolean): ThreadItem[] {
+  const calls = [...state.waiting.splice(0), ...(stopped ? state.running.splice(0) : [])]
+  return calls.map((call) => stepItem(call, stopped ? unfinishedResult("stopped") : NO_RECORD))
+}
+
+// agy writes a line for each result, in the order of the calls, before the subagent goes on.
+function takeResult(state: ChildTranscriptState, entry: Record<string, unknown>): ThreadItem[] {
+  const status = stringField(entry, "status")?.toUpperCase() ?? "", failed = FAILED.has(status), call = state.waiting.shift()
+  if (!call) return []
+  const content = stringField(entry, "content")?.replace(TIMES, "").trim(), error = stringField(entry, "error"), output = (failed ? error ?? content : content ?? error) ?? ""
+  if (!STILL_RUNS.has(status)) return [...(call.name === "manage_task" ? endTask(state, /^Task "([^"]+)" cancelled\.$/.exec(output)?.[1], () => unfinishedResult("stopped")) : []), stepItem(call, resultOf(call, output, failed))]
+  const task = /^Tool is running as a background task with task id: (\S+)$/m.exec(output)?.[1]
+  state.running.push({ ...call, ...(task ? { task } : {}) })
+  return []
+}
+// agy never rewrites the line of a command it put in the background. The task itself tells the subagent that it finished.
+function takeFinishedTask(state: ChildTranscriptState, message: string): ThreadItem[] {
+  const [, task, output = ""] = /\bsender=(\S+) [^\n]*?\bcontent=Task id "\1" finished with result:([\s\S]*?)(?:<\/SYSTEM_MESSAGE>|$)/.exec(message) ?? []
+  return endTask(state, task, (call) => resultOf(call, output.trim()))
+}
+function endTask(state: ChildTranscriptState, task: string | undefined, result: (call: OpenCall) => StepResult): ThreadItem[] {
+  const call = task === undefined ? undefined : state.running.find((c) => c.task === task)
+  if (!call) return []
+  state.running = state.running.filter((c) => c !== call)
+  return [stepItem(call, result(call))]
+}
+
 function parseChildTranscriptLines(childId: string, state: ChildTranscriptState, lines: readonly string[]): { readonly items: ThreadItem[]; readonly model?: string } {
   const items: ThreadItem[] = []
   let model: string | undefined
   for (const line of lines) {
-    const entry = parseJson<{ model?: unknown; thinking?: unknown; content?: unknown; tool_calls?: unknown }>(line.trim())
+    const entry = parseJson<Record<string, unknown>>(line.trim())
     if (!isRecord(entry)) continue
+    const type = stringField(entry, "type") ?? ""
+    if (type === "PLANNER_RESPONSE") items.push(...endCalls(state, false))
+    else if (type === "SYSTEM_MESSAGE") items.push(...takeFinishedTask(state, stringField(entry, "content") ?? ""))
+    else if (!NOT_RESULTS.has(type)) items.push(...takeResult(state, entry))
     model = trimString(entry.model) ?? model
     if (trimString(entry.thinking)) items.push(thought(`${childId}:th:${++state.seq}`, entry.thinking as string))
     if (Array.isArray(entry.tool_calls)) for (const rawCall of entry.tool_calls) {
-      const rawName = stringField(rawCall, "name")
-      if (!rawName) continue
-      const spec = TRANSCRIPT_TOOLS.get(rawName), id = `${childId}:tl:${++state.seq}`
-      if (spec) {
-        const arg = spec.argKeys.map((k) => argument((rawCall as { args?: unknown }).args, k)).find((v) => v !== undefined) ?? ""
-        items.push(tool({ type: "tool", id, name: spec.name, summary: arg }, spec.kind, spec.kind === "command" ? commandLabel(arg || spec.name, undefined) : `${spec.verb} ${arg}`.trim()))
-      } else items.push(tool({ type: "tool", id, name: rawName, summary: "" }, "other", rawName))
+      const name = stringField(rawCall, "name")
+      if (!name) continue
+      const call: OpenCall = { id: `${childId}:tl:${++state.seq}`, name, args: (rawCall as { args?: unknown }).args }
+      state.waiting.push(call); items.push(stepItem(call))
     }
     const content = trimString(entry.content)
     if (content) items.push({ type: "text", id: `${childId}:tx:${++state.seq}`, text: content, done: true })
@@ -325,21 +378,28 @@ export class AntigravitySubagents {
     }
     // Skip re-reading transcripts for already-settled subagents.
     if (tracked && tracked.status !== "running" && snap.status !== "running") return undefined
-    return this.transcripts.get(snap.id) ?? this.transcripts.set(snap.id, { offset: 0, seq: 0 }).get(snap.id)!
+    return this.transcripts.get(snap.id) ?? this.transcripts.set(snap.id, newTranscript()).get(snap.id)!
   }
 
   private applySnap(snap: ChildSnapshot, delta: ChildTranscriptDelta, now: number) {
     if (delta.model && delta.model !== this.tracker.get(snap.id)?.model) this.tracker.update(snap.id, { model: delta.model })
     if (delta.items.length > 0) this.tracker.addItems(snap.id, delta.items, true)
-    if (snap.status !== "running" && this.tracker.get(snap.id)?.status === "running") this.tracker.end(snap.id, snap.status, snap.endedAt ?? now, { ...(snap.summary !== undefined ? { summary: snap.summary } : {}) })
+    if (snap.status === "running" || this.tracker.get(snap.id)?.status !== "running") return
+    this.endCalls(snap.id, snap.status === "stopped")
+    this.tracker.end(snap.id, snap.status, snap.endedAt ?? now, { ...(snap.summary !== undefined ? { summary: snap.summary } : {}) })
   }
+
+  private endCalls(id: string, stopped: boolean) { const state = this.transcripts.get(id); if (state) this.tracker.addItems(id, endCalls(state, stopped), true) }
 
   private updateTimer() {
     if (!this.tracker.running || !this.sessionId) { clearInterval(this.timer); this.timer = undefined }
     else if (!this.timer) { this.timer = setInterval(() => { if (this.sessionId) this.sync(this.sessionId) }, this.pollMs); this.timer.unref?.() }
   }
 
-  stopRunning(now = Date.now()) { this.syncGen++; this.syncing = false; this.queuedSync = undefined; clearInterval(this.timer); this.timer = this.sessionId = undefined; this.pending.clear(); this.launches.clear(); this.transcripts.clear(); this.tracker.stopRunning(now) }
+  stopRunning(now = Date.now()) {
+    for (const id of this.transcripts.keys()) if (this.tracker.get(id)?.status === "running") this.endCalls(id, true)
+    this.syncGen++; this.syncing = false; this.queuedSync = undefined; clearInterval(this.timer); this.timer = this.sessionId = undefined; this.pending.clear(); this.launches.clear(); this.transcripts.clear(); this.tracker.stopRunning(now)
+  }
 
   private claimLaunch(snap: ChildSnapshot): RecordedLaunch | undefined {
     const known = this.launches.get(snap.id)
