@@ -1,6 +1,6 @@
 import Foundation
 
-// One row of a project's scripts: a command, or the commands that share a group and run together. The rules are the
+// One row of a project's commands: a command, or the commands that share a group and run together. The rules are the
 // Mac app's `commands_card::entries` and `group_run`.
 public enum CommandEntry: Sendable, Equatable, Identifiable {
     case command(CommandInfo)

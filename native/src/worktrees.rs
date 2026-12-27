@@ -287,7 +287,7 @@ mod tests {
 
     fn comet() -> Comet {
         let mut s = Comet::default();
-        let tab = |id: &str| serde_json::json!({ "id": id, "title": "New session", "project": "/code/web", "terminals": [], "agent": "claude", "model": "default", "permissionMode": "auto" });
+        let tab = |id: &str| serde_json::json!({ "id": id, "title": "New thread", "project": "/code/web", "terminals": [], "agent": "claude", "model": "default", "permissionMode": "auto" });
         let messages = serde_json::json!([{ "type": "tabs", "active": "t", "tabs": [tab("t"), tab("u")] }]);
         for message in serde_json::from_value::<Vec<CoreMessage>>(messages).unwrap() {
             s.receive(Event::Message(message)).unwrap();

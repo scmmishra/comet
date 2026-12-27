@@ -6,7 +6,7 @@ public struct NewThreadDraft: Sendable, Equatable {
     // As the Mac app's `workspace::name_tab`, which names a tab after its first message, and `NEW_TAB_TITLE` for one
     // with no text.
     static let titleLength = 40
-    static let untitled = "New session"
+    static let untitled = "New thread"
 
     public var project: String?
     public var choice: ModelChoice

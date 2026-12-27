@@ -1192,9 +1192,9 @@ mod tests {
 
     #[test]
     fn the_tab_bar_shows_each_tab_and_the_header_its_project() {
-        let rt = runtime(vec![tab("a", "Fix the login form"), tab("b", "New session")], "b");
+        let rt = runtime(vec![tab("a", "Fix the login form"), tab("b", "New thread")], "b");
         let texts = texts(&rt);
-        for words in ["Fix the login form", "New session", "b"] {
+        for words in ["Fix the login form", "New thread", "b"] {
             assert!(texts.iter().any(|t| t == words), "{words:?} shows in {texts:?}");
         }
     }
@@ -1379,7 +1379,7 @@ mod tests {
 
     #[test]
     fn recent_threads_leave_out_the_ones_a_tab_has_open() {
-        let mut rt = runtime(vec![tab("a", "New session"), tab("b", "Fix login")], "a");
+        let mut rt = runtime(vec![tab("a", "New thread"), tab("b", "Fix login")], "a");
         let threads = serde_json::from_value(serde_json::json!({ "part": "threads", "value": [{ "id": "s1", "agent": "claude", "title": "Fix login", "updatedAt": 0.0, "project": "/code/a" }] })).unwrap();
         rt.update(move |s, tx| s.receive_in(Event::Message(CoreMessage::Project { project: "/code/a".into(), data: threads }), tx));
         rt.frame(1.0);

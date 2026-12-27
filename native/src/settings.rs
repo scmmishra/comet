@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 pub const PAGES: [(&str, &str, &rune::Icon); 8] = [
-    ("providers", "Providers", &ic::PROVIDERS),
+    ("providers", "Agents", &ic::PROVIDERS),
     ("appearance", "Appearance", &ic::APPEARANCE),
     ("projects", "Projects", &ic::FOLDER),
     ("devices", "Devices", &ic::MONITOR),
@@ -417,7 +417,7 @@ fn providers(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
         let heading = (!heading_hidden(agent)).then(|| agent_heading(agent, k));
         sections.push(section_with(agent_tabs(s, &agent.id, k), col().w_full().gap(12.0).children(heading).child(agent_settings(s, agent, k, layer))));
     }
-    col().w_full().child(header(k, "Providers", "The coding agents Comet runs, and what a new tab starts with.")).child(body(sections))
+    col().w_full().child(header(k, "Agents", "The coding agents Comet runs, and what a new tab starts with.")).child(body(sections))
 }
 
 fn new_tabs(s: &Comet, threads: &crate::protocol::ThreadSettings, k: &Kit, layer: &mut Vec<El>) -> El {

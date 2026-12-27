@@ -36,7 +36,7 @@ impl Page {
         match self {
             Page::Threads(project) => format!("Threads in {}", account.project_label(project)),
             Page::Files(project) => format!("Search files in {}", account.project_label(project)),
-            Page::NewSessionIn => "New session in".into(),
+            Page::NewSessionIn => "New thread in".into(),
             Page::SearchThreadsIn => "Search threads in".into(),
             Page::Setups => "Open setup".into(),
             Page::Panels => "Open panel".into(),
@@ -292,8 +292,8 @@ impl Comet {
                 };
                 let panel_open = self.workspace.active_tab().is_some_and(|t| t.panel_open == Some(true));
                 let mut root = vec![
-                    action("New session", &ic::PLUS, Some(keys::NEW_SESSION), Action::Run(shell::commands::new_session)),
-                    action("New session in…", &ic::FOLDER_ADD_LEFT, None, Action::Open(Page::NewSessionIn)),
+                    action("New thread", &ic::PLUS, Some(keys::NEW_SESSION), Action::Run(shell::commands::new_session)),
+                    action("New thread in…", &ic::FOLDER_ADD_LEFT, None, Action::Open(Page::NewSessionIn)),
                 ];
                 if let Some(project) = &project {
                     root.push(action("Search threads", &ic::MAGNIFYING_GLASS, Some(keys::SEARCH_THREADS), Action::Open(Page::Threads(project.clone()))));
@@ -636,7 +636,7 @@ mod tests {
         let mut s = comet();
         s.show_palette(Vec::new());
         let all = titles(&s);
-        assert!(all.contains(&"New session".to_owned()) && all.contains(&"Fix login".to_owned()) && all.contains(&"Speed up the build".to_owned()));
+        assert!(all.contains(&"New thread".to_owned()) && all.contains(&"Fix login".to_owned()) && all.contains(&"Speed up the build".to_owned()));
         s.palette.query = TextEdit::new("build speed");
         assert_eq!(titles(&s), ["Speed up the build"]);
         s.palette.query = TextEdit::new("api");
@@ -831,7 +831,7 @@ mod tests {
     #[test]
     fn the_root_reopens_a_closed_tab_and_goes_to_the_terminal_and_shows_each_shortcut() {
         let mut rt = window();
-        for (title, keys) in [("New session", "⌘T"), ("Search threads", "⇧⌘O"), ("Search files", "⌘P"), ("Show panel", "⌘\\"), ("Open folder…", "⌘O"), ("Reopen closed tab", "⇧⌘T"), ("Go to terminal", "⌃`")] {
+        for (title, keys) in [("New thread", "⌘T"), ("Search threads", "⇧⌘O"), ("Search files", "⌘P"), ("Show panel", "⌘\\"), ("Open folder…", "⌘O"), ("Reopen closed tab", "⇧⌘T"), ("Go to terminal", "⌃`")] {
             searching(&mut rt, title);
             assert_eq!(row(&rt, title), Some(vec![title.to_owned(), keys.to_owned()]));
             press(&mut rt, Key::Escape);

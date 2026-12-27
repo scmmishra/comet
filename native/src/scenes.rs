@@ -286,7 +286,7 @@ fn start(s: &mut Comet) {
     let now = crate::format::now_ms();
     let messages = serde_json::json!([
         { "type": "recent", "projects": ["/Users/me/code/web", "/Users/me/code/api"] },
-        { "type": "tabs", "active": "tab", "tabs": [{ "id": "tab", "title": "New session", "project": "/Users/me/code/web", "terminals": [], "agent": "claude", "model": "default", "permissionMode": "auto" }] },
+        { "type": "tabs", "active": "tab", "tabs": [{ "id": "tab", "title": "New thread", "project": "/Users/me/code/web", "terminals": [], "agent": "claude", "model": "default", "permissionMode": "auto" }] },
         { "type": "project", "project": "/Users/me/code/web", "part": "space", "value": { "name": "web", "root": "/Users/me/code/web", "branch": "main", "changes": {} } },
         { "type": "project", "project": "/Users/me/code/web", "part": "threads", "value": [
             { "id": "s1", "agent": "claude", "title": "Fix the login form", "updatedAt": now - 5.0 * 60_000.0, "project": "/Users/me/code/web" },
@@ -306,7 +306,7 @@ fn worktree(s: &mut Comet) {
     let dir = "/Users/me/.comet/worktrees/web/dark-theme";
     let messages = serde_json::json!([
         { "type": "recent", "projects": ["/Users/me/code/web"] },
-        { "type": "tabs", "active": "tab", "tabs": [{ "id": "tab", "title": "New session", "project": dir, "terminals": [], "agent": "claude", "model": "default", "permissionMode": "auto" }] },
+        { "type": "tabs", "active": "tab", "tabs": [{ "id": "tab", "title": "New thread", "project": dir, "terminals": [], "agent": "claude", "model": "default", "permissionMode": "auto" }] },
         { "type": "project", "project": dir, "part": "space", "value": { "name": "dark-theme", "root": dir, "branch": "comet/dark-theme", "worktree": { "main": "/Users/me/code/web" }, "changes": { "files": 2, "additions": 12, "deletions": 3 } } },
         { "type": "project", "project": dir, "part": "worktrees", "value": [
             { "path": "/Users/me/code/web", "branch": "main", "main": true },

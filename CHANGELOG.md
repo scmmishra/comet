@@ -19,7 +19,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Settings → Devices now says what approving a device grants: full control of Comet on the Mac, with agents, commands, terminals and project files.
 - The iPhone app has a new design. Home lists your threads by project, and each row shows what its thread is doing. A thread folds a finished turn into “Worked for…”, as the Mac app does, shows code and diffs edge to edge, and shows the images in a message.
 - On iPhone, one sheet picks the agent, model, effort and mode. You start a thread by typing first, and can attach photos, mention files with `@` and run skills with `/`.
-- On iPhone, a thread's title opens its project: the changes with a full review, the pull request, the project's scripts to run or stop, and the session's model, mode and context.
+- On iPhone, a thread's title opens its project: the changes with a full review, the pull request, the project's commands to run or stop, and the thread's model, mode and context.
 - On iPhone, while the agent works, Send uses your default of Steer or Queue. Hold Send to pick, or swipe up on it to send the other way. A slash command always queues.
 - On iPhone, `/` offers skills anywhere in a message, as on the Mac. The `@` and `/` lists float above the composer, so the thread stays still.
 - On iPhone, a thread scrolled more than two screens up shows a button that goes back to the end. A dot on it says a new message came in.
@@ -143,6 +143,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - The output of each step of a subagent that Antigravity starts no longer shows as a message from the subagent. It shows in the step.
 - Rewinding an Antigravity thread now removes the files of the conversation it replaced. Before, they stayed on disk for good.
 - An Antigravity tab closes its process after 20 minutes without work, as a Claude Code tab does, and frees its memory. Your next message starts it again and goes on in the same conversation. Comet keeps the process while a turn, a subagent or a command in the background still runs.
+- The Mac and the iPhone and iPad apps now use the same names. Settings → Providers is now Settings → Agents. What you start, rename and delete is a thread, not a session. The project's commands are Commands, not Scripts, on iPhone and iPad too.
 
 ## 0.7.1
 

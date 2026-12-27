@@ -170,7 +170,7 @@ enum DebugScene: String, CaseIterable {
         }
     }
 
-    // The tab the scene opens. The empty Space sheet opens on a demo tab whose project has no changes, scripts or pull
+    // The tab the scene opens. The empty Space sheet opens on a demo tab whose project has no changes, commands or pull
     // request.
     var tabId: String? {
         self == .spaceSheetEmpty ? "labels" : thread?.tabId

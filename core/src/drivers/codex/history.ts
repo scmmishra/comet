@@ -7,7 +7,7 @@ import type { CodexItem, CodexTurn } from "./protocol"
 
 type UserMessage = Extract<CodexItem, { type: "userMessage" }>
 const TOO_LARGE = /^\s*(?:(?:API Error|Error|HTTP|status)(?:\s*:)?\s*)?413\b|\b(?:Request Entity|Payload|Content) Too Large\b/iu
-export const REQUEST_TOO_LARGE = "The request was too large for the provider. Start a new thread, or remove large attachments."
+export const REQUEST_TOO_LARGE = "The request was too large for Codex. Start a new thread, or remove large attachments."
 export const ENCRYPTED_HISTORY = "Codex could not read this thread's encrypted history. Start a new thread to go on."
 export const messageId = (m: UserMessage) => m.clientId ?? m.id
 

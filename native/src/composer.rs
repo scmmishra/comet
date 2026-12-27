@@ -38,7 +38,7 @@ const SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
 const DRAFTS_FILE: &str = "drafts.json";
 const CLOSED_DRAFTS: usize = 10;
 
-const COMET_COMMANDS: [(&str, &str); 2] = [("model", "Switch the model for this tab"), ("clear", "Start a fresh session; the thread starts empty")];
+const COMET_COMMANDS: [(&str, &str); 2] = [("model", "Switch the model for this tab"), ("clear", "Start over with an empty thread")];
 
 #[derive(Clone, Debug, PartialEq)]
 enum Suggestion {
@@ -1442,6 +1442,15 @@ mod tests {
         assert!(send.get("followUp").is_none(), "an idle tab starts a turn");
         assert_eq!(s.workspace.tabs[0].title, "Fix the login form");
         assert_eq!(s.drafts.text("t"), "");
+    }
+
+    #[test]
+    fn a_new_tab_saved_by_an_older_comet_still_takes_its_name_from_the_first_message() {
+        let mut s = comet();
+        s.edit(|w| w.change_tab("t", |t| t.title = "New session".into()));
+        type_text(&mut s, "Fix the login form");
+        s.submit(false);
+        assert_eq!(s.workspace.tabs[0].title, "Fix the login form");
     }
 
     #[test]

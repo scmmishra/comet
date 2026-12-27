@@ -1413,7 +1413,7 @@ public final class CometStore {
         sendOutbound { try OutboundMessage.queueResume(tabId: tabId) }
     }
 
-    // MARK: - Space, Scripts and Review
+    // MARK: - Space, Commands and Review
 
     // The Space sheet reads the project afresh each time it opens. The core pushes a new Space after a turn only while
     // the project is in the Mac's front tab, so the one read when the phone connected can be out of date.

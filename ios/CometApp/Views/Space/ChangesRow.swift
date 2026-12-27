@@ -46,6 +46,6 @@ struct ChangesRow: View {
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
-        .accessibilityHint("Shows the changes")
+        .accessibilityHint("Opens Review")
     }
 }

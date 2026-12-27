@@ -97,9 +97,9 @@ T3 Code and OpenCode are cloned in `~/scmmishra/reference`. T3 Code's server sho
 
 - **Space.** A repo and its branch.
 - **Agent.** A coding agent Comet runs: Claude Code, Codex or Antigravity. Each uses the login and the plan it already has on this Mac.
-- **Tab.** One top tab of the window. A tab is a session in one project, on one agent. Tabs from several projects share the window.
-- **Session.** One conversation with an agent in a tab. A thread runs on one agent at a time. Picking another agent's model in a started thread hands the thread over: the tab gets a new session on that agent, and its first message carries a transcript of the earlier turns.
-- **Thread.** The messages of a session, as Comet draws them.
+- **Tab.** One top tab of the window. A tab shows one thread in one project, on one agent. Tabs from several projects share the window.
+- **Session.** The agent's own record of a conversation, with the agent's own id. A thread runs on one agent at a time. Picking another agent's model in a started thread hands the thread over: the tab gets a new session on that agent, and its first message carries a transcript of the earlier turns.
+- **Thread.** One conversation, as the user starts, renames and deletes it. The apps always say thread, and say session only for the agent's own.
 - **Plugin.** A TSX module in `~/.comet/plugins` that adds sidebars, panels, cards, setups and commands. `docs/plugins.md` describes it.
 - **Setup.** A starting layout for a tab, registered by a plugin: a sidebar, panels and cards to leave out.
 - **Card.** One unit of information in the card stack beside the thread, such as the Space card.

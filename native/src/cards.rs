@@ -281,7 +281,7 @@ mod tests {
     fn the_background_card_shows_only_while_commands_run() {
         let mut s = Comet::default();
         let k = theme::kit(true);
-        let tab = serde_json::json!({ "type": "tabs", "active": "t", "tabs": [{ "id": "t", "title": "New session", "project": "/code/web", "terminals": [], "agent": "claude", "model": "default", "permissionMode": "auto" }] });
+        let tab = serde_json::json!({ "type": "tabs", "active": "t", "tabs": [{ "id": "t", "title": "New thread", "project": "/code/web", "terminals": [], "agent": "claude", "model": "default", "permissionMode": "auto" }] });
         s.receive(crate::core::Event::Message(serde_json::from_value(tab).unwrap())).unwrap();
         let tasks = |list: serde_json::Value| serde_json::from_value(serde_json::json!({ "type": "session.event", "tabId": "t", "event": { "kind": "background", "tasks": list } })).unwrap();
         s.receive(crate::core::Event::Message(tasks(serde_json::json!([{ "id": "b1", "label": "npm run dev", "startedAt": 0.0 }])))).unwrap();
@@ -317,7 +317,7 @@ mod tests {
     fn the_subagents_card_keeps_a_stopped_subagent_after_the_turn_ends() {
         let mut s = Comet::default();
         let k = theme::kit(true);
-        let tab = serde_json::json!({ "type": "tabs", "active": "t", "tabs": [{ "id": "t", "title": "New session", "project": "/code/web", "terminals": [], "agent": "claude", "model": "default", "permissionMode": "auto" }] });
+        let tab = serde_json::json!({ "type": "tabs", "active": "t", "tabs": [{ "id": "t", "title": "New thread", "project": "/code/web", "terminals": [], "agent": "claude", "model": "default", "permissionMode": "auto" }] });
         s.receive(crate::core::Event::Message(serde_json::from_value(tab).unwrap())).unwrap();
         let stopped = serde_json::json!({ "type": "session.event", "tabId": "t", "event": { "kind": "subagent", "subagent": { "id": "a", "description": "Review the diff", "agent": "codex", "status": "stopped", "startedAt": 0.0, "endedAt": 1.0, "items": [] } } });
         s.receive(crate::core::Event::Message(serde_json::from_value(stopped).unwrap())).unwrap();
