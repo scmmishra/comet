@@ -15,7 +15,6 @@ if (process.argv.includes("usage")) {
 }
 
 interface PersistedAgyState {
-  nextSession: number
   nextCall: number
 }
 
@@ -59,7 +58,7 @@ const MODES = [
 ]
 
 const statePath = () => join(process.env.COMET_HOME || "/tmp", "fake-agy-state.json")
-let state = loadJsonState<PersistedAgyState>(statePath(), () => ({ nextSession: 0, nextCall: 0 }))
+let state = loadJsonState<PersistedAgyState>(statePath(), () => ({ nextCall: 0 }))
 const save = () => saveJsonState(statePath(), state)
 const sessions = new Map<string, AgySessionRecord>()
 
@@ -217,8 +216,7 @@ async function handleRequest(id: number | string, method: string, params: Record
     case "authenticate":
       return sendResult(id, {})
     case "session/new": {
-      const sessionId = `00000000-0000-4000-8000-${String(++state.nextSession).padStart(12, "0")}`
-      save()
+      const sessionId = crypto.randomUUID()
       const record: AgySessionRecord = {
         id: sessionId,
         cwd: String(params.cwd ?? process.cwd()),

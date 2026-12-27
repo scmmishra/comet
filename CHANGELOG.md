@@ -12,6 +12,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Comet no longer removes a worktree while a subagent or a thread from another tab works in it or is about to move there. It says which one. While Comet removes a worktree, no thread, subagent, command or terminal can start in it.
 - Antigravity's skills now show where `agy` really takes them from. A project in a subfolder of a repo also shows the skills of the repo's root, and skills in `_agents` and `_agent` count too. Comet no longer lists skills that `agy` leaves out, such as those in `.gemini/skills`.
 - When you rewind or delete an Antigravity thread, Comet now also removes the conversations of the subagents and swarm workers it started.
+- The model picker now lists Antigravity's models before your first thread, also if you signed in from a terminal.
 
 ## 0.8.0
 

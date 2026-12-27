@@ -37,6 +37,7 @@ export class ModelCache {
   }
   learnModes = (modes: readonly string[]): ModelOption[] => this.write({ ...this.read(), modes })
   modes = (): readonly string[] | undefined => this.read().modes
+  get known() { return this.read().models.length > 0 }
   options = (): ModelOption[] => modelOptions(this.read())
   // agy's transcript puts the effort at the end of a model's id, as in `gemini-4-neon-high`.
   name = (id: string): string => {
