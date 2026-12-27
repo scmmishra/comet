@@ -56,7 +56,10 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On the Mac, a click on a subagent, in the card or in the lineage menu, shows more of it: the tasks above it, its full title, its agent, model and effort, its role, what started it, its own worktree and branch, the task it got, the subagents it started, and its steps. A question it waits on shows in full. A click on another subagent there shows that one in its place.
 - On the Mac, a subagent from an earlier turn opens too, with its task and its steps. Stop for one subagent is now beside its title, not in the lineage menu.
 - The title an agent gives a subagent is cut at 80 characters. A subagent that is continued counts its time from its new run.
-- On the Mac, a time over an hour reads in hours, such as “2 h 4 min”, and a count groups its digits, such as “1,284 tool uses”.
+- On iPhone and iPad, the project sheet and Space details show a subagent under the one that started it. The ones an agent started with `delegate` in earlier turns stay under “Earlier turns”, also after Comet restarts.
+- On iPhone and iPad, a subagent that waits for your answer or approval shows an amber dot and “Needs you”. The thread's title counts those apart from the ones that run.
+- On iPhone and iPad, a subagent's screen shows more of it: its full title, its agent, model and effort, its role, what started it, its own worktree and branch, the task it got, the subagents it started, and its steps. A question it waits on shows in full. A tap on what started it, or on a subagent it started, opens that one.
+- A time over an hour reads in hours, such as “2 h 4 min”, and a count groups its digits, such as “1,284 tool uses”.
 
 ### Fixed
 
