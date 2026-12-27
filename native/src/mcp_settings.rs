@@ -246,6 +246,7 @@ fn form_card(s: &Comet, form: &Form, k: &Kit) -> El {
     let cancel = small_button("Cancel").variant(ButtonVariant::Ghost).on_press(|s: &mut Comet| s.close_mcp_form()).build(k);
     col()
         .key("mcp-form")
+        .on_escape(|s: &mut Comet, _| s.close_mcp_form())
         .w_full()
         .gap(16.0)
         .px(20.0)

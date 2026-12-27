@@ -163,7 +163,7 @@ fn device_row(s: &Comet, device: &ApprovedDevice, k: &Kit) -> El {
     let (left, right) = if page.editing.as_deref() == Some(device.id.as_str()) {
         let edit = s.settings.fields.get(RENAME_NAME).cloned().unwrap_or_else(|| TextEdit::new(&device.name));
         let (id_a, id_b) = (device.id.clone(), device.id.clone());
-        let left = name_input(&edit, "Rename device", &device.name, RENAME_NAME, move |s, _| s.save_device_rename(id_a.clone()), k);
+        let left = name_input(&edit, "Rename device", &device.name, RENAME_NAME, move |s, _| s.save_device_rename(id_a.clone()), k).on_escape(|s: &mut Comet, _| s.cancel_device_rename());
         let right = row().gap(4.0).items_center()
             .child(small_button("Save").variant(ButtonVariant::Contrast).on_press(move |s: &mut Comet| s.save_device_rename(id_b.clone())).build(k))
             .child(small_button("Cancel").variant(ButtonVariant::Ghost).on_press(|s: &mut Comet| s.cancel_device_rename()).build(k));

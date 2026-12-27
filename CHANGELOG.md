@@ -121,6 +121,8 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - If your Antigravity account does not allow a permission mode, the message calls the mode by its name in the picker, such as Full access.
 - Antigravity's plan usage clears as soon as Comet sees that you are signed out, as with Claude Code and Codex.
 - On the Mac, Comet asks before it removes a plugin or a skill, or deletes a command or a group of commands. Stop now on the Core page says how many running turns it ends, and asks first. Escape or a click elsewhere takes the question back.
+- On the Mac, a text setting saves when you leave its field, not only when you press Enter. It also saves if you close Settings or switch the page, and if the core goes away it saves once the core is back. The fields that install a plugin or a skill still wait for Enter or the button.
+- On the Mac, Escape in Settings closes the open question or form first, and Settings only when none is open. The Projects page says when there are no projects yet.
 
 ## 0.7.1
 

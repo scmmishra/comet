@@ -5,10 +5,12 @@ use crate::format;
 use crate::models::{effort_label, permission, permission_for, permission_modes};
 use crate::protocol::{AgentDefaults, AgentInfo, AgentState, AgentVersion, ClientMessage, ColorTheme, PluginKind, PluginListing, ProjectSettings, SkillListing, ThemeChoice};
 use crate::shell::Comet;
-use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, col, el, icon, row, text};
+use rune::{El, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{Badge, BadgeVariant, ButtonVariant, IconButton, IconButtonVariant, Kit, SegmentedControl, Select, Spinner, Switch, TextInput};
 use rune_theme_opencode::icons as ic;
 use serde_json::json;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 pub const PAGES: [(&str, &str, &rune::Icon); 8] = [
     ("providers", "Providers", &ic::PROVIDERS),
@@ -36,12 +38,28 @@ const NAV_HOVER: rune::Anim = rune::Anim::new(rune::Curve::tween(0.12, rune::Eas
 const FONT_SIZES: std::ops::RangeInclusive<u32> = 11..=20;
 const PROJECT_COLORS: [&str; 9] = ["orange", "yellow", "cyan", "green", "red", "pink", "blue", "purple", "gray"];
 
+type Save = Rc<dyn Fn(&mut Comet, String)>;
+
+/// The text of a setting, from the first key in its field.
+struct Draft {
+    edit: TextEdit,
+    saved: String,
+    save: Save,
+}
+
+impl Draft {
+    fn unsaved(&self) -> bool {
+        self.edit.text != self.saved
+    }
+}
+
 #[derive(Default)]
 pub struct SettingsUi {
     open_select: Option<String>,
     agent: Option<String>,
     icon_picker: Option<String>,
-    pub(crate) fields: std::collections::HashMap<String, TextEdit>,
+    drafts: HashMap<String, Draft>,
+    pub(crate) fields: HashMap<String, TextEdit>,
     plugins: Option<Vec<PluginListing>>,
     plugin_busy: Option<String>,
     install_link: Option<String>,
@@ -55,7 +73,7 @@ pub struct SettingsUi {
 impl Comet {
     pub fn open_settings(&mut self, page: &str) {
         if self.workspace.settings_page.is_none() {
-            self.settings = SettingsUi::default();
+            self.reset_settings();
         }
         self.edit(|w| w.settings_page = Some(page.to_owned()));
         self.settings.open_select = None;
@@ -132,7 +150,25 @@ impl Comet {
 
     pub fn close_settings(&mut self) {
         self.edit(|w| w.settings_page = None);
-        self.settings = SettingsUi::default();
+        self.reset_settings();
+    }
+
+    fn reset_settings(&mut self) {
+        let mut drafts = std::mem::take(&mut self.settings.drafts);
+        drafts.retain(|_, draft| draft.unsaved());
+        self.settings = SettingsUi { drafts, ..SettingsUi::default() };
+    }
+
+    /// With no core to take it, the text waits for one, and for that core's settings: a project is saved whole,
+    /// so an old copy would undo what another client changed.
+    fn save_draft(&mut self, key: &str) {
+        if !self.caught_up() {
+            return;
+        }
+        let Some(draft) = self.settings.drafts.get_mut(key).filter(|draft| draft.unsaved()) else { return };
+        draft.saved = draft.edit.text.clone();
+        let (save, typed) = (draft.save.clone(), draft.edit.text.trim().to_owned());
+        save(self, typed);
     }
 
     pub fn set_theme(&self, theme: &str) {
@@ -163,6 +199,14 @@ impl Comet {
 
     fn toggle_select(&mut self, key: &str) {
         self.settings.open_select = if self.settings.open_select.as_deref() == Some(key) { None } else { Some(key.to_owned()) };
+    }
+}
+
+/// Saves each text the user typed and left.
+pub fn poll(s: &mut Comet, tx: &Tx) {
+    let left: Vec<String> = s.settings.drafts.keys().filter(|key| !tx.focus_within(key)).cloned().collect();
+    for key in left {
+        s.save_draft(&key);
     }
 }
 
@@ -226,13 +270,7 @@ pub fn screen(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
         .focusable(true)
         .tab_index(-1)
         .no_focus_ring()
-        .on_key(|s: &mut Comet, event: &KeyEvent, _| {
-            if event.key == Key::Escape {
-                s.close_settings();
-                return true;
-            }
-            false
-        })
+        .on_escape(|s: &mut Comet, _| s.close_settings())
         .child(row().w_full().max_w(1048.0).h_full().child(sidebar).child(content))
 }
 
@@ -285,20 +323,28 @@ pub(crate) fn title(k: &Kit, words: &str) -> El {
     text(words.to_owned()).font(crate::theme::medium(13.0)).color(k.c.text_base)
 }
 
+fn text_box(edit: &TextEdit, placeholder: &str, label: &str) -> TextInput {
+    TextInput::new(edit).placeholder(placeholder).label(label).width(Some(220.0)).spellcheck(false)
+}
+
+fn install_field(s: &Comet, k: &Kit, key: &'static str, placeholder: &str, label: &str, install: fn(&mut Comet)) -> El {
+    let edit = s.settings.fields.get(key).cloned().unwrap_or_default();
+    text_box(&edit, placeholder, label).on_edit(move |s: &mut Comet| s.settings.fields.entry(key.into()).or_default()).on_submit(move |s: &mut Comet, _| install(s)).build(k)
+}
+
+fn drafted(s: &Comet, key: &str, saved: &str) -> TextEdit {
+    s.settings.drafts.get(key).map_or_else(|| TextEdit::new(saved), |draft| draft.edit.clone())
+}
+
+fn draft(key: &str, saved: String, save: impl Fn(&mut Comet, String) + 'static) -> impl Fn(&mut Comet) -> &mut TextEdit + 'static {
+    let (key, save): (String, Save) = (key.to_owned(), Rc::new(save));
+    move |s: &mut Comet| &mut s.settings.drafts.entry(key.clone()).or_insert_with(|| Draft { edit: TextEdit::new(saved.clone()), saved: saved.clone(), save: save.clone() }).edit
+}
+
 fn field(s: &Comet, k: &Kit, key: String, saved: String, placeholder: &str, label: &str, save: impl Fn(&mut Comet, String) + 'static) -> El {
-    let edit = s.settings.fields.get(&key).cloned().unwrap_or_else(|| TextEdit::new(saved.clone()));
-    let draft = key.clone();
-    TextInput::new(&edit)
-        .placeholder(placeholder)
-        .label(label)
-        .width(Some(220.0))
-        .spellcheck(false)
-        .on_edit(move |s: &mut Comet| s.settings.fields.entry(draft.clone()).or_insert_with(|| TextEdit::new(saved.clone())))
-        .on_submit(move |s: &mut Comet, _| {
-            let typed = s.settings.fields.get(&key).map(|e| e.text.trim().to_owned()).unwrap_or_default();
-            save(s, typed);
-        })
-        .build(k)
+    let edit = drafted(s, &key, &saved);
+    let submitted = key.clone();
+    text_box(&edit, placeholder, label).on_edit(draft(&key, saved, save)).on_submit(move |s: &mut Comet, _| s.save_draft(&submitted)).build(k).key(key)
 }
 
 fn select(s: &Comet, k: &Kit, layer: &mut Vec<El>, key: &str, options: &[(String, String)], current: &str, pick: impl Fn(&mut Comet, &str) + Clone + 'static) -> El {
@@ -513,13 +559,13 @@ fn appearance(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
         setting(
             k,
             title(k, "Interface font"),
-            Some("The font for everything but code. Leave it empty for macOS's own. Enter saves it.".into()),
+            Some("The font for everything but code. Leave it empty for macOS's own.".into()),
             Some(field(s, k, "uiFont".into(), settings.appearance.ui_font.clone(), "System", "Interface font", |s, typed| s.update_settings(json!({ "appearance": { "uiFont": typed } })))),
         ),
         setting(
             k,
             title(k, "Code font"),
-            Some("The font for code, diffs and terminals. Leave it empty for macOS's own. Enter saves it.".into()),
+            Some("The font for code, diffs and terminals. Leave it empty for macOS's own.".into()),
             Some(field(s, k, "codeFont".into(), settings.appearance.code_font.clone(), "System Mono", "Code font", |s, typed| s.update_settings(json!({ "appearance": { "codeFont": typed } })))),
         ),
     ];
@@ -575,13 +621,14 @@ fn projects(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
         section_with(
             heading,
             list(k, vec![
-                setting(k, title(k, "Name"), Some("Leave it empty to use the folder's name. Enter saves it.".into()), Some(name)),
-                setting(k, title(k, "Color"), Some("The colour of the project's letter, when it has no icon.".into()), Some(swatches)),
+                setting(k, title(k, "Name"), Some("Leave it empty to use the folder's name.".into()), Some(name)),
+                setting(k, title(k, "Color"), Some("The color of the project's letter, when it has no icon.".into()), Some(swatches)),
                 setting(k, title(k, "Icon"), Some("An image from the project, such as its logo or favicon.".into()), Some(icon_picker(s, dir, settings.icon.as_deref(), k, layer))),
             ]),
         )
     });
-    col().w_full().child(header(k, "Projects", "How each project shows in tabs and menus.")).child(body(sections.collect()))
+    let empty = dirs.is_empty().then(|| text("No projects yet.").font(crate::theme::text(13.0)).color(k.c.text_faint));
+    col().w_full().child(header(k, "Projects", "How each project shows in tabs and menus.")).child(body(sections.chain(empty).collect()))
 }
 
 fn skills(s: &Comet, k: &Kit) -> El {
@@ -589,7 +636,7 @@ fn skills(s: &Comet, k: &Kit) -> El {
     let busy = job.is_some();
     let installing = matches!(job, Some(ClientMessage::SkillAdd { .. }));
     let install = working_button(k, "Install", "Installing", installing, busy, ButtonVariant::Contrast).on_press(|s: &mut Comet| s.install_skill()).build(k);
-    let source = field(s, k, SKILL_SOURCE.into(), String::new(), "owner/repo", "Skill source", |s, _| s.install_skill());
+    let source = install_field(s, k, SKILL_SOURCE, "owner/repo", "Skill source", Comet::install_skill);
     let install_row = setting(
         k,
         title(k, "Install skills"),
@@ -766,7 +813,7 @@ fn agent_slot(s: &Comet, skill: &SkillListing, agent: &str, agent_name: &str, k:
 fn plugins(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
     let busy = s.settings.plugin_busy.is_some();
     let install = crate::theme::small_button("Install").variant(ButtonVariant::Contrast).disabled(busy).on_press(|s: &mut Comet| s.install_plugin()).build(k);
-    let source = field(s, k, PLUGIN_SOURCE.into(), String::new(), "github:owner/repo", "Plugin source", |s, _| s.install_plugin());
+    let source = install_field(s, k, PLUGIN_SOURCE, "github:owner/repo", "Plugin source", Comet::install_plugin);
     let caution = s.settings.install_link.as_ref().map(|source| {
         format!("A link asked Comet to install {source}. A plugin runs code as you, so install it only if you trust where it comes from.")
     });
@@ -903,47 +950,41 @@ fn runs_in(s: &Comet, plugin: &PluginListing, busy: bool, k: &Kit) -> El {
 fn plugin_setting(s: &Comet, plugin: &PluginListing, wanted: &crate::protocol::PluginSetting, busy: bool, k: &Kit, layer: &mut Vec<El>) -> El {
     let (name, key) = (plugin.name.clone(), wanted.key.clone());
     let value = plugin.values.get(&wanted.key);
-    let save = move |s: &mut Comet, value: serde_json::Value| {
-        let message = ClientMessage::PluginSetting { name: name.clone(), key: key.clone(), value };
-        s.manage_plugins("Saving…", message);
-    };
+    let message = move |value: serde_json::Value| ClientMessage::PluginSetting { name: name.clone(), key: key.clone(), value };
+    // Not through `manage_plugins`: the click that leaves the field may be on a button that `busy` would turn off.
+    let save_text = { let message = message.clone(); move |s: &mut Comet, typed: String| s.tell(message(typed.into())) };
     let label = if wanted.required { format!("{} (required)", wanted.title) } else { wanted.title.clone() };
     let missing = plugin.missing.contains(&wanted.key);
     let heading = text(label.clone()).font(crate::theme::medium(13.0)).color(if missing { k.c.text_accent } else { k.c.text_base });
-    let draft = format!("plugin-setting:{}:{}", plugin.name, wanted.key);
+    let draft_key = format!("plugin-setting:{}:{}", plugin.name, wanted.key);
     let shown = value.and_then(|v| v.as_str()).unwrap_or_default().to_owned();
     match wanted.kind.as_str() {
         "boolean" => {
             let on = value.and_then(|v| v.as_bool()).unwrap_or(false);
-            let control = Switch::new(on).web().label(label).hide_label().disabled(busy).on_toggle(move |s: &mut Comet| save(s, (!on).into())).build(k);
+            let control = Switch::new(on).web().label(label).hide_label().disabled(busy).on_toggle(move |s: &mut Comet| s.manage_plugins("Saving…", message((!on).into()))).build(k);
             setting(k, heading, wanted.description.clone(), Some(control))
         }
         "select" => {
             let options: Vec<(String, String)> = wanted.options.iter().map(|o| (o.clone(), o.clone())).collect();
-            let control = select(s, k, layer, &draft, &options, &shown, move |s: &mut Comet, picked: &str| save(s, picked.into()));
+            let control = select(s, k, layer, &draft_key, &options, &shown, move |s: &mut Comet, picked: &str| s.manage_plugins("Saving…", message(picked.into())));
             setting(k, heading, wanted.description.clone(), Some(control))
         }
         "text" => {
-            let edit = s.settings.fields.get(&draft).cloned().unwrap_or_else(|| TextEdit::new(shown.clone()));
-            let (edit_key, submit_key) = (draft.clone(), draft.clone());
+            let edit = drafted(s, &draft_key, &shown);
+            let submitted = draft_key.clone();
             let area = rune_kit::TextArea::new(&edit)
                 .label(label)
                 .width(None)
                 .auto_grow(3, 10)
-                .disabled(busy)
-                .on_edit(move |s: &mut Comet| s.settings.fields.entry(edit_key.clone()).or_insert_with(|| TextEdit::new(shown.clone())))
-                .on_submit(move |s: &mut Comet, _| {
-                    let typed = s.settings.fields.get(&submit_key).map(|e| e.text.trim().to_owned()).unwrap_or_default();
-                    save(s, typed.into());
-                })
-                .build(k);
-            let description = [wanted.description.as_deref(), Some("⌘Enter saves.")].into_iter().flatten().collect::<Vec<_>>().join(" ");
-            col().w_full().gap(10.0).py(18.0).child(setting(k, heading, Some(description), None).py(0.0)).child(area)
+                .on_edit(draft(&draft_key, shown, save_text))
+                .on_submit(move |s: &mut Comet, _| s.save_draft(&submitted))
+                .build(k)
+                .key(draft_key);
+            col().w_full().gap(10.0).py(18.0).child(setting(k, heading, wanted.description.clone(), None).py(0.0)).child(area)
         }
         _ => {
-            let control = field(s, k, draft, shown, "", &label, move |s, typed| save(s, typed.into()));
-            let description = [wanted.description.as_deref(), Some("Enter saves.")].into_iter().flatten().collect::<Vec<_>>().join(" ");
-            setting(k, heading, Some(description), Some(control))
+            let control = field(s, k, draft_key, shown, "", &label, save_text);
+            setting(k, heading, wanted.description.clone(), Some(control))
         }
     }
 }
@@ -1126,5 +1167,244 @@ mod tests {
         let widths = crate::shell::select_label_widths(s, "follow-ups");
         assert_eq!(widths.len(), 2);
         assert!(widths.iter().all(|w| *w > 0.0), "each choice's label draws: {widths:?}");
+    }
+
+    use crate::keyboard::tests::{click, get, message, press, run, settle, type_words, window};
+    use rune::{Key, Runtime};
+
+    type Way = (&'static str, fn(&mut Runtime<Comet>));
+
+    fn on_page(page: &str) -> Runtime<Comet> {
+        let mut rt = window();
+        rt.update(|s, _| s.open_settings(page));
+        settle(&mut rt);
+        let setting = |key: &str, title: &str, kind: &str| json!({ "key": key, "title": title, "type": kind });
+        let plugin = json!({ "name": "reviews", "kind": "installed", "source": "github:a/reviews", "everywhere": true, "projects": [], "settings": [setting("repo", "Repository", "string"), setting("context", "Extra context", "text"), setting("drafts", "Show drafts", "boolean")], "values": {}, "missing": [] });
+        get(&mut rt, message(json!({ "type": "plugins", "plugins": [plugin] })));
+        rt
+    }
+
+    fn press_on(rt: &mut Runtime<Comet>, label: &str) {
+        let place = |rt: &Runtime<Comet>| rt.elements().into_iter().rev().find(|e| !e.inert && !e.exiting && e.label.as_deref() == Some(label)).unwrap_or_else(|| panic!("{label} shows")).rect;
+        if place(rt)[1] > 700.0 {
+            rt.wheel(700.0, 500.0, -400.0);
+            settle(rt);
+        }
+        let [x, y, w, h] = place(rt);
+        rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        settle(rt);
+        rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        settle(rt);
+    }
+
+    fn typing(page: &str, field: &str, words: &str) -> Runtime<Comet> {
+        let mut rt = on_page(page);
+        press_on(&mut rt, field);
+        type_words(&mut rt, words);
+        assert!(saves(&rt).is_empty(), "{field}: nothing is saved while the user types");
+        rt
+    }
+
+    fn saves(rt: &Runtime<Comet>) -> Vec<serde_json::Value> {
+        rt.state.sent().into_iter().filter(|m| ["settings.update", "plugin.setting", "plugin.add", "skill.add"].contains(&m["type"].as_str().unwrap())).collect()
+    }
+
+    fn text_settings() -> [(&'static str, &'static str, serde_json::Value); 5] {
+        [
+            ("appearance", "Interface font", json!({ "type": "settings.update", "change": { "appearance": { "uiFont": "Ava" } } })),
+            ("appearance", "Code font", json!({ "type": "settings.update", "change": { "appearance": { "codeFont": "Ava" } } })),
+            ("projects", "Project name", json!({ "type": "settings.update", "change": { "project": { "dir": "/code/y", "settings": { "name": "Ava" } } } })),
+            ("plugins", "Repository", json!({ "type": "plugin.setting", "name": "reviews", "key": "repo", "value": "Ava" })),
+            ("plugins", "Extra context", json!({ "type": "plugin.setting", "name": "reviews", "key": "context", "value": "Ava" })),
+        ]
+    }
+
+    #[test]
+    fn a_text_setting_saves_once_however_the_user_leaves_its_field() {
+        let ways: [Way; 8] = [
+            ("Enter", |rt| press(rt, Key::Enter)),
+            ("Tab", |rt| press(rt, Key::Tab)),
+            ("a click elsewhere", |rt| {
+                rt.pointer_down(1200.0, 780.0);
+                rt.pointer_up(1200.0, 780.0);
+                settle(rt);
+            }),
+            ("another page", |rt| click(rt, "settings-core")),
+            ("Back", |rt| click(rt, "settings-back")),
+            ("Escape", |rt| press(rt, Key::Escape)),
+            ("a tab", |rt| click(rt, "tab-u")),
+            ("⌘W", |rt| run(rt, crate::shell::commands::close_tab)),
+        ];
+        for (page, field, expected) in text_settings() {
+            for (way, leave) in ways {
+                let mut rt = typing(page, field, "Ava");
+                leave(&mut rt);
+                assert_eq!(saves(&rt), std::slice::from_ref(&expected), "{field}: {way}");
+                rt.update(|s, _| s.close_settings());
+                rt.update(|s, _| s.open_settings(page));
+                settle(&mut rt);
+                assert!(saves(&rt).is_empty(), "{field}: {way} saves it once");
+            }
+        }
+    }
+
+    #[test]
+    fn a_field_left_as_it_was_saves_nothing() {
+        for (page, field, _) in text_settings() {
+            let mut rt = on_page(page);
+            press_on(&mut rt, field);
+            press(&mut rt, Key::Left);
+            type_words(&mut rt, "a");
+            press(&mut rt, Key::Backspace);
+            press(&mut rt, Key::Enter);
+            click(&mut rt, "settings-core");
+            assert!(saves(&rt).is_empty(), "{field}");
+        }
+    }
+
+    #[test]
+    fn text_typed_as_the_connection_goes_saves_when_the_core_is_back() {
+        let ways: [(&str, bool); 2] = [("Settings stay open", true), ("a tab closes Settings", false)];
+        for (page, field, expected) in text_settings() {
+            for (way, open) in ways {
+                let mut rt = typing(page, field, "Ava");
+                get(&mut rt, Event::Reconnecting { reason: "restarting".into(), attempt: 1 });
+                if !open {
+                    click(&mut rt, "tab-u");
+                }
+                assert!(saves(&rt).is_empty(), "{field}, {way}: no core takes it");
+                back(&mut rt, json!({}));
+                if open {
+                    assert!(saves(&rt).is_empty(), "{field} has the keyboard again, with its text");
+                    click(&mut rt, "settings-core");
+                }
+                assert_eq!(saves(&rt), std::slice::from_ref(&expected), "{field}, {way}");
+            }
+        }
+    }
+
+    #[test]
+    fn enter_before_the_core_s_settings_are_here_keeps_the_text_to_save_later() {
+        for (page, field, expected) in text_settings() {
+            let mut rt = typing(page, field, "Ava");
+            for event in [Event::Reconnecting { reason: "restarting".into(), attempt: 1 }, Event::Ready(crate::shell::local_core())] {
+                get(&mut rt, event);
+                press(&mut rt, Key::Enter);
+                assert!(saves(&rt).is_empty(), "{field}: no settings from this core yet");
+            }
+            back(&mut rt, json!({}));
+            click(&mut rt, "settings-core");
+            assert_eq!(saves(&rt), [expected], "{field}");
+        }
+    }
+
+    fn back(rt: &mut Runtime<Comet>, projects: serde_json::Value) {
+        get(rt, Event::Ready(crate::shell::local_core()));
+        assert!(saves(rt).is_empty(), "the core's settings come first");
+        get(rt, message(json!({ "type": "settings", "settings": { "appearance": { "theme": "dark", "fontSize": 14 }, "threads": { "agent": "claude", "followUp": "steer" }, "agents": {}, "projects": projects } })));
+        let tabs = rt.state.workspace.tabs.clone();
+        get(rt, Event::Message(CoreMessage::Tabs { tabs, active: Some("t".into()) }));
+    }
+
+    #[test]
+    fn a_name_that_waited_for_the_core_keeps_the_color_another_client_set_meanwhile() {
+        let mut rt = typing("projects", "Project name", "Ava");
+        get(&mut rt, Event::Reconnecting { reason: "restarting".into(), attempt: 1 });
+        click(&mut rt, "tab-u");
+        back(&mut rt, json!({ "/code/y": { "color": "green" } }));
+        assert_eq!(saves(&rt), [json!({ "type": "settings.update", "change": { "project": { "dir": "/code/y", "settings": { "name": "Ava", "color": "green" } } } })]);
+    }
+
+    #[test]
+    fn a_plugin_switch_works_on_the_click_that_leaves_a_text_field() {
+        let mut rt = typing("plugins", "Repository", "Ava");
+        press_on(&mut rt, "Show drafts");
+        let keys: Vec<_> = saves(&rt).into_iter().map(|m| m["key"].clone()).collect();
+        assert_eq!(keys, ["repo", "drafts"]);
+    }
+
+    #[test]
+    fn an_install_field_waits_for_enter_or_its_button() {
+        for (page, field, kind) in [("plugins", "Plugin source", "plugin.add"), ("skills", "Skill source", "skill.add")] {
+            for how in ["Enter", "Install"] {
+                let mut rt = typing(page, field, "a/b");
+                click(&mut rt, "settings-core");
+                click(&mut rt, &format!("settings-{page}"));
+                assert!(saves(&rt).is_empty(), "{field}: leaving installs nothing");
+                press_on(&mut rt, if how == "Enter" { field } else { how });
+                if how == "Enter" {
+                    press(&mut rt, Key::Enter);
+                }
+                assert_eq!(saves(&rt), [json!({ "type": kind, "source": "a/b" })], "{field}: {how}");
+            }
+        }
+    }
+
+    #[test]
+    fn escape_closes_an_open_form_before_settings_whatever_has_the_keyboard() {
+        let mcp: Way = ("mcp", |rt| rt.update(|s, _| s.open_mcp_form(None)));
+        let rename: Way = ("devices", |rt| {
+            let state = json!({ "type": "devices.state", "state": { "enabled": false, "stayAwakePluggedIn": false, "listening": false, "port": 1, "addresses": [], "tailscale": { "available": false, "ips": [] }, "devices": [{ "id": "d1", "name": "iPad", "addedAt": 1.0, "connected": false }] } });
+            get(rt, message(state));
+            press_on(rt, "Rename iPad");
+        });
+        for (page, open) in [mcp, rename] {
+            let field = if page == "mcp" { "Name" } else { "Rename device" };
+            for in_field in [true, false] {
+                let mut rt = on_page(page);
+                open(&mut rt);
+                settle(&mut rt);
+                if in_field {
+                    press_on(&mut rt, field);
+                } else {
+                    rt.update(|_, tx| tx.blur());
+                }
+                let shows = |rt: &Runtime<Comet>| rt.elements().iter().any(|e| !e.exiting && e.label.as_deref() == Some(field));
+                assert!(shows(&rt));
+                press(&mut rt, Key::Escape);
+                assert!(!shows(&rt), "{page}, in the field: {in_field}");
+                assert_eq!(rt.state.workspace.settings_page.as_deref(), Some(page), "in the field: {in_field}");
+                press(&mut rt, Key::Escape);
+                assert_eq!(rt.state.workspace.settings_page, None, "{page}, in the field: {in_field}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_form_on_another_page_does_not_take_escape() {
+        let mut rt = on_page("mcp");
+        rt.update(|s, _| s.open_mcp_form(None));
+        click(&mut rt, "settings-core");
+        press(&mut rt, Key::Escape);
+        assert_eq!(rt.state.workspace.settings_page, None);
+    }
+
+    #[test]
+    fn an_open_form_keeps_its_text_through_another_page_and_a_lost_connection() {
+        let mut rt = on_page("mcp");
+        rt.update(|s, _| s.open_mcp_form(None));
+        settle(&mut rt);
+        press_on(&mut rt, "Name");
+        type_words(&mut rt, "linear");
+        click(&mut rt, "settings-core");
+        click(&mut rt, "settings-mcp");
+        get(&mut rt, Event::Reconnecting { reason: "restarting".into(), attempt: 1 });
+        press(&mut rt, Key::Escape);
+        get(&mut rt, Event::Ready(crate::shell::local_core()));
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("linear")), "the name is still there");
+    }
+
+    #[test]
+    fn the_projects_page_says_when_there_are_none() {
+        let texts = |rt: &Runtime<Comet>| rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>();
+        let mut rt = on_page("projects");
+        assert!(!texts(&rt).contains(&"No projects yet.".to_owned()));
+        assert!(texts(&rt).iter().any(|t| t.contains("color of the project's letter")));
+        rt.update(|s, _| {
+            s.edit(|w| w.tabs.clear());
+            s.open_settings("projects");
+        });
+        settle(&mut rt);
+        assert!(texts(&rt).contains(&"No projects yet.".to_owned()));
     }
 }

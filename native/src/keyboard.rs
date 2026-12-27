@@ -119,7 +119,6 @@ pub fn on_key(s: &mut Comet, event: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     match &event.key {
-        Key::Escape if s.workspace.settings_page.is_some() => s.close_settings(),
         _ if tx.focused().is_some() => return false,
         Key::Escape => return s.workspace.active.clone().is_some_and(|tab| s.escape(&tab, tx.key_repeat())),
         // A key that types gives the composer the keyboard, so one still held here picked an answer.

@@ -375,8 +375,9 @@ impl Comet {
         !matches!(self.status, CoreState::Reconnecting { .. } | CoreState::Incompatible(_) | CoreState::Failed(_) | CoreState::Stopped)
     }
 
-    // A tab opened offline would be lost when the core's tab list comes back, so it waits for that list.
-    pub fn can_open_asked(&self) -> bool {
+    // Whether this connection's settings and tabs are here. The core sends the settings first. A tab opened
+    // before would be lost when the core's tab list comes.
+    pub fn caught_up(&self) -> bool {
         self.workspace.restored() && !self.workspace.awaiting_core_tabs && self.core_reachable()
     }
 
@@ -719,6 +720,7 @@ pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     crate::tab_bar::follow_active(s, tx);
     crate::panel::follow_active(s, tx);
     crate::keyboard::poll(s, tx);
+    crate::settings::poll(s, tx);
     crate::window_frame::poll(s, tx);
     crate::appearance::poll(s, tx);
     crate::panes::poll(s, tx);
