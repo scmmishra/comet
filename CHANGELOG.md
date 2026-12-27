@@ -125,6 +125,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On the Mac, Escape in Settings closes the open question or form first, and Settings only when none is open. The Projects page says when there are no projects yet.
 - On the Mac, the ⌘K menu can reopen a closed tab and go to the terminal, and names shortcuts as the menu bar does. “Open setup…” and “Open panel…” show only when there is one to open. “Change theme…” is now “Change mode…”, the name Settings uses, and typing “theme” still finds it.
 - On the Mac, pointing at a tab title that is cut off shows all of it. The Add images, Send and Stop buttons have tooltips.
+- When a thread is about to move into a worktree, a file its agent opens comes from that worktree. Before, it came from the old folder.
 
 ## 0.7.1
 

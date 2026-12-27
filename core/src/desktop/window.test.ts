@@ -5063,7 +5063,7 @@ test("a tab that leaves a shared thread for a plugin's leaves the queue to the t
   expect(claude.calls).toEqual(["send Go", "send Later"])
 })
 
-test("open_diff reads the checkout the session works in, and shows it in the tab in front", async () => {
+test("open_file and open_diff read the checkout the session works in or is to move to, and show it in the tab in front", async () => {
   const { repo, worktree, agent, window, sent, tools: sessions, tabIn } = openInRepo()
   await send(window, "a", "Go")
   const tabs = [tabIn(repo.dir), { ...tabIn(worktree), id: "b" }]
@@ -5084,6 +5084,12 @@ test("open_diff reads the checkout the session works in, and shows it in the tab
 
   await tools.call("move_to_worktree", { path: worktree }, signal)
   await shows(join(worktree, "fix.txt"))
+  for (const path of ["a.txt", "fix.txt"]) {
+    await tools.call("open_file", { path }, signal)
+    expect(sent.findLast((message) => message.type === "file.show")).toEqual({ type: "file.show", tabId: "b", path: join(worktree, path) })
+  }
+  await tools.call("open_file", { path: join(repo.dir, "a.txt") }, signal)
+  expect(sent.findLast((message) => message.type === "file.show")).toEqual({ type: "file.show", tabId: "b", path: join(repo.dir, "a.txt") })
 })
 
 test("removing a worktree leaves a session in another checkout and its queue alone", async () => {

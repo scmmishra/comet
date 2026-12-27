@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { encodePtyInput, encodePtyTaken, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
 import { statSync } from "node:fs"
+import { join } from "node:path"
 import { startWireWorld, type WireTestWorld } from "./harness"
 
 let world: WireTestWorld | undefined
@@ -281,6 +282,27 @@ describe("Wire Protocol v2 black-box suite", () => {
     await client.waitFor(() => !client.tab("t1").busy, 5000, "open_file turn idle")
     client.assertConsistent("t1")
   }, 15_000)
+
+  test("open_file opens a file from the worktree the thread is about to move to", async () => {
+    world = await startWireWorld({ "README.md": "# Hello\n" })
+    const side = join(world.repoDir, "..", "side"), project = world.repoDir
+    world.git("worktree", "add", "-b", "side", side)
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project, agent: "codex" })], active: "t1" })
+    const call = async (tool: string, args: Record<string, unknown>) => {
+      client.send({ type: "session.send", tabId: "t1", text: `[call-mcp ${tool} ${JSON.stringify(args)}]` })
+      await client.waitFor(() => !client.tab("t1").busy && textMessages(client.tab("t1").items).some((t) => t.done && t.text.includes(`MCP:${tool}:`)), 8000, tool)
+    }
+    // A task that runs holds the move past the end of the turn that asked for it.
+    await call("delegate", { agent: "codex", task: "[slow]", title: "Look", mode: "async" })
+    await call("move_to_worktree", { path: side })
+    await call("open_file", { path: "README.md", line: 1 })
+    const fresh = await world.connect()
+    await fresh.waitFor(() => fresh.tabs.length > 0, 5000, "tabs")
+    expect(fresh.tabs[0]!.project).toBe(project)
+    expect(client.fileShows.at(-1)).toEqual({ type: "file.show", tabId: "t1", path: join(side, "README.md"), line: 1 })
+  }, 20_000)
 
   test("Journey 7b: hands the visuals of a thread to the next agent as text", async () => {
     world = await startWireWorld({ "README.md": "# Hello\n" })
