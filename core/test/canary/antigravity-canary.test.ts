@@ -6,14 +6,17 @@ import { removeSessionFiles } from "../../src/drivers/antigravity/brain"
 import { APP_DATA, brainFolder, commandsPath, geminiHome, modelsPath, sessionLog } from "../../src/drivers/antigravity/home"
 import { ModelCache } from "../../src/drivers/antigravity/models"
 import type { AvailableCommand } from "../../src/drivers/antigravity/protocol"
-import { launchAntigravity } from "../../src/drivers/antigravity/runtime"
+import { askPathRuntime, launch, missingProblem, resolveRuntime } from "../../src/drivers/antigravity/runtime"
 import { AntigravitySession, antigravityHooks } from "../../src/drivers/antigravity/session"
 import { CommandCache } from "../../src/drivers/antigravity/skills"
 import { NULL_PRESENTER } from "../../src/engine/driver"
 import { skillFrontmatter } from "../../src/platform/frontmatter"
 import { gitRepo, tempFolder, until, useTempHome } from "../../src/test-support"
 
-const live = test.skipIf(process.env.COMET_LIVE_CANARY !== "1")
+const LIVE = process.env.COMET_LIVE_CANARY === "1", live = test.skipIf(!LIVE)
+// Comet's own agy is in the home that each case replaces.
+if (LIVE) await askPathRuntime()
+const runtime = LIVE ? resolveRuntime() : undefined
 const open: AntigravitySession[] = []
 afterEach(() => open.splice(0).forEach((session) => session.close()))
 
@@ -22,6 +25,7 @@ const skill = (folder: string, name: string, description: string) => put(join(fo
 
 /** A session of the installed agy in a home of its own. Its config folders are real ones, so Comet links none of the user's there. */
 function session(dir: string, idleMs?: number) {
+  if (!runtime) throw new Error(missingProblem())
   useTempHome()
   for (const folder of [join(geminiHome(), "config", "skills"), join(geminiHome(), APP_DATA, "skills")]) skill(folder, "comet-own", "Keeps this folder")
   for (const file of ["AGENTS.md", "GEMINI.md", "config/skills.json"]) put(join(geminiHome(), file), "{}\n")
@@ -32,7 +36,7 @@ function session(dir: string, idleMs?: number) {
     if (event.kind === "item" && event.item.type === "permission" && !event.item.answered) { const { requestId } = event.item; queueMicrotask(() => agent.answerPermission(requestId, "allow")) }
   }, { settings: { agent: "antigravity", model: "default", permissionMode: "default" }, onSessionId: (id) => void (seen.id = id) }, {
     ...antigravityHooks(host, new ModelCache(modelsPath), { clear: () => {} }), learnCommands: (_, listed) => void (seen.listed = listed), ...(idleMs ? { idleMs } : {}),
-    launch: (folder) => { const process = launchAntigravity(folder); void process.exited.then(() => seen.exits++); return process },
+    launch: (folder) => { const process = launch(runtime, folder); void process.exited.then(() => seen.exits++); return process },
   })
   open.push(agent)
   const said = () => events.flatMap((event) => (event.kind === "item" && event.item.type === "text" && event.item.done ? [event.item.text] : [])).join("\n")
