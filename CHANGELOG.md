@@ -128,6 +128,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On the Mac, a file opened at a line scrolls to that line, whether an agent or a link opens it. A Markdown file shows its source there, also if you had switched it to Preview.
 - On the Mac, a file that is opened again while it is in front shows its newest text at once. Before, it could show its old text until the turn ended.
 - When a thread is about to move into a worktree, a file its agent opens comes from that worktree. Before, it came from the old folder.
+- On iPhone and iPad, an `@` file search that got no answer is sent again after a reconnect. Before, it could say “Searching…” until you changed the text. A search that failed now says so, not “No files match”.
 
 ## 0.7.1
 

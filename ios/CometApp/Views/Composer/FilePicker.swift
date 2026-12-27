@@ -9,10 +9,18 @@ struct FilePicker: View {
     let selected: Int
     let onPick: (String) -> Void
 
+    private var emptyMessage: String {
+        switch results.state {
+        case .searching: "Searching…"
+        case .failed: "The file search failed. Keep typing to try again."
+        case .done: query.isEmpty ? "No files in \(projectName)" : "No files match “\(query)”"
+        }
+    }
+
     var body: some View {
         PickerList(selected: selected) {
             if results.paths.isEmpty {
-                PickerMessage(text: results.pending ? "Searching…" : query.isEmpty ? "No files in \(projectName)" : "No files match “\(query)”")
+                PickerMessage(text: emptyMessage)
             } else {
                 PickerHeader(title: "Files in \(projectName)")
                 ForEach(Array(results.paths.enumerated()), id: \.element) { index, path in

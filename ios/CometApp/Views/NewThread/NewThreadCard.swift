@@ -82,7 +82,7 @@ struct NewThreadCard: View {
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 8)
-            .task(id: draft.message.trigger) { triggers?.fetch() }
+            .task(id: triggers?.fetchKey) { triggers?.fetch() }
             .onChange(of: covered) { _, covered in focused = !covered }
         }
     }

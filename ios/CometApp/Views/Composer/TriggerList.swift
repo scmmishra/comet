@@ -65,7 +65,14 @@ struct TriggerList: View {
         }
     }
 
-    // The composer runs this each time the trigger changes.
+    struct FetchKey: Equatable {
+        let project: String
+        let trigger: ComposerTrigger?
+    }
+
+    var fetchKey: FetchKey { FetchKey(project: project, trigger: trigger) }
+
+    // The composer runs this each time `fetchKey` changes.
     func fetch() {
         guard let trigger else { return }
         switch trigger.kind {

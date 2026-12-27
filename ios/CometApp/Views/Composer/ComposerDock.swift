@@ -38,7 +38,7 @@ struct ComposerDock: View {
         .composerColumn()
         .padding(.top, 8)
         .padding(.bottom, 4)
-        .task(id: draft.wrappedValue.trigger) { triggers.fetch() }
+        .task(id: triggers.fetchKey) { triggers.fetch() }
     }
 
     private var glass: some View {
