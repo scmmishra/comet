@@ -4,6 +4,7 @@ import { isNewer } from "./versions"
 export const LATEST_RELEASE = "https://api.github.com/repos/scmmishra/comet/releases/latest"
 const RELEASE_PAGE = "https://github.com/scmmishra/comet/releases/tag/"
 const TAG = /^v(\d+\.\d+\.\d+)$/
+const SEMVER = /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/
 const HOUR_MS = 3_600_000
 const DAY_MS = 24 * HOUR_MS
 const TIMEOUT_MS = 10_000
@@ -14,6 +15,9 @@ export interface ReleaseSource {
   readonly timeoutMs?: number
   readonly now?: () => number
 }
+
+// After an update, an app may run beside a core from before it, which still finds the new version newer than itself.
+export const updateFor = (app: string, update: CoreUpdate | undefined) => (update && SEMVER.test(app) && !isNewer(update.version, app) ? undefined : update)
 
 /** Asks for the latest release now and then once a day, and tells `changed` when the update it knows changes. Returns what stops it. */
 export function watchReleases(installed: string, changed: (update: CoreUpdate | undefined) => void, { url, fetcher = fetch, timeoutMs = TIMEOUT_MS, now = Date.now }: ReleaseSource): () => void {

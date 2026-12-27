@@ -26,8 +26,7 @@ fn details(s: &Comet, k: &Kit, draining: bool) -> Vec<El> {
     if let Some(info) = s.core_info.as_ref().filter(|i| !i.core_version.is_empty()) {
         rows.push(value_row(k, "Version", format!("v{}", info.core_version)));
     }
-    // After an update, the app may run beside a core from before it, which still says the new version is out.
-    if let Some(update) = s.core_status.as_ref().and_then(|status| status.update.as_ref()).filter(|update| update.version != env!("CARGO_PKG_VERSION")) {
+    if let Some(update) = s.core_status.as_ref().and_then(|status| status.update.as_ref()) {
         let url = update.url.clone();
         let view = small_button("View release").variant(ButtonVariant::Contrast).on_press(move |s: &mut Comet, tx: &mut Tx| open_link(s, &url, tx)).build(k).key("core-update");
         rows.push(setting(k, title(k, &format!("Comet {} is out", update.version)), Some("Download it from its release page. Comet does not install it for you.".into()), Some(view)));
@@ -134,11 +133,6 @@ mod tests {
         click(&mut rt, "core-update");
         assert_eq!(rt.take_url_requests(), ["https://github.com/scmmishra/comet/releases/tag/v0.5.0"]);
 
-        get(&mut rt, status(json!({ "version": env!("CARGO_PKG_VERSION"), "url": "https://github.com/scmmishra/comet/releases/tag/v1" })));
-        assert!(rt.find("core-update").is_none(), "this app is that release, beside a core from before it");
-
-        get(&mut rt, status(json!({ "version": "0.5.0", "url": "https://github.com/scmmishra/comet/releases/tag/v0.5.0" })));
-        assert!(rt.find("core-update").is_some());
         get(&mut rt, status(serde_json::Value::Null));
         assert!(rt.find("core-update").is_none());
     }

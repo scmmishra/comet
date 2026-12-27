@@ -988,7 +988,7 @@ export interface PluginListing {
   readonly missing: readonly string[]
 }
 
-/** A release of Comet that is newer than the running core. `url` is its page. */
+/** A release of Comet that is newer than the running core and the app that gets it. `url` is its page. */
 export interface CoreUpdate {
   readonly version: string
   readonly url: string
