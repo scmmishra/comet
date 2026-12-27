@@ -84,7 +84,7 @@ export const CORE_MESSAGES = [
       { type: "question", id: "q1", requestId: "r2", questions: [{ header: "Scope", question: "Which form?", options: [{ label: "Login" }], multiSelect: false }, { id: "target", header: "Target", question: "Which form?", options: [], multiSelect: false }] },
       { type: "visual", id: "v1", title: "Slow queries", parts: [{ type: "markdown", text: "| Query | Calls |\n| :-- | --: |\n| users | 1200 |" }, { type: "actions", options: ["Fix the slowest"] }] },
       { type: "compaction", id: "c1", status: "done", preTokens: 180_000, postTokens: 32_000 },
-      { type: "text", id: "x0", text: "I will rewrite the", done: true, at: 1_700_000_030_000, interrupted: true },
+      { type: "text", id: "x0", text: "I will rewrite the", done: true, at: 1_700_000_030_000, interrupted: true, interruptedReason: "steered" },
       { type: "text", id: "x1", text: "Fixed it.", done: true, at: 1_700_000_060_000 },
       { type: "result", id: "r1", durationMs: 60_000, isError: false, stopped: true },
       { type: "error", id: "e1", message: "Rate limited" },

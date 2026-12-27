@@ -299,9 +299,6 @@ async function runTurn(thread: FakeThreadRecord, params: Record<string, unknown>
       notify("item/agentMessage/delta", { threadId: thread.id, turnId, itemId: msgId, delta: "Working..." })
       const outcome = await replyPromise.promise
       if (outcome === "interrupted") {
-        const doneMsg = { type: "agentMessage", id: msgId, text: "Working...", phase: null, completedAtMs: Date.now() }
-        items.push(doneMsg)
-        notify("item/completed", { threadId: thread.id, turnId, item: doneMsg })
         emitCompletedTurn(thread, turnId, items, startedAt, "interrupted")
         return
       }

@@ -130,6 +130,21 @@ struct ThreadRowsTests {
         #expect(session.lines[2].content == .group(label: "Running cargo test", kind: "command", running: true, thought: nil, open: true))
     }
 
+    @Test(arguments: [
+        ("", nil),
+        (#","interrupted":false"#, nil),
+        (#","interrupted":true"#, "Stopped"),
+        (#","interrupted":true,"interruptedReason":"steered""#, "Cut short by your message"),
+        (#","interrupted":true,"interruptedReason":"stopped""#, "Stopped"),
+        (#","interrupted":true,"interruptedReason":"failed""#, "Cut short by an error"),
+        (#","interrupted":true,"interruptedReason":"someday""#, "Stopped"),
+    ] as [(String, String?)])
+    func `a reply that was cut says why`(fields: String, words: String?) throws {
+        let json = #"{"type":"session.event","tabId":"t","event":{"kind":"item","item":{"type":"text","id":"a","text":"Half","done":true\#(fields)}}}"#
+        guard case .sessionEvent(_, .item(.text(_, _, _, _, let cut))) = try decode(json) else { Issue.record("Expected a reply"); return }
+        #expect(cut?.words == words)
+    }
+
     @Test func `lines above the newest finished compaction are summarized`() {
         let items = [user("u0"), tool("t0", "read", "Read"), text("a0"), .compaction(id: "c1", status: "done", preTokens: nil, postTokens: nil, error: nil), user("u1"), tool("t1", "read", "Read"), text("a1")]
         let rows: [ThreadRow] = [

@@ -146,6 +146,16 @@ extension TabSessionState {
     }
 }
 
+extension Interruption {
+    public var words: String {
+        switch self {
+        case .steered: "Cut short by your message"
+        case .failed: "Cut short by an error"
+        case .stopped, .unsaid: "Stopped"
+        }
+    }
+}
+
 extension ThreadItem {
     var stepLabel: String {
         switch self {

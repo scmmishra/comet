@@ -514,7 +514,7 @@ test("a steered message that cuts a streaming reply marks that reply as cut shor
 
   running.push(result("cut", { terminal_reason: "aborted_streaming" }))
   await until(() => s.items().some((item) => item.type === "text" && item.done))
-  expect(s.items().at(-1)).toMatchObject({ type: "text", id: "a1", text: "I will rewrite the", done: true, interrupted: true })
+  expect(s.items().at(-1)).toMatchObject({ type: "text", id: "a1", text: "I will rewrite the", done: true, interrupted: true, interruptedReason: "steered" })
 })
 
 test("a steered message that missed its turn keeps the tab busy for the next turn", async () => {
@@ -1538,7 +1538,7 @@ test("forceStop settles open requests, running subagents, compaction, and stream
   expect(s.session.forceStop()).toBe(true)
   expect(await pendingAsk).toMatchObject({ behavior: "deny" })
   expect(s.items().findLast((item) => item.id === "compaction:cmp-1")).toEqual({ type: "compaction", id: "compaction:cmp-1", status: "stopped" })
-  expect(s.items().findLast((item) => item.id === "txt-1")).toMatchObject({ type: "text", id: "txt-1", text: "Halfway", done: true, interrupted: true })
+  expect(s.items().findLast((item) => item.id === "txt-1")).toMatchObject({ type: "text", id: "txt-1", text: "Halfway", done: true, interrupted: true, interruptedReason: "stopped" })
   expect(s.events.findLast((e) => e.kind === "subagent.meta" && e.subagent.id === "sub-1")).toMatchObject({ subagent: { id: "sub-1", status: "stopped" } })
   expect(s.results().at(-1)).toMatchObject({ stopped: true })
   expect(s.session.busy).toBe(false)
@@ -1570,7 +1570,7 @@ test("result frame settles any open compaction or streaming reply left open when
   running.push(result("r-end", { terminal_reason: "aborted_streaming" }))
   await until(() => !s.session.busy)
   expect(s.items().findLast((item) => item.id === "compaction:cmp-2")).toEqual({ type: "compaction", id: "compaction:cmp-2", status: "failed" })
-  expect(s.items().findLast((item) => item.id === "txt-2")).toMatchObject({ type: "text", id: "txt-2", text: "Interrupted line", done: true, interrupted: true })
+  expect(s.items().findLast((item) => item.id === "txt-2")).toMatchObject({ type: "text", id: "txt-2", text: "Interrupted line", done: true, interrupted: true, interruptedReason: "failed" })
 })
 
 test("a run whose background subagent finishes after result (while idle) still waits for Claude's owed wake turn", async () => {

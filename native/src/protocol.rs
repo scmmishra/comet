@@ -849,6 +849,8 @@ pub enum ThreadItem {
         at: Option<f64>,
         #[serde(default)]
         interrupted: bool,
+        /// None if the core cannot say, as on a reply an older core saved.
+        interrupted_reason: Option<String>,
     },
     Thinking { id: String, text: Option<String>, kind: StepKind, label: String },
     Tool {
@@ -2200,6 +2202,7 @@ mod tests {
         let items = history.expect("a history fixture");
         assert!(matches!(&items[0], ThreadItem::User { steered: true, waiting: false, .. }));
         assert!(items.iter().any(|i| matches!(i, ThreadItem::User { steered: true, waiting: true, .. })));
+        assert!(items.iter().any(|i| matches!(i, ThreadItem::Text { interrupted: true, interrupted_reason: Some(why), .. } if why == "steered")));
         assert!(items.iter().any(|i| matches!(i, ThreadItem::Tool { kind: StepKind::Command, result: Some(_), .. })));
         assert!(items.iter().any(|i| matches!(i, ThreadItem::Tool { result: Some(r), .. } if r.is_error && r.stopped)));
         let rows = messages.iter().find_map(|m| match m {

@@ -302,7 +302,7 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
                 .children((!words.is_empty()).then(|| bubble(k, c.size, c.bubble_max, words, &marks)))
                 .child(message_meta(c, item.id(), words, message_actions(c, item.id(), words, images).into_iter().flatten()))
         }
-        ThreadItem::Text { text: words, done, interrupted, .. } => {
+        ThreadItem::Text { text: words, done, interrupted, interrupted_reason, .. } => {
             let copied = c.s.copied.key();
             let document = if *done { crate::reply::document(words) } else { crate::reply::arriving(words) };
             let tab = c.tab.to_owned();
@@ -312,7 +312,7 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
                 image.role("button").on_press(move |s: &mut Comet| s.view_reply_image(&tab, path.clone(), small.clone()))
             });
             let reply = crate::reply::interactive(document, c.tab, item.id(), None, copied, k).highlights(prose_marks(&marks, Part::Words)).style(theme::markdown(k, c.size)).selectable(true).build(k).selection_group(false);
-            let cut = interrupted.then(|| text("Cut short by your message").font(crate::theme::text(12.0)).color(k.c.text_faint));
+            let cut = interrupted.then(|| text(cut_words(interrupted_reason.as_deref())).font(crate::theme::text(12.0)).color(k.c.text_faint));
             col().w_full().gap(4.0).hover_group().child(reply).children(cut).children(done.then(|| message_meta(c, item.id(), words, [])))
         }
         ThreadItem::Compaction { status, pre_tokens, post_tokens, error, .. } => compaction_view(c, status, *pre_tokens, *post_tokens, error.as_deref()),
@@ -343,6 +343,14 @@ pub fn bubble(k: &Kit, size: f32, max_w: f32, words: &str, marks: &Marks) -> El 
     let ink = k.c.text_base;
     let said = marked(text(words.to_owned()), k, marks, Part::Words).wrap_anywhere().shrink().min_w(0.0).font(theme::thread_text(k, size)).color(ink).selectable(true).selection_color(k.selection());
     el().max_w(max_w).min_w(0.0).fill(k.c.layer_02).radius(BUBBLE_RADIUS).px(BUBBLE_PAD_X).py(9.0).child(with_links(said, words, ink))
+}
+
+fn cut_words(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("stopped") => "Stopped",
+        Some("failed") => "Cut short by an error",
+        _ => "Cut short by your message",
+    }
 }
 
 pub fn notice_view(k: &Kit, words: &str, warning: bool, marks: &Marks) -> El {
@@ -1032,6 +1040,16 @@ mod tests {
         rt.pointer_move(x + w - 1.0, y + h / 2.0);
         rt.pointer_up(x + w - 1.0, y + h / 2.0);
         assert!(rt.selected_text().is_some_and(|words| words.contains("ls -l")), "{:?}", rt.selected_text());
+    }
+
+    #[test]
+    fn a_reply_that_was_cut_says_why() {
+        for (reason, words) in [(json!("steered"), "Cut short by your message"), (json!("stopped"), "Stopped"), (json!("failed"), "Cut short by an error"), (Value::Null, "Cut short by your message")] {
+            let mut rt = runtime(1);
+            send(&mut rt, json!({ "type": "session.event", "tabId": "a", "event": { "kind": "item", "item": { "type": "text", "id": "x0", "text": "Half a", "done": true, "interrupted": true, "interruptedReason": reason } } }));
+            settle(&mut rt);
+            assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(words)), "{reason}: {words}");
+        }
     }
 
     fn heights(rt: &Runtime<Comet>, words: &str) -> Vec<f32> {

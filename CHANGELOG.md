@@ -40,6 +40,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - When you rewind or delete an Antigravity thread, Comet now also removes the conversations of the subagents it started.
 - Settings → Plugins now shows a plugin's new setting at once when you change it outside the app, with `comet plugin set` or by hand in its settings file.
 - When you go on with a thread in a terminal, with `claude --resume` or `codex resume`, Comet now shows those turns once you open the thread or send a message there. Your next message goes to an agent that knows them, and a fork or a thread you hand to another agent includes them.
+- A reply that was cut short now says why: your message cut it, you stopped it, or an error did. Before, the Mac always named your message, and iPhone and iPad always said “Stopped”.
 
 ## 0.8.0
 

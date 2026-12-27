@@ -155,7 +155,7 @@ export class ThreadMapper {
   // A steer during streaming ends the reply there, so mark it cut short.
   interruptedReply(at: number): ThreadItem | undefined {
     const reply = this.state.lastReply; this.state.lastReply = this.state.streaming = undefined
-    return reply?.text.trim() ? { type: "text", id: reply.id, text: reply.text, done: true, interrupted: true, at: reply.at ?? at } : undefined
+    return reply?.text.trim() ? { type: "text", id: reply.id, text: reply.text, done: true, interrupted: true, interruptedReason: "steered", at: reply.at ?? at } : undefined
   }
   private mapAssistant(content: SDKAssistantMessage["message"]["content"], uuid: string, at: number | undefined): ThreadItem[] {
     return content.flatMap((block, index): ThreadItem[] => {
@@ -195,7 +195,7 @@ export class ThreadMapper {
     if (this.state.compacting) { settled.push({ type: "compaction", id: this.state.compacting, status: end }); this.state.compacting = undefined }
     if (this.state.streaming) {
       const text = this.state.lastReply?.id === this.state.streaming ? this.state.lastReply.text : ""
-      settled.push({ type: "text", id: this.state.streaming, text, done: true, ...(text.trim() ? { interrupted: true } : {}), at: this.state.lastReply?.at ?? at })
+      settled.push({ type: "text", id: this.state.streaming, text, done: true, ...(text.trim() ? { interrupted: true, interruptedReason: end } : {}), at: this.state.lastReply?.at ?? at })
       this.state.streaming = this.state.lastReply = undefined
     }
     return settled

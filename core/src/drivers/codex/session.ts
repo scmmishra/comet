@@ -540,8 +540,8 @@ export class CodexSession implements DriverSession, ThreadOwner {
     for (const open of this.turn?.open.values() ?? []) for (const item of unfinishedItems(this.dir, open, status, this.presenter)) this.emitItem(item)
     this.turn?.open.clear()
     if (!this.turn?.streamingText.size) return
-    const at = Date.now()
-    for (const [id, text] of this.turn.streamingText) if (!this.turn.retriedReplies.get(id)) this.emitItem({ type: "text", id, text, done: true, ...(text.trim() ? { interrupted: true } : {}), at })
+    const at = Date.now(), reason = this.stop.pending || status === "interrupted" ? "stopped" : status === "failed" ? "failed" : undefined
+    for (const [id, text] of this.turn.streamingText) if (!this.turn.retriedReplies.get(id)) this.emitItem({ type: "text", id, text, done: true, ...(text.trim() ? { interrupted: true, ...(reason ? { interruptedReason: reason } : {}) } : {}), at })
     this.turn.streamingText.clear()
   }
 }

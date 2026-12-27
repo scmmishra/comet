@@ -293,6 +293,11 @@ public struct ImageAttachment: Codable, Sendable, Equatable {
     }
 }
 
+// Why a reply was cut. `unsaid` if the core cannot say, as on a reply an older core saved.
+public enum Interruption: String, Sendable, Equatable {
+    case steered, stopped, failed, unsaid
+}
+
 public enum ThreadItem: Identifiable, Sendable, Equatable {
     case user(id: String, text: String, images: [ImageAttachment], at: Double?, steered: Bool?, waiting: Bool?, clientId: String? = nil)
     // The core's user item with `selfStarted`: what opened a turn the agent started itself, such as a subagent's
@@ -300,7 +305,7 @@ public enum ThreadItem: Identifiable, Sendable, Equatable {
     case selfStarted(id: String, text: String, at: Double?)
     // The core's user item with `task`: the line that says a task of this thread ended. The user did not write it.
     case taskReport(id: String, text: String)
-    case text(id: String, text: String, done: Bool, at: Double?, interrupted: Bool?)
+    case text(id: String, text: String, done: Bool, at: Double?, interrupted: Interruption?)
     case thinking(id: String, text: String?, kind: String, label: String)
     case tool(id: String, name: String, summary: String, file: String?, edits: [TextEditItem]?, result: ToolResult?, kind: String, label: String, opened: OpenTarget? = nil)
     case permission(id: String, requestId: String, tool: String, kind: String, detail: String, reason: String?, allowSession: Bool, answered: Bool?)
@@ -360,7 +365,7 @@ public enum VisualPart: Sendable, Equatable, Decodable {
 
 extension ThreadItem: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case type, id, text, images, at, steered, waiting, done, interrupted, clientId
+        case type, id, text, images, at, steered, waiting, done, interrupted, interruptedReason, clientId
         case kind, label, name, summary, file, edits, result
         case requestId, tool, detail, reason, allowSession, answered
         case questions, status, preTokens, postTokens, error
@@ -398,7 +403,8 @@ extension ThreadItem: Decodable {
                 text: try c.decodeIfPresent(String.self, forKey: .text) ?? "",
                 done: try c.decodeIfPresent(Bool.self, forKey: .done) ?? false,
                 at: try c.decodeIfPresent(Double.self, forKey: .at),
-                interrupted: try c.decodeIfPresent(Bool.self, forKey: .interrupted)
+                interrupted: try c.decodeIfPresent(Bool.self, forKey: .interrupted) == true
+                    ? (try c.decodeIfPresent(String.self, forKey: .interruptedReason)).flatMap(Interruption.init) ?? .unsaid : nil
             )
         case "thinking":
             self = .thinking(

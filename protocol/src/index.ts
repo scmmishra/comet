@@ -134,6 +134,9 @@ export type Opened =
   | { readonly kind: "file"; readonly path: string; readonly line?: number }
   | { readonly kind: "review"; readonly scope: ReviewScope; readonly path?: string }
 
+/** Why a reply was cut. `interrupted` stands alone if the core cannot say, as on a reply an older core saved. */
+export type InterruptedReason = "steered" | "stopped" | "failed"
+
 export type ThreadItem =
   | {
       readonly type: "user"
@@ -148,7 +151,7 @@ export type ThreadItem =
       readonly task?: true
       readonly clientId?: string
     }
-  | { readonly type: "text"; readonly id: string; readonly text: string; readonly done: boolean; readonly at?: number; readonly interrupted?: boolean }
+  | { readonly type: "text"; readonly id: string; readonly text: string; readonly done: boolean; readonly at?: number; readonly interrupted?: boolean; readonly interruptedReason?: InterruptedReason }
   | { readonly type: "thinking"; readonly id: string; readonly text?: string; readonly kind: StepKind; readonly label: string }
   | {
       readonly type: "tool"

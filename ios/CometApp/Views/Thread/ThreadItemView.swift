@@ -17,7 +17,7 @@ struct ThreadItemView: View {
         case .taskReport(_, let text):
             NoticeLine(text: text, warning: false)
         case .text(let id, let text, _, _, let interrupted):
-            AssistantText(id: id, text: text, stopped: interrupted == true)
+            AssistantText(id: id, text: text, interrupted: interrupted)
         case .thinking(_, let text, _, let label):
             StepLine(icon: StepIcon.name(kind: "thought"), label: label, running: false, failed: false, hasDetail: text?.isEmpty == false) {
                 if let text, !text.isEmpty { ThoughtText(text: text) }

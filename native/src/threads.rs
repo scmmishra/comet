@@ -490,7 +490,7 @@ mod tests {
     use super::*;
 
     fn text(id: &str, body: &str, done: bool) -> ThreadItem {
-        ThreadItem::Text { id: id.into(), text: body.into(), done, at: None, interrupted: false }
+        ThreadItem::Text { id: id.into(), text: body.into(), done, at: None, interrupted: false, interrupted_reason: None }
     }
 
     fn user(id: &str, self_started: bool) -> ThreadItem {

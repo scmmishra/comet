@@ -128,7 +128,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
             s.items = [
                 .handoff(id: "h1", fromAgent: .claude, fromModel: "claude-opus-5-5", toAgent: .codex, toModel: "gpt-5-codex"),
                 .notice(id: "n1", text: "Auto mode is not available. Comet fell back to Supervised.", warning: true, stopsTurn: nil),
-                .text(id: "a1", text: "I started on the header, then you stopped me.", done: true, at: at, interrupted: true),
+                .text(id: "a1", text: "I started on the header, then you stopped me.", done: true, at: at, interrupted: .stopped),
                 .compaction(id: "c1", status: "failed", preTokens: nil, postTokens: nil, error: "Could not compact the context. The thread is too short."),
                 .notice(id: "n2", text: "Codex 0.48 is installed. Comet updated the session.", warning: false, stopsTurn: nil),
                 .taskReport(id: "tr1", text: pick("Comet: The Claude Code subagent “Phase 2: kernel” finished.", "Comet: The Claude Code subagent “Phase 2: move the kernel's session runner, its store and every driver behind one interface” finished.")),
@@ -204,7 +204,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
                 .thinking(id: "th1", text: "Check what changed first.", kind: "thought", label: "Thought for 2s"),
                 Self.command("t1", "git status", "Ran git status", output: "7 files changed"),
                 .tool(id: "t2", name: "Bash", summary: "git push", file: nil, edits: nil, result: ToolResult(output: "", isError: true, stopped: true), kind: "command", label: "Stopped git push"),
-                .text(id: "a1", text: "I committed the changes, then you stopped me before the push.", done: true, at: at, interrupted: true),
+                .text(id: "a1", text: "I committed the changes, then you stopped me before the push.", done: true, at: at, interrupted: .stopped),
                 .result(id: "x1", durationMs: 9_000, isError: false, stopped: true),
             ]
             s.rows = [

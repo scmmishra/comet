@@ -519,6 +519,23 @@ test.each([
   expect(s.items().findIndex((found) => found.id === "w1" && found.type === "tool" && found.result)).toBeLessThan(s.items().findIndex((found) => found.type === "result"))
 })
 
+test.each([
+  ["interrupted", false, { interrupted: true, interruptedReason: "stopped" }],
+  ["failed", false, { interrupted: true, interruptedReason: "failed" }],
+  ["failed", true, { interrupted: true, interruptedReason: "stopped" }],
+  ["completed", false, { interrupted: true }],
+] as const)("a reply a %s turn left open says why it was cut (stop asked: %p)", async (status, stop, cut) => {
+  const s = setup()
+  await started(s)
+  s.codex.notify(...item("item/started", { type: "agentMessage", id: "m1", text: "" }))
+  s.codex.notify("item/agentMessage/delta", { threadId: THREAD, turnId: TURN, itemId: "m1", delta: "Half" })
+  await until(() => s.events.some((e) => e.kind === "text.delta"))
+  if (stop) void s.session.interrupt()
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn(status, { error: status === "failed" ? { message: "No." } : null }) })
+  await until(() => !s.session.busy)
+  expect(s.items().findLast((i) => i.id === "m1")).toEqual({ type: "text", id: "m1", text: "Half", done: true, ...cut, at: expect.any(Number) })
+})
+
 const runningCommand = (id: string, processId: string | null) => ({ type: "commandExecution", id, command: "/bin/zsh -lc 'sleep 40'", cwd: DIR, status: "inProgress", commandActions: [], aggregatedOutput: null, exitCode: null, processId })
 const commandResults = (s: ReturnType<typeof setup>, id: string) => s.items().filter((found) => found.id === id && found.type === "tool" && found.result)
 
@@ -2281,7 +2298,7 @@ test("forceStop settles open requests, running subagents, streaming replies, and
   await until(() => s.codex.reply(99) !== undefined)
   expect(s.codex.reply(99)).toEqual({ id: 99, result: { decision: "decline" } })
   expect(s.events.findLast((e) => e.kind === "subagent.meta" && e.subagent.id === "sub-1")).toMatchObject({ subagent: { id: "sub-1", status: "stopped" } })
-  expect(s.items().findLast((i) => i.id === "msg-stream")).toMatchObject({ type: "text", text: "Streamed bit", done: true, interrupted: true })
+  expect(s.items().findLast((i) => i.id === "msg-stream")).toMatchObject({ type: "text", text: "Streamed bit", done: true, interrupted: true, interruptedReason: "stopped" })
   expect(commandResults(s, "cur")[0]).toMatchObject({ result: { stopped: true, isError: true } })
   expect(commandResults(s, "old")).toEqual([])
 })
