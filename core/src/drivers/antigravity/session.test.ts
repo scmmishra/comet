@@ -2293,9 +2293,11 @@ test("the background list has a daemon from its start, and no command of the ope
   })
 })
 
-test("the background list gets a command that outlives its turn, but not a schedule, and empties when agy goes", async () => {
+const proxied: SessionUpdate = { sessionUpdate: "tool_call", toolCallId: "wait", title: "MCP Tool task_wait", kind: "execute", status: "in_progress", rawInput: { ServerName: "comet", ToolName: "task_wait", Arguments: {} } }
+
+test("the background list gets a command that outlives its turn, but no schedule and no MCP call, and empties when agy goes", async () => {
   const schedule: SessionUpdate = { sessionUpdate: "tool_call", toolCallId: "wake", title: "Run schedule", kind: "other", status: "in_progress" }
-  await idleSession({ updates: [command("t1", "in_progress"), schedule] }, async (run) => {
+  await idleSession({ updates: [command("t1", "in_progress"), schedule, proxied] }, async (run) => {
     expect([run.session.busy, background(run)]).toEqual([true, []])
     run.session.steer!("What else?")
     await land()
@@ -2306,8 +2308,8 @@ test("the background list gets a command that outlives its turn, but not a sched
   })
 })
 
-test("a session keeps agy when its turn gave up on a command that still runs", async () => {
-  await idleSession({ updates: [command("t1", "in_progress")] }, async (run, isClosed) => {
+test.each([["a command", command("t1", "in_progress")], ["an MCP call", proxied]])("a session keeps agy when its turn gave up on %s that still runs", async (_, update) => {
+  await idleSession({ updates: [update] }, async (run, isClosed) => {
     expect(run.session.busy).toBe(true)
     await wait(HOLD_LIMIT_MS)
     expect(run.session.busy).toBe(false)

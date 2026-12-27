@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import type { AgentVersion } from "@comet/protocol"
 import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -52,7 +52,9 @@ test("reads where Antigravity stands from its files and the keychain, then offer
   expect(readings.at(-1)).toEqual({ version: checked })
 
   signedIn = true
-  const models = new ModelCache(modelsPath).learn(FAKE_OPTIONS, true)
+  const cache = new ModelCache(modelsPath)
+  cache.learn([{ ...FAKE_OPTIONS[0]!, currentValue: "claude-sonnet" }], false)
+  const models = cache.learn(FAKE_OPTIONS, true)
   await agent.inspect()
   expect(readings).toContainEqual({ state: "ready", problem: undefined, version, models })
   expect(agent.features).toEqual(["steer", "rewind", "restore-files", "fork", "rename", "delete", "install", "sign-in", "mcp", "slash-commands"])
@@ -99,11 +101,29 @@ test("reads the models of an agy signed in outside Comet in the background, once
 
 test("ends the background read when agy asks for a sign-in, and says nothing of it", async () => {
   const fake = fakeAcpAgent({ authenticate: () => (fake.printError(LINK), new Promise(() => {})) })
-  const { agent, readings, labels } = signedInOutside(fake)
+  const { agent, readings, labels, launched } = signedInOutside(fake)
   await agent.inspect()
   await fake.process.exited
   await Bun.sleep(0)
   expect([labels(), readings.some((reading) => reading.signInLink || reading.problem || reading.state === "signed-out")]).toEqual([["Default"], false])
+  await agent.inspect()
+  expect(launched).toHaveLength(1)
+})
+
+test("a background read that an update cut short runs again after it, also when it had learned some models", async () => {
+  const cut = fakeAcpAgent({ "session/set_config_option": () => new Promise(() => {}) }), whole = fakeAcpAgent()
+  const { agent, launched, readings } = signedInOutside(cut, whole)
+  const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"))
+  try {
+    await agent.inspect()
+    await until(() => cut.sent("session/set_config_option").length === 1)
+    await expect(agent.update!()).rejects.toThrow()
+  } finally { fetcher.mockRestore() }
+  await agent.inspect()
+  await whole.process.exited
+  expect(launched).toHaveLength(2)
+  expect(readings.findLast((reading) => reading.models)?.models?.map(({ label }) => label)).toEqual(["Default", "Gemini Pro", "Claude Sonnet"])
+  expect(new ModelCache(modelsPath).complete).toBe(true)
 })
 
 test("a sign-in waits until the background read's agy has exited, and a closed core starts no read", async () => {

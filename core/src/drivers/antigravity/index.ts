@@ -20,7 +20,7 @@ export function antigravityAgent(host: DriverHost, options: { readonly checkForU
   }
   const check = options.checkForUpdate ?? ((installed, updatable) => checkForUpdate(installed, updatable))
   const signedIn = options.hasSignIn ?? hasSignIn, launch = options.launch ?? launchAntigravity
-  let signingIn: Process | undefined, reading: Process | undefined, read = Promise.resolve(), holds = 0
+  let signingIn: Process | undefined, reading: Process | undefined, read = Promise.resolve(), holds = 0, tried = false
   const learning = (): LearnOptions => ({ connect: hooks.connect, cwd: signInFolder(), learn: hooks.learn, learnModes: (modes) => hooks.learnModes?.(modes) })
   // An agy signed in from a terminal has told Comet of no models yet. This opens no browser: if agy asks for a sign-in, it only ends.
   const readModels = async () => {
@@ -29,7 +29,7 @@ export function antigravityAgent(host: DriverHost, options: { readonly checkForU
     try { await learnModels(process, learning(), (line) => { if (signInLink(line)) process.close() }, process.exited.then(() => { throw new Error("Antigravity exited.") })) }
     finally { reading = undefined }
   }
-  const alone = async (work: () => Promise<void>) => { holds++; reading?.close(); try { await read; await work() } finally { holds-- } }
+  const alone = async (work: () => Promise<void>) => { holds++; tried = false; reading?.close(); try { await read; await work() } finally { holds-- } }
   return {
     id: "antigravity", name: "Antigravity", drawsVisuals: true, escapesMidPromptSlashCommands: true,
     features: ["steer", "rewind", "restore-files", "fork", "rename", "delete", "install", "sign-in", "mcp", "slash-commands"],
@@ -50,10 +50,11 @@ export function antigravityAgent(host: DriverHost, options: { readonly checkForU
       const runtime = resolveRuntime()
       if (!runtime) return host.publish({ state: "missing", problem: missingProblem() })
       const installed = runtime.version, updatable = !!runtime.own, version = { ...(installed ? { installed } : {}), updateAvailable: false, updatable }
-      if (!isSignedIn) { usage.clear(); host.publish({ state: "signed-out", problem: SIGN_IN_PROBLEM, version }) }
+      if (!isSignedIn) { tried = false; usage.clear(); host.publish({ state: "signed-out", problem: SIGN_IN_PROBLEM, version }) }
       else {
         host.publish({ state: "ready", problem: undefined, version, models: models.options() })
-        if (!models.known && !reading && !holds) read = readModels().catch(() => undefined)
+        // One try is enough, since agy may refuse, until a sign-in, an install or an update.
+        if (!models.complete && !tried && !reading && !holds) { tried = true; read = readModels().catch(() => undefined) }
       }
       if (installed) void check(installed, updatable).then((checked) => host.publish({ version: checked }))
     },

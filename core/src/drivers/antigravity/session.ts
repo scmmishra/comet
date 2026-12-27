@@ -162,8 +162,8 @@ export class AntigravitySession implements DriverSession {
     const id = call.toolCallId, known = this.commandsRunning.get(id)
     if (call.status === "completed" || call.status === "failed") { this.commandsRunning.delete(id); if (known?.listed) this.emitBackground() }
     else if (call.status === "in_progress" && this.hooks.background?.runsOn?.(call)) {
-      // agy has no call that ends one command.
-      const task = isSchedule(call) ? undefined : { id, label: firstLine(this.hooks.tools.command(call) ?? call.title ?? "Command"), startedAt: known?.task?.startedAt ?? Date.now(), canStop: false }
+      // A schedule and an MCP call have no command line. They hold agy too, but are no command to show. agy has no call that ends one command.
+      const line = this.hooks.tools.command(call), task = line === undefined ? undefined : { id, label: firstLine(line), startedAt: known?.task?.startedAt ?? Date.now(), canStop: false }
       const command = { ...(task ? { task } : {}), listed: known?.listed ?? false }
       this.commandsRunning.set(id, command)
       if (isDaemon(call)) this.list([command])
