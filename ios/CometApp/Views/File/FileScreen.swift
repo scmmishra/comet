@@ -14,7 +14,7 @@ struct FileScreen: View {
         Group {
             switch read?.phase {
             case .loaded(.text(let text, let truncated)):
-                FileText(text: text, truncated: truncated, line: reference.line)
+                FileText(text: text, path: reference.path, truncated: truncated, line: reference.line)
             case .loaded(.image(let attachment)):
                 FileImage(attachment: attachment, key: "\(read?.file ?? reference.path)")
             case .loaded(.imageTooLarge):
@@ -61,27 +61,33 @@ private struct FileText: View {
     private static let numberGap: CGFloat = 14
     private static let marked = UnitPoint(x: 0, y: 0.35)
 
-    let line: Int?
+    let text: String
+    let path: String
     let truncated: Bool
-    private let lines: [String]
-    private let longest: Int
+    let line: Int?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var position = ScrollPosition(idType: Int.self)
-
-    init(text: String, truncated: Bool, line: Int?) {
-        lines = FileContent.lines(of: text)
-        longest = lines.map(\.count).max() ?? 0
-        self.truncated = truncated
-        self.line = line
-    }
+    @State private var source: SourceText?
 
     var body: some View {
-        if lines.isEmpty {
+        Group {
+            if let source { lines(of: source) } else { Color.clear }
+        }
+        .task(id: text) {
+            let (text, path) = (text, path)
+            let read = await Task.detached { SourceText(text, path: path) }.value
+            if !Task.isCancelled { source = read }
+        }
+    }
+
+    @ViewBuilder
+    private func lines(of source: SourceText) -> some View {
+        if source.lines.isEmpty {
             CenteredMessage(title: "Empty file", message: "This file has no text.")
         } else {
             let digit = Self.digit(at: dynamicTypeSize)
-            let numbers = CGFloat(String(lines.count).count) * digit
+            let numbers = CGFloat(String(source.lines.count).count) * digit
             GeometryReader { proxy in
                 ScrollView([.horizontal, .vertical]) {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -92,12 +98,12 @@ private struct FileText: View {
                                 .padding(.horizontal, ThreadMetrics.inset)
                                 .padding(.vertical, 8)
                         }
-                        ForEach(lines.indices, id: \.self) { index in
-                            row(index, numbers: numbers)
+                        ForEach(source.lines.indices, id: \.self) { index in
+                            row(index, of: source, numbers: numbers)
                         }
                     }
                     .scrollTargetLayout()
-                    .frame(width: max(proxy.size.width, numbers + Self.numberGap + CGFloat(longest + 1) * digit + ThreadMetrics.inset * 2), alignment: .leading)
+                    .frame(width: max(proxy.size.width, numbers + Self.numberGap + CGFloat(source.longest + 1) * digit + ThreadMetrics.inset * 2), alignment: .leading)
                     .padding(.vertical, 8)
                 }
                 .scrollPosition($position)
@@ -105,18 +111,18 @@ private struct FileText: View {
                 .scrollEdgeEffectStyle(.soft, for: .top)
             }
             .task {
-                if let line, lines.indices.contains(line - 1) { position.scrollTo(id: line - 1, anchor: Self.marked) }
+                if let line, source.lines.indices.contains(line - 1) { position.scrollTo(id: line - 1, anchor: Self.marked) }
             }
         }
     }
 
-    private func row(_ index: Int, numbers: CGFloat) -> some View {
+    private func row(_ index: Int, of source: SourceText, numbers: CGFloat) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Self.numberGap) {
             Text(String(index + 1))
                 .foregroundStyle(CometTheme.fg3)
                 .frame(width: numbers, alignment: .trailing)
                 .accessibilityHidden(true)
-            Text(lines[index].isEmpty ? " " : lines[index])
+            Text(source.lines[index].isEmpty ? " " : CodeText.line(source.lines[index], spans: source.spans?[index]))
                 .foregroundStyle(CometTheme.fg)
                 .textSelection(.enabled)
                 .fixedSize()

@@ -1,3 +1,4 @@
+import CometKit
 import SwiftUI
 import UIKit
 
@@ -34,6 +35,31 @@ enum CometTheme {
     static let addBg = Color(light: (0x1FA35B, 0.12), dark: (0x32D074, 0.13))
     static let delBg = Color(light: (0xD93A32, 0.10), dark: (0xFF5A52, 0.13))
     static let claude = Color(hex: 0xD97757)
+}
+
+extension SyntaxRole {
+    // The Mac's colours for its own theme, `COMET` in `native/src/theme.rs`.
+    var color: Color {
+        switch self {
+        case .keyword: Self.keywordColor
+        case .string: Self.stringColor
+        case .number: Self.numberColor
+        case .comment: Self.commentColor
+        case .type: Self.typeColor
+        case .function: Self.functionColor
+        case .property: Self.propertyColor
+        case .attribute: Self.attributeColor
+        }
+    }
+
+    private static let keywordColor = Color(light: 0xD32A61, dark: 0xFF678D)
+    private static let stringColor = Color(light: 0x199F43, dark: 0x5ECC71)
+    private static let numberColor = Color(light: 0x1CA1C7, dark: 0x68CDF2)
+    private static let commentColor = Color(light: 0x737373, dark: 0x737373)
+    private static let typeColor = Color(light: 0xA631BE, dark: 0xD568EA)
+    private static let functionColor = Color(light: 0x693ACF, dark: 0x9D6AFB)
+    private static let propertyColor = Color(light: 0xD47628, dark: 0xFFA359)
+    private static let attributeColor = Color(light: 0x18A46C, dark: 0x60D199)
 }
 
 extension View {

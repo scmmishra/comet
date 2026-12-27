@@ -31,8 +31,8 @@ struct EditDiff: View {
         } content: {
             OverflowFade {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(shown.enumerated()), id: \.offset) { _, line in
-                        DiffLineRow(line: line, numberWidth: nil)
+                    ForEach(Array(shown.enumerated()), id: \.offset) { index, line in
+                        DiffLineRow(line: line, numberWidth: nil, spans: diff.spans?[index])
                     }
                 }
                 .padding(.vertical, 4)

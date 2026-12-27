@@ -6,6 +6,7 @@ import SwiftUI
 struct DiffLineRow: View {
     let line: DiffLine
     let numberWidth: CGFloat?
+    var spans: [SyntaxSpan]?
     var commented = false
 
     var body: some View {
@@ -20,7 +21,7 @@ struct DiffLineRow: View {
             Text(mark)
                 .foregroundStyle(tint ?? CometTheme.fg3)
                 .frame(width: 14, alignment: .leading)
-            Text(line.text.isEmpty ? " " : line.text)
+            Text(line.text.isEmpty ? " " : CodeText.line(line.text, spans: spans))
                 .foregroundStyle(CometTheme.fg)
                 .fixedSize()
         }

@@ -96,7 +96,7 @@ struct ReviewView: View {
         #if DEBUG
         .task(id: review?.files.first?.id) {
             guard DebugScene.current?.commentsOnReview == true, let file = review?.files.first else { return }
-            commenting = CommentTarget(path: file.path, hunk: file.hunks[0], line: 4)
+            commenting = CommentTarget(path: file.path, hunk: file.hunks[0], spans: nil, line: 4)
         }
         // A debug scene's stand-in for a tap in the rail on the last file that starts folded. The worst case folds every
         // file, so that is the last file, with folded files above it.

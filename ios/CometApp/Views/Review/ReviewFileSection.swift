@@ -13,6 +13,8 @@ struct ReviewFileSection: View {
     var onComment: ((CommentTarget) -> Void)?
     let onToggle: () -> Void
     @State private var showingAll = false
+    // The colours of each line of each hunk, with the hunks they were read from.
+    @State private var coloured: (hunks: [DiffHunk], spans: [[[SyntaxSpan]]])?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -68,14 +70,15 @@ struct ReviewFileSection: View {
             note(file.oldPath.map { "Renamed from \($0)" } ?? "No line changes")
         } else {
             let lines = file.lineCount
+            let spans = coloured.flatMap { $0.hunks == file.hunks ? $0.spans : nil }
             OverflowFade {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                         switch row {
                         case .line(let line, let hunk, let index):
-                            DiffLineRow(line: line, numberWidth: numberWidth, commented: comments.contains { $0.covers(line, of: file.path) })
+                            DiffLineRow(line: line, numberWidth: numberWidth, spans: spans?[hunk][index], commented: comments.contains { $0.covers(line, of: file.path) })
                                 .contentShape(Rectangle())
-                                .onTapGesture { onComment?(CommentTarget(path: file.path, hunk: hunk, line: index)) }
+                                .onTapGesture { onComment?(CommentTarget(path: file.path, hunk: file.hunks[hunk], spans: spans?[hunk], line: index)) }
                                 .accessibilityAddTraits(onComment == nil ? [] : .isButton)
                                 .accessibilityHint(onComment == nil ? "" : "Comments on this line")
                         case .gap:
@@ -90,6 +93,7 @@ struct ReviewFileSection: View {
                 .padding(.vertical, 4)
             }
             .background(CometTheme.code)
+            .task(id: file.hunks) { await colour() }
             if lines > Self.firstLines && !showingAll {
                 Button("Show All \(lines.formatted()) Lines") { showingAll = true }
                     .cometFont(13, weight: .medium)
@@ -102,15 +106,22 @@ struct ReviewFileSection: View {
     }
 
     private enum Row {
-        // The line, its hunk, and its place there.
-        case line(DiffLine, DiffHunk, Int)
+        case line(DiffLine, hunk: Int, index: Int)
         case gap
     }
 
     // The lines of every hunk, with a gap where the file skips lines between two hunks.
     private var rows: [Row] {
-        let rows = file.hunks.enumerated().flatMap { index, hunk in (index > 0 ? [Row.gap] : []) + hunk.lines.enumerated().map { Row.line($1, hunk, $0) } }
+        let rows = file.hunks.enumerated().flatMap { index, hunk in (index > 0 ? [Row.gap] : []) + hunk.lines.enumerated().map { Row.line($1, hunk: index, index: $0) } }
         return showingAll ? rows : Array(rows.prefix(Self.firstLines))
+    }
+
+    // Read once for a file, off the main actor, since a review can hold thousands of lines.
+    private func colour() async {
+        let (path, hunks) = (file.path, file.hunks)
+        let spans = await Task.detached { Highlighter(path: path).map { highlighter in hunks.map { highlighter.spans(of: $0.lines) } } }.value
+        guard !Task.isCancelled else { return }
+        coloured = spans.map { (hunks, $0) }
     }
 
     private var numberWidth: CGFloat {

@@ -96,11 +96,15 @@ struct FileReadTests {
     }
 
     @Test func `a file splits into its lines, with no empty one after the last break, and a very long line is cut`() {
-        #expect(FileContent.lines(of: "one\n\ntwo\n") == ["one", "", "two"])
-        #expect(FileContent.lines(of: "one\r\ntwo") == ["one", "two"])
-        #expect(FileContent.lines(of: "") == [])
-        let long = String(repeating: "x", count: FileContent.maxLineLength + 1)
-        #expect(FileContent.lines(of: long) == [String(repeating: "x", count: FileContent.maxLineLength) + "…"])
+        func lines(_ text: String) -> [String] { SourceText(text, path: "a.txt").lines }
+        #expect(lines("one\n\ntwo\n") == ["one", "", "two"])
+        #expect(lines("one\r\ntwo") == ["one", "two"])
+        #expect(lines("") == [])
+        let long = String(repeating: "x", count: SourceText.maxLineLength)
+        #expect(lines(long + "x") == [long + "…"])
+        #expect(SourceText("let a\nfunc go", path: "a.swift").longest == 7)
+        #expect(SourceText("let a\n\n", path: "a.swift").spans?.map(\.count) == [1, 0])
+        #expect(SourceText("let a", path: "a.txt").spans == nil)
     }
 
     @Test func `a file and a review open over the thread, and the review on its scope`() {

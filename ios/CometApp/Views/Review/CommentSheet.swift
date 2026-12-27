@@ -6,6 +6,7 @@ struct CommentTarget: Identifiable {
     let id = UUID()
     let path: String
     let hunk: DiffHunk
+    let spans: [[SyntaxSpan]]?
     let line: Int
 }
 
@@ -90,7 +91,7 @@ struct CommentSheet: View {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(target.hunk.lines.indices, id: \.self) { index in
                             Button { picked.tap(index) } label: {
-                                DiffLineRow(line: target.hunk.lines[index], numberWidth: CGFloat(String(target.hunk.lines.compactMap(\.number).max() ?? 0).count) * 7.6)
+                                DiffLineRow(line: target.hunk.lines[index], numberWidth: CGFloat(String(target.hunk.lines.compactMap(\.number).max() ?? 0).count) * 7.6, spans: target.spans?[index])
                                     .overlay { if picked.lines.contains(index) { CometTheme.accent.opacity(0.22).allowsHitTesting(false) } }
                                     .contentShape(Rectangle())
                             }

@@ -33,11 +33,14 @@ public struct LineDiff: Sendable, Equatable {
     public let lines: [DiffLine]
     public let additions: Int
     public let deletions: Int
+    // The colours of each line, for a file in a language the phone knows.
+    public let spans: [[SyntaxSpan]]?
 
-    public init(edits: [TextEditItem]) {
+    public init(edits: [TextEditItem], path: String? = nil) {
         lines = edits.flatMap { Self.lines(before: $0.before, after: $0.after) }
         additions = lines.count { $0.kind == .add }
         deletions = lines.count { $0.kind == .del }
+        spans = path.flatMap(Highlighter.init(path:))?.spans(of: lines)
     }
 
     static func lines(before: String, after: String) -> [DiffLine] {
@@ -84,9 +87,9 @@ public final class LineDiffs {
 
     nonisolated public init() {}
 
-    public func diff(id: String, edits: [TextEditItem]) -> LineDiff {
+    public func diff(id: String, edits: [TextEditItem], path: String? = nil) -> LineDiff {
         if let kept = diffs[id], kept.edits == edits { return kept.diff }
-        let diff = LineDiff(edits: edits)
+        let diff = LineDiff(edits: edits, path: path)
         if diffs.updateValue((edits, diff), forKey: id) == nil { order.append(id) }
         if order.count > Self.kept { diffs[order.removeFirst()] = nil }
         return diff

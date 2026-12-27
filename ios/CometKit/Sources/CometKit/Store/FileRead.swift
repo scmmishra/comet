@@ -7,15 +7,25 @@ public enum FileContent: Sendable, Equatable {
     case imageTooLarge
     case binary
     case missing
+}
 
+// The lines of a file, with their colours, ready to draw. Made off the main actor, since a file can hold a megabyte.
+public struct SourceText: Sendable {
     // A minified file can hold one line of a megabyte, which a text view cannot lay out.
     static let maxLineLength = 2_000
 
-    public static func lines(of text: String) -> [String] {
+    public let lines: [String]
+    // In characters.
+    public let longest: Int
+    public let spans: [[SyntaxSpan]]?
+
+    public init(_ text: String, path: String) {
         // Swift reads "\r\n" as one character, so a line break is either.
-        var lines = text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" }
-        if lines.last?.isEmpty == true { lines.removeLast() }
-        return lines.map { $0.utf8.count > maxLineLength && $0.count > maxLineLength ? $0.prefix(maxLineLength) + "…" : String($0) }
+        var split = text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" }
+        if split.last?.isEmpty == true { split.removeLast() }
+        lines = split.map { $0.utf8.count > Self.maxLineLength && $0.count > Self.maxLineLength ? $0.prefix(Self.maxLineLength) + "…" : String($0) }
+        longest = lines.map(\.count).max() ?? 0
+        spans = Highlighter(path: path)?.spans(of: lines)
     }
 }
 
