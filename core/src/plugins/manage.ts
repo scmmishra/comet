@@ -22,16 +22,17 @@ export function pluginManager(broadcast: Send) {
   const listing = (): CoreMessage => {
     try { return { type: "plugins", plugins: pluginListings(new Map([...checked].map(([n, f]) => [n, f.update]))) } } catch (error) { return { type: "plugins", plugins: [], problem: errorMessage(error) } }
   }
-  const run = actionQueue(broadcast, () => broadcast(listing()))
+  const announce = () => broadcast(listing()), run = actionQueue(broadcast, announce)
   let checking: Promise<void> | undefined
   const checkUpdates = () => (checking ??= (async () => {
     const stale = listPlugins().filter((p) => p.kind === "installed" && Date.now() - (checked.get(p.name)?.at ?? 0) > 10 * 60_000)
     const found = await Promise.all(stale.map(async (p) => [p.name, await availableUpdate(p).catch(() => undefined)] as const))
     const changed = found.some(([name, update]) => checked.get(name)?.update !== update)
     for (const [name, update] of found) checked.set(name, { ...(update ? { update } : {}), at: Date.now() })
-    if (changed) broadcast(listing())
+    if (changed) announce()
   })().finally(() => (checking = undefined)))
   return {
+    announce,
     list: (reply: Send) => { reply(listing()); void checkUpdates().catch(() => undefined) },
     add: (source: string, reply: Send) => run(`Comet could not install ${source}`, async () => `Installed ${(await addPlugin(source)).name}.`, reply),
     remove: (name: string, reply: Send) => run(`Comet could not remove ${name}`, async () => { requirePluginName(name); await removePlugin(name); checked.delete(name); return `Removed ${name}.` }, reply),

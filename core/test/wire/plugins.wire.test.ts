@@ -81,6 +81,7 @@ test("a request with no reply of its own is answered once it is done, after what
   expect(answers(asker)).toHaveLength(6)
   expect([...answers(other), ...answers(older)]).toEqual([])
 }, 30_000)
+
 test("a plugin that could not start for a missing setting draws once the setting is saved", async () => {
   world = await startWireWorld()
   const folder = join(world.cometHome, "plugins", "needy")
@@ -119,4 +120,8 @@ test("a broken plugins.json answers the plugin list with what is wrong, and stay
   await c.waitFor(() => c.errors.some((m) => m.message === "Comet could not turn demo on"), 5000, "the refused toggle")
   expect(new Set(problems())).toEqual(new Set([`${file} is not valid JSON, so no plugin is on.`]))
   expect(readFileSync(file, "utf8")).toBe(broken)
+
+  writeFileSync(file, '{ "everywhere": ["demo"] }')
+  const last = await c.waitFor(() => c.received.findLast((m) => m.type === "plugins" && !m.problem), 5000, "the list once the user fixed the file")
+  expect(last).toMatchObject({ plugins: [{ name: "demo", everywhere: true }] })
 }, 30_000)
