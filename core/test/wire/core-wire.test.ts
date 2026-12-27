@@ -360,7 +360,8 @@ describe("Wire Protocol v2 black-box suite", () => {
     await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
     client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir })], active: "t1" })
     client.send({ type: "session.send", tabId: "t1", text: "[reroute]" })
-    const named = () => client.received.flatMap((m) => (m.type === "session.event" && m.event.kind === "context" ? [m.event.reading?.model] : []))
+    // A reading can come again with the same name, so a repeat counts once.
+    const named = () => client.received.flatMap((m) => (m.type === "session.event" && m.event.kind === "context" ? [m.event.reading?.model] : [])).filter((model, i, all) => model !== all[i - 1])
     await client.waitFor(() => named().length === 2, 8000, "both readings")
     expect(named()).toEqual(["GPT-6.1-Sol", "GPT-6-Luna"])
   }, 15_000)
