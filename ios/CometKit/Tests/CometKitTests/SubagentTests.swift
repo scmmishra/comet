@@ -138,6 +138,25 @@ struct SubagentTests {
         #expect(session().needsLoad(subagent: "e"))
     }
 
+    @Test(arguments: [true, false])
+    func `a history resets the record and keeps what an earlier task loaded`(answeredFirst: Bool) throws {
+        let store = store()
+        let session = { store.session(for: "t1") }
+        let record = { try apply(store, #"{"kind": "subagents.earlier", "subagents": [\#(task("e", items: false))]}"#) }
+        try record()
+        store.loadSubagent(tabId: "t1", id: "e")
+        let reqId = try #require(loads(store).first?["reqId"])
+        let loaded = { try answer(store, #"{"type": "subagent.loaded", "tabId": "t1", "subagent": \#(task("e")), "reqId": "\#(reqId)"}"#) }
+        if answeredFirst { try loaded() }
+        store.handleIncoming(.sessionHistory(tabId: "t1", items: [], context: nil, rows: nil))
+        #expect(session().earlierSubagents.isEmpty && session().subagent("e") == nil)
+        if !answeredFirst { try loaded() }
+        try record()
+        #expect(session().subagent("e")?.items == [])
+        store.loadSubagent(tabId: "t1", id: "e")
+        #expect(try loads(store).count == 1)
+    }
+
     @Test func `a load that fails says why and can be asked for again, and a new connection asks afresh`() throws {
         let store = store()
         let record = { try apply(store, #"{"kind": "subagents.earlier", "subagents": [\#(task("e", items: false))]}"#) }

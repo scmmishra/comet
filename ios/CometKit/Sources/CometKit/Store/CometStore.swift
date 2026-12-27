@@ -157,7 +157,8 @@ public struct TabSessionState: Sendable, Equatable {
     public var subagents: [Subagent] = []
     // The delegated tasks of earlier turns, the newest first.
     public var earlierSubagents: [Subagent] = []
-    // The requests for an earlier task's prompt and items, by the task's id.
+    // The requests for an earlier task's prompt and items, and their answers, by the task's id. They stay apart from the
+    // record, which the core sends again without them after every history.
     public var subagentLoads: [String: SubagentLoad] = [:]
     public var background: [BackgroundCommand] = []
     public var queued: [QueuedMessage] = []
@@ -174,6 +175,7 @@ public struct TabSessionState: Sendable, Equatable {
 
     public struct SubagentLoad: Sendable, Equatable {
         let reqId: String
+        var loaded: Subagent?
         public var error: String?
     }
 
@@ -232,6 +234,7 @@ public struct TabSessionState: Sendable, Equatable {
         if history == .loaded { history = .stale }
         if !keepRequests { items.removeAll(where: \.isOpenRequest) }
         forgetWork()
+        subagentLoads = [:]
         queued = []
         queueHeld = false
         historyError = nil
@@ -246,7 +249,6 @@ public struct TabSessionState: Sendable, Equatable {
         retry = nil
         subagents = []
         earlierSubagents = []
-        subagentLoads = [:]
         background = []
     }
 
@@ -273,11 +275,11 @@ public struct TabSessionState: Sendable, Equatable {
     }
 
     public func subagent(_ id: String) -> Subagent? {
-        allSubagents.first { $0.id == id }
+        subagents.first { $0.id == id } ?? earlierSubagents.first { $0.id == id }.map { subagentLoads[id]?.loaded ?? $0 }
     }
 
     public func needsLoad(subagent id: String) -> Bool {
-        subagentLoads[id] == nil && earlierSubagents.contains { $0.id == id && $0.items == nil }
+        subagentLoads[id] == nil && earlierSubagents.contains { $0.id == id }
     }
 
     // What the title pill counts as running work. It counts a subagent that needs the user apart.
@@ -317,7 +319,7 @@ public struct TabSessionState: Sendable, Equatable {
         case .subagentsDrop(let ids):
             subagents.removeAll { ids.contains($0.id) }
         case .subagentsEarlier(let record):
-            earlierSubagents = record.map { task in earlierSubagents.first { $0.id == task.id && $0.items != nil } ?? task }
+            earlierSubagents = record
         case .background(let commands):
             background = commands
         default:
@@ -1946,9 +1948,7 @@ public final class CometStore {
 
         case .subagentLoaded(let tabId, let subagent, let reqId):
             guard let reqId, session(for: tabId).subagentLoads[subagent.id]?.reqId == reqId else { break }
-            sessions.mutate(tabId) { s in
-                if let index = s.earlierSubagents.firstIndex(where: { $0.id == subagent.id }) { s.earlierSubagents[index] = subagent }
-            }
+            sessions.mutate(tabId) { $0.subagentLoads[subagent.id]?.loaded = subagent }
 
         case .filesFound(let project, let query, let paths, let reqId):
             fileSearch.take(project: project, query: query, paths: paths, reqId: reqId)
