@@ -136,9 +136,9 @@ impl Comet {
         self.continue_in(tab, Place::End, &thread.agent, &thread.id, &thread.title);
     }
 
-    pub fn open_fork(&mut self, from: &str, agent: &str, thread: &str, title: &str) {
-        let Some(project) = self.workspace.tab(from).map(|t| t.project.clone()) else { return };
-        let tab = self.new_tab(project);
+    pub fn open_fork(&mut self, from: &str, project: Option<String>, agent: &str, thread: &str, title: &str) {
+        let Some(own) = self.workspace.tab(from).map(|t| t.project.clone()) else { return };
+        let tab = self.new_tab(project.unwrap_or(own));
         self.continue_in(tab, Place::After(from.to_owned()), agent, thread, title);
     }
 
@@ -306,9 +306,12 @@ mod tests {
     fn a_fork_opens_after_the_tab_it_came_from_whichever_is_in_front() {
         let mut s = comet(&[("a", "/code/web"), ("b", "/code/api"), ("c", "/code/api")]);
         s.edit(|w| w.show_tab("c"));
-        s.open_fork("a", "codex", "s2", "Fork");
+        s.open_fork("a", None, "codex", "s2", "Fork");
         assert_eq!(s.workspace.tabs.iter().position(|t| t.title == "Fork"), Some(1));
         assert_eq!(s.workspace.active_tab().map(|t| (t.title.as_str(), t.agent.as_str())), Some(("Fork", "codex")));
+        assert_eq!(s.workspace.active_tab().unwrap().project, "/code/web");
+        s.open_fork("a", Some("/code/web-look".into()), "codex", "s3", "Look");
+        assert_eq!(s.workspace.active_tab().map(|t| (t.title.as_str(), t.project.as_str())), Some(("Look", "/code/web-look")), "a subagent's worktree");
     }
 
     #[test]

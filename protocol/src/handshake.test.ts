@@ -9,7 +9,7 @@ test("this build speaks protocol 2 with its remote features, and still takes a v
   expect(PROTOCOL_VERSION).toBe(2)
   expect(MIN_PROTOCOL_VERSION).toBe(1)
   expect(negotiateProtocol(range(MIN_PROTOCOL_VERSION, PROTOCOL_VERSION), range(1, 1))).toEqual({ ok: true, protocol: 1 })
-  expect(PROTOCOL_FEATURES).toEqual(["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", "terminal-answers", "thread-load", "thread-pages", "send-client-id", "request-done", "project-merge", "project-models"])
+  expect(PROTOCOL_FEATURES).toEqual(["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", "terminal-answers", "thread-load", "thread-pages", "send-client-id", "request-done", "project-merge", "project-models", "fork-subagent"])
 })
 
 test("two sides on one version agree on it", () => {

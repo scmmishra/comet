@@ -6,13 +6,15 @@ use std::collections::{BTreeMap, HashMap};
 pub const PROTOCOL_VERSION: u32 = 2;
 // A core kept across an update may still speak version 1. It never says which subagents leave a thread's list, so the list only grows until that core is replaced.
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
-pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE, PROJECT_MODELS];
+pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE, PROJECT_MODELS, FORK_SUBAGENT];
 // The core answers a request with a `reqId` that has no reply of its own with `done`. An older core says nothing then.
 pub const REQUEST_DONE: &str = "request-done";
 // The core takes one field of a project's settings. An older core would clear the others.
 pub const PROJECT_MERGE: &str = "project-merge";
 // The core lists the models as a project's own config runs them. An older core answers that part with an error.
 pub const PROJECT_MODELS: &str = "project-models";
+// The core forks a delegated task. An older core would fork the tab's own thread.
+pub const FORK_SUBAGENT: &str = "fork-subagent";
 pub const TERMINAL_ANSWERS: &str = "terminal-answers";
 pub const TERMINAL_SNAPSHOT: &str = "terminal-snapshot";
 
@@ -1140,7 +1142,14 @@ pub enum CoreMessage {
         agent: Option<String>,
     },
     #[serde(rename = "thread.forked", rename_all = "camelCase")]
-    ThreadForked { tab_id: String, agent: String, thread_id: String, title: String },
+    ThreadForked {
+        tab_id: String,
+        agent: String,
+        thread_id: String,
+        title: String,
+        #[serde(default)]
+        project: Option<String>,
+    },
     #[serde(rename = "thread.rewound", rename_all = "camelCase")]
     ThreadRewound { tab_id: String, message_id: String },
     #[serde(rename = "thread.branch", rename_all = "camelCase")]
@@ -1711,6 +1720,8 @@ pub enum ClientMessage {
         tab_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         message_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        subagent_id: Option<String>,
     },
     #[serde(rename = "thread.rewind", rename_all = "camelCase")]
     ThreadRewind { tab_id: String, message_id: String, restore_files: bool },
@@ -1973,8 +1984,9 @@ mod tests {
             ClientMessage::FilesSearch { project: "/Users/me/code/web".into(), query: "login".into(), req_id: None },
             ClientMessage::ThreadClear { tab_id: "tab-1".into() },
             ClientMessage::ThreadRename { tab_id: "tab-1".into(), title: "Login fix".into() },
-            ClientMessage::ThreadFork { tab_id: "tab-1".into(), message_id: None },
-            ClientMessage::ThreadFork { tab_id: "tab-1".into(), message_id: Some("u1".into()) },
+            ClientMessage::ThreadFork { tab_id: "tab-1".into(), message_id: None, subagent_id: None },
+            ClientMessage::ThreadFork { tab_id: "tab-1".into(), message_id: Some("u1".into()), subagent_id: None },
+            ClientMessage::ThreadFork { tab_id: "tab-1".into(), message_id: None, subagent_id: Some("thr_1".into()) },
             ClientMessage::ThreadRewind { tab_id: "tab-1".into(), message_id: "u2".into(), restore_files: true },
             ClientMessage::ThreadDelete { tab_id: "tab-1".into() },
             ClientMessage::LayoutGet { tab_id: "tab-1".into() },

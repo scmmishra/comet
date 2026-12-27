@@ -20,6 +20,7 @@ import { openDesktop, type Desktop } from "."
 import { Transcripts } from "./transcripts"
 import * as checkpoints from "../engine/git/checkpoints"
 import * as space from "../engine/git/space"
+import { removeWorktree, requireRemovable } from "../engine/git/worktrees"
 import { samePath } from "../platform/checkouts"
 import { CommandsByFolder } from "../engine/project/commands"
 import { Terminals } from "../engine/terminal/terminals"
@@ -777,6 +778,41 @@ test("forks a thread under the tab's name, from a message when given, and answer
   await ask(window, { type: "thread.fork", tabId: "a", messageId: "u1" })
   expect(claude.calls).toEqual(["fork c1", "fork c1 u1"])
   expect(replies[0]).toEqual({ type: "thread.forked", tabId: "a", agent: "claude", threadId: "c1-fork", title: "Fix the login form (fork)" })
+})
+
+test("a task goes on in a thread of its own, on its agent, in its folder and under its title, and says why when it cannot", async () => {
+  const project = tempFolder("agents"), other = tempFolder("worktree"), gone = tempFolder("gone")
+  const { window, claude } = openWithAgents({ tabs: [tab("a", project), tab("b", project)], threads: { a: { sessionId: "x1", agent: "codex" }, b: { sessionId: "x2", agent: "codex" } }, recent: [] })
+  const ls = window.loopStore, parent = window.store.threadIdOf("a")!, fork = (tabId: string, subagentId: string) => ask(window, { type: "thread.fork", tabId, subagentId })
+  const made = (parentThreadId: string, more: Partial<Parameters<typeof ls.createThread>[0]> = {}) => ls.createThread({ project: other, agent: "claude", nativeSessionId: "k1", title: "Look", branch: "comet/look", parentThreadId, task: TASK, ...more })
+  const task = made(parent), deep = made(task, { nativeSessionId: "k2", title: "Deeper" })
+  ls.upsertItemById(task, { type: "user", id: "u1", text: "Look" })
+  const before = ls.getThreadById(task)
+  expect(await fork("a", task)).toEqual([{ type: "thread.forked", tabId: "a", agent: "claude", threadId: "k1-fork", title: "Look", project: other }])
+  expect(claude.calls).toEqual(["fork k1"])
+  const copy = ls.findByNative("claude", "k1-fork")!
+  expect(copy).toMatchObject({ project: other, title: "Look", branch: "comet/look", forkedFrom: parent })
+  expect([copy.parentThreadId, copy.task]).toEqual([undefined, undefined])
+  expect(ls.getItemsById(copy.id)).toMatchObject([{ id: "u1", text: "Look" }])
+  expect(ls.getThreadById(task)).toEqual(before!)
+  expect((await window.threads.list(other)).find((t) => t.id === "k1-fork")).toMatchObject({ project: other, forkedFrom: "x1" })
+  expect(await fork("a", deep)).toMatchObject([{ threadId: "k2-fork", title: "Deeper" }])
+  expect(ls.findByNative("claude", "k2-fork")).toMatchObject({ forkedFrom: parent })
+
+  for (const [tabId, id] of [["b", task], ["a", "thr_none"]] as const) await expect(fork(tabId, id)).rejects.toThrow("Comet could not find that subagent in this thread.")
+  const left = made(parent, { nativeSessionId: "k3", project: gone })
+  rmSync(gone, { recursive: true })
+  await expect(fork("a", left)).rejects.toThrow(`its folder ${gone} is gone`)
+  const repo = gitRepo({ "a.txt": "one\n" }), side = join(tempFolder("side"), "side")
+  repo.git("worktree", "add", "-q", "-b", "side", side)
+  const worktree = await requireRemovable(side), removal = holdRemoval(), removed = removeWorktree(worktree)
+  await removal.started
+  await expect(fork("a", made(parent, { nativeSessionId: "k4", project: side }))).rejects.toThrow(`its folder ${side} is gone`)
+  expect(claude.calls).toEqual(["fork k1", "fork k2"])
+  removal.finish()
+  await removed
+  await expect(fork("a", made(parent, { nativeSessionId: undefined }))).rejects.toThrow("has not started yet")
+  await expect(fork("a", made(parent, { nativeSessionId: "x9", agent: "codex" }))).rejects.toThrow("Fake codex cannot fork a thread")
 })
 
 test("a fork remembers the thread it came from, and keeps it through a stop and a rewind", async () => {

@@ -32,7 +32,7 @@ pub fn button(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<
     if can("fork") {
         menu = menu.item(MenuItem::new("Fork").icon(&ic::FORK).on_select(move |s: &mut Comet| {
             s.session_menu.open = false;
-            s.tell(ClientMessage::ThreadFork { tab_id: fork.clone(), message_id: None });
+            s.tell(ClientMessage::ThreadFork { tab_id: fork.clone(), message_id: None, subagent_id: None });
         }));
     }
     menu = menu.item(MenuItem::new("Copy session ID").icon(&ic::COPY).on_select_tx(move |s: &mut Comet, tx| {

@@ -464,7 +464,7 @@ impl Comet {
                     self.set_agent(&tab_id, &agent);
                 }
             }
-            CoreMessage::ThreadForked { tab_id, agent, thread_id, title } => self.open_fork(&tab_id, &agent, &thread_id, &title),
+            CoreMessage::ThreadForked { tab_id, agent, thread_id, title, project } => self.open_fork(&tab_id, project, &agent, &thread_id, &title),
             CoreMessage::ThreadRewound { tab_id, message_id } => self.rewound(&tab_id, &message_id),
             CoreMessage::ThreadBranch { tab_id, branch } => {
                 changed = self.workspace.active.as_deref() == Some(tab_id.as_str());
@@ -814,7 +814,7 @@ fn local_uid() -> u32 {
 
 #[cfg(test)]
 pub fn local_core() -> crate::protocol::CoreInfo {
-    crate::protocol::CoreInfo { uid: Some(local_uid()), features: [crate::protocol::REQUEST_DONE, crate::protocol::PROJECT_MERGE, crate::protocol::PROJECT_MODELS].map(Into::into).to_vec(), ..Default::default() }
+    crate::protocol::CoreInfo { uid: Some(local_uid()), features: [crate::protocol::REQUEST_DONE, crate::protocol::PROJECT_MERGE, crate::protocol::PROJECT_MODELS, crate::protocol::FORK_SUBAGENT].map(Into::into).to_vec(), ..Default::default() }
 }
 
 pub fn ime(s: &mut Comet, event: &rune::Ime, _: &mut Tx) -> bool {

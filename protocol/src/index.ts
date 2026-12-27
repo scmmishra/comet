@@ -31,9 +31,11 @@ export const REQUEST_DONE = "request-done"
 export const PROJECT_MERGE = "project-merge"
 // A core that lists this answers `project.get` for the `models` part. An older core answers a part it does not know with an error.
 export const PROJECT_MODELS = "project-models"
+// A core that lists this takes `subagentId` in `thread.fork`. An older core would fork the tab's own thread.
+export const FORK_SUBAGENT = "fork-subagent"
 // A core that lists `thread-load` answers `thread.load`. A core that lists `thread-pages` sends a thread in pages.
 // A core that lists `send-client-id` echoes a client's `clientId` on `session.send` user items, queue entries, and `session.unsent`.
-export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE, PROJECT_MODELS] as const
+export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE, PROJECT_MODELS, FORK_SUBAGENT] as const
 
 export interface ProtocolRange {
   readonly min: number
@@ -849,7 +851,7 @@ export type ClientMessage =
   | { readonly type: "cancel"; readonly reqId: string }
   | { readonly type: "thread.clear"; readonly tabId: string }
   | { readonly type: "thread.rename"; readonly tabId: string; readonly title: string }
-  | { readonly type: "thread.fork"; readonly tabId: string; readonly messageId?: string }
+  | { readonly type: "thread.fork"; readonly tabId: string; readonly messageId?: string; /** Forks the whole thread of this delegated task instead. */ readonly subagentId?: string }
   | { readonly type: "thread.rewind"; readonly tabId: string; readonly messageId: string; readonly restoreFiles: boolean }
   | { readonly type: "thread.delete"; readonly tabId: string }
   | { readonly type: "permission.answer"; readonly tabId: string; readonly requestId: string; readonly answer: PermissionAnswer }
@@ -1070,7 +1072,7 @@ export type CoreMessage =
   | { readonly type: "tab.mode"; readonly tabId: string; readonly permissionMode: PermissionMode }
   | { readonly type: "thread.session"; readonly tabId: string; readonly sessionId?: string; readonly agent?: AgentId }
   | { readonly type: "thread.rewound"; readonly tabId: string; readonly messageId: string }
-  | { readonly type: "thread.forked"; readonly tabId: string; readonly agent: AgentId; readonly threadId: string; readonly title: string }
+  | { readonly type: "thread.forked"; readonly tabId: string; readonly agent: AgentId; readonly threadId: string; readonly title: string; /** The folder the copy works in, if it may not be the tab's. */ readonly project?: string }
   // A request with a `reqId` ends with one answer to the client that asked: its reply, an `error`, or `done`.
   | { readonly type: "error"; readonly message: string; readonly detail?: string; readonly reqId?: string }
   | { readonly type: "done"; readonly reqId: string }

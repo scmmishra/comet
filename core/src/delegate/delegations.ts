@@ -97,6 +97,8 @@ export class Delegations {
     }
   }
 
+  running = (id: string) => this.live.get(id)?.running ?? false
+
   /** Closes every live task under a thread, at any depth. A thread that is deleted takes them with it. */
   closeUnder(threadId: string) { for (const { id } of this.agents.store.tasksUnder(threadId)) this.live.get(id)?.close() }
 

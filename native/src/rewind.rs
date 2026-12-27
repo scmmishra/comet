@@ -39,7 +39,7 @@ impl Comet {
     }
 
     pub fn fork_from(&self, tab: &str, message: &str) {
-        self.tell(ClientMessage::ThreadFork { tab_id: tab.to_owned(), message_id: Some(message.to_owned()) });
+        self.tell(ClientMessage::ThreadFork { tab_id: tab.to_owned(), message_id: Some(message.to_owned()), subagent_id: None });
     }
 }
 

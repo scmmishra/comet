@@ -164,6 +164,25 @@ describe("delegate over the wire", () => {
     expect([subagent.prompt, userTexts(subagent.items)]).toEqual(["Quick one", ["And another"]])
   }, 20_000)
 
+  test("a task goes on in a new tab once it has ended, in its own worktree, and stays as it was", async () => {
+    world = await startWireWorld()
+    const client = await world.connect(), t1 = tab({ id: "t1", project: world.repoDir, permissionMode: "auto" })
+    client.send({ type: "tabs.save", tabs: [t1], active: "t1" })
+    await client.runTurn("t1", '[call-mcp delegate {"agent":"codex","task":"[delay 1500 Found the bug]","title":"Look","mode":"async","isolation":"worktree"}]')
+    const task = () => [...client.tab("t1").subagents.values()][0]!, fork = () => client.request({ type: "thread.fork", tabId: "t1", subagentId: task().id })
+    await expect(fork()).rejects.toThrow("still working")
+    const ended = await client.waitFor(() => task().status === "completed" && !client.tab("t1").busy && task(), 8000, "the task ends")
+    client.send({ type: "thread.fork", tabId: "t1", subagentId: ended.id })
+    const { agent, threadId, title, project } = await client.waitFor(() => client.forked[0], 5000, "the fork")
+    expect([agent, title, project]).toEqual(["codex", "Look", ended.dir])
+    client.send({ type: "tabs.save", tabs: [t1, tab({ id: "t2", project: project!, title })], active: "t2" })
+    client.send({ type: "thread.resume", tabId: "t2", agent, threadId })
+    await client.waitFor(() => doneTexts(client.tab("t2").items).includes("Reply: Found the bug"), 8000, "the copy's history")
+    await client.runTurn("t2", "Go on")
+    expect(await client.request({ type: "subagent.load", tabId: "t1", id: ended.id })).toMatchObject({ subagent: ended })
+    expect(client.errors.map((e) => e.message).filter((m) => !m.includes("still working"))).toEqual([])
+  }, 30_000)
+
   test("a task leaves the list on the next turn for the earlier record, whose items load on request, and a client hears it with no session open, also after the core restarts", async () => {
     world = await startWireWorld()
     const client = await world.connect(), old = await world.connect({ minProtocol: 1, protocol: 1 })

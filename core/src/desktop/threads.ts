@@ -1,5 +1,5 @@
 import type { ThreadItem, ThreadSummary } from "@comet/protocol"
-import { requireFeature, type Rewound } from "../engine/driver"
+import { requireFeature, type Driver, type Rewound } from "../engine/driver"
 import type { Handlers, Send } from "../platform/handlers"
 import { capture, captureRestoreBackup, restoreCheckpoint } from "../engine/git/checkpoints"
 import type { MirroredThreadMeta } from "../engine/store"
@@ -34,7 +34,7 @@ export class Threads {
     },
     "thread.clear": ({ tabId }) => this.startOver([tabId]),
     "thread.rename": ({ tabId, title }) => this.rename(tabId, title),
-    "thread.fork": ({ tabId, messageId }, reply) => this.fork(tabId, reply, messageId),
+    "thread.fork": ({ tabId, messageId, subagentId }, reply) => (subagentId ? this.forkTask(tabId, subagentId, reply) : this.fork(tabId, reply, messageId)),
     "thread.rewind": ({ tabId, messageId, restoreFiles }, reply) => this.rewind(tabId, messageId, restoreFiles, reply),
     "thread.delete": ({ tabId }) => this.delete(tabId),
     "branch.restore": ({ tabId }) => this.restoreBranch(tabId),
@@ -113,10 +113,25 @@ export class Threads {
   }
 
   private async fork(tabId: string, reply: Send, messageId?: string) {
-    const ls = this.store.loopStore, { agent, project, row } = this.started(tabId)
+    const { agent, project, row } = this.started(tabId)
     requireFeature(agent, "fork", "fork a thread")
     if (messageId) await this.requireSinceHandoff(tabId, messageId, "fork")
     const title = `${this.store.tab(tabId).title} (fork)`
+    reply({ type: "thread.forked", tabId, agent: agent.id, threadId: await this.copy({ agent, project, row, title, forkedFrom: row.id }, messageId), title })
+  }
+  // The copy is a thread of its own. The task stays under the thread that delegated it, and only its agents write to it.
+  private async forkTask(tabId: string, subagentId: string, reply: Send) {
+    const { threadId, task: row } = this.sessions.taskOf(tabId, subagentId), { project, title } = row
+    if (!publicSessionId(row)) throw new Error("This subagent has not started yet.")
+    const agent = this.hooks.agents.get(row.agent!)
+    requireFeature(agent, "fork", "fork a thread")
+    if (this.hooks.delegations.running(row.id)) throw new Error("This subagent is still working. Continue it in a new tab once it has ended.")
+    if (!isProjectFolder(project)) throw new Error(`This subagent cannot continue, since its folder ${project} is gone.`)
+    // Its own row shows in no list, so the copy names the thread at the top.
+    reply({ type: "thread.forked", tabId, agent: agent.id, threadId: await this.copy({ agent, project, row, title, forkedFrom: threadId }), title, project })
+  }
+  private async copy({ agent, project, row, title, forkedFrom }: { readonly agent: Driver; readonly project: string; readonly row: MirroredThreadMeta; readonly title: string; readonly forkedFrom: string }, messageId?: string): Promise<string> {
+    const ls = this.store.loopStore
     let upTo = messageId
     if (!upTo && row.rewind) {
       const items = await this.transcripts.readThread(row.id, agent.id, project, row.nativeSessionId), cut = items.findIndex((i) => i.id === row.rewind!.from)
@@ -125,14 +140,14 @@ export class Threads {
     let publicForkId: string
     if (agent.threads.fork && row.nativeSessionId) {
       publicForkId = await agent.threads.fork(project, row.nativeSessionId, { title, ...(upTo ? { messageId: upTo } : {}) })
-      const forkId = ls.createThread({ project, agent: agent.id, nativeSessionId: publicForkId, title, branch: row.branch, forkedFrom: row.id, handoff: row.handoff })
+      const forkId = ls.createThread({ project, agent: agent.id, nativeSessionId: publicForkId, title, branch: row.branch, forkedFrom, handoff: row.handoff })
       if (!upTo || ls.hasMessageById(row.id, upTo)) ls.copyItemsById(row.id, forkId, upTo)
     } else {
       await this.transcripts.readThread(row.id, agent.id, project, row.nativeSessionId)
-      publicForkId = ls.createFork(row.id, { agent: agent.id, project, title, upToMessageId: upTo, replayReason: "fork", handoff: row.handoff })
+      publicForkId = ls.createFork(row.id, { agent: agent.id, project, title, forkedFrom, upToMessageId: upTo, replayReason: "fork", handoff: row.handoff })
     }
     this.listsStale(project)
-    reply({ type: "thread.forked", tabId, agent: agent.id, threadId: publicForkId, title })
+    return publicForkId
   }
 
   private async rewind(tabId: string, messageId: string, restoreFiles: boolean, reply: Send) {

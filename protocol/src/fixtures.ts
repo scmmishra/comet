@@ -65,6 +65,7 @@ export const CORE_MESSAGES = [
   { type: "thread.session", tabId: "tab-1", sessionId: "s1", agent: "claude" },
   { type: "thread.session", tabId: "tab-2" },
   { type: "thread.forked", tabId: "tab-1", agent: "claude", threadId: "s2", title: "Fix the login form (fork)" },
+  { type: "thread.forked", tabId: "tab-1", agent: "codex", threadId: "s3", title: "Look", project: "/Users/me/code/web-look" },
   { type: "thread.rewound", tabId: "tab-1", messageId: "u2" },
   {
     type: "session.history",
@@ -502,6 +503,7 @@ export const CLIENT_MESSAGES = [
   { type: "thread.rename", tabId: "tab-1", title: "Login fix" },
   { type: "thread.fork", tabId: "tab-1" },
   { type: "thread.fork", tabId: "tab-1", messageId: "u1" },
+  { type: "thread.fork", tabId: "tab-1", subagentId: "thr_1" },
   { type: "thread.rewind", tabId: "tab-1", messageId: "u2", restoreFiles: true },
   { type: "thread.delete", tabId: "tab-1" },
   { type: "layout.get", tabId: "tab-1" },

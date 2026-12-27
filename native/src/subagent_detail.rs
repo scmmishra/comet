@@ -1,5 +1,5 @@
 use crate::format;
-use crate::protocol::{ChangedFile, ClientMessage, Subagent, SubagentMeta, TabInfo, ThreadItem};
+use crate::protocol::{ChangedFile, ClientMessage, FORK_SUBAGENT, Subagent, SubagentMeta, TabInfo, ThreadItem};
 use crate::shell::Comet;
 use crate::subagents::{self, Status};
 use crate::theme;
@@ -76,6 +76,11 @@ impl Comet {
         }
     }
 
+    // An agent's own subagent has no thread to copy.
+    fn can_continue_subagent(&self, subagent: &SubagentMeta) -> bool {
+        subagent.status != "running" && self.core_has(FORK_SUBAGENT) && subagent.agent.as_deref().is_some_and(|agent| self.account.can(agent, "fork"))
+    }
+
     fn can_stop_subagent(&self, tab: &str, subagent: &SubagentMeta) -> bool {
         subagent.status == "running" && (subagent.agent.is_some() || self.tab_can(tab, "stop-subagents"))
     }
@@ -146,8 +151,16 @@ fn title(s: &Comet, tab: &TabInfo, meta: &SubagentMeta, k: &Kit) -> El {
         let (tab_id, id) = (tab.id.clone(), meta.id.clone());
         theme::small_button("Stop").variant(ButtonVariant::Outline).icon(&ic::STOP).on_press(move |s: &mut Comet| s.tell(ClientMessage::TasksStop { tab_id: tab_id.clone(), ids: vec![id.clone()] })).build(k).key("detail-stop")
     });
+    let go_on = s.can_continue_subagent(meta).then(|| {
+        let (tab_id, id) = (tab.id.clone(), meta.id.clone());
+        let fork = move |s: &mut Comet| {
+            s.detail = None;
+            s.tell(ClientMessage::ThreadFork { tab_id: tab_id.clone(), message_id: None, subagent_id: Some(id.clone()) });
+        };
+        theme::small_button("Continue in a new tab").variant(ButtonVariant::Outline).on_press(fork).build(k).key("detail-continue")
+    });
     let words = text(format::one_line(&meta.description)).font(theme::medium(13.0)).color(k.c.text_base).wrap_anywhere().max_lines(3).grow(1.0).shrink().min_w(0.0);
-    row().w_full().gap(8.0).items_start().child(subagents::mark(meta, &tab.agent, 16.0, k).mt(1.75)).child(words).children(stop)
+    row().w_full().gap(8.0).items_start().child(subagents::mark(meta, &tab.agent, 16.0, k).mt(1.75)).child(words).children(stop).children(go_on)
 }
 
 fn facts(s: &Comet, tab: &TabInfo, detail: &Detail, meta: &SubagentMeta, parent: Option<&SubagentMeta>, k: &Kit) -> El {
@@ -512,6 +525,33 @@ mod tests {
                 assert!(rt.state.sent().iter().any(|x| x["type"] == "tasks.stop" && x["tabId"] == "a" && x["ids"] == json!(["s"])));
             }
         }
+    }
+
+    #[test]
+    fn a_task_that_does_not_run_goes_on_in_a_new_tab_if_its_agent_can_fork() {
+        let agents = json!({ "type": "agents", "agents": [
+            { "id": "claude", "name": "Claude Code", "state": "ready", "models": [], "features": [] },
+            { "id": "codex", "name": "Codex", "state": "ready", "models": [], "features": ["fork"] },
+        ] });
+        let offered = |fields: Value, core: crate::protocol::CoreInfo| {
+            let mut rt = window(&[subagent("a", fields)], &[]);
+            rt.update(|s, tx| s.receive_in(Event::Ready(core), tx));
+            hear(&mut rt, agents.clone());
+            press(&mut rt, "subagent-a");
+            let shows = rt.find("detail-continue").is_some();
+            (rt, shows)
+        };
+        let now = crate::shell::local_core;
+        assert!(!offered(json!({ "status": "running" }), now()).1, "it still works");
+        assert!(!offered(json!({ "agent": "claude" }), now()).1, "its agent cannot fork");
+        assert!(!offered(json!({ "agent": null }), now()).1, "an agent's own subagent has no thread");
+        assert!(!offered(json!({}), crate::protocol::CoreInfo { features: vec![], ..now() }).1, "an older core would fork the thread");
+        let (mut rt, shows) = offered(json!({ "status": "failed" }), now());
+        assert!(shows);
+        press(&mut rt, "detail-continue");
+        assert!(rt.state.detail.is_none());
+        let sent = rt.state.sent().into_iter().find(|m| m["type"] == "thread.fork");
+        assert_eq!(sent, Some(json!({ "type": "thread.fork", "tabId": "a", "subagentId": "a" })));
     }
 
     #[test]
