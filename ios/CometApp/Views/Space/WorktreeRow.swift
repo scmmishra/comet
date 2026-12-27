@@ -7,7 +7,7 @@ struct WorktreeRow: View {
     let tabId: String
     let space: Space
 
-    private var removal: WorktreeRemoval? { store.worktreeRemoval.flatMap { $0.tabId == tabId ? $0 : nil } }
+    private var removal: WorktreeRemoval? { store.worktreeRemovals[tabId] }
 
     var body: some View {
         HStack(spacing: 6) {
@@ -42,10 +42,10 @@ struct WorktreeRow: View {
         .padding(.leading, 16)
         .padding(.trailing, 12)
         .frame(minHeight: 50)
-        .alert("Remove this worktree?", isPresented: Binding { removal?.losses != nil } set: { if !$0 { store.dropWorktreeQuestion() } }, presenting: removal?.losses) { _ in
+        .alert("Remove this worktree?", isPresented: Binding { removal?.losses != nil } set: { if !$0 { store.dropWorktreeQuestion(tabId: tabId) } }, presenting: removal?.losses) { _ in
             Button("Cancel", role: .cancel) {}
-            Button("Remove Worktree", role: .destructive) { store.removeWorktree() }
+            Button("Remove Worktree", role: .destructive) { store.removeWorktree(tabId: tabId) }
         } message: { Text($0.words(place: store.displayPath(space.root))) }
-        .onDisappear { store.dropWorktreeQuestion() }
+        .onDisappear { store.dropWorktreeQuestion(tabId: tabId) }
     }
 }

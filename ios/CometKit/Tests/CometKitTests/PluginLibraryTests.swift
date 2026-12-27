@@ -45,7 +45,7 @@ struct PluginLibraryTests {
     }
 
     private func answer(_ store: CometStore, refused: String? = nil) throws {
-        let reqId = try #require(store.pluginLibrary.job?.reqId)
+        let reqId = try #require(store.pluginLibrary.jobs.first?.reqId)
         store.handleIncoming(refused.map { .error(message: "Comet could not save it", detail: $0, reqId: reqId) } ?? .done(reqId: reqId))
     }
 
@@ -74,7 +74,7 @@ struct PluginLibraryTests {
             run()
             store.removePlugin("mine")
             var message = try #require(try sent(store).first as? [String: Any])
-            #expect(try sent(store).count == 1 && message.removeValue(forKey: "reqId") as? String == store.pluginLibrary.job?.reqId)
+            #expect(try sent(store).count == 1 && message.removeValue(forKey: "reqId") as? String == store.pluginLibrary.jobs.first?.reqId)
             try answer(store)
             return message as NSDictionary
         }
@@ -134,21 +134,22 @@ struct PluginLibraryTests {
         try answer(store)
         follow(&draft, store)
         commit(&draft, store)
-        #expect(draft.text == "one line" && store.pluginLibrary.job == nil)
+        #expect(draft.text == "one line" && !store.pluginLibrary.isBusy)
     }
 
-    @Test func `text that waits for another change, or that a lost connection cut off, is saved after it`() throws {
+    @Test func `text goes while another change runs, and one that a lost connection cut off goes again`() throws {
         let store = try store()
         var draft = PluginTextDraft(saved: "Ada")
-        store.setPlugin("linear", on: true)
+        store.updatePlugin("linear")
         store.sentForTesting = []
         draft.text = "Bo"
         commit(&draft, store)
-        #expect(store.sentForTesting == [])
-        try answer(store)
+        #expect(try sent(store).map { $0["value"] as? String } == ["Bo"], "the page may close before the update ends")
+        try answer(store, refused: "No network.")
         follow(&draft, store)
+        #expect(draft.text == "Bo", "the update was refused, not the text")
         commit(&draft, store)
-        #expect(try sent(store).count == 1)
+        #expect(try sent(store).count == 1, "it is on its way")
 
         store.handleConnectionEvent(.reconnecting(reason: "gone"))
         follow(&draft, store)
@@ -184,6 +185,23 @@ struct PluginLibraryTests {
         #expect(draft.text == "Bob")
         commit(&draft, store)
         #expect(try sent(store).last?["value"] as? String == "Bob")
+    }
+
+    @Test func `text changed again while the last one is on its way goes too, and a list in between does not undo it`() throws {
+        let store = try store()
+        var draft = PluginTextDraft(saved: "Ada")
+        for text in ["Bo", "Bob"] {
+            draft.text = text
+            commit(&draft, store)
+        }
+        #expect(try sent(store).map { $0["value"] as? String } == ["Bo", "Bob"])
+        try list(store, linear(label: "Bo"))
+        try answer(store)
+        follow(&draft, store)
+        #expect(draft.text == "Bob")
+        try answer(store, refused: "Too long.")
+        follow(&draft, store)
+        #expect(draft.text == "Bob", "a refused text stays")
     }
 
     @Test func `text saved with spaces around it is no change`() {

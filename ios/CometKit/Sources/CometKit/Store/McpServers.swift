@@ -101,14 +101,14 @@ extension CometStore {
         if let reqId { mcpDraft?.saveId = reqId } else if demoMode { mcpDraft = nil }
     }
 
+    public var isSavingMcpServer: Bool { mcpServers.runs(mcpDraft?.saveId) }
+
     // Why the core did not take what the form holds.
-    public var mcpFormFailure: ManagedListFailure? {
-        mcpDraft?.saveId == nil ? nil : mcpServers.failure
-    }
+    public var mcpFormFailure: ManagedListFailure? { mcpServers.failure(of: mcpDraft?.saveId) }
 
     // The form closes only when the core took it. A core from before the answer's request id has one save open at a time.
     func mcpServerSaved(error: String?, reqId: String?) {
-        guard let job = mcpServers.job else { return }
+        guard let job = mcpServers.jobs.first else { return }
         let saved = reqId ?? job.reqId
         guard settleList(reqId: saved, message: error.map { _ in "Comet could not save \(job.name)" }, detail: error) else { return }
         if error == nil, mcpDraft?.saveId == saved { mcpDraft = nil }
@@ -117,7 +117,7 @@ extension CometStore {
     // MARK: - Sign-in
 
     public func signInMcpServer(_ name: String) {
-        guard !isDemoChange, mcpSignIn == nil, mcpServers.job == nil else { return }
+        guard !isDemoChange, mcpSignIn == nil, !mcpServers.isBusy else { return }
         if ask({ try OutboundMessage.mcpServerSignIn(name) }) { mcpSignIn = McpSignIn(name: name) }
     }
 

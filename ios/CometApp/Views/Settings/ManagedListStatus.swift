@@ -10,7 +10,7 @@ struct ManagedListStatus<Item: Sendable & Equatable>: View {
     let empty: String
 
     var body: some View {
-        if let job = list.job { working(job.doing) }
+        if let job = list.jobs.first { working(job.doing) }
         if let failure = list.failure { ListFailure(message: failure.message, detail: failure.detail) }
         if let problem = list.problem { ListFailure(message: problem) }
         if !connected {
@@ -38,7 +38,7 @@ struct ManagedListStatus<Item: Sendable & Equatable>: View {
 
     // Whether there is a row to draw, so a section with none is left out.
     var isShown: Bool {
-        !connected || list.job != nil || list.failure != nil || list.problem != nil || list.items?.isEmpty != false
+        !connected || list.isBusy || list.failure != nil || list.problem != nil || list.items?.isEmpty != false
     }
 }
 

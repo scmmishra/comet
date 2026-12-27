@@ -11,8 +11,8 @@ public struct ManagedListFailure: Sendable, Equatable {
     }
 }
 
-// A list the core holds and Settings changes, such as the skills. The items are what the core last sent. One change
-// runs at a time, and the core answers it with a `done` or an `error` that carries its request id.
+// A list the core holds and Settings changes, such as the skills. The items are what the core last sent. The core
+// answers each change with a `done` or an `error` that carries its request id, so a view asks for its own by that id.
 public struct ManagedList<Item: Sendable & Equatable>: Sendable, Equatable {
     public struct Job: Sendable, Equatable {
         public let reqId: String
@@ -26,33 +26,45 @@ public struct ManagedList<Item: Sendable & Equatable>: Sendable, Equatable {
     public private(set) var items: [Item]?
     // Why the core could not read the list.
     public private(set) var problem: String?
-    public private(set) var job: Job?
+    // The changes that run, in the order the core takes them.
+    public private(set) var jobs: [Job] = []
     // Why the core refused the last change. It stays until the next one starts.
     public private(set) var failure: ManagedListFailure?
+    // By request id. Several can end before the view that asked looks.
+    private var refused: [String: ManagedListFailure] = [:]
 
     public init() {}
 
-    // The core sends the list for any client's change, so it ends this one's job only with a core that sends no `done`.
-    mutating func take(_ items: [Item], problem: String? = nil, endsJob: Bool = false) {
+    public var isBusy: Bool { !jobs.isEmpty }
+
+    public func runs(_ reqId: String?) -> Bool { jobs.contains { $0.reqId == reqId } }
+
+    public func failure(of reqId: String?) -> ManagedListFailure? { reqId.flatMap { refused[$0] } }
+
+    // The core sends the list for any client's change, so it ends this one's jobs only with a core that sends no `done`.
+    mutating func take(_ items: [Item], problem: String? = nil, endsJobs: Bool = false) {
         self.items = items
         self.problem = problem
-        if endsJob { job = nil }
+        if endsJobs { jobs = [] }
     }
 
-    // The request id to send the change with. Nil while another change runs.
-    mutating func start(_ name: String, doing: String) -> String? {
-        guard job == nil else { return nil }
+    // The request id to send the change with. Nil while another change runs, unless this one can wait for it in the core.
+    mutating func start(_ name: String, doing: String, queues: Bool = false) -> String? {
+        guard queues || !isBusy else { return nil }
         let reqId = UUID().uuidString.lowercased()
-        job = Job(reqId: reqId, name: name, doing: doing)
+        jobs.append(Job(reqId: reqId, name: name, doing: doing))
         failure = nil
         return reqId
     }
 
     // False for the answer to a request that is not this list's.
     mutating func settle(reqId: String, failure: ManagedListFailure? = nil) -> Bool {
-        guard job?.reqId == reqId else { return false }
-        job = nil
-        self.failure = failure
+        guard let index = jobs.firstIndex(where: { $0.reqId == reqId }) else { return false }
+        jobs.remove(at: index)
+        if let failure {
+            self.failure = failure
+            refused[reqId] = failure
+        }
         return true
     }
 

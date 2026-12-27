@@ -160,4 +160,32 @@ struct CommandDraftTests {
         store.addCommand(project: "/api")
         #expect(!store.isSavingCommands)
     }
+
+    @Test func `a form is not saving while the list deletes another command`() throws {
+        let store = store()
+        store.removeCommands(try #require(store.commandEntries(project: desk).last), project: desk)
+        try edit(store, "dev")
+        #expect(!store.isSavingCommands && store[commands: desk].isBusy)
+        store.handleIncoming(.done(reqId: try #require(try last(store)["reqId"] as? String)))
+        #expect(store.commandDraft != nil)
+        store.saveCommands()
+        #expect(store.isSavingCommands)
+    }
+
+    @Test func `a reconnect reads the commands of the thread on screen again`() throws {
+        let store = store()
+        store.openTab("t1")
+        func reconnect(tabs: [TabInfo]) throws -> [NSDictionary] {
+            store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+            store.sentForTesting = []
+            store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me", features: [CometProtocol.requestDone]))
+            store.handleIncoming(.tabs(tabs: tabs, active: tabs.first?.id))
+            return try (store.sentForTesting ?? []).map { try #require(JSONSerialization.jsonObject(with: Data($0.utf8)) as? NSDictionary) }.filter { $0["part"] as? String == "commands" }
+        }
+        let tabs = store.tabs
+        #expect(try reconnect(tabs: tabs) == [["type": "project.get", "project": desk, "part": "commands"]])
+        #expect(try reconnect(tabs: []) == [], "the folder of a closed tab may be gone")
+        store.leaveTab()
+        #expect(try reconnect(tabs: tabs) == [], "a list off screen is read when it opens")
+    }
 }

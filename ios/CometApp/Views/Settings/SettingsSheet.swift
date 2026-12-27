@@ -146,6 +146,9 @@ struct SettingsSheet: View {
             }
         }
         .modifier(McpSignInPage(store: store))
+        .onChange(of: store.connectionState) { old, new in
+            if new.hasLeftMac(of: old) { dismiss() }
+        }
         .sheet(isPresented: $showingMac) {
             MacSheet(store: store)
         }

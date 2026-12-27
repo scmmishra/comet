@@ -26,6 +26,8 @@ public enum CometProtocol {
     public static let projectMerge = "project-merge"
     // A core whose welcome lists this answers `terminal.read`.
     public static let terminalRead = "terminal-read"
+    // A core whose welcome lists this puts the request's id on its refusal of a skill or an MCP change.
+    public static let settingsReplies = "settings-replies"
     // Said in the hello, so the core sends a thread's history only when the phone asks for it.
     public static let historyOnRequest = "history-on-request"
     // Said in the hello, so the core sends a layout before every plugin is ready, and names what is still to come.

@@ -27,7 +27,7 @@ struct SkillsView: View {
     let store: CometStore
     @State private var removal: Removal?
 
-    private var busy: Bool { !store.canSend || store.skillLibrary.job != nil }
+    private var busy: Bool { !store.canSend || store.skillLibrary.isBusy }
 
     var body: some View {
         let status = ManagedListStatus(list: store.skillLibrary, connected: store.canSend, reading: "Reading the skills…", empty: "No skills yet.")
@@ -122,7 +122,7 @@ struct SkillsView: View {
                     .multilineTextAlignment(.leading)
             }
             Spacer(minLength: 8)
-            if store.skillLibrary.job?.name == skill.name {
+            if store.skillLibrary.jobs.contains(where: { $0.name == skill.name }) {
                 Spinner(size: .small)
             } else {
                 HStack(spacing: 6) {

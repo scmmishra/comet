@@ -68,37 +68,84 @@ struct WorktreeRemovalTests {
         let check = try #require(try sent(store).first)
         #expect((check["type"] as? String, check["tabId"] as? String) == ("worktree.check", "t"))
         let reqId = try #require(check["reqId"] as? String)
-        #expect(store.worktreeRemoval == WorktreeRemoval(tabId: "t", phase: .checking(reqId: reqId)))
-        store.removeWorktree()
+        #expect(store.worktreeRemovals == ["t": .checking(reqId: reqId)])
+        store.removeWorktree(tabId: "t")
         #expect(try sent(store).count == 1, "nothing goes before the core said what is lost")
         store.handleIncoming(try losses(#""branch": "side", "uncommitted": 2, "ignored": false"#, reqId: "stale"))
-        #expect(store.worktreeRemoval?.losses == nil)
+        #expect(store.worktreeRemovals["t"]?.losses == nil)
         store.handleIncoming(try losses(#""branch": "side", "uncommitted": 2, "ignored": false"#, reqId: reqId))
-        #expect(store.worktreeRemoval?.losses?.uncommitted == 2)
+        #expect(store.worktreeRemovals["t"]?.losses?.uncommitted == 2)
 
-        store.removeWorktree()
+        store.removeWorktree(tabId: "t")
         let remove = try #require(try sent(store).last)
         #expect((remove["type"] as? String, remove["tabId"] as? String) == ("worktree.remove", "t"))
-        #expect(store.worktreeRemoval?.isWorking == true)
+        #expect(store.worktreeRemovals["t"]?.isWorking == true)
         store.handleIncoming(try JSONDecoder().decode(IncomingMessage.self, from: Data(#"{"type": "worktree.removed", "tabId": "t"}"#.utf8)))
-        #expect(store.worktreeRemoval == nil)
+        #expect(store.worktreeRemovals.isEmpty)
         #expect(store.tabs.map(\.id) == ["u"])
         let save = try #require(try sent(store).last)
         #expect(save["type"] as? String == "tabs.save")
         #expect((save["tabs"] as? [[String: Any]])?.map { $0["id"] as? String } == ["u"])
     }
 
-    @Test func `the open thread closes with its worktree, and what sits over it too`() {
+    @Test func `the open thread closes with its tab, and what sits over it too`() {
+        let removed = IncomingMessage.worktreeRemoved(tabId: "t")
+        let closed = IncomingMessage.tabs(tabs: [TabInfo(id: "u", title: "Web", project: "/Users/me/web", agent: .claude)], active: "u")
+        for gone in [removed, closed] {
+            let store = store()
+            func leave(_ nav: inout Navigation<String>) { nav.leaveClosedTabs(on: store) { $0 == "settings" ? nil : $0 } }
+            var nav = Navigation<String>()
+            nav.path = [.thread("t"), .review(tabId: "t", scope: .git)]
+            nav.sheet = "t"
+            leave(&nav)
+            #expect(nav.tabId == "t" && nav.sheet == "t", "its tab is still open")
+            store.handleIncoming(gone)
+            var other = nav, settings = nav
+            other.path = [.thread("u")]
+            settings.sheet = "settings"
+            leave(&nav)
+            #expect(nav.path.isEmpty && nav.sheet == nil)
+            leave(&other)
+            #expect(other.tabId == "u" && other.sheet == nil)
+            leave(&settings)
+            #expect(settings.path.isEmpty && settings.sheet == "settings", "a sheet that is not about the thread stays")
+        }
+    }
+
+    @Test func `a core that closes the tab itself gets no save of it`() throws {
         let store = store()
-        var nav = Navigation<String>()
-        nav.path = [.thread("t"), .review(tabId: "t", scope: .git)]
-        nav.sheet = "space"
-        nav.leaveClosedTab(on: store)
-        #expect(nav.tabId == "t", "its tab is still open")
+        store.handleIncoming(.tabs(tabs: [store.tabs[1]], active: "u"))
+        store.sentForTesting = []
         store.handleIncoming(.worktreeRemoved(tabId: "t"))
-        nav.leaveClosedTab(on: store)
-        #expect(nav.path.isEmpty)
-        #expect(nav.sheet == nil)
+        #expect(try sent(store).isEmpty)
+        #expect(store.tabs.map(\.id) == ["u"] && store.coreActiveTabId == "u")
+    }
+
+    private func ask(_ store: CometStore, _ tabId: String) throws {
+        store.checkWorktree(tabId: tabId)
+        store.handleIncoming(try losses(#""branch": "side", "uncommitted": 0, "ignored": false"#, tabId: tabId, reqId: try sent(store).last?["reqId"] as? String))
+    }
+
+    @Test func `the removal goes though the alert took its question away first, and goes once`() throws {
+        let store = store()
+        try ask(store, "t")
+        store.dropWorktreeQuestion(tabId: "t")
+        store.sentForTesting = []
+        store.removeWorktree(tabId: "t")
+        store.removeWorktree(tabId: "t")
+        #expect(try sent(store).map { $0["type"] as? String } == ["worktree.remove"])
+    }
+
+    @Test func `each tab has a removal of its own`() throws {
+        let store = store()
+        try ask(store, "t")
+        store.removeWorktree(tabId: "t")
+        try ask(store, "u")
+        #expect(store.worktreeRemovals["t"]?.isWorking == true && store.worktreeRemovals["u"]?.losses != nil)
+        store.dropWorktreeQuestion(tabId: "u")
+        try ask(store, "u")
+        store.handleIncoming(.worktreeRemoved(tabId: "t"))
+        #expect(store.worktreeRemovals.keys.sorted() == ["u"] && store.worktreeRemovals["u"]?.losses != nil)
     }
 
     @Test func `the core's no to a check or a removal ends the wait and is shown`() throws {
@@ -106,16 +153,16 @@ struct WorktreeRemovalTests {
         store.checkWorktree(tabId: "t")
         var reqId = try #require(try sent(store).last?["reqId"] as? String)
         store.handleIncoming(.error(message: "The worktree is locked.", detail: nil, reqId: reqId))
-        #expect(store.worktreeRemoval == nil)
+        #expect(store.worktreeRemovals.isEmpty)
         #expect(store.notice?.message == "The worktree is locked.")
 
         store.checkWorktree(tabId: "t")
         reqId = try #require(try sent(store).last?["reqId"] as? String)
         store.handleIncoming(try losses(#""branch": "side", "uncommitted": 0, "ignored": false"#, reqId: reqId))
-        store.removeWorktree()
+        store.removeWorktree(tabId: "t")
         reqId = try #require(try sent(store).last?["reqId"] as? String)
         store.handleIncoming(.error(message: "Another thread works in it.", detail: nil, reqId: reqId))
-        #expect(store.worktreeRemoval == nil)
+        #expect(store.worktreeRemovals.isEmpty)
         #expect(store.notice?.message == "Another thread works in it.")
         #expect(store.tabs.count == 2)
     }
@@ -123,23 +170,23 @@ struct WorktreeRemovalTests {
     @Test func `a closed sheet takes the question away, and a removal on its way goes on`() throws {
         let store = store()
         store.checkWorktree(tabId: "t")
-        store.dropWorktreeQuestion()
-        #expect(store.worktreeRemoval == nil)
+        store.dropWorktreeQuestion(tabId: "t")
+        #expect(store.worktreeRemovals.isEmpty)
         store.checkWorktree(tabId: "t")
         let reqId = try #require(try sent(store).last?["reqId"] as? String)
         store.handleIncoming(try losses(#""branch": "side", "uncommitted": 0, "ignored": false"#, reqId: reqId))
-        store.removeWorktree()
-        store.dropWorktreeQuestion()
-        #expect(store.worktreeRemoval?.isWorking == true)
+        store.removeWorktree(tabId: "t")
+        store.dropWorktreeQuestion(tabId: "t")
+        #expect(store.worktreeRemovals["t"]?.isWorking == true)
     }
 
     @Test func `a lost connection ends the wait`() {
         let store = store()
         store.checkWorktree(tabId: "t")
         store.handleConnectionEvent(.reconnecting(reason: "Lost"))
-        #expect(store.worktreeRemoval == nil)
+        #expect(store.worktreeRemovals.isEmpty)
         store.checkWorktree(tabId: "t")
-        #expect(store.worktreeRemoval == nil, "nothing was asked")
+        #expect(store.worktreeRemovals.isEmpty, "nothing was asked")
         #expect(store.notice?.message == CometStore.unreachable)
     }
 }

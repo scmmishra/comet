@@ -46,24 +46,19 @@ public struct WorktreeLosses: Decodable, Sendable, Equatable {
 }
 
 // The worktree the user asked to remove, from the question of what is lost to the core's answer that it is gone.
-public struct WorktreeRemoval: Sendable, Equatable {
-    public enum Phase: Sendable, Equatable {
-        case checking(reqId: String)
-        case asking(WorktreeLosses)
-        case removing(reqId: String)
-    }
-
-    public let tabId: String
-    public internal(set) var phase: Phase
+public enum WorktreeRemoval: Sendable, Equatable {
+    case checking(reqId: String)
+    case asking(WorktreeLosses)
+    case removing(reqId: String)
 
     public var losses: WorktreeLosses? {
-        if case .asking(let losses) = phase { losses } else { nil }
+        if case .asking(let losses) = self { losses } else { nil }
     }
 
     public var isWorking: Bool { losses == nil }
 
     var reqId: String? {
-        switch phase {
+        switch self {
         case .checking(let reqId), .removing(let reqId): reqId
         case .asking: nil
         }
@@ -75,34 +70,35 @@ extension CometStore {
     public func checkWorktree(tabId: String) {
         let reqId = UUID().uuidString.lowercased()
         guard !isDemoChange, ask({ try OutboundMessage.worktreeCheck(tabId: tabId, reqId: reqId) }) else { return }
-        worktreeRemoval = WorktreeRemoval(tabId: tabId, phase: .checking(reqId: reqId))
+        worktreeRemovals[tabId] = .checking(reqId: reqId)
     }
 
-    public func removeWorktree() {
-        guard let removal = worktreeRemoval, removal.losses != nil else { return }
+    // The alert that asks takes its question away as it closes, which may be before its button gets here.
+    public func removeWorktree(tabId: String) {
+        guard worktreeRemovals[tabId]?.isWorking != true else { return }
         let reqId = UUID().uuidString.lowercased()
-        let sent = ask { try OutboundMessage.worktreeRemove(tabId: removal.tabId, reqId: reqId) }
-        worktreeRemoval = sent ? WorktreeRemoval(tabId: removal.tabId, phase: .removing(reqId: reqId)) : nil
+        let sent = ask { try OutboundMessage.worktreeRemove(tabId: tabId, reqId: reqId) }
+        worktreeRemovals[tabId] = sent ? .removing(reqId: reqId) : nil
     }
 
     // For the sheet that asks, as it closes. A removal the core has goes on.
-    public func dropWorktreeQuestion() {
-        if case .removing = worktreeRemoval?.phase { return }
-        worktreeRemoval = nil
+    public func dropWorktreeQuestion(tabId: String) {
+        if case .removing = worktreeRemovals[tabId] { return }
+        worktreeRemovals[tabId] = nil
     }
 
     func takeWorktreeLosses(_ losses: WorktreeLosses, tabId: String, reqId: String?) {
-        guard case .checking(let asked) = worktreeRemoval?.phase, asked == reqId else { return }
-        worktreeRemoval = WorktreeRemoval(tabId: tabId, phase: .asking(losses))
+        guard case .checking(let asked) = worktreeRemovals[tabId], asked == reqId else { return }
+        worktreeRemovals[tabId] = .asking(losses)
     }
 
     func worktreeRemoved(tabId: String) {
-        worktreeRemoval = nil
+        worktreeRemovals[tabId] = nil
         closeTab(tabId)
     }
 
     func endWorktreeRemoval(reqId: String) {
-        if worktreeRemoval?.reqId == reqId { worktreeRemoval = nil }
+        worktreeRemovals = worktreeRemovals.filter { $0.value.reqId != reqId }
     }
 }
 

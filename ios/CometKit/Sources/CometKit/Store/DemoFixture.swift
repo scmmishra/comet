@@ -2,6 +2,8 @@ import Foundation
 
 // The demo data behind "Preview with Demo Data". The worst case swaps in long strings to test truncation.
 struct DemoFixture {
+    static let serverId = "demo"
+
     let mac: PairedMac
     let recentProjects: [String]
     let tabs: [TabInfo]
@@ -50,7 +52,7 @@ struct DemoFixture {
             host: "shivams-laptop.tail.ts.net",
             ip: nil,
             port: 7420,
-            serverId: "demo"
+            serverId: Self.serverId
         )
         recentProjects = [desk, chatwoot, clueless]
 

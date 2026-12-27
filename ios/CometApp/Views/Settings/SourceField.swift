@@ -10,7 +10,7 @@ struct SourceField<Item: Sendable & Equatable>: View {
     let install: (String) -> String?
     @State private var draft = SourceDraft()
 
-    private var ready: Bool { enabled && draft.isReady && list.job == nil }
+    private var ready: Bool { enabled && draft.isReady && !list.isBusy }
 
     var body: some View {
         HStack(spacing: 12) {

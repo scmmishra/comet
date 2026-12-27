@@ -3,6 +3,21 @@ import Testing
 
 @MainActor
 struct CometStorePairingTests {
+    @Test func `only another Mac or none is a Mac left behind, not a lost connection or the demo`() {
+        func mac(_ id: String) -> PairedMac { PairedMac(deviceId: "d", deviceName: "iPhone", hostname: id, host: id, ip: nil, port: 7420, serverId: id) }
+        let connected = ConnectionState.connected(mac("a"))
+        for state in [ConnectionState.unpaired, .revoked(macName: "a", reason: ""), .pairingPending(confirmCode: "1", hostname: "b"), .connected(mac("b"))] {
+            #expect(state.hasLeftMac(of: connected), "\(state)")
+        }
+        for state in [ConnectionState.reconnecting(mac("a"), reason: ""), .disconnected(mac("a"), reason: ""), .connected(mac("a"))] {
+            #expect(!state.hasLeftMac(of: connected), "\(state)")
+        }
+        #expect(!connected.hasLeftMac(of: .unpaired))
+        let store = CometStore(credentials: InMemoryCredentialStore())
+        store.enableDemoMode()
+        #expect(!store.connectionState.hasLeftMac(of: connected) && !connected.hasLeftMac(of: store.connectionState), "Settings has the demo's switch")
+    }
+
     @Test func `manual pairing is ready once the host, the code and a valid port are in`() {
         var form = ManualPairing(deviceName: "Shivam’s iPhone")
         #expect(form.port == "7420")

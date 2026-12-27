@@ -17,7 +17,7 @@ struct McpServerForm: View {
         .interactiveDismissDisabled(saving)
     }
 
-    private var saving: Bool { store.mcpServers.job != nil }
+    private var saving: Bool { store.isSavingMcpServer }
 
     private func form(_ draft: Binding<McpServerDraft>) -> some View {
         List {
@@ -71,7 +71,8 @@ struct McpServerForm: View {
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button(saving ? "Saving…" : "Save", action: store.saveMcpServer)
-                    .disabled(saving || !draft.wrappedValue.isReady)
+                    // One change to the servers runs at a time, and another may run now.
+                    .disabled(store.mcpServers.isBusy || !draft.wrappedValue.isReady)
             }
         }
     }

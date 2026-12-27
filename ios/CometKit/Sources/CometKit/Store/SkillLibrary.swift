@@ -33,9 +33,9 @@ public struct SourceDraft: Sendable, Equatable {
 
     // A list with no items is one a lost connection cleared, and then the core may never have had the request.
     public mutating func follow<Item>(_ list: ManagedList<Item>) {
-        guard asked != nil, list.job?.reqId != asked else { return }
+        guard let sent = asked, !list.runs(sent) else { return }
         asked = nil
-        if list.failure == nil, list.items != nil { text = "" }
+        if list.failure(of: sent) == nil, list.items != nil { text = "" }
     }
 }
 

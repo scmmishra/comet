@@ -18,6 +18,8 @@ struct CommandForm: View {
     }
 
     private var saving: Bool { store.isSavingCommands }
+    // One change to a project's commands runs at a time.
+    private func busy(_ draft: CommandDraft) -> Bool { store[commands: draft.project].isBusy }
 
     private func form(_ draft: Binding<CommandDraft>) -> some View {
         List {
@@ -49,6 +51,7 @@ struct CommandForm: View {
                     Section {
                         Button(entry.ids.count > 1 ? "Delete Group" : "Delete Command", role: .destructive) { deleting = true }
                             .foregroundStyle(CometTheme.red)
+                            .disabled(busy(draft.wrappedValue))
                             .alert(entry.deleteQuestion, isPresented: $deleting) {
                                 Button("Cancel", role: .cancel) {}
                                 Button("Delete", role: .destructive) { store.removeCommands(entry, project: draft.wrappedValue.project) }
@@ -66,7 +69,7 @@ struct CommandForm: View {
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button(saving ? "Saving…" : "Save", action: store.saveCommands)
-                    .disabled(saving || !draft.wrappedValue.isReady)
+                    .disabled(busy(draft.wrappedValue) || !draft.wrappedValue.isReady)
             }
         }
     }

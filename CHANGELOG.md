@@ -56,6 +56,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On Mac, when you type your own answer to a question, the options you picked before no longer show as picked, since only your words are sent. Before, a click on one of them then took it away. Now it picks it.
 - On iPhone and iPad, an error now also says what went wrong underneath, when Comet knows it.
 - When a change to your skills or MCP servers fails, only the device that asked for it shows the error.
+- On iPhone and iPad, a thread you close on another device now closes there too. Before, it stayed on screen with nothing behind it.
 
 ## 0.8.0
 

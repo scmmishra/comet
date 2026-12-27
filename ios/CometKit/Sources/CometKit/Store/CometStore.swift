@@ -33,6 +33,13 @@ public enum ConnectionState: Sendable, Equatable {
             return nil
         }
     }
+
+    // Whether the phone lost the Mac it was paired with, or went to another one, so nothing of the old one may stay on
+    // screen. A lost connection keeps the Mac, and the demo is none.
+    public func hasLeftMac(of old: ConnectionState) -> Bool {
+        guard let left = old.pairedMac?.serverId else { return false }
+        return left != pairedMac?.serverId && ![left, pairedMac?.serverId].contains(DemoFixture.serverId)
+    }
 }
 
 public enum TabFilterMode: String, Sendable, CaseIterable {
@@ -380,7 +387,8 @@ public final class CometStore {
     var newWorktrees = NewWorktrees() {
         didSet { draftsChanged() }
     }
-    public internal(set) var worktreeRemoval: WorktreeRemoval?
+    // By tab.
+    public internal(set) var worktreeRemovals: [String: WorktreeRemoval] = [:]
     var shownTerminal: TerminalScreen?
     public let sessions = Sessions()
     public let finder: ThreadFinder
@@ -1001,7 +1009,8 @@ public final class CometStore {
         guard !ids.isEmpty else { return false }
         let nextTabs = tabs.filter { !ids.contains($0.id) }
         let nextActive = coreActiveTabId.flatMap { ids.contains($0) ? nextTabs.first?.id : $0 }
-        if !demoMode {
+        // The core has closed the tab of a worktree it removed, and its tabs may come first. Then there is nothing to save.
+        if !demoMode, nextTabs.count != tabs.count {
             guard sendOutbound({ try OutboundMessage.tabsSave(tabs: nextTabs, active: nextActive) }) else { return false }
         }
         tabs = nextTabs
@@ -1686,11 +1695,13 @@ public final class CometStore {
     public func refreshProject(_ project: String) {
         guard !demoMode else { return }
         fetchedSpaces.insert(project)
-        sendOutbound(
-            { try OutboundMessage.projectGet(project: project, part: "space") },
-            { try OutboundMessage.projectGet(project: project, part: "commands") }
-        )
+        readSpace(project)
+        readCommands(project)
         requestModels(project: project)
+    }
+
+    private func readCommands(_ project: String) {
+        sendOutbound { try OutboundMessage.projectGet(project: project, part: "commands") }
     }
 
     public func commandEntries(project: String) -> [CommandEntry] {
@@ -2201,8 +2212,10 @@ public final class CometStore {
             // The thread on screen loads before the rest is asked for.
             if reloadViewedOnTabs {
                 reloadViewedOnTabs = false
-                if let viewed = viewedTabId, nextTabs.contains(where: { $0.id == viewed }), session(for: viewed).history != .loaded {
-                    requestHistory(viewed)
+                if let viewed = nextTabs.first(where: { $0.id == viewedTabId }) {
+                    if session(for: viewed.id).history != .loaded { requestHistory(viewed.id) }
+                    // The core tells only the clients it has of a change to a project's commands.
+                    readCommands(viewed.project)
                 }
             }
             for tabId in outboundSends.reconcileTabs(presentIds: ids) where tabId != viewedTabId && session(for: tabId).history != .loaded {
@@ -2470,6 +2483,7 @@ public final class CometStore {
                 sessions.mutate(tabId) { $0.historyError = message }
                 break
             }
+            if reqId == nil { failSettingsChanges(message: message, detail: detail) }
             report(message, detail: detail)
 
         case .done(let reqId):
@@ -2598,7 +2612,7 @@ public final class CometStore {
         case .connecting, .connected, .reconnecting, .disconnected:
             clearSettingsLists()
             loseCommandChanges()
-            worktreeRemoval = nil
+            worktreeRemovals = [:]
             shownTerminal?.reqId = nil
         case .pairingPending, .message, .unreadable: break
         }
@@ -2651,7 +2665,6 @@ public final class CometStore {
             for place in FileSearchPlace.allCases {
                 if let search = fileSearches[place]?.askAgain() { sendFileSearch(search) }
             }
-
         case .message(let msg):
             handleIncoming(msg)
 
@@ -2824,7 +2837,7 @@ public final class CometStore {
         spaces = [:]
         tabBranches = [:]
         branchNotices = BranchNotices()
-        worktreeRemoval = nil
+        worktreeRemovals = [:]
         shownTerminal = nil
         sessions.replace(with: [:])
         finder.close()

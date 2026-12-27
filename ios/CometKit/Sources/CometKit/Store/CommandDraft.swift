@@ -92,7 +92,7 @@ extension CommandEntry {
 }
 
 extension CometStore {
-    subscript(commands project: String) -> ManagedList<CommandInfo> {
+    public internal(set) subscript(commands project: String) -> ManagedList<CommandInfo> {
         get { projectCommands[project] ?? ManagedList() }
         set { projectCommands[project] = newValue }
     }
@@ -105,11 +105,11 @@ extension CometStore {
         commandDraft = CommandDraft(project: project, entry: entry)
     }
 
-    public var isSavingCommands: Bool { commandDraft.map { self[commands: $0.project].job != nil } ?? false }
+    public var isSavingCommands: Bool { commandDraft.map { self[commands: $0.project].runs($0.saveId) } ?? false }
 
     // Why the core did not take what the form holds.
     public var commandFormFailure: ManagedListFailure? {
-        commandDraft.flatMap { $0.saveId == nil ? nil : self[commands: $0.project].failure }
+        commandDraft.flatMap { self[commands: $0.project].failure(of: $0.saveId) }
     }
 
     public func saveCommands() {
@@ -131,14 +131,14 @@ extension CometStore {
     }
 
     func takeCommands(_ commands: [CommandInfo], project: String) {
-        let running = self[commands: project].job
+        let running = self[commands: project].jobs
         take(\.[commands: project], commands, problem: nil)
-        if let running, self[commands: project].job == nil { closeForm(sent: running.reqId) }
+        for job in running where !self[commands: project].runs(job.reqId) { closeForm(sent: job.reqId) }
     }
 
     // False for the answer to a request that changed no commands. The form shows its own failure.
     func settleCommands(reqId: String, failure: ManagedListFailure?) -> Bool {
-        guard let project = projectCommands.first(where: { $0.value.job?.reqId == reqId })?.key else { return false }
+        guard let project = projectCommands.first(where: { $0.value.runs(reqId) })?.key else { return false }
         let settled = self[commands: project].settle(reqId: reqId, failure: failure)
         if let failure {
             if commandDraft?.saveId != reqId { report(failure.message, detail: failure.detail) }
@@ -150,7 +150,7 @@ extension CometStore {
 
     // The core may have made the change and its answer never comes, so the form asks the user to look.
     func loseCommandChanges() {
-        for reqId in projectCommands.values.compactMap(\.job?.reqId) {
+        for reqId in projectCommands.values.flatMap(\.jobs).map(\.reqId) {
             _ = settleCommands(reqId: reqId, failure: .init(message: "The connection was lost before your Mac answered. Check the list, then save again."))
         }
     }

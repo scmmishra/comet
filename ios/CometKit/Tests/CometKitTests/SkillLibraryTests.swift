@@ -47,12 +47,12 @@ struct SkillLibraryTests {
         func change(_ run: () -> Void) throws -> [String: Any] {
             store.sentForTesting = []
             run()
-            let reqId = try #require(store.skillLibrary.job?.reqId)
+            let reqId = try #require(store.skillLibrary.jobs.first?.reqId)
             store.updateSkills()
             var message = try #require(try sent(store).first as? [String: Any])
             #expect(try sent(store).count == 1 && message.removeValue(forKey: "reqId") as? String == reqId)
             store.handleIncoming(.done(reqId: reqId))
-            #expect(store.skillLibrary.job == nil)
+            #expect(!store.skillLibrary.isBusy)
             return message
         }
         #expect(try change { store.addSkills(" acme/tools@ask ") } as NSDictionary == ["type": "skill.add", "source": "acme/tools@ask"])
@@ -64,7 +64,7 @@ struct SkillLibraryTests {
         store.sentForTesting = []
         store.linkSkill(mine, to: .codex)
         store.addSkills("  ")
-        #expect(store.sentForTesting == [] && store.skillLibrary.job == nil, "a skill made by hand has no repo to add it from")
+        #expect(store.sentForTesting == [] && !store.skillLibrary.isBusy, "a skill made by hand has no repo to add it from")
     }
 
     @Test func `a failed change says why on the page, and the list goes with the connection`() throws {
@@ -72,8 +72,8 @@ struct SkillLibraryTests {
         store.loadSkills()
         #expect(try sent(store) == [["type": "skills.get"]])
         store.addSkills("ghost")
-        #expect(store.skillLibrary.job?.doing == "Installing ghost…")
-        store.handleIncoming(.error(message: "Comet could not install ghost", detail: "No repo named ghost.", reqId: store.skillLibrary.job?.reqId))
+        #expect(store.skillLibrary.jobs.first?.doing == "Installing ghost…")
+        store.handleIncoming(.error(message: "Comet could not install ghost", detail: "No repo named ghost.", reqId: store.skillLibrary.jobs.first?.reqId))
         #expect(store.skillLibrary.failure == .init(message: "Comet could not install ghost", detail: "No repo named ghost.") && store.notice == nil)
         store.handleIncoming(try decode(#"{"type": "skills", "skills": [], "problem": "Install Node.js."}"#))
         #expect(store.skillLibrary.problem == "Install Node.js.")
@@ -89,7 +89,7 @@ struct SkillLibraryTests {
         draft.sent(store.addSkills(draft.text))
         draft.follow(store.skillLibrary)
         #expect(draft.text == "ghost" && draft.isRunning)
-        store.handleIncoming(.error(message: "No", detail: nil, reqId: store.skillLibrary.job?.reqId))
+        store.handleIncoming(.error(message: "No", detail: nil, reqId: store.skillLibrary.jobs.first?.reqId))
         draft.follow(store.skillLibrary)
         #expect(draft.text == "ghost" && !draft.isRunning)
 
@@ -101,11 +101,24 @@ struct SkillLibraryTests {
         store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me", features: [CometProtocol.requestDone]))
         store.handleIncoming(try decode(listed))
         draft.sent(store.addSkills(draft.text))
-        store.handleIncoming(.done(reqId: try #require(store.skillLibrary.job?.reqId)))
+        store.handleIncoming(.done(reqId: try #require(store.skillLibrary.jobs.first?.reqId)))
         draft.follow(store.skillLibrary)
         #expect(draft.text == "")
         draft.text = "next"
         draft.follow(store.skillLibrary)
         #expect(draft.text == "next", "a change someone else made")
+    }
+
+    @Test func `what an old core refused stays typed, though its done still comes`() throws {
+        let store = try store()
+        var draft = SourceDraft()
+        draft.text = "ghost"
+        draft.sent(store.addSkills(draft.text))
+        let reqId = try #require(store.skillLibrary.jobs.first?.reqId)
+        store.handleIncoming(.error(message: "Comet could not install ghost", detail: "No repo named ghost.", reqId: nil))
+        store.handleIncoming(.done(reqId: reqId))
+        draft.follow(store.skillLibrary)
+        #expect(draft.text == "ghost" && !draft.isRunning)
+        #expect(store.skillLibrary.failure?.detail == "No repo named ghost.")
     }
 }

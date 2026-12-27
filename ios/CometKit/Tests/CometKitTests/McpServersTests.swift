@@ -38,7 +38,7 @@ struct McpServersTests {
     }
 
     private func answer(_ store: CometStore, _ type: String = "done", _ rest: String = "") throws {
-        let reqId = try #require(store.mcpServers.job?.reqId)
+        let reqId = try #require(store.mcpServers.jobs.first?.reqId)
         store.handleIncoming(try decode(#"{"type": "\#(type)", "reqId": "\#(reqId)"\#(rest)}"#))
     }
 
@@ -61,17 +61,17 @@ struct McpServersTests {
         store.loadMcpServers()
         store.setMcpServer("github", enabled: false)
         store.removeMcpServer("linear")
-        let first = try #require(store.mcpServers.job?.reqId)
+        let first = try #require(store.mcpServers.jobs.first?.reqId)
         #expect(try sent(store) == [["type": "mcp.servers.get"], ["type": "mcp.server.enable", "name": "github", "enabled": false, "reqId": first]])
-        #expect(store.mcpServers.job?.doing == "Turning github off…")
+        #expect(store.mcpServers.jobs.first?.doing == "Turning github off…")
         try answer(store)
 
         store.sentForTesting = []
         store.removeMcpServer("linear")
-        let second = try #require(store.mcpServers.job?.reqId)
+        let second = try #require(store.mcpServers.jobs.first?.reqId)
         #expect(try sent(store) == [["type": "mcp.server.remove", "name": "linear", "reqId": second]])
         try answer(store, "error", #", "message": "Comet could not remove linear", "detail": "mcp.json is read-only.""#)
-        #expect(store.mcpServers.job == nil)
+        #expect(!store.mcpServers.isBusy)
         #expect(store.mcpServers.failure == .init(message: "Comet could not remove linear", detail: "mcp.json is read-only."))
         #expect(store.notice == nil, "the page shows its own error")
 
@@ -84,7 +84,7 @@ struct McpServersTests {
         let store = try store(features: [])
         store.setMcpServer("github", enabled: false)
         try list(store, github, linear())
-        #expect(store.mcpServers.job == nil)
+        #expect(!store.mcpServers.isBusy)
     }
 
     @Test func `a change with no connection fails at once, and the demo changes nothing`() throws {
@@ -92,14 +92,14 @@ struct McpServersTests {
         store.handleConnectionEvent(.reconnecting(reason: "gone"))
         store.sentForTesting = []
         store.setMcpServer("github", enabled: false)
-        #expect(store.sentForTesting == [] && store.mcpServers.job == nil)
+        #expect(store.sentForTesting == [] && !store.mcpServers.isBusy)
         #expect(store.mcpServers.failure?.message == CometStore.unreachable)
 
         let demo = CometStore(credentials: InMemoryCredentialStore())
         demo.enableDemoMode()
         #expect(demo.mcpServer("github") != nil)
         demo.setMcpServer("github", enabled: false)
-        #expect(demo.mcpServers.job == nil && demo.mcpServers.failure == nil && demo.notice?.kind == .info)
+        #expect(!demo.mcpServers.isBusy && demo.mcpServers.failure == nil && demo.notice?.kind == .info)
     }
 
     @Test func `a server's secrets go with the connection, the pairing and the form`() throws {
@@ -129,7 +129,7 @@ struct McpServersTests {
         store.mcpDraft?.url = "https://gh.test"
         store.mcpDraft?.headers = "X-Key: 1"
         store.saveMcpServer()
-        let reqId = try #require(store.mcpServers.job?.reqId)
+        let reqId = try #require(store.mcpServers.jobs.first?.reqId)
         #expect(try sent(store) == [["type": "mcp.server.save", "name": "gh", "form": ["kind": "url", "url": "https://gh.test", "headers": "X-Key: 1"], "reqId": reqId]])
         store.saveMcpServer()
         #expect(try sent(store).count == 1, "it waits for its answer")
@@ -152,7 +152,7 @@ struct McpServersTests {
         #expect(store.mcpFormFailure == nil)
         // A core from before the request id on this answer.
         store.handleIncoming(try decode(#"{"type": "mcp.server.saved"}"#))
-        #expect(store.mcpDraft == nil && store.mcpServers.job == nil && store.mcpServers.failure == nil)
+        #expect(store.mcpDraft == nil && !store.mcpServers.isBusy && store.mcpServers.failure == nil)
     }
 
     @Test func `a form opened after the user left the saving one stays open`() throws {
@@ -162,7 +162,45 @@ struct McpServersTests {
         store.mcpDraft = nil
         store.addMcpServer()
         try answer(store, "mcp.server.saved")
-        #expect(store.mcpDraft != nil && store.mcpServers.job == nil)
+        #expect(store.mcpDraft != nil && !store.mcpServers.isBusy)
+    }
+
+    @Test func `a form that sent nothing is not saving while another change runs, and its own refusal is the one it shows`() throws {
+        let store = try store()
+        store.setMcpServer("github", enabled: false)
+        store.addMcpServer()
+        #expect(!store.isSavingMcpServer && store.mcpServers.isBusy)
+        try answer(store, "error", #", "message": "Comet could not turn github off""#)
+        #expect(store.mcpFormFailure == nil && store.mcpServers.failure != nil)
+        store.mcpDraft?.name = "gh"
+        store.mcpDraft?.command = "npx server"
+        store.saveMcpServer()
+        #expect(store.isSavingMcpServer)
+        try answer(store, "mcp.server.saved", #", "error": "No.""#)
+        #expect(!store.isSavingMcpServer && store.mcpFormFailure?.detail == "No.")
+    }
+
+    @Test func `an old core's no, which names no request, fails the change that runs but not a save`() throws {
+        let no = #"{"type": "error", "message": "Comet could not remove linear", "detail": "mcp.json is read-only."}"#
+        let store = try store()
+        store.removeMcpServer("linear")
+        let reqId = try #require(store.mcpServers.jobs.first?.reqId)
+        store.handleIncoming(try decode(no))
+        store.handleIncoming(.done(reqId: reqId))
+        #expect(!store.mcpServers.isBusy && store.mcpServers.failure == .init(message: "Comet could not remove linear", detail: "mcp.json is read-only."))
+        #expect(store.notice?.message == "Comet could not remove linear", "it may be someone else's")
+
+        store.editMcpServer(try #require(store.mcpServer("github")))
+        store.saveMcpServer()
+        store.handleIncoming(try decode(no))
+        #expect(store.isSavingMcpServer && store.mcpFormFailure == nil)
+        try answer(store, "mcp.server.saved")
+        #expect(store.mcpDraft == nil)
+
+        let newer = try self.store(features: [CometProtocol.requestDone, CometProtocol.settingsReplies])
+        newer.removeMcpServer("linear")
+        newer.handleIncoming(try decode(no))
+        #expect(newer.mcpServers.isBusy, "this core names the request it refuses")
     }
 
     // MARK: - Sign-in

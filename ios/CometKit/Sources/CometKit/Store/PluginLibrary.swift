@@ -1,7 +1,6 @@
 import Foundation
 
-// A plugin's text setting while the user types it. The core can refuse the text, and other changes to the plugins run
-// alone, so the text may have to wait. It stays until the core has it.
+// A plugin's text setting while the user types it. The core can refuse the text, so it stays until the core has it.
 public struct PluginTextDraft: Sendable, Equatable {
     private struct Asked: Sendable, Equatable {
         let reqId: String
@@ -9,6 +8,7 @@ public struct PluginTextDraft: Sendable, Equatable {
     }
 
     private var draft: SettingDraft
+    // The text sent last. The core takes texts in the order they were sent.
     private var asked: Asked?
     // The core would refuse the same text again.
     private var refused = false
@@ -25,9 +25,9 @@ public struct PluginTextDraft: Sendable, Equatable {
         }
     }
 
-    // `save` answers with the request's id, or nil while another change runs. Empty text clears the setting.
+    // `save` answers with the request's id, or nil when nothing was sent. Empty text clears the setting.
     public mutating func commit(_ save: (String) -> String?) {
-        guard asked == nil, !refused, let change = draft.change else { return }
+        guard !refused, asked?.text != draft.text, let change = draft.change else { return }
         let value = if case .set(let text) = change { text } else { "" }
         asked = save(value).map { Asked(reqId: $0, text: draft.text) }
     }
@@ -39,12 +39,13 @@ public struct PluginTextDraft: Sendable, Equatable {
             asked = nil
             return
         }
-        draft.sync(saved: saved, editing: editing)
-        guard let answered = asked, list.job?.reqId != answered.reqId else { return }
+        // A list that comes before the answer may still hold an earlier text.
+        draft.sync(saved: saved, editing: editing || asked != nil)
+        guard let answered = asked, !list.runs(answered.reqId) else { return }
         asked = nil
         guard draft.text == answered.text else { return }
         // A setting cleared here shows the default the plugin falls back to.
-        if list.failure == nil { draft = SettingDraft(saved: saved) } else { refused = true }
+        if list.failure(of: answered.reqId) == nil { draft = SettingDraft(saved: saved) } else { refused = true }
     }
 }
 
@@ -85,8 +86,9 @@ extension CometStore {
         change(\.pluginLibrary, name, doing: "Turning \(name) \(on ? "on" : "off")…") { try OutboundMessage.pluginToggle(name, on: on, project: project, reqId: $0) }
     }
 
+    // Goes at once, whatever else runs. The core takes the changes to its plugins one after another.
     @discardableResult
     public func setPluginSetting(_ name: String, _ key: String, _ value: JSONValue) -> String? {
-        change(\.pluginLibrary, name, doing: "Saving…") { try OutboundMessage.pluginSetting(name, key: key, value: value, reqId: $0) }
+        change(\.pluginLibrary, name, doing: "Saving…", queues: true) { try OutboundMessage.pluginSetting(name, key: key, value: value, reqId: $0) }
     }
 }

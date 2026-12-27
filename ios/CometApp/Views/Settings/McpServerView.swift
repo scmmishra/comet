@@ -10,7 +10,7 @@ struct McpServerView: View {
 
     private var server: McpServerListing? { store.mcpServer(name) }
     // One change runs at a time, and a sign-in is one.
-    private var busy: Bool { !store.canSend || store.mcpServers.job != nil }
+    private var busy: Bool { !store.canSend || store.mcpServers.isBusy }
 
     var body: some View {
         let status = ManagedListStatus(list: store.mcpServers, connected: store.canSend, reading: "Reading the server…", empty: "")

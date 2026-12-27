@@ -14,6 +14,13 @@ enum ActiveSheet: Hashable, Identifiable {
     case customizeDock
 
     var id: Self { self }
+
+    var tabId: String? {
+        switch self {
+        case .space(let tabId), .model(let tabId, _), .rewind(let tabId, _), .files(let tabId): tabId
+        case .mac, .pairing, .newThreadModel, .folders, .settings, .customizeDock: nil
+        }
+    }
 }
 
 private struct PastProject: Identifiable {
@@ -83,8 +90,8 @@ struct RootView: View {
         .onChange(of: nav.tabId) { _, tabId in
             if let tabId { store.openTab(tabId) } else { store.leaveTab() }
         }
-        // A removed worktree takes its tab with it.
-        .onChange(of: store.worktreeRemoval) { nav.leaveClosedTab(on: store) }
+        // A removed worktree takes its tab with it, and another device can close one.
+        .onChange(of: store.tabs.map(\.id)) { nav.leaveClosedTabs(on: store, sheetTab: \.tabId) }
         // A `comet://pair` link starts pairing with nothing on screen to show it.
         .onChange(of: store.connectionState) { _, state in
             guard nav.sheet == nil, !scanning, next == nil else { return }

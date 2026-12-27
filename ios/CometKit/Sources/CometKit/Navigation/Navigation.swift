@@ -107,12 +107,13 @@ public struct Navigation<Sheet: Hashable>: Equatable {
         if self.tabId == tabId { path = [] }
     }
 
-    // A tab the store closed itself, as with its worktree, leaves the screen with all that sits over it.
+    // A tab that is gone, as with its worktree, leaves the screen with all that sits over it. Another device may have
+    // closed it, so a sheet that is not about the tab stays.
     @MainActor
-    public mutating func leaveClosedTab(on store: CometStore) {
-        guard let tabId, !store.tabs.contains(where: { $0.id == tabId }) else { return }
-        path = []
-        sheet = nil
+    public mutating func leaveClosedTabs(on store: CometStore, sheetTab: (Sheet) -> String?) {
+        func isGone(_ id: String?) -> Bool { id != nil && !store.tabs.contains { $0.id == id } }
+        if isGone(tabId) { path = [] }
+        if isGone(sheet.flatMap(sheetTab)) { sheet = nil }
     }
 
     // The list is where search shows, so the phone leaves the open thread or the new thread for it, and the past

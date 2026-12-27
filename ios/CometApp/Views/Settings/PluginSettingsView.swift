@@ -7,12 +7,13 @@ struct PluginSettingsView: View {
     let name: String
     @Environment(\.dismiss) private var dismiss
     @State private var removing = false
-    // Stays on the page while the connection is gone, so text the user typed is not lost with the list.
+    // Stays on the page while the connection is gone, so text the user typed is not lost with the list. It can hold secrets
+    // in its settings, so it goes once the phone has left the Mac.
     @State private var last: PluginListing?
 
     private var listed: PluginListing? { store.plugin(name) }
     private var plugin: PluginListing? { store.pluginLibrary.items == nil ? last : listed }
-    private var busy: Bool { !store.canSend || store.pluginLibrary.job != nil }
+    private var busy: Bool { !store.canSend || store.pluginLibrary.isBusy }
 
     var body: some View {
         let status = ManagedListStatus(list: store.pluginLibrary, connected: store.canSend, reading: "Reading the plugin…", empty: "")
@@ -43,6 +44,9 @@ struct PluginSettingsView: View {
         .scrollDismissesKeyboard(.interactively)
         .onChange(of: listed, initial: true) { _, listed in
             if let listed { last = listed }
+        }
+        .onChange(of: store.connectionState) { old, new in
+            if new.hasLeftMac(of: old) { last = nil }
         }
         // The plugin was removed, here or on another device.
         .onChange(of: store.pluginLibrary.items != nil && listed == nil, initial: true) { _, gone in
@@ -88,7 +92,7 @@ struct PluginSettingsView: View {
 
     private func runsIn(_ plugin: PluginListing) -> some View {
         Section {
-            toggle("Every Project", on: plugin.everywhere) { store.setPlugin(name, on: $0) }
+            toggle("Every Project", on: plugin.everywhere, enabled: !busy) { store.setPlugin(name, on: $0) }
             if !plugin.everywhere {
                 ForEach(store.projects(for: plugin), id: \.self) { dir in
                     let project = store.project(dir)
@@ -124,7 +128,7 @@ struct PluginSettingsView: View {
                 title(setting, missing: missing)
                 PluginTextField(store: store, plugin: name, setting: setting, saved: plugin.text(setting.key))
             case .boolean:
-                toggle(setting.title, on: plugin.isOn(setting.key)) { store.setPluginSetting(name, setting.key, .bool($0)) }
+                toggle(setting.title, on: plugin.isOn(setting.key), enabled: store.canSend) { store.setPluginSetting(name, setting.key, .bool($0)) }
             case .select(let options):
                 let picked = plugin.text(setting.key)
                 SettingsMenuRow(title: setting.title, value: picked ?? "Choose") {
@@ -132,7 +136,7 @@ struct PluginSettingsView: View {
                         SettingsChoice(title: option, isOn: option == picked) { store.setPluginSetting(name, setting.key, .string(option)) }
                     }
                 }
-                .disabled(busy)
+                .disabled(!store.canSend)
             case .unknown:
                 title(setting, missing: missing)
                 Text("Change this one on your Mac.")
@@ -155,17 +159,17 @@ struct PluginSettingsView: View {
             .foregroundStyle(missing ? CometTheme.amber : CometTheme.fg2)
     }
 
-    private func toggle(_ title: String, on: Bool, set: @escaping (Bool) -> Void) -> some View {
+    private func toggle(_ title: String, on: Bool, enabled: Bool, set: @escaping (Bool) -> Void) -> some View {
         Toggle(isOn: Binding(get: { on }, set: set)) {
             Text(title)
                 .cometFont(16)
                 .foregroundStyle(CometTheme.fg)
         }
-        .disabled(busy)
+        .disabled(!enabled)
     }
 }
 
-// Saves when the user leaves it, and once a change that ran meanwhile is over.
+// Saves when the user leaves it.
 private struct PluginTextField: View {
     let store: CometStore
     let plugin: String
@@ -190,9 +194,10 @@ private struct PluginTextField: View {
             .submitLabel(.done)
             .focused($typing)
             .onChange(of: typing) { if !typing { save() } }
-            .onChange(of: store.pluginLibrary) { _, list in
+            .onChange(of: store.pluginLibrary) { old, list in
                 draft.follow(list, saved: saved, editing: typing)
-                if !typing { save() }
+                // A lost connection may have taken the text before the core had it.
+                if old.items == nil, !typing { save() }
             }
             .onDisappear(perform: save)
     }
