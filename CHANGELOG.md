@@ -134,6 +134,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On iPhone and iPad, an `@` file search that got no answer is sent again after a reconnect. Before, it could say “Searching…” until you changed the text. A search that failed now says so, not “No files match”.
 - `comet --help` and `comet --version` work, also after a command, as in `comet core stop --help`. Before, they started an agent, or ran the command. `comet ~/code/repo "Fix the tests"` now opens that folder and sends the message there.
 - `comet` says so when a folder, a command or an option does not exist, and exits with an error. Before, it sent a mistyped folder to an agent as a message. One plain word, such as `comet continue`, now counts as a mistake too. `comet . continue` sends it.
+- After an update that waits for running work, the new core starts by itself, also when the Mac app is closed. So the iPhone and iPad app can connect again. Before, no core ran until you opened Comet or logged in again. This holds from the update after this one, since the core you update from does the restart.
 
 ## 0.7.1
 

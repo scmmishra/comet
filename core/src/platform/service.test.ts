@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { MIN_PROTOCOL_VERSION, PROTOCOL_FEATURES, PROTOCOL_VERSION } from "@comet/protocol"
 import { tempFolder, useTempHome } from "../test-support"
 import { answerHello } from "./handshake"
-import { LAUNCH_AGENT_LABEL, coreLogPath, launchAgentPath, queryCoreStatus, renderLaunchAgentPlist, startDetachedCore, stopCoreOverSocket, writeLaunchAgent } from "./service"
+import { LAUNCH_AGENT_LABEL, coreLogPath, handOver, launchAgentPath, queryCoreStatus, renderLaunchAgentPlist, startDetachedCore, stopCoreOverSocket, waitForCoreStop, writeLaunchAgent } from "./service"
 
 beforeEach(() => useTempHome())
 
@@ -167,4 +167,25 @@ test("startDetachedCore starts nothing when a live core owns the socket", async 
   expect(await startDetachedCore({ coreArgs: [mainScript], cwd: dir, socketPath: socket })).toEqual({ started: false, alreadyRunning: true })
   expect(existsSync(coreLogPath(socket))).toBe(false)
   rmSync(join(socket, ".."), { recursive: true, force: true })
+})
+
+test("a core that must restart has launchd start the next one, only on the service's socket and with the service installed", () => {
+  const home = tempFolder("handover"), socket = join(home, ".comet", "run", "core.sock"), started: string[] = []
+  const start = (plist: string) => void started.push(plist)
+  expect(handOver(socket, home, start)).toBe(75)
+  expect(started).toEqual([])
+  writeLaunchAgent({ plistPath: launchAgentPath(home), bun: "/bin/bun", coreDir: "/core", coreArgs: [], logPath: coreLogPath(socket) })
+  expect(handOver(join(home, "other.sock"), home, start)).toBe(75)
+  expect(started).toEqual([])
+  expect(handOver(socket, home, start)).toBe(75)
+  expect(started).toEqual([launchAgentPath(home)])
+  expect(handOver(socket, home, () => { throw new Error("launchctl failed") })).toBe(75)
+})
+
+test("sees that a core stopped when the next one already took its socket", async () => {
+  const socket = socketPath(), first = startFakeCore(socket)
+  const stopped = waitForCoreStop(socket, 5_000)
+  first.stop()
+  startFakeCore(socket)
+  expect(await stopped).toBe(true)
 })

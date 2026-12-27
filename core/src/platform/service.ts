@@ -1,13 +1,15 @@
 import { MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, type CoreMessage, type Welcome } from "@comet/protocol"
-import { closeSync, existsSync, mkdirSync, openSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, mkdirSync, openSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { spawn, spawnSync } from "./environment"
-import { defaultSocketPath, probeUnixSocket } from "./socket"
+import { errorMessage } from "./errors"
+import { defaultSocketPath, probeUnixSocket, serviceSocketPath } from "./socket"
 
 export const LAUNCH_AGENT_LABEL = "app.comet.core"
 const POLL_MS = 50
 const CLI_VERSION = "cli"
+const EXIT_RESTART = 75
 
 export type CoreStatus = Extract<CoreMessage, { type: "core.status" }>
 type OkWelcome = Extract<Welcome, { ok: true }>
@@ -35,7 +37,7 @@ export function renderLaunchAgentPlist({ bun, coreDir, coreArgs, logPath }: { bu
   <true/>
   <key>KeepAlive</key>
   <dict>
-    <!-- launchd restarts a crashed core, and leaves one that core.stop ended with exit 0 stopped. -->
+    <!-- launchd restarts a core that crashed or exits to restart, and leaves one that core.stop ended with exit 0 stopped. -->
     <key>SuccessfulExit</key>
     <false/>
   </dict>
@@ -142,13 +144,15 @@ export async function stopCoreOverSocket(socketPath = defaultSocketPath(), optio
     link.close()
     return { stopped: false, draining: true, activeTurns }
   }
-  const stopped = await until(async () => !(await probeUnixSocket(socketPath)), waitMs)
+  const stopped = await waitForCoreStop(socketPath, waitMs)
   link.close()
   return { stopped, draining: status?.draining ?? false, activeTurns }
 }
 
 export async function waitForCoreStop(socketPath = defaultSocketPath(), timeoutMs = Number.POSITIVE_INFINITY): Promise<boolean> {
-  return until(async () => !(await probeUnixSocket(socketPath)), timeoutMs)
+  // launchd may start the next core between two looks, on a socket file of its own.
+  const file = () => statSync(socketPath, { throwIfNoEntry: false })?.ino, own = file()
+  return until(async () => file() !== own || !(await probeUnixSocket(socketPath)), timeoutMs)
 }
 
 export async function startDetachedCore(options: { bun?: string; coreArgs: readonly string[]; cwd: string; socketPath?: string; timeoutMs?: number }): Promise<{ started: boolean; alreadyRunning: boolean }> {
@@ -188,11 +192,28 @@ export function loadLaunchAgent(plistPath = launchAgentPath()): void {
   if (!loaded.ok) throw new Error(`launchctl could not load ${plistPath}: ${loaded.out}`)
 }
 
-// kickstart leaves an already-starting job alone; bootstrap loads it only if launchd does not have it yet.
+// kickstart leaves a job that runs or starts alone; bootstrap loads it only if launchd does not have it yet.
 export function startLaunchAgent(plistPath = launchAgentPath()): void {
-  if (launchctl("kickstart", `${domain()}/${LAUNCH_AGENT_LABEL}`).ok) return
+  const kickstart = () => launchctl("kickstart", `${domain()}/${LAUNCH_AGENT_LABEL}`).ok
+  if (kickstart()) return
   const loaded = launchctl("bootstrap", domain(), plistPath)
-  if (!loaded.ok) throw new Error(`launchctl could not start ${plistPath}: ${loaded.out}`)
+  // The core that stops and the command that restarts it may load the job at the same moment. The second bootstrap fails.
+  if (!loaded.ok && !kickstart()) throw new Error(`launchctl could not start ${plistPath}: ${loaded.out}`)
+}
+
+/** Whether launchd is the one to start the core on this socket. */
+export const isServiceCore = (socketPath: string, home = homedir()) => socketPath === serviceSocketPath(home) && existsSync(launchAgentPath(home))
+
+/**
+ * Called by a core that has let go of its socket and must restart. Returns the code to exit with.
+ * A core launchd runs comes back because it exits with a failure. A core that ran before the service was installed is not launchd's,
+ * so launchd gets the job here. For its own core that does nothing.
+ */
+export function handOver(socketPath: string, home = homedir(), start: (plistPath: string) => void = startLaunchAgent): number {
+  if (isServiceCore(socketPath, home)) {
+    try { start(launchAgentPath(home)) } catch (error) { console.error(errorMessage(error)) }
+  }
+  return EXIT_RESTART
 }
 
 export function unloadLaunchAgent(): void {

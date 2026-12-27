@@ -100,4 +100,5 @@ Each device keeps this state. It never goes through the core.
 - `core.stop` stops the core. Running turns end.
 - `core.stop` with `whenIdle: true` makes the core drain. It sends `core.status` with `draining: true`, lets the running turns finish, then exits.
 - A core that `core.stop` ended exits with code 0, and launchd leaves it stopped. launchd restarts a core that crashed.
+- `core.stop` with `restart: true` says a new core should follow. The core then exits with code 75, so launchd starts the new one, also while no client is there. After a `core.stop` without `restart`, a later one with it does not bring the core back. If launchd did not start this core, but the service is installed since, the core has launchd start the new one as it exits.
 - `scripts/install.sh` never cuts off a turn unless asked. With no turns running, it restarts the core on the new code. With turns running, it drains the core, or asks in a terminal: wait, keep the old core, or force a restart.

@@ -2,6 +2,7 @@ import type { CoreReady } from "@comet/protocol"
 import { bundledCommand, linkCommand } from "./platform/command-line-tool"
 import { errorMessage } from "./platform/errors"
 import { takeLoginEnvironment } from "./platform/login-environment"
+import { handOver } from "./platform/service"
 import { CoreAlreadyRunningError, defaultSocketPath, prepareSocketPath, socketPathFromArgs, writeCoreMeta } from "./platform/socket"
 import { CORE_VERSION, startCore, type CoreServer } from "./server"
 
@@ -26,21 +27,21 @@ await environment.ready
 
 let core: CoreServer | undefined
 let shuttingDown = false
-function shutdown(code: number) {
+function shutdown(restart = false) {
   if (shuttingDown) return
   shuttingDown = true
   core?.stop()
-  process.exit(code)
+  process.exit(restart ? handOver(socket) : 0)
 }
 
 const remoteBind = process.env.COMET_REMOTE_BIND?.split(",").map((s) => s.trim()).filter(Boolean)
 const remote = remoteBind?.length ? { bindAddresses: remoteBind } : undefined
 
 const startedAt = Date.now()
-core = startCore({ unix: socket, onShutdown: () => shutdown(0), ...(remote ? { remote } : {}) })
+core = startCore({ unix: socket, onShutdown: shutdown, ...(remote ? { remote } : {}) })
 writeCoreMeta(socket, { pid: process.pid, socket, version: CORE_VERSION, startedAt })
-process.on("SIGTERM", () => shutdown(0))
-process.on("SIGINT", () => shutdown(0))
+process.on("SIGTERM", () => shutdown())
+process.on("SIGINT", () => shutdown())
 console.log(JSON.stringify({ socket, pid: process.pid } satisfies CoreReady))
 
 setTimeout(() => {
@@ -51,6 +52,6 @@ setTimeout(() => {
 
 // A core the app spawns as its child passes --stdin-exit, so it ends with the app. A standalone core outlives its stdin.
 if (process.argv.includes("--stdin-exit")) {
-  process.stdin.on("end", () => shutdown(0))
+  process.stdin.on("end", () => shutdown())
   process.stdin.resume()
 }

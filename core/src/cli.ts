@@ -8,7 +8,7 @@ import { parseCommandLine, type GroupCommand } from "./platform/command-line"
 import { appFolder, CORE_ARGS, CORE_ROOT } from "./platform/core-files"
 import { spawnSync } from "./platform/environment"
 import { defaultSocketPath, serviceSocketPath } from "./platform/socket"
-import { coreLogPath, launchAgentPath, loadLaunchAgent, queryCoreStatus, startDetachedCore, startServiceCore, stopCoreOverSocket, unloadLaunchAgent, waitForCoreStop, writeLaunchAgent, type CoreStatus } from "./platform/service"
+import { coreLogPath, isServiceCore, launchAgentPath, loadLaunchAgent, queryCoreStatus, startDetachedCore, startServiceCore, stopCoreOverSocket, unloadLaunchAgent, waitForCoreStop, writeLaunchAgent, type CoreStatus } from "./platform/service"
 import { setPluginOn, whereOn } from "./plugins/config"
 import { addPlugin, findPlugin, linkPlugin, listPlugins, removePlugin, updatePlugins, type PluginInfo } from "./plugins/install"
 import { hasPluginSettings, missingSettings, pluginSettingsFile, pluginSettingValues, savePluginSetting } from "./plugins/settings"
@@ -124,8 +124,7 @@ class Exit extends Error {
 
 // launchd runs the core on the standard socket. A core on another socket or instance, as in a test, starts detached.
 async function startCore(socket: string) {
-  const viaService = socket === serviceSocketPath() && existsSync(launchAgentPath())
-  return viaService ? startServiceCore(socket) : startDetachedCore({ coreArgs: CORE_ARGS, cwd: CORE_ROOT, socketPath: socket })
+  return isServiceCore(socket) ? startServiceCore(socket) : startDetachedCore({ coreArgs: CORE_ARGS, cwd: CORE_ROOT, socketPath: socket })
 }
 
 async function startedStatus(socket: string) {

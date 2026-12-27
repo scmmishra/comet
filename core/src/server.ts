@@ -106,7 +106,8 @@ export interface CoreOptions {
   readonly protocolVersion?: number
   readonly minProtocolVersion?: number
   readonly coreVersion?: string
-  readonly onShutdown?: () => void
+  /** `restart` is true when the core should come back, as on an update. */
+  readonly onShutdown?: (restart: boolean) => void
   readonly remote?: RemoteCoreOptions
   readonly power?: PowerAssertionOptions
 }
@@ -150,7 +151,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   const requestShutdown = () => {
     if (shutdownRequested) return
     shutdownRequested = true
-    const finish = () => { if (onShutdown) onShutdown(); else core.stop() }
+    const finish = () => { if (onShutdown) onShutdown(!intentionalStop); else core.stop() }
     // Flush the 4002 close frame before tearing down the socket, so every client stays stopped instead of respawning.
     if (intentionalStop && clients.size > 0) {
       clients.closeAll(CLOSE_CORE_STOPPED, CORE_STOPPED)
@@ -293,7 +294,8 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     "core.status": (_, reply) => reply(statusMessage()),
     "core.stop": (m) => {
       draining = true
-      intentionalStop = !m.restart
+      // A restart, as an update asks for, does not undo a stop the user asked for.
+      intentionalStop ||= !m.restart
       publishStatus()
       if (!m.whenIdle) setTimeout(requestShutdown, STOP_DELAY_MS)
       else if (activeWorkCount() === 0) setTimeout(maybeFinishDrain, STOP_DELAY_MS)
