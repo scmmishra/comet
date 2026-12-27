@@ -2498,6 +2498,35 @@ test("names the model that runs with the context numbers: the default, the one C
   expect(models()).toEqual(["GPT-6.1-Sol", "GPT-6-Luna", "GPT-6.1-Sol"])
 })
 
+test("names the model a compaction runs on, not the one picked for the next turn", async () => {
+  const s = setup()
+  const named = () => s.events.flatMap((event) => (event.kind === "context" && event.reading ? [event.reading.model] : []))
+  const finish = async (id: string, compaction = false) => {
+    const before = named().length
+    s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress", { id }) })
+    if (compaction) s.codex.notify("item/completed", { threadId: THREAD, turnId: id, item: { type: "contextCompaction", id: `item-${id}` } })
+    s.codex.notify("thread/tokenUsage/updated", { threadId: THREAD, turnId: id, tokenUsage: { last: { totalTokens: 9 }, modelContextWindow: 200_000 } })
+    s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed", { id }) })
+    await until(() => !s.session.busy && named().length > before)
+  }
+  const compact = async (count: number) => {
+    s.session.send("/compact")
+    await until(() => s.codex.sent("thread/compact/start").length === count)
+    await finish(`compact-${count}`, true)
+  }
+  s.codex.answer("thread/compact/start", {})
+  await started(s)
+  await finish(TURN)
+  await s.session.configure({ ...SETTINGS, model: "gpt-6-luna" })
+  await compact(1)
+  s.session.send("Again")
+  await until(() => s.codex.sent("turn/start").length === 2)
+  await finish(TURN)
+  await s.session.configure(SETTINGS)
+  await compact(2)
+  expect(named()).toEqual(["GPT-6.1-Sol", "GPT-6.1-Sol", "GPT-6-Luna", "GPT-6-Luna"])
+})
+
 test("names the thread's model with the numbers Codex restores before the first turn starts", async () => {
   const s = setup({ resume: THREAD })
   s.session.send("Hello")
