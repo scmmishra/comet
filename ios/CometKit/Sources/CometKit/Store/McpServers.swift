@@ -102,7 +102,7 @@ extension CometStore {
     }
 
     // Why the core did not take what the form holds.
-    public var mcpFormFailure: ManagedList<McpServerListing>.Failure? {
+    public var mcpFormFailure: ManagedListFailure? {
         mcpDraft?.saveId == nil ? nil : mcpServers.failure
     }
 

@@ -2,11 +2,11 @@ import Testing
 @testable import CometKit
 
 struct ManagedListTests {
-    private let refused = ManagedList<String>.Failure(message: "Comet could not install ghost", detail: "No repo named ghost.")
+    private let refused = ManagedListFailure(message: "Comet could not install ghost", detail: "No repo named ghost.")
 
     // `#expect` cannot hold a mutating call.
     private func start(_ list: inout ManagedList<String>, _ name: String) -> String? { list.start(name, doing: "Installing \(name)…") }
-    private func settles(_ list: inout ManagedList<String>, _ reqId: String?, _ failure: ManagedList<String>.Failure? = nil) -> Bool {
+    private func settles(_ list: inout ManagedList<String>, _ reqId: String?, _ failure: ManagedListFailure? = nil) -> Bool {
         list.settle(reqId: reqId ?? "", failure: failure)
     }
 

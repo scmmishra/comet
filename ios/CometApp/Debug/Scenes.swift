@@ -46,6 +46,9 @@ enum DebugScene: String, CaseIterable {
     case mcpForm = "mcp-form"
     case skills
     case skillsFailed = "skills-failed"
+    case plugins
+    case plugin
+    case pluginSetup = "plugin-setup"
     case appearance
     case usage
     case thread
@@ -241,6 +244,9 @@ enum DebugScene: String, CaseIterable {
         case .agentSignedOut: .settings(page: .agent(.antigravity))
         case .projects: .settings(page: .projects)
         case .mcpServers, .mcpForm: .settings(page: .mcpServers)
+        case .plugins: .settings(page: .plugins)
+        case .plugin: .settings(page: .plugin("linear"))
+        case .pluginSetup: .settings(page: .plugin("sentry"))
         case .skills, .skillsFailed: .settings(page: .skills)
         case .mcpServer: .settings(page: .mcpServer("linear"))
         case .mcpServerFailed: .settings(page: .mcpServer("postgres"))
@@ -603,7 +609,7 @@ enum DebugScene: String, CaseIterable {
         case .threadRefreshError:
             store.sessions[tabId]?.history = .stale
             store.sessions[tabId]?.historyError = "Comet could not read this thread from your Mac."
-        case .agents, .agentClaude, .agentCodex, .agentSignedOut, .projects, .project, .mcpServers, .mcpServer, .mcpServerFailed, .skills, .home, .homeWorkspace, .homeWorkspaceSearch, .homeWorkspaceSearchEmpty, .ipadWorkspace, .ipadWorkspaceSearch, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .usage, .thread, .threadRich, .threadWorking, .threadPermission, .threadApproveSlide, .threadApproveArmed, .threadQuestion,
+        case .agents, .agentClaude, .agentCodex, .agentSignedOut, .projects, .project, .mcpServers, .mcpServer, .mcpServerFailed, .skills, .plugins, .plugin, .pluginSetup, .home, .homeWorkspace, .homeWorkspaceSearch, .homeWorkspaceSearchEmpty, .ipadWorkspace, .ipadWorkspaceSearch, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .usage, .thread, .threadRich, .threadWorking, .threadPermission, .threadApproveSlide, .threadApproveArmed, .threadQuestion,
              .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadRunning, .threadSelfStarted, .threadForked, .reviewAtFile, .file, .spaceRunning, .subagent, .subagentDone, .subagentWaiting, .subagentWorktree, .subagentDeep, .subagentEarlier, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
              .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts, .spaceSheet, .spaceSheetEmpty,
              .review, .reviewLoading, .reviewEmpty, .reviewError, .ipadThread, .ipadNoThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSplit, .ipadResize, .ipadResizeSheet,

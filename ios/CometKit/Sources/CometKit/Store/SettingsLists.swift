@@ -26,8 +26,8 @@ extension CometStore {
 
     // False for the answer to a request no list made.
     func settleList(reqId: String, message: String? = nil, detail: String? = nil) -> Bool {
-        mcpServers.settle(reqId: reqId, failure: message.map { .init(message: $0, detail: detail) })
-            || skillLibrary.settle(reqId: reqId, failure: message.map { .init(message: $0, detail: detail) })
+        let failure = message.map { ManagedListFailure(message: $0, detail: detail) }
+        return mcpServers.settle(reqId: reqId, failure: failure) || skillLibrary.settle(reqId: reqId, failure: failure) || pluginLibrary.settle(reqId: reqId, failure: failure)
     }
 
     // What the last connection sent and asked. A server's environment and headers hold secrets, so they never outlive
@@ -35,6 +35,7 @@ extension CometStore {
     func clearSettingsLists() {
         mcpServers.clear()
         skillLibrary.clear()
+        pluginLibrary.clear()
         mcpDraft = nil
         mcpSignIn = nil
     }

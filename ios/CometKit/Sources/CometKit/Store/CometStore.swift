@@ -394,6 +394,8 @@ public final class CometStore {
     public var mcpDraft: McpServerDraft?
     public internal(set) var mcpSignIn: McpSignIn?
     public internal(set) var skillLibrary = ManagedList<SkillListing>()
+    // The plugins on the Mac. `plugins` is what they draw.
+    public internal(set) var pluginLibrary = ManagedList<PluginListing>()
     public private(set) var reviews: [String: ReviewState] = [:]
     public private(set) var reviewScopes: [String: ReviewScope] = [:]
     // Comments on lines of a review, by tab, until the next message takes them.
@@ -2109,6 +2111,7 @@ public final class CometStore {
         settings = demo.settings
         mcpServers.take(DemoSettings.mcpServers)
         skillLibrary.take(DemoSettings.skills)
+        pluginLibrary.take(DemoSettings.plugins)
         projectSkills = demo.skills
         projectCommands = demo.commands
         demoReviews = demo.reviews
@@ -2422,6 +2425,9 @@ public final class CometStore {
 
         case .skills(let skills, let problem):
             take(\.skillLibrary, skills, problem: problem)
+
+        case .plugins(let list, let problem):
+            take(\.pluginLibrary, list, problem: problem)
 
         case .mcpServerSaved(let error, let reqId):
             mcpServerSaved(error: error, reqId: reqId)

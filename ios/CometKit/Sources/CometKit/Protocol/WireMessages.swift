@@ -1090,6 +1090,7 @@ public enum IncomingMessage: Sendable, Decodable {
     // `error` says why the core did not save the server.
     case mcpServerSaved(error: String?, reqId: String?)
     case skills([SkillListing], problem: String?)
+    case plugins([PluginListing], problem: String?)
     case notice(message: String)
     case unknown(type: String)
 
@@ -1107,7 +1108,7 @@ public enum IncomingMessage: Sendable, Decodable {
         case key, mediaType, data, missing
         case tab, index
         case threadId, messageId, forkedFrom, forkedFromAgent, file
-        case servers, problem, skills
+        case servers, problem, skills, plugins
     }
 
     public init(from decoder: Decoder) throws {
@@ -1337,6 +1338,8 @@ public enum IncomingMessage: Sendable, Decodable {
             self = .mcpServers(try c.decode([McpServerListing].self, forKey: .servers), problem: try c.decodeIfPresent(String.self, forKey: .problem))
         case "skills":
             self = .skills(try c.decode([SkillListing].self, forKey: .skills), problem: try c.decodeIfPresent(String.self, forKey: .problem))
+        case "plugins":
+            self = .plugins(try c.decode([PluginListing].self, forKey: .plugins), problem: try c.decodeIfPresent(String.self, forKey: .problem))
         case "mcp.server.saved":
             self = .mcpServerSaved(error: try c.decodeIfPresent(String.self, forKey: .error), reqId: try c.decodeIfPresent(String.self, forKey: .reqId))
         case "notice":

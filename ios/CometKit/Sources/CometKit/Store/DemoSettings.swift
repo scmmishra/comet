@@ -30,6 +30,21 @@ enum DemoSettings {
     ]
     """)
 
+    static let plugins: [PluginListing] = decode("""
+    [
+      {"name": "linear", "kind": "installed", "source": "github:scmmishra/comet-linear", "title": "Linear", "version": "1.2.0", "update": "1.3.0", "description": "Your issues in a sidebar, with a thread for each.",
+       "everywhere": false, "projects": ["/Users/shivam/scmmishra/desk"], "missing": [], "values": {"team": "Comet", "prompt": "Read the issue, then plan the fix.", "assigned": true, "order": "priority"}, "settings": [
+         {"key": "team", "title": "Team", "type": "string", "required": true, "description": "The team whose issues show."},
+         {"key": "prompt", "title": "First message", "type": "text", "description": "What a thread for an issue starts with."},
+         {"key": "assigned", "title": "Only mine", "type": "boolean"},
+         {"key": "order", "title": "Sort by", "type": "select", "options": ["priority", "updated", "created"]}
+       ]},
+      {"name": "notes", "kind": "local", "title": "Notes", "description": "A panel for notes about a project.", "everywhere": true, "projects": [], "settings": [], "values": {}, "missing": []},
+      {"name": "sentry", "kind": "installed", "source": "comet-sentry", "title": "Sentry", "version": "0.4.1", "everywhere": false, "projects": [], "missing": ["token"], "values": {},
+       "settings": [{"key": "token", "title": "Token", "type": "string", "required": true}]}
+    ]
+    """)
+
     private static func decode<T: Decodable>(_ json: String) -> [T] {
         do { return try JSONDecoder().decode([T].self, from: Data(json.utf8)) } catch { preconditionFailure("The demo settings do not decode: \(error)") }
     }

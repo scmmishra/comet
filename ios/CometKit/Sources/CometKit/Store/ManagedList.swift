@@ -1,5 +1,16 @@
 import Foundation
 
+// Why the core refused a change, with the words of the tool that failed under it.
+public struct ManagedListFailure: Sendable, Equatable {
+    public let message: String
+    public let detail: String?
+
+    public init(message: String, detail: String? = nil) {
+        self.message = message
+        self.detail = detail
+    }
+}
+
 // A list the core holds and Settings changes, such as the skills. The items are what the core last sent. One change
 // runs at a time, and the core answers it with a `done` or an `error` that carries its request id.
 public struct ManagedList<Item: Sendable & Equatable>: Sendable, Equatable {
@@ -11,23 +22,13 @@ public struct ManagedList<Item: Sendable & Equatable>: Sendable, Equatable {
         public let doing: String
     }
 
-    public struct Failure: Sendable, Equatable {
-        public let message: String
-        public let detail: String?
-
-        public init(message: String, detail: String? = nil) {
-            self.message = message
-            self.detail = detail
-        }
-    }
-
     // Nil until the core sent them.
     public private(set) var items: [Item]?
     // Why the core could not read the list.
     public private(set) var problem: String?
     public private(set) var job: Job?
     // Why the core refused the last change. It stays until the next one starts.
-    public private(set) var failure: Failure?
+    public private(set) var failure: ManagedListFailure?
 
     public init() {}
 
@@ -48,7 +49,7 @@ public struct ManagedList<Item: Sendable & Equatable>: Sendable, Equatable {
     }
 
     // False for the answer to a request that is not this list's.
-    mutating func settle(reqId: String, failure: Failure? = nil) -> Bool {
+    mutating func settle(reqId: String, failure: ManagedListFailure? = nil) -> Bool {
         guard job?.reqId == reqId else { return false }
         job = nil
         self.failure = failure

@@ -20,7 +20,7 @@ public struct SettingDraft: Sendable, Equatable {
     // Nil while the text is what the core holds. Empty text clears the setting.
     public var change: PatchField? {
         let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return typed == saved ? nil : PatchField(typed.isEmpty ? nil : typed)
+        return text == saved || typed == saved ? nil : PatchField(typed.isEmpty ? nil : typed)
     }
 
     // A value another client saved takes the place of the text, unless the user is typing it.

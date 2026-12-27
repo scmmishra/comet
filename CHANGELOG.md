@@ -22,6 +22,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On iPhone and iPad, Settings has an Agents page. You choose the default agent, what a follow-up does, and the model, effort and mode a new thread on each agent starts with. You see each agent’s version, update it, and install one that is missing. To sign in to an agent, you still use the Mac.
 - On iPhone and iPad, Settings has an MCP Servers page. You add, edit and remove servers, turn them on and off, see their tools, and sign in to one in a browser on the phone. A server that a repo brings is still approved on your Mac.
 - On iPhone and iPad, Settings has a Skills page. It lists the skills on your Mac by the repo they came from. You install, update and remove them, and add one to another agent.
+- On iPhone and iPad, Settings has a Plugins page. You install, update and remove plugins, choose the projects each runs in, and fill in its settings.
 
 ### Fixed
 

@@ -30,7 +30,7 @@ struct McpServerView: View {
         .confirmationDialog("Remove \(name)?", isPresented: $removing, titleVisibility: .visible) {
             Button("Remove", role: .destructive) { store.removeMcpServer(name) }
         } message: {
-            Text("No agent can use it after that. Comet also forgets its sign-in.")
+            Text("No agent can use it after that.")
         }
     }
 
