@@ -1015,6 +1015,8 @@ public enum IncomingMessage: Sendable, Decodable {
     case threadRewound(tabId: String, messageId: String)
     case fsEntries(path: String, parent: String?, home: String, entries: [FsEntry], error: String?, reqId: String?)
     case asset(key: String, mediaType: String?, data: String?, missing: Bool, reqId: String?)
+    case fileFound(file: String, reqId: String?)
+    case file(FileView, reqId: String?)
     case error(message: String, detail: String?, reqId: String?)
     case notice(message: String)
     case unknown(type: String)
@@ -1032,7 +1034,7 @@ public enum IncomingMessage: Sendable, Decodable {
         case setups, layout, plugin, ops, reset
         case key, mediaType, data, missing
         case tab, index
-        case threadId, messageId, forkedFrom
+        case threadId, messageId, forkedFrom, file
     }
 
     public init(from decoder: Decoder) throws {
@@ -1246,6 +1248,10 @@ public enum IncomingMessage: Sendable, Decodable {
                 paths: try c.decode([String].self, forKey: .paths),
                 reqId: try c.decodeIfPresent(String.self, forKey: .reqId)
             )
+        case "file.found":
+            self = .fileFound(file: try c.decode(String.self, forKey: .file), reqId: try c.decodeIfPresent(String.self, forKey: .reqId))
+        case "file":
+            self = .file(try c.decode(FileView.self, forKey: .file), reqId: try c.decodeIfPresent(String.self, forKey: .reqId))
         case "error":
             self = .error(
                 message: try c.decode(String.self, forKey: .message),
@@ -1407,6 +1413,21 @@ public enum OutboundMessage {
 
     public static func filesSearch(project: String, query: String, reqId: String) throws -> String {
         try encodeJSON(["type": "files.search", "project": project, "query": query, "reqId": reqId])
+    }
+
+    public static func fileFind(project: String, path: String, reqId: String) throws -> String {
+        try encodeJSON(["type": "file.find", "project": project, "path": path, "reqId": reqId])
+    }
+
+    public static func fileRead(project: String, path: String, stamp: String?, reqId: String) throws -> String {
+        struct Payload: Encodable {
+            let type = "file.read"
+            let project: String
+            let path: String
+            let stamp: String?
+            let reqId: String
+        }
+        return try encodeEncodable(Payload(project: project, path: path, stamp: stamp, reqId: reqId))
     }
 
     public static func threadClear(tabId: String) throws -> String {

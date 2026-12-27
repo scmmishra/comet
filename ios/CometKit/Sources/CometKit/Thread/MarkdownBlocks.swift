@@ -182,6 +182,20 @@ public enum MarkdownBlocks {
                 out += stripped
             }
         }
+        return linkingFiles(in: out)
+    }
+
+    // Inline code that names a file shows the file's name and opens it, as in the Mac app.
+    private static func linkingFiles(in text: AttributedString) -> AttributedString {
+        var out = AttributedString()
+        for run in text.runs {
+            var piece = AttributedString(text[run.range])
+            if run.link == nil, run.inlinePresentationIntent?.contains(.code) == true, let file = FileReference(code: String(piece.characters)) {
+                piece = AttributedString(file.label, attributes: run.attributes)
+                piece.link = file.url
+            }
+            out += piece
+        }
         return out
     }
 

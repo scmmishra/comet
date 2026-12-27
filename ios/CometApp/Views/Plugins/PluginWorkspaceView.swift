@@ -28,7 +28,6 @@ struct PluginWorkspaceView: View {
     var splitAvailable: Bool = false
     var extraVisibleIds: [String] = []
     let onOpenSheet: (ActiveSheet) -> Void
-    let onReview: (ReviewScope) -> Void
 
     @State private var page: Page?
     @State private var hudVisible = false
@@ -99,7 +98,7 @@ struct PluginWorkspaceView: View {
             viewing: viewing, scrolledTo: scrolledTo, jumpToEnd: jumpToEnd, leading: leading, spaceShown: spaceShown == true,
             onSelectPanel: { select(.panel($0)) },
             onClosePanel: { store.closePluginPanel(tabId: tabId, id: $0) },
-            onOpenSheet: onOpenSheet, onReview: onReview
+            onOpenSheet: onOpenSheet
         )
     }
 
@@ -128,7 +127,7 @@ struct PluginWorkspaceView: View {
     private var agentThread: some View {
         ThreadView(
             store: store, tabId: tabId, covered: covered, focusComposer: focusComposer, viewing: viewing, scrolledTo: scrolledTo,
-            jumpToEnd: jumpToEnd, leading: leading, spaceShown: spaceShown, showsHeader: false, onOpenSheet: onOpenSheet, onReview: onReview
+            jumpToEnd: jumpToEnd, leading: leading, spaceShown: spaceShown, showsHeader: false, onOpenSheet: onOpenSheet
         )
     }
 

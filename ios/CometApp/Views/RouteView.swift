@@ -15,6 +15,11 @@ struct RouteView: View {
     let onOpenSheet: (ActiveSheet) -> Void
 
     var body: some View {
+        screen.opensTargets { nav.show($0, tabId: route.tabId, on: store) }
+    }
+
+    @ViewBuilder
+    private var screen: some View {
         switch route {
         case .thread(let tabId):
             if showsWorkspace(tabId) {
@@ -30,8 +35,7 @@ struct RouteView: View {
                     spaceShown: spaceShown,
                     splitAvailable: splitAvailable,
                     extraVisibleIds: extraVisibleIds,
-                    onOpenSheet: onOpenSheet,
-                    onReview: { openReview(tabId, scope: $0) }
+                    onOpenSheet: onOpenSheet
                 )
                 .navigationBarBackButtonHidden(true)
             } else {
@@ -45,8 +49,7 @@ struct RouteView: View {
                     jumpToEnd: sceneJumpToEnd,
                     leading: leading,
                     spaceShown: spaceShown,
-                    onOpenSheet: onOpenSheet,
-                    onReview: { openReview(tabId, scope: $0) }
+                    onOpenSheet: onOpenSheet
                 )
                 .navigationBarBackButtonHidden(true)
             }
@@ -63,13 +66,10 @@ struct RouteView: View {
         case .subagent(let tabId, let id):
             SubagentView(store: store, tabId: tabId, subagentId: id, onOpen: { nav.openSubagent($0, tabId: tabId) }, onBack: { nav.back() })
                 .navigationBarBackButtonHidden(true)
+        case .file(let tabId, let file):
+            FileScreen(store: store, project: store.tabs.first { $0.id == tabId }?.project, reference: file, onBack: { nav.back() })
+                .navigationBarBackButtonHidden(true)
         }
-    }
-
-    // The store keeps the scope a review shows, so the one asked for replaces the last one picked.
-    private func openReview(_ tabId: String, scope: ReviewScope) {
-        store.setReviewScope(scope, for: tabId)
-        nav.path.append(.review(tabId: tabId, scope: scope))
     }
 
     private func showsWorkspace(_ tabId: String) -> Bool {

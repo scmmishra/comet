@@ -297,7 +297,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
             .thinking(id: "th1", text: "One container wraps the whole card, so the swipe moves every row.", kind: "thought", label: "Thought for 8s"),
             .tool(id: "r1", name: "Read", summary: "TabsHomeView.swift", file: "ios/CometApp/Views/TabsHomeView.swift", edits: nil, result: ToolResult(output: "573 lines", isError: false), kind: "read", label: "Read TabsHomeView.swift"),
             .tool(id: "r2", name: "Grep", summary: "swipeActions", file: nil, edits: nil, result: ToolResult(output: "2 matches", isError: false), kind: "search", label: "Searched for swipeActions"),
-            .text(id: "a1", text: "One swipe container wraps the whole project card. So a swipe moves every row, and each row adds its own `Close`. I moved the swipe to the row.", done: true, at: at, interrupted: nil),
+            .text(id: "a1", text: "One swipe container wraps the whole project card. So a swipe moves every row, and each row adds its own `Close`. I moved the swipe to the row in `ios/CometApp/Views/TabsHomeView.swift:12`.", done: true, at: at, interrupted: nil),
             swipeEdit(id: "e1", worstCase: worstCase),
             .result(id: "x1", durationMs: 72_000, isError: false, stopped: nil),
         ]

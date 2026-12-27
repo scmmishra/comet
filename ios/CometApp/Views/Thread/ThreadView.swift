@@ -28,7 +28,6 @@ struct ThreadView: View {
     let spaceShown: Bool?
     let showsHeader: Bool
     let onOpenSheet: (ActiveSheet) -> Void
-    let onReview: (ReviewScope) -> Void
 
     @State private var position: ScrollPosition
     @State private var pinned: Bool
@@ -48,11 +47,12 @@ struct ThreadView: View {
     @State private var choosingModel = false
     @State private var asking: ThreadDialog?
     @Environment(\.wideLayout) private var wide
+    @Environment(\.openTarget) private var openTarget
 
     init(
         store: CometStore, tabId: String, covered: Bool, focusComposer: Bool = false, viewing: ImageGallery? = nil, scrolledTo: ScrollPosition? = nil,
         jumpToEnd: Duration? = nil, leading: ThreadHeader.Leading, spaceShown: Bool? = nil, showsHeader: Bool = true,
-        onOpenSheet: @escaping (ActiveSheet) -> Void, onReview: @escaping (ReviewScope) -> Void
+        onOpenSheet: @escaping (ActiveSheet) -> Void
     ) {
         self.store = store
         self.tabId = tabId
@@ -61,7 +61,6 @@ struct ThreadView: View {
         self.spaceShown = spaceShown
         self.showsHeader = showsHeader
         self.onOpenSheet = onOpenSheet
-        self.onReview = onReview
         _composerFocused = State(initialValue: focusComposer)
         _gallery = State(initialValue: viewing)
         _position = State(initialValue: scrolledTo ?? ScrollPosition(edge: .bottom))
@@ -176,7 +175,7 @@ struct ThreadView: View {
                     ThreadLineView(
                         line: line,
                         changesExpanded: openBinding(line.id),
-                        onReview: line.id == latestChanges ? { onReview(.turn) } : nil,
+                        onReview: line.id == latestChanges ? { openTarget?(.review(.turn)) } : nil,
                         onToggle: { toggle(line.id) },
                         onAction: { store.sendMessage(tabId: tabId, text: $0) }
                     ) { images, start in

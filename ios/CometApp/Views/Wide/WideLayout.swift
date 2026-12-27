@@ -200,8 +200,12 @@ struct WideLayout: View {
     private func space(_ tab: TabInfo) -> some View {
         let onClose: (() -> Void)? = spaceColumn ? nil : { setSpace(false) }
         return SpaceSheet(store: store, tab: tab, presentation: .panel(onClose: onClose)) {
-            store.setReviewScope(.git, for: tab.id)
-            nav.path.append(.review(tabId: tab.id, scope: .git))
+            nav.show(.review(.git), tabId: tab.id, on: store)
+        }
+        // A file opens in the thread's column, so details that slide over it go.
+        .opensTargets { target in
+            if !spaceColumn { setSpace(false) }
+            nav.show(target, tabId: tab.id, on: store)
         }
         .environment(\.wideLayout, true)
         .frame(width: Self.spaceWidth)

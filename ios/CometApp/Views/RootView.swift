@@ -107,8 +107,7 @@ struct RootView: View {
                         nav.openSubagent(id, tabId: tabId)
                     }) {
                         nav.sheet = nil
-                        store.setReviewScope(.git, for: tabId)
-                        nav.path.append(.review(tabId: tabId, scope: .git))
+                        nav.show(.review(.git), tabId: tabId, on: store)
                     }
                 }
             case .model(let tabId, let agent):
@@ -158,6 +157,7 @@ struct RootView: View {
                 if let tabId = scene.tabId {
                     nav.path = [.thread(tabId)] + (scene.review.map { [.review(tabId: tabId, scope: $0)] } ?? [])
                         + (scene.subagent.map { [.subagent(tabId: tabId, id: $0)] } ?? [])
+                        + (scene.file.map { [.file(tabId: tabId, $0)] } ?? [])
                 }
                 nav.composing = scene.composing
                 scanning = scene.scanning

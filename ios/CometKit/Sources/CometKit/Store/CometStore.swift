@@ -385,6 +385,8 @@ public final class CometStore {
     public private(set) var projectCommands: [String: [CommandInfo]] = [:]
     public private(set) var reviews: [String: ReviewState] = [:]
     public private(set) var reviewScopes: [String: ReviewScope] = [:]
+    // The files read last, the newest at the end.
+    private var files: [FileRead] = []
     // By request id, so a half-written answer outlives the view that shows it.
     public var questionDrafts: [String: QuestionDraft] = [:]
     // By the project the list was asked for. A thread's own `project` may be another worktree of it.
@@ -419,6 +421,7 @@ public final class CometStore {
     private var coreFeatures: Set<String> = []
     // The turns at the end of a thread that come first. The rest follow in pages.
     static let firstPageTurns = 10
+    static let keptFiles = 4
     static let unreachable = "Can’t reach your Mac. Check that it is awake and on Tailscale."
     // The viewed thread asks for its history again once the new connection's tabs say it is still open.
     private var reloadViewedOnTabs = false
@@ -1641,6 +1644,35 @@ public final class CometStore {
         }
     }
 
+    public func file(project: String, path: String) -> FileRead? {
+        files.first { $0.project == project && $0.path == path }
+    }
+
+    // A file already read stays on screen while the core reads it again.
+    public func loadFile(project: String, path: String) {
+        var read = file(project: project, path: path) ?? FileRead(project: project, path: path)
+        let reqId = "file-\(UUID().uuidString.prefix(8))"
+        read.reqId = reqId
+        if case .failed = read.phase { read.phase = .loading }
+        if demoMode {
+            read.phase = .loaded(DemoFixture.file(path))
+        } else if !connectionState.isConnected, read.phase == .loading {
+            read.phase = .failed(Self.unreachable)
+        }
+        files.removeAll { $0.project == project && $0.path == path }
+        files = files.suffix(Self.keptFiles - 1) + [read]
+        guard !demoMode else { return }
+        sendOutbound { try OutboundMessage.fileFind(project: project, path: path, reqId: reqId) }
+    }
+
+    @discardableResult
+    private func answerFile(_ reqId: String?, _ change: (inout FileRead) -> Void) -> Bool {
+        guard let reqId, let index = files.firstIndex(where: { $0.reqId == reqId }) else { return false }
+        files[index].reqId = nil
+        change(&files[index])
+        return true
+    }
+
     public func browseFolder(path: String? = nil) {
         let reqId = "fs-\(UUID().uuidString.prefix(8))"
         folderRequest = (path, reqId)
@@ -2218,6 +2250,18 @@ public final class CometStore {
             fsEntries = entries
             fsError = error
 
+        case .fileFound(let file, let reqId):
+            guard let reqId, let index = files.firstIndex(where: { $0.reqId == reqId }) else { break }
+            files[index].file = file
+            let read = files[index]
+            sendOutbound { try OutboundMessage.fileRead(project: read.project, path: file, stamp: read.stamp, reqId: reqId) }
+
+        case .file(let view, let reqId):
+            answerFile(reqId) { read in
+                read.stamp = view.stamp
+                if let content = view.content { read.phase = .loaded(content) }
+            }
+
         case .asset(let key, let mediaType, let data, let missing, _):
             sendAssetRequests(assets.receive(key: key, mediaType: mediaType, data: data, missing: missing))
 
@@ -2236,6 +2280,7 @@ public final class CometStore {
                 }
                 break
             }
+            if answerFile(reqId, { $0.phase = .failed(message) }) { break }
             if let reqId, reqId == folderRequest?.reqId {
                 fsLoading = false
                 fsError = message
@@ -2563,6 +2608,7 @@ public final class CometStore {
         projectSkills = [:]
         projectCommands = [:]
         reviews = [:]
+        files = []
         watchedReviews = [:]
         reviewScopes = [:]
         reloadWatchedReviewsOnTabs = false
