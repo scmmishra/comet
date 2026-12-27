@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { repoWithWorktree, tempFolder, useTempHome } from "../../test-support"
 import { enableUserMcpServer, importHarnessMcpConfigs, loadMcpConfig, loadMcpServers, McpConfigError, mcpConfigPath, mcpEntryFingerprint, removeUserMcpServer, saveUserMcpServer, toggleMcpServer } from "./config"
@@ -304,6 +304,18 @@ test("a server turned off in a project stays in the list an earlier Comet reads 
   expect(Object.keys(projects())).toHaveLength(2)
   toggleMcpServer(worktree, "github", true)
   expect(projects()).toBeUndefined()
+})
+
+test("changes the entry it reads, when the project's own holds only fields Comet does not know and a link to it holds the choices", () => {
+  const dir = realpathSync(tempFolder("mcp-entry")), link = join(tempFolder("mcp-link"), "web"), enabled = () => loadMcpServers(dir).find((s) => s.name === "db")!.enabled
+  symlinkSync(dir, link)
+  writeFileSync(join(dir, ".mcp.json"), JSON.stringify({ mcpServers: { db: { command: "db-mcp" } } }))
+  const approved = { db: mcpEntryFingerprint({ command: "db-mcp" }) }
+  writeFileSync(mcpConfigPath(), JSON.stringify({ projects: { [dir]: { note: "keep" }, [link]: { approved, note: "too" } } }))
+  expect(enabled()).toBe(true)
+  toggleMcpServer(dir, "db", false)
+  expect(enabled()).toBe(false)
+  expect(JSON.parse(readFileSync(mcpConfigPath(), "utf8")).projects).toEqual({ [dir]: { note: "keep" }, [link]: { note: "too" } })
 })
 
 test("imports what Claude kept for a worktree as its project's, where the main checkout's own server wins", () => {

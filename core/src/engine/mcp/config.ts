@@ -116,7 +116,7 @@ export function toggleMcpServer(dir: string, name: string, enabled: boolean, fin
   updateConfig((root) => {
     if (!loadMcpServers(dir).some((s) => s.name === name)) throw new Error(`Comet has no MCP server named "${name}".`)
     const config = loadMcpConfig(), local = loadProjectFileServers(dir)
-    const rawProjects = requireObject(root, "projects", '"projects"'), key = savedUnder(rawProjects, dir), nextProject = requireObject(rawProjects, key, `project entry for "${key}"`)
+    const rawProjects = requireObject(root, "projects", '"projects"'), key = savedUnder(config.projects ?? {}, dir), nextProject = requireObject(rawProjects, key, `project entry for "${key}"`)
     const nextApproved: Record<string, unknown> = isRecord(nextProject.approved) ? { ...nextProject.approved } : {}
     const hasOverride = Object.hasOwn(config.projects?.[key]?.mcpServers ?? {}, name)
     let disabled = StringList.safeParse(nextProject.disabled).data ?? []
