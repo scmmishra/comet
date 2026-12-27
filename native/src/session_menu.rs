@@ -1,6 +1,7 @@
 
-use crate::protocol::{ClientMessage, TabInfo};
+use crate::protocol::{ClientMessage, DELETE_RETITLES, TabInfo};
 use crate::shell::Comet;
+use crate::workspace::NEW_TAB_TITLE;
 use rune::{El, TextEdit, col, row};
 use rune_kit::{ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement, TextInput};
 use rune_theme_opencode::icons as ic;
@@ -9,7 +10,8 @@ use rune_theme_opencode::icons as ic;
 pub struct SessionMenu {
     open: bool,
     renaming: Option<(String, TextEdit)>,
-    deleting: Option<String>,
+    // The tab, and the session of the thread the question names.
+    deleting: Option<(String, String)>,
 }
 
 pub fn button(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
@@ -20,7 +22,8 @@ pub fn button(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<
         .label("Thread actions")
         .on_press(|s: &mut Comet| s.session_menu.open = !s.session_menu.open)
         .build(k);
-    let (rename, fork, delete) = (tab.clone(), tab.id.clone(), tab.id.clone());
+    let asked = session.clone();
+    let (rename, fork, delete) = (tab.clone(), tab.id.clone(), (tab.id.clone(), session.clone()));
     let can = |feature: &str| s.account.can(&tab.agent, feature);
     let mut menu = Menu::new("session-menu").trigger(trigger).open(s.session_menu.open).placement(Placement::BottomStart).min_width(200.0).on_close(|s: &mut Comet| s.session_menu.open = false);
     if can("rename") {
@@ -48,7 +51,7 @@ pub fn button(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<
     }
     let menu = menu.build(k, layer);
     rename_dialog(s, tab, k, layer);
-    delete_dialog(s, tab, k, layer);
+    delete_dialog(s, tab, &asked, k, layer);
     Some(menu)
 }
 
@@ -74,8 +77,8 @@ fn rename_dialog(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
-fn delete_dialog(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) {
-    if s.session_menu.deleting.as_deref() != Some(tab.id.as_str()) {
+fn delete_dialog(s: &Comet, tab: &TabInfo, session: &str, k: &Kit, layer: &mut Vec<El>) {
+    if !s.session_menu.deleting.as_ref().is_some_and(|(id, asked)| *id == tab.id && asked == session) {
         return;
     }
     let footer = row()
@@ -105,8 +108,11 @@ impl Comet {
     }
 
     fn delete_session(&mut self) {
-        let Some(tab) = self.session_menu.deleting.take() else { return };
-        self.tell(ClientMessage::ThreadDelete { tab_id: tab });
+        let Some((tab, session)) = self.session_menu.deleting.take() else { return };
+        self.tell(ClientMessage::ThreadDelete { tab_id: tab.clone(), session_id: session });
+        if !self.core_has(DELETE_RETITLES) {
+            self.edit(|w| w.change_tab(&tab, |t| t.title = NEW_TAB_TITLE.into()));
+        }
     }
 }
 
@@ -115,6 +121,7 @@ mod tests {
     use crate::core::Event;
     use crate::protocol::CoreMessage;
     use crate::shell::Comet;
+    use crate::workspace::NEW_TAB_TITLE;
 
     fn comet() -> Comet {
         let mut s = Comet::default();
@@ -157,15 +164,44 @@ mod tests {
         assert!(s.sent().iter().any(|m| m["type"] == "thread.rename" && m["title"] == "Login fix"));
     }
 
+    fn title(s: &mut Comet, title: &str) {
+        let message = serde_json::json!({ "type": "tab.title", "tabId": "t", "title": title });
+        s.receive(Event::Message(serde_json::from_value(message).unwrap())).unwrap();
+    }
+
     #[test]
-    fn a_confirmed_delete_asks_the_core_which_names_the_tab_anew() {
+    fn a_confirmed_delete_names_its_thread_to_the_core_which_names_the_tab_anew() {
         let mut s = comet();
-        s.session_menu.deleting = Some("t".into());
+        s.receive(Event::Ready(crate::shell::local_core())).unwrap();
+        s.session_menu.deleting = Some(("t".into(), "s1".into()));
         s.delete_session();
-        assert!(s.sent().iter().any(|m| m["type"] == "thread.delete" && m["tabId"] == "t"));
+        assert!(s.sent().iter().any(|m| m["type"] == "thread.delete" && m["tabId"] == "t" && m["sessionId"] == "s1"));
         assert_eq!(s.workspace.tabs[0].title, "Fix the login form", "the core may refuse");
-        let title = serde_json::json!({ "type": "tab.title", "tabId": "t", "title": crate::workspace::NEW_TAB_TITLE });
-        s.receive(Event::Message(serde_json::from_value(title).unwrap())).unwrap();
-        assert_eq!(s.workspace.tabs[0].title, crate::workspace::NEW_TAB_TITLE);
+        title(&mut s, NEW_TAB_TITLE);
+        assert_eq!(s.workspace.tabs[0].title, NEW_TAB_TITLE);
+    }
+
+    #[test]
+    fn an_older_core_leaves_the_new_name_of_the_tab_to_the_app() {
+        let mut s = comet();
+        s.receive(Event::Ready(crate::protocol::CoreInfo { features: vec![], ..crate::shell::local_core() })).unwrap();
+        s.session_menu.deleting = Some(("t".into(), "s1".into()));
+        s.delete_session();
+        assert_eq!(s.workspace.tabs[0].title, NEW_TAB_TITLE);
+    }
+
+    #[test]
+    fn the_delete_question_goes_once_its_tab_shows_another_thread() {
+        let mut s = comet();
+        let tab = s.workspace.tabs[0].clone();
+        session(&mut s, Some("s1"));
+        s.session_menu.deleting = Some(("t".into(), "s1".into()));
+        let mut asks = |id: &str| {
+            session(&mut s, Some(id));
+            let mut layer = Vec::new();
+            super::button(&s, &tab, crate::theme::kit(true), &mut layer);
+            !layer.is_empty()
+        };
+        assert_eq!([asks("s1"), asks("s2")], [true, false]);
     }
 }

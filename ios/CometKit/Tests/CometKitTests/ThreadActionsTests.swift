@@ -12,10 +12,10 @@ struct ThreadActionsTests {
         try JSONDecoder().decode(IncomingMessage.self, from: Data(json.utf8))
     }
 
-    private func store(features: [String] = all, session: Bool = true) throws -> CometStore {
+    private func store(features: [String] = all, session: Bool = true, core: Set<String> = [CometProtocol.threadLoad, CometProtocol.threadPages, CometProtocol.deleteRetitles]) throws -> CometStore {
         let store = CometStore(credentials: InMemoryCredentialStore())
         store.sentForTesting = []
-        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me", features: [CometProtocol.threadLoad, CometProtocol.threadPages]))
+        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me", features: core))
         store.handleIncoming(.tabs(tabs: [
             TabInfo(id: "t1", title: "Fix the login form", project: desk, agent: .codex),
             TabInfo(id: "t2", title: "Add tests", project: desk, agent: .codex),
@@ -75,7 +75,7 @@ struct ThreadActionsTests {
         let store = try store()
         history(store, [user("u1")])
         store.connectionState = .disconnected(mac, reason: "Gone")
-        store.deleteThread(tabId: "t1")
+        store.deleteThread(tabId: "t1", sessionId: "s1")
         #expect(try sent(store).isEmpty)
         #expect(store.notice?.message == CometStore.unreachable)
     }
@@ -168,6 +168,32 @@ struct ThreadActionsTests {
         #expect(store.drafts["t1"]?.text == "typed meanwhile\n\nSecond", "a refused one never comes back")
     }
 
+    @Test(arguments: [
+        ("u3", ["u1", "r1", "u2", "r2"], nil, "Third", "the end of the thread is gone"),
+        ("u3", ["u2", "r2"], "u2", "Third", "a page is enough to see that"),
+        ("u1", [], nil, "First", "a rewind to the first message leaves an empty thread"),
+        ("u3", ["u1", "r1", "u2", "r2", "u3"], nil, nil, "the core never rewound"),
+        ("u1", ["u3", "r3"], "u3", nil, "the message may be in an older page"),
+        ("u3", [], nil, nil, "the thread was cleared, not rewound"),
+        ("u3", ["x1"], nil, nil, "the tab shows another thread"),
+    ] as [(String, [String], String?, String?, Comment)])
+    func `a rewind whose answer was lost with the connection is settled by the next history`(to id: String, left: [String], older: String?, draft: String?, why: Comment) throws {
+        let store = try store()
+        let texts = ["u1": "First", "u2": "Second", "u3": "Third"]
+        func items(_ ids: [String]) -> [ThreadItem] { ids.map { id in id.hasPrefix("r") ? result(id) : user(id, texts[id] ?? "Else") } }
+        history(store, items(["u1", "r1", "u2", "r2", "u3", "r3"]))
+        if id == "u1" { store.rewindThread(tabId: "t1", to: "u2", restoreFiles: true) }
+        store.rewindThread(tabId: "t1", to: id, restoreFiles: false)
+        store.handleConnectionEvent(.reconnecting(reason: "Gone"))
+        #expect(store.drafts["t1"] == nil)
+        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me", features: [CometProtocol.threadLoad, CometProtocol.threadPages]))
+        #expect(store.drafts["t1"] == nil)
+        history(store, items(left), older: older)
+        #expect(store.drafts["t1"]?.text == draft, why)
+        history(store, [])
+        #expect(store.drafts["t1"]?.text == draft, "it is settled once")
+    }
+
     @Test func `a page asked for before a rewind does not bring back what the rewind took`() throws {
         let store = try store()
         store.openTab("t1")
@@ -232,8 +258,9 @@ struct ThreadActionsTests {
     @Test func `a deleted thread leaves its tab, which takes the name of its next message`() throws {
         let store = try store()
         history(store, [user("u1")])
-        store.deleteThread(tabId: "t1")
-        #expect(try sent(store).first as? [String: String] == ["type": "thread.delete", "tabId": "t1"])
+        store.deleteThread(tabId: "t1", sessionId: "s1")
+        #expect(try sent(store).first as? [String: String] == ["type": "thread.delete", "tabId": "t1", "sessionId": "s1"])
+        #expect(try tab(store).title == "Fix the login form", "the core may refuse")
         store.handleIncoming(.sessionHistory(tabId: "t1", items: [], context: nil, rows: nil))
         store.handleIncoming(.tabTitle(tabId: "t1", title: "New thread"))
         store.handleIncoming(.threadSession(tabId: "t1", sessionId: nil, agent: nil))
@@ -250,6 +277,16 @@ struct ThreadActionsTests {
         store.sendDraft(tabId: "t1")
         #expect(try tab(store).title == "Fix the header", "a named tab keeps its name")
         #expect(try sent(store).map { $0["type"] as? String } == ["session.send"])
+    }
+
+    @Test func `with an older core the phone names a deleted thread's tab anew itself`() throws {
+        let store = try store(core: [CometProtocol.threadLoad])
+        store.deleteThread(tabId: "t1", sessionId: "s1")
+        #expect(try tab(store).title == "New thread")
+        #expect(try sent(store).map { $0["type"] as? String } == ["thread.delete", "tabs.save"])
+        store.connectionState = .disconnected(mac, reason: "Gone")
+        store.deleteThread(tabId: "t2", sessionId: "s2")
+        #expect(try tab(store, "t2").title == "Add tests", "nothing was deleted")
     }
 
     @Test func `demo data takes every action without a Mac`() throws {
@@ -274,7 +311,7 @@ struct ThreadActionsTests {
         #expect(!store.session(for: id).items.contains { $0.id == last.id })
         #expect(store.drafts[id]?.hasContent == true)
 
-        store.deleteThread(tabId: id)
+        store.deleteThread(tabId: id, sessionId: "demo")
         #expect(store.session(for: id).items.isEmpty)
         #expect(try tab().title == "New thread")
         #expect(store.threadActions(for: try tab()) == nil)

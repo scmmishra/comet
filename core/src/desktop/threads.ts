@@ -36,7 +36,7 @@ export class Threads {
     "thread.rename": ({ tabId, title }) => this.rename(tabId, title),
     "thread.fork": ({ tabId, messageId, subagentId }, reply) => (subagentId ? this.forkTask(tabId, subagentId, reply) : this.fork(tabId, reply, messageId)),
     "thread.rewind": ({ tabId, messageId, restoreFiles }, reply) => this.rewind(tabId, messageId, restoreFiles, reply),
-    "thread.delete": ({ tabId }) => this.delete(tabId),
+    "thread.delete": ({ tabId, sessionId }) => this.delete(tabId, sessionId),
     "branch.restore": ({ tabId }) => this.restoreBranch(tabId),
   }
   constructor(
@@ -65,8 +65,9 @@ export class Threads {
   private retitle(tabIds: readonly string[], title: string) {
     for (const tabId of tabIds) { this.store.patchTab(tabId, { title }); this.hooks.broadcast({ type: "tab.title", tabId, title }) }
   }
-  private async delete(tabId: string) {
+  private async delete(tabId: string, sessionId?: string) {
     const { agent, project, row } = this.started(tabId)
+    if (sessionId && this.store.loopStore.resolveThread(agent.id, sessionId)?.id !== row.id) throw new Error("This tab shows another thread now, so Comet deleted nothing.")
     requireFeature(agent, "delete", "delete a thread")
     const tabIds = [tabId, ...this.store.tabsShowing(row.id).flatMap((t) => (t.id === tabId ? [] : [t.id]))] as const
     this.startOver(tabIds); this.retitle(tabIds, NEW_THREAD_TITLE)

@@ -33,11 +33,13 @@ export const PROJECT_MERGE = "project-merge"
 export const PROJECT_MODELS = "project-models"
 // A core that lists this takes `subagentId` in `thread.fork`. An older core would fork the tab's own thread.
 export const FORK_SUBAGENT = "fork-subagent"
+// A core that lists this names the tabs of a deleted thread anew. With an older core the client that deletes it does.
+export const DELETE_RETITLES = "delete-retitles"
 // A client that lists this in its hello takes a layout whose `lateSidebar` and `latePanels` are still to come. Another gets only whole layouts.
 export const PARTIAL_LAYOUTS = "partial-layouts"
 // A core that lists `thread-load` answers `thread.load`. A core that lists `thread-pages` sends a thread in pages.
 // A core that lists `send-client-id` echoes a client's `clientId` on `session.send` user items, queue entries, and `session.unsent`.
-export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE, PROJECT_MODELS, FORK_SUBAGENT, PARTIAL_LAYOUTS] as const
+export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE, PROJECT_MODELS, FORK_SUBAGENT, PARTIAL_LAYOUTS, DELETE_RETITLES] as const
 
 export interface ProtocolRange {
   readonly min: number
@@ -858,7 +860,8 @@ export type ClientMessage =
   | { readonly type: "thread.rename"; readonly tabId: string; readonly title: string }
   | { readonly type: "thread.fork"; readonly tabId: string; readonly messageId?: string; /** Forks the whole thread of this delegated task instead. */ readonly subagentId?: string }
   | { readonly type: "thread.rewind"; readonly tabId: string; readonly messageId: string; readonly restoreFiles: boolean }
-  | { readonly type: "thread.delete"; readonly tabId: string }
+  /** `sessionId` names the thread the user was asked about. The core refuses if the tab shows another one by then. */
+  | { readonly type: "thread.delete"; readonly tabId: string; readonly sessionId?: string }
   | { readonly type: "permission.answer"; readonly tabId: string; readonly requestId: string; readonly answer: PermissionAnswer }
   | { readonly type: "question.answer"; readonly tabId: string; readonly requestId: string; readonly answers?: Readonly<Record<string, string>> }
   | { readonly type: "layout.get"; readonly tabId: string }

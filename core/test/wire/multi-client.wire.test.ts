@@ -209,7 +209,11 @@ describe("wire: several clients on one core", () => {
     mac.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir, title: "Fix the login form" })], active: "t1" })
     mac.send({ type: "session.send", tabId: "t1", text: "Hello" })
     await phone.waitFor(() => !phone.tab("t1").busy && phone.tab("t1").items.some((i) => i.type === "text" && i.done), 8000, "the turn")
-    phone.send({ type: "thread.delete", tabId: "t1" })
+    const named = phone.received.findLast((m) => m.type === "thread.session" && m.tabId === "t1") as Extract<CoreMessage, { type: "thread.session" }>
+    phone.send({ type: "thread.delete", tabId: "t1", sessionId: "another-thread" })
+    await phone.waitFor(() => phone.errors.length > 0, 8000, "the refusal")
+    expect(phone.tab("t1").items.length).toBeGreaterThan(0)
+    phone.send({ type: "thread.delete", tabId: "t1", sessionId: named.sessionId! })
     for (const client of [mac, phone]) {
       await client.waitFor(() => client.tab("t1").title === "New thread", 8000, "the title of a new thread")
       await client.waitFor(() => client.tab("t1").items.length === 0, 8000, "the empty thread")

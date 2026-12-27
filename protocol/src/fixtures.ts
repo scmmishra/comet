@@ -506,7 +506,7 @@ export const CLIENT_MESSAGES = [
   { type: "thread.fork", tabId: "tab-1", messageId: "u1" },
   { type: "thread.fork", tabId: "tab-1", subagentId: "thr_1" },
   { type: "thread.rewind", tabId: "tab-1", messageId: "u2", restoreFiles: true },
-  { type: "thread.delete", tabId: "tab-1" },
+  { type: "thread.delete", tabId: "tab-1", sessionId: "s1" },
   { type: "layout.get", tabId: "tab-1" },
   { type: "layout.visible", tabId: "tab-1", views: ["support.inbox"] },
   { type: "panel.open", tabId: "tab-1", panel: "support.inbox" },

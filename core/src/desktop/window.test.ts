@@ -868,6 +868,15 @@ test("a fork of a thread rewound before its agent resumes it leaves out the rewo
   expect(claude.calls).toEqual(["fork c1 u1"])
 })
 
+test("deletes only the thread the question named, by either of its ids", async () => {
+  const project = tempFolder("agents")
+  const { window, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
+  await expect(ask(window, { type: "thread.delete", tabId: "a", sessionId: "c0" })).rejects.toThrow("This tab shows another thread now, so Comet deleted nothing.")
+  expect([claude.calls, window.store.thread("a").sessionId]).toEqual([[], "c1"])
+  await ask(window, { type: "thread.delete", tabId: "a", sessionId: window.store.threadRow("a")!.id })
+  expect(claude.calls).toEqual(["delete c1"])
+})
+
 test("deletes a thread through its agent, and starts the tab afresh", async () => {
   const project = tempFolder("agents")
   const { window, sent, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })

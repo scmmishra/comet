@@ -177,8 +177,8 @@ private struct ThreadActionsMenu: View, Equatable {
                 Button("Stop Agent", systemImage: "stop.circle", role: .destructive, action: onStop)
             }
             Button("Clear Thread", systemImage: "eraser", role: .destructive, action: onClear)
-            if actions?.delete == true {
-                Button("Delete", systemImage: "trash", role: .destructive) { onAsk(.delete) }
+            if let actions, actions.delete {
+                Button("Delete", systemImage: "trash", role: .destructive) { onAsk(.delete(sessionId: actions.sessionId)) }
             }
         } label: {
             Image(systemName: "ellipsis")

@@ -21,6 +21,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 - After a rewind, a phone gets the end of the thread first, not the whole thread at once. A long thread no longer fails to load there.
 - A thread you delete leaves its tab named “New thread” on every device, not only on the one that deleted it.
+- If a tab gets another thread while Comet asks whether to delete the one it showed, Delete no longer deletes the new one.
 - An open subagent now shows every message its agent sent it after the task, on Mac, iPhone and iPad. It also shows the reports of the subagents it started itself, and what made it start a turn of its own.
 - The model picker now shows the speed Codex runs at in each project. Before, it read only Codex's global config, so a project whose own `.codex/config.toml` sets the speed, the model or the effort could show the wrong one.
 - With Review, a file or a terminal open beside a thread, the button at the top now lists the subagents too. It says how many run or wait for you, and a click on one opens it. A long list scrolls inside the window.

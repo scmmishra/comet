@@ -814,7 +814,7 @@ fn local_uid() -> u32 {
 
 #[cfg(test)]
 pub fn local_core() -> crate::protocol::CoreInfo {
-    crate::protocol::CoreInfo { uid: Some(local_uid()), features: [crate::protocol::REQUEST_DONE, crate::protocol::PROJECT_MERGE, crate::protocol::PROJECT_MODELS, crate::protocol::FORK_SUBAGENT].map(Into::into).to_vec(), ..Default::default() }
+    crate::protocol::CoreInfo { uid: Some(local_uid()), features: [crate::protocol::REQUEST_DONE, crate::protocol::PROJECT_MERGE, crate::protocol::PROJECT_MODELS, crate::protocol::FORK_SUBAGENT, crate::protocol::DELETE_RETITLES].map(Into::into).to_vec(), ..Default::default() }
 }
 
 pub fn ime(s: &mut Comet, event: &rune::Ime, _: &mut Tx) -> bool {

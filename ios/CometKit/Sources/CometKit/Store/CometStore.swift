@@ -452,7 +452,17 @@ public final class CometStore {
     // `bound` says the core's `thread.session` named the thread, so the resume reached the core.
     private var resumes: [String: (agent: AgentId, threadId: String, reqId: String?, bound: Bool)] = [:]
     // The messages rewinds were asked to, until the core says it rewound. It can refuse.
-    private var askedRewinds: [(tabId: String, messageId: String, text: String, images: [ImageAttachment])] = []
+    private var askedRewinds: [AskedRewind] = []
+    private struct AskedRewind {
+        let tabId: String
+        let messageId: String
+        let text: String
+        let images: [ImageAttachment]
+        // The items before the message, which a rewind leaves in the thread.
+        let earlier: Set<String>
+        // The connection that asked is gone, and the answer with it.
+        var unanswered = false
+    }
     private var demoPastThreads: [String: [ThreadSummary]] = [:]
     private var demoPastThreadsAnswer: DemoPastThreads = .listed
     // Tests read the messages the store sends here, in order, instead of over a connection.
@@ -1326,27 +1336,47 @@ public final class CometStore {
     }
 
     public func rewindThread(tabId: String, to messageId: String, restoreFiles: Bool) {
-        let message = session(for: tabId).items.first { $0.id == messageId }
-        guard case .user(_, let text, let images, _, _, _, _) = message else { return }
+        let items = session(for: tabId).items
+        guard let at = items.firstIndex(where: { $0.id == messageId }), case .user(_, let text, let images, _, _, _, _) = items[at] else { return }
         if !demoMode {
             guard ask({ try OutboundMessage.threadRewind(tabId: tabId, messageId: messageId, restoreFiles: restoreFiles) }) else { return }
         }
         askedRewinds.removeAll { $0.tabId == tabId && $0.messageId == messageId }
-        askedRewinds.append((tabId, messageId, text, images))
+        askedRewinds.append(AskedRewind(tabId: tabId, messageId: messageId, text: text, images: images, earlier: Set(items[..<at].map(\.id))))
         if demoMode {
             handleIncoming(.threadRewound(tabId: tabId, messageId: messageId))
             sessions.mutate(tabId) { $0.cut(from: messageId) }
         }
     }
 
-    // The tab stays, as on the Mac. The core empties it and gives it the name of a new one.
-    public func deleteThread(tabId: String) {
+    private func returnRewound(_ asked: AskedRewind) {
+        askedRewinds.removeAll { $0.tabId == asked.tabId }
+        editDraft(.thread(asked.tabId)) { $0.append(text: asked.text, images: asked.images, skills: skillNames(for: asked.tabId)) }
+    }
+
+    // The core rewinds also when the phone that asked is gone by then. So the first history on the next connection says
+    // whether it did: the thread ends before the message. A thread cleared or replaced meanwhile has none of its items.
+    private func settleRewinds(tabId: String, with history: [ThreadItem]) {
+        let ids = Set(history.map(\.id))
+        let gone = askedRewinds.filter {
+            $0.tabId == tabId && $0.unanswered && !ids.contains($0.messageId) && ($0.earlier.isEmpty ? ids.isEmpty : !ids.isDisjoint(with: $0.earlier))
+        }
+        // One the core refused may have asked for a later message, which the rewind then took too.
+        if let done = gone.min(by: { $0.earlier.count < $1.earlier.count }) { returnRewound(done) }
+        askedRewinds.removeAll { $0.tabId == tabId && $0.unanswered }
+    }
+
+    // The tab stays, as on the Mac. The core empties it and gives it the name of a new one. It refuses if the tab no
+    // longer shows the thread the user was asked about.
+    public func deleteThread(tabId: String, sessionId: String) {
         if demoMode {
             tabSessions[tabId] = nil
             handleIncoming(.sessionHistory(tabId: tabId, items: [], context: nil, rows: nil))
             return handleIncoming(.tabTitle(tabId: tabId, title: NewThreadDraft.untitled))
         }
-        ask { try OutboundMessage.threadDelete(tabId: tabId) }
+        guard ask({ try OutboundMessage.threadDelete(tabId: tabId, sessionId: sessionId) }), !coreFeatures.contains(CometProtocol.deleteRetitles) else { return }
+        handleIncoming(.tabTitle(tabId: tabId, title: NewThreadDraft.untitled))
+        saveTabs()
     }
 
     @discardableResult
@@ -2181,8 +2211,7 @@ public final class CometStore {
 
         case .threadRewound(let tabId, let messageId):
             guard let asked = askedRewinds.first(where: { $0.tabId == tabId && $0.messageId == messageId }) else { break }
-            askedRewinds.removeAll { $0.tabId == tabId }
-            editDraft(.thread(tabId)) { $0.append(text: asked.text, images: asked.images, skills: skillNames(for: tabId)) }
+            returnRewound(asked)
 
         case .review(let tabId, let scope, let files, let rev, let unchanged, let reqId):
             guard var review = reviews[tabId], review.scope.rawValue == scope, reqId == nil || reqId == review.reqId else { break }
@@ -2210,6 +2239,7 @@ public final class CometStore {
                 s.olderRequest = nil
             }
             resumes.removeValue(forKey: tabId)
+            settleRewinds(tabId: tabId, with: items)
             reconcileSends(tabId: tabId, arrivedClientIds: Self.userClientIds(in: items).union(session(for: tabId).queued.compactMap(\.clientId)), historyComplete: true)
             awaitedQuestions = awaitedQuestions.filter { $0.value != tabId }
             pruneQuestionDrafts()
@@ -2490,6 +2520,7 @@ public final class CometStore {
             resumes = resumes.filter { !$0.value.bound || failedResumes.contains($0.key) }
             tabSessions = tabSessions.filter { resumes[$0.key] != nil }
             for id in resumes.keys { resumes[id]?.reqId = nil }
+            for index in askedRewinds.indices { askedRewinds[index].unanswered = true }
             // A list or a file search the old connection did not answer is asked for again.
             let unanswered = pastThreadRequests.keys
             pastThreadRequests = [:]

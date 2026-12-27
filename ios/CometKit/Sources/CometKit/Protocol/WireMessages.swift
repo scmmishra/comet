@@ -20,6 +20,8 @@ public enum CometProtocol {
     public static let sendClientId = "send-client-id"
     // A core whose welcome lists this answers `project.get` for the `models` part.
     public static let projectModels = "project-models"
+    // A core whose welcome lists this names the tab of a deleted thread anew.
+    public static let deleteRetitles = "delete-retitles"
     // Said in the hello, so the core sends a thread's history only when the phone asks for it.
     public static let historyOnRequest = "history-on-request"
     // Said in the hello, so the core sends a layout before every plugin is ready, and names what is still to come.
@@ -1476,8 +1478,8 @@ public enum OutboundMessage {
         return try encodeEncodable(Payload(tabId: tabId, messageId: messageId, restoreFiles: restoreFiles))
     }
 
-    public static func threadDelete(tabId: String) throws -> String {
-        try encodeJSON(["type": "thread.delete", "tabId": tabId])
+    public static func threadDelete(tabId: String, sessionId: String) throws -> String {
+        try encodeJSON(["type": "thread.delete", "tabId": tabId, "sessionId": sessionId])
     }
 
     public static func threadResume(tabId: String, agent: AgentId, threadId: String, reqId: String) throws -> String {
