@@ -121,8 +121,9 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - If your Antigravity account does not allow a permission mode, the message calls the mode by its name in the picker, such as Full access.
 - Antigravity's plan usage clears as soon as Comet sees that you are signed out, as with Claude Code and Codex.
 - On the Mac, Comet asks before it removes a plugin or a skill, or deletes a command or a group of commands. Stop now on the Core page says how many running turns it ends, and asks first. Escape or a click elsewhere takes the question back.
-- On the Mac, a text setting saves when you leave its field, not only when you press Enter. It also saves if you close Settings or switch the page, and if the core goes away it saves once the core is back. The fields that install a plugin or a skill still wait for Enter or the button.
-- On the Mac, a text setting that Comet could not save keeps your text, also after you close Settings. It saves again when you press Enter or leave the field.
+- On the Mac, a text setting saves when you leave its field, not only when you press Enter. It also saves if you close Settings or switch the page, and if the core goes away before it has the text, it saves once the core is back. The fields that install a plugin or a skill still wait for Enter or the button.
+- On the Mac, a text setting that Comet could not save keeps your text, also after you close Settings or open it again. It saves again when you press Enter or leave the field.
+- On the Mac, the Plugins page in Settings shows an install, an update or a switch as running until that change is done. Before, saving a text setting, or closing Settings, could end that early.
 - On the Mac, changing a project's name, color and icon in quick succession in Settings keeps every change. Before, the last one could undo the one before it.
 - On the Mac, Escape in Settings closes the open question or form first, and Settings only when none is open. The Projects page says when there are no projects yet.
 - On the Mac, the ⌘K menu can reopen a closed tab and go to the terminal, and names shortcuts as the menu bar does. “Open setup…” and “Open panel…” show only when there is one to open. “Change theme…” is now “Change mode…”, the name Settings uses, and typing “theme” still finds it.

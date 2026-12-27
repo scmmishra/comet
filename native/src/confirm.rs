@@ -125,7 +125,7 @@ mod tests {
         let case = |open, button, question, yes, sends| Case { open, button, question, yes, sends };
         let delete = |ids: &[&str]| json!({ "type": "commands.remove", "project": "/code/x", "ids": ids });
         vec![
-            case(plugins, "Remove", "Remove PR Reviews?", "Remove", json!({ "type": "plugin.remove", "name": "reviews" })),
+            case(plugins, "Remove", "Remove PR Reviews?", "Remove", json!({ "type": "plugin.remove", "name": "reviews", "reqId": "r-1" })),
             case(skills, "Remove animate", "Remove animate?", "Remove", json!({ "type": "skill.remove", "names": ["animate"] })),
             case(skills, "Remove all", "Remove 2 skills from emil/skills?", "Remove", json!({ "type": "skill.remove", "names": ["animate", "gestures"] })),
             case(servers, "Remove linear", "Remove linear?", "Remove", json!({ "type": "mcp.server.remove", "name": "linear" })),

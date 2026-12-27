@@ -1,4 +1,4 @@
-import { decodePtyFrame, encodePtyOutput, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, HISTORY_ON_REQUEST, TERMINAL_ANSWERS, type AgentId, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
+import { decodePtyFrame, encodePtyOutput, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, HISTORY_ON_REQUEST, REQUEST_DONE, TERMINAL_ANSWERS, type AgentId, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
 import { join } from "node:path"
 import cargo from "../../native/Cargo.toml"
 import { Delegations } from "./delegate/delegations"
@@ -139,7 +139,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   let ui: ReturnType<typeof startPlugins> | undefined
   const binaryReplies = new WeakMap<Send, (frame: Uint8Array) => void>()
   // A client of another Ghostty commit may not read this core's snapshots, as during an update with turns running.
-  const snapshotReaders = new WeakSet<Send>()
+  const snapshotReaders = new WeakSet<Send>(), doneReaders = new WeakSet<Send>()
   const startedAt = Date.now()
   let draining = false, stopped = false, shutdownRequested = false, drainWaiting = false, intentionalStop = false
   const activeWorkCount = () => desktop.sessions.activeTurnCount() + (ui?.plugins.activeRunCount() ?? 0)
@@ -262,10 +262,10 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     "plugin.event": (m) => plugins.event(m.plugin, m.handler, m.args),
     "plugins.reload": () => ui.reload(),
     "plugins.get": (_, reply) => manager.list(reply),
-    "plugin.add": (m) => manager.add(m.source),
-    "plugin.remove": (m) => manager.remove(m.name),
-    "plugins.update": (m) => manager.update(m.names),
-    "plugin.toggle": (m) => manager.toggle(m.name, m.on, m.project),
+    "plugin.add": (m, reply) => manager.add(m.source, reply),
+    "plugin.remove": (m, reply) => manager.remove(m.name, reply),
+    "plugins.update": (m, reply) => manager.update(m.names, reply),
+    "plugin.toggle": (m, reply) => manager.toggle(m.name, m.on, m.project, reply),
     "plugin.setting": (m, reply) => manager.setting(m.name, m.key, m.value, reply),
     "skills.get": (_, reply) => skillLibrary.list(reply),
     "skill.add": (m) => skillLibrary.add(m.source),
@@ -368,6 +368,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
       if (!features.includes(TERMINAL_ANSWERS)) answeredByClient.set(reply, new Set())
       const snapshots = snapshotFeature()
       if (snapshots && features.includes(snapshots)) snapshotReaders.add(reply)
+      if (features.includes(REQUEST_DONE)) doneReaders.add(reply)
       reply({ type: "settings", settings })
       plugins.resend(reply)
       void desktop.tabs.greet(reply, features.includes(HISTORY_ON_REQUEST))
@@ -398,12 +399,15 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     if (!reqId) return void handle(message, reply, undefined, origin).catch((error) => reply({ type: "error", message: errorMessage(error) }))
     const controller = new AbortController()
     state.requests.set(reqId, controller)
+    let answered = false
     const scopedReply: Send = (msg) => {
       if (controller.signal.aborted) return
+      answered = true
       reply(CORRELATED.has(msg.type) && !("reqId" in msg && msg.reqId !== undefined) ? ({ ...msg, reqId } as CoreMessage) : msg)
     }
     replyToSocket.set(scopedReply, ws)
     handle(message, scopedReply, controller.signal, origin)
+      .then(() => { if (!answered && !controller.signal.aborted && doneReaders.has(reply)) reply({ type: "done", reqId }) })
       .catch((error) => { if (!controller.signal.aborted) reply({ type: "error", message: errorMessage(error), reqId }) })
       .finally(() => { if (state.requests.get(reqId) === controller) state.requests.delete(reqId) })
   }

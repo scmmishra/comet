@@ -4,7 +4,7 @@ use crate::agents::{mark, state_label, status_line};
 use crate::confirm::question;
 use crate::format;
 use crate::models::{effort_label, permission, permission_for, permission_modes};
-use crate::protocol::{AgentDefaults, AgentInfo, AgentState, AgentVersion, ClientMessage, ColorTheme, PluginKind, PluginListing, ProjectSettings, SkillListing, ThemeChoice};
+use crate::protocol::{AgentDefaults, AgentInfo, AgentState, AgentVersion, ClientMessage, ColorTheme, PluginKind, PluginListing, ProjectSettings, REQUEST_DONE, SkillListing, ThemeChoice};
 use crate::shell::Comet;
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{Badge, BadgeVariant, ButtonVariant, IconButton, IconButtonVariant, Kit, SegmentedControl, Select, Spinner, Switch, TextInput};
@@ -42,24 +42,20 @@ const PROJECT_COLORS: [&str; 9] = ["orange", "yellow", "cyan", "green", "red", "
 /// Sends the typed text to the core, with the id its refusal names.
 type Save = Rc<dyn Fn(&mut Comet, String, String)>;
 
-enum Saved {
-    Text(String),
-    /// The core refused the text, and the user has not come back to its field. Saving it now would only fail again.
-    Refused,
-    Retry,
-}
-
-/// The text of a setting, from the first key in its field.
+/// The text of a setting, from the first key in its field until the core has it and the user has left.
 struct Draft {
     edit: TextEdit,
-    saved: Saved,
-    request: Option<String>,
+    /// The text the core has or was sent. None once it refused or never answered that text.
+    saved: Option<String>,
+    unanswered: Option<String>,
+    /// The user has not come back to the field since. Saving the text now would only fail again.
+    refused: bool,
     save: Save,
 }
 
 impl Draft {
     fn unsaved(&self) -> bool {
-        !matches!(&self.saved, Saved::Text(saved) if *saved == self.edit.text)
+        self.saved.as_ref() != Some(&self.edit.text)
     }
 }
 
@@ -71,7 +67,8 @@ pub struct SettingsUi {
     drafts: HashMap<String, Draft>,
     pub(crate) fields: HashMap<String, TextEdit>,
     plugins: Option<Vec<PluginListing>>,
-    plugin_busy: Option<String>,
+    /// The id of the request, and what it does.
+    plugin_job: Option<(String, String)>,
     install_link: Option<String>,
     skills: Option<Vec<SkillListing>>,
     skill_problem: Option<String>,
@@ -84,7 +81,6 @@ impl Comet {
     pub fn open_settings(&mut self, page: &str) {
         if self.workspace.settings_page.is_none() {
             self.reset_settings();
-            self.settings.drafts.retain(|_, draft| draft.unsaved());
         }
         self.edit(|w| w.settings_page = Some(page.to_owned()));
         self.settings.open_select = None;
@@ -130,7 +126,8 @@ impl Comet {
 
     pub fn take_plugins(&mut self, plugins: Vec<PluginListing>) {
         self.settings.plugins = Some(plugins);
-        self.settings.plugin_busy = None;
+        let answers = self.core_has(REQUEST_DONE);
+        self.settings.plugin_job.take_if(|_| !answers);
     }
 
     pub fn ask_install(&mut self, source: String) {
@@ -139,19 +136,20 @@ impl Comet {
         self.settings.install_link = Some(source);
     }
 
-    fn manage_plugins(&mut self, busy: &str, message: ClientMessage) {
-        self.settings.plugin_busy = Some(busy.to_owned());
-        self.tell(message);
+    fn manage_plugins(&mut self, doing: String, message: impl FnOnce(Option<String>) -> ClientMessage) {
+        let req_id = self.next_req_id();
+        self.tell(message(Some(req_id.clone())));
+        self.settings.plugin_job = Some((req_id, doing));
     }
 
     fn install_plugin(&mut self) {
         let source = self.settings.fields.get(PLUGIN_SOURCE).map(|e| e.text.trim().to_owned()).unwrap_or_default();
-        if source.is_empty() || self.settings.plugin_busy.is_some() {
+        if source.is_empty() || self.settings.plugin_job.is_some() {
             return;
         }
         self.settings.install_link = None;
         self.settings.fields.insert(PLUGIN_SOURCE.into(), TextEdit::new(""));
-        self.manage_plugins(&format!("Installing {source}…"), ClientMessage::PluginAdd { source });
+        self.manage_plugins(format!("Installing {source}…"), |req_id| ClientMessage::PluginAdd { source, req_id });
     }
 
     pub fn show_settings_agent(&mut self, agent: &str) {
@@ -164,31 +162,37 @@ impl Comet {
         self.reset_settings();
     }
 
-    /// The drafts stay, since the core can still refuse one it was just sent.
+    /// What the core has not answered stays.
     fn reset_settings(&mut self) {
-        let drafts = std::mem::take(&mut self.settings.drafts);
-        self.settings = SettingsUi { drafts, ..SettingsUi::default() };
+        let SettingsUi { drafts, plugin_job, .. } = std::mem::take(&mut self.settings);
+        self.settings = SettingsUi { drafts, plugin_job, ..SettingsUi::default() };
+    }
+
+    /// No answer comes for what the lost connection sent, so each text is saved again.
+    pub fn resync_settings(&mut self) {
+        self.settings.plugin_job = None;
+        self.settings.drafts.values_mut().filter(|draft| draft.unanswered.is_some()).for_each(|draft| (draft.saved, draft.unanswered) = (None, None));
     }
 
     /// With no core to take it, the text waits for one, and for that core's settings: a project is saved whole,
     /// so an old copy would undo what another client changed.
     fn save_draft(&mut self, key: &str) {
-        if !self.caught_up() || !self.settings.drafts.get(key).is_some_and(Draft::unsaved) {
-            return;
-        }
-        let req_id = self.next_req_id();
-        let Some(draft) = self.settings.drafts.get_mut(key) else { return };
-        draft.saved = Saved::Text(draft.edit.text.clone());
-        draft.request = Some(req_id.clone());
+        let (ready, answers, req_id) = (self.caught_up(), self.core_has(REQUEST_DONE), self.next_req_id());
+        let Some(draft) = self.settings.drafts.get_mut(key).filter(|draft| ready && draft.unsaved()) else { return };
+        draft.saved = Some(draft.edit.text.clone());
+        draft.unanswered = answers.then(|| req_id.clone());
         let (save, typed) = (draft.save.clone(), draft.edit.text.trim().to_owned());
         save(self, typed, req_id);
     }
 
-    pub fn fail_setting(&mut self, req_id: &str) {
-        if let Some(draft) = self.settings.drafts.values_mut().find(|draft| draft.request.as_deref() == Some(req_id)) {
-            draft.saved = Saved::Refused;
+    pub fn settle_setting(&mut self, req_id: &str, done: bool) {
+        self.settings.plugin_job.take_if(|(id, _)| id == req_id);
+        if let Some(draft) = self.settings.drafts.values_mut().find(|draft| draft.unanswered.as_deref() == Some(req_id)) {
+            draft.unanswered = None;
+            draft.refused = !done;
+            draft.saved.take_if(|_| !done);
         }
-        self.account.project_saves.retain(|save| save.req_id != req_id);
+        self.account.project_saves.retain(|save| done || save.req_id != req_id);
     }
 
     pub fn set_theme(&self, theme: &str) {
@@ -224,16 +228,17 @@ impl Comet {
     }
 }
 
-/// Saves each text the user typed and left.
+/// Saves each text the user typed and left, and lets go of the ones the core has.
 pub fn poll(s: &mut Comet, tx: &Tx) {
     let mut left = Vec::new();
-    for (key, draft) in &mut s.settings.drafts {
-        match (tx.focus_within(key), &draft.saved) {
-            (true, Saved::Refused) => draft.saved = Saved::Retry,
-            (false, Saved::Text(_) | Saved::Retry) => left.push(key.clone()),
-            _ => {}
+    s.settings.drafts.retain(|key, draft| {
+        let focused = tx.focus_within(key);
+        draft.refused &= !focused;
+        if !focused && !draft.refused && draft.unsaved() {
+            left.push(key.clone());
         }
-    }
+        focused || draft.unsaved() || draft.unanswered.is_some()
+    });
     for key in left {
         s.save_draft(&key);
     }
@@ -367,7 +372,7 @@ fn drafted(s: &Comet, key: &str, saved: &str) -> TextEdit {
 
 fn draft(key: &str, saved: String, save: impl Fn(&mut Comet, String, String) + 'static) -> impl Fn(&mut Comet) -> &mut TextEdit + 'static {
     let (key, save): (String, Save) = (key.to_owned(), Rc::new(save));
-    move |s: &mut Comet| &mut s.settings.drafts.entry(key.clone()).or_insert_with(|| Draft { edit: TextEdit::new(saved.clone()), saved: Saved::Text(saved.clone()), request: None, save: save.clone() }).edit
+    move |s: &mut Comet| &mut s.settings.drafts.entry(key.clone()).or_insert_with(|| Draft { edit: TextEdit::new(saved.clone()), saved: Some(saved.clone()), unanswered: None, refused: false, save: save.clone() }).edit
 }
 
 fn field(s: &Comet, k: &Kit, key: String, saved: String, placeholder: &str, label: &str, save: impl Fn(&mut Comet, String, String) + 'static) -> El {
@@ -843,7 +848,7 @@ fn agent_slot(s: &Comet, skill: &SkillListing, agent: &str, agent_name: &str, k:
 }
 
 fn plugins(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
-    let busy = s.settings.plugin_busy.is_some();
+    let busy = s.settings.plugin_job.is_some();
     let install = crate::theme::small_button("Install").variant(ButtonVariant::Contrast).disabled(busy).on_press(|s: &mut Comet| s.install_plugin()).build(k);
     let source = install_field(s, k, PLUGIN_SOURCE, "github:owner/repo", "Plugin source", Comet::install_plugin);
     let caution = s.settings.install_link.as_ref().map(|source| {
@@ -856,7 +861,7 @@ fn plugins(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
         Some(row().gap(8.0).items_center().child(source).child(install)),
     );
     let mut sections = vec![list(k, vec![install_row])];
-    if let Some(doing) = &s.settings.plugin_busy {
+    if let Some((_, doing)) = &s.settings.plugin_job {
         sections.push(text(doing.clone()).font(crate::theme::text(13.0)).color(k.c.text_muted));
     }
     match &s.settings.plugins {
@@ -881,7 +886,7 @@ fn plugin_section(s: &Comet, plugin: &PluginListing, busy: bool, k: &Kit, layer:
     let (update, remove, about) = (name.clone(), name.clone(), format!("plugin-{name}"));
     let actions = match plugin.kind {
         PluginKind::Local => None,
-        _ if s.asks(&about) => Some(question(&about, format!("Remove {named}?"), "Remove", move |s| s.manage_plugins(&format!("Removing {remove}…"), ClientMessage::PluginRemove { name: remove.clone() }), k)),
+        _ if s.asks(&about) => Some(question(&about, format!("Remove {named}?"), "Remove", move |s| s.manage_plugins(format!("Removing {remove}…"), |req_id| ClientMessage::PluginRemove { name: remove.clone(), req_id }), k)),
         kind => Some(
             row()
                 .gap(8.0)
@@ -889,7 +894,7 @@ fn plugin_section(s: &Comet, plugin: &PluginListing, busy: bool, k: &Kit, layer:
                     crate::theme::small_button(format!("Update to {newer}"))
                         .variant(ButtonVariant::Ghost)
                         .disabled(busy)
-                        .on_press(move |s: &mut Comet| s.manage_plugins(&format!("Updating {update}…"), ClientMessage::PluginsUpdate { names: Some(vec![update.clone()]) }))
+                        .on_press(move |s: &mut Comet| s.manage_plugins(format!("Updating {update}…"), |req_id| ClientMessage::PluginsUpdate { names: Some(vec![update.clone()]), req_id }))
                         .build(k)
                 }))
                 .child(
@@ -933,10 +938,7 @@ fn plugin_section(s: &Comet, plugin: &PluginListing, busy: bool, k: &Kit, layer:
 
 fn runs_in(s: &Comet, plugin: &PluginListing, busy: bool, k: &Kit) -> El {
     let toggle = |name: String, on: bool, project: Option<String>| {
-        move |s: &mut Comet| {
-            let message = ClientMessage::PluginToggle { name: name.clone(), on, project: project.clone() };
-            s.manage_plugins(&format!("Turning {name} {}…", if on { "on" } else { "off" }), message);
-        }
+        move |s: &mut Comet| s.manage_plugins(format!("Turning {name} {}…", if on { "on" } else { "off" }), |req_id| ClientMessage::PluginToggle { name: name.clone(), on, project: project.clone(), req_id })
     };
     let (name, everywhere) = (plugin.name.clone(), plugin.everywhere);
     let scope = SegmentedControl::new(&["Everywhere", "Some projects"], Some(usize::from(!everywhere)))
@@ -993,12 +995,12 @@ fn plugin_setting(s: &Comet, plugin: &PluginListing, wanted: &crate::protocol::P
     match wanted.kind.as_str() {
         "boolean" => {
             let on = value.and_then(|v| v.as_bool()).unwrap_or(false);
-            let control = Switch::new(on).web().label(label).hide_label().disabled(busy).on_toggle(move |s: &mut Comet| s.manage_plugins("Saving…", message((!on).into(), None))).build(k);
+            let control = Switch::new(on).web().label(label).hide_label().disabled(busy).on_toggle(move |s: &mut Comet| s.manage_plugins("Saving…".into(), |id| message((!on).into(), id))).build(k);
             setting(k, heading, wanted.description.clone(), Some(control))
         }
         "select" => {
             let options: Vec<(String, String)> = wanted.options.iter().map(|o| (o.clone(), o.clone())).collect();
-            let control = select(s, k, layer, &draft_key, &options, &shown, move |s: &mut Comet, picked: &str| s.manage_plugins("Saving…", message(picked.into(), None)));
+            let control = select(s, k, layer, &draft_key, &options, &shown, move |s: &mut Comet, picked: &str| s.manage_plugins("Saving…".into(), |id| message(picked.into(), id)));
             setting(k, heading, wanted.description.clone(), Some(control))
         }
         "text" => {
@@ -1301,9 +1303,9 @@ mod tests {
         let enter: Way = ("Enter", |rt| press(rt, Key::Enter));
         for (page, field, expected) in text_settings() {
             for (first, save) in [elsewhere, enter] {
-                for close in [false, true] {
+                for (close, reopen_first) in [(false, false), (true, false), (true, true)] {
                     for (again, retry) in [elsewhere, enter] {
-                        let case = format!("{field}: {first}, closed: {close}, then {again}");
+                        let case = format!("{field}: {first}, closed: {close}, opened again before the refusal: {reopen_first}, then {again}");
                         let mut rt = typing(page, field, "Ava");
                         save(&mut rt);
                         if close {
@@ -1311,13 +1313,12 @@ mod tests {
                         }
                         let [(id, sent)] = &requests(&rt)[..] else { panic!("{case}: one save") };
                         assert_eq!(sent, &expected, "{case}");
+                        if reopen_first {
+                            reopen(&mut rt, page);
+                        }
                         get(&mut rt, message(json!({ "type": "error", "message": "The disk is full.", "reqId": id })));
-                        if close {
-                            rt.update(|s, _| s.open_settings(page));
-                            settle(&mut rt);
-                            if page == "plugins" {
-                                get(&mut rt, reviews());
-                            }
+                        if close && !reopen_first {
+                            reopen(&mut rt, page);
                         }
                         assert!(saves(&rt).is_empty(), "{case}: it waits for the user");
                         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Ava")), "{case}: the text stays");
@@ -1329,6 +1330,117 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn reopen(rt: &mut Runtime<Comet>, page: &str) {
+        rt.update(|s, _| s.open_settings(page));
+        settle(rt);
+        if page == "plugins" {
+            get(rt, reviews());
+        }
+    }
+
+    fn done(rt: &mut Runtime<Comet>, req_id: &Option<String>) {
+        get(rt, message(json!({ "type": "done", "reqId": req_id.as_ref().expect("the request has an id") })));
+    }
+
+    fn shows(rt: &Runtime<Comet>, words: &str) -> bool {
+        rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(words))
+    }
+
+    fn older_core() -> Event {
+        let mut info = crate::shell::local_core();
+        info.features.retain(|f| f != crate::protocol::REQUEST_DONE);
+        Event::Ready(info)
+    }
+
+    #[test]
+    fn a_save_the_lost_connection_never_answered_is_sent_again() {
+        for (page, field, expected) in text_settings() {
+            for close in [false, true] {
+                for answered in [false, true] {
+                    let case = format!("{field}, closed: {close}, answered: {answered}");
+                    let mut rt = typing(page, field, "Ava");
+                    click(&mut rt, if close { "settings-back" } else { "settings-core" });
+                    let [(id, sent)] = &requests(&rt)[..] else { panic!("{case}: one save") };
+                    assert_eq!(sent, &expected, "{case}");
+                    if answered {
+                        done(&mut rt, id);
+                    }
+                    get(&mut rt, Event::Reconnecting { reason: "restarting".into(), attempt: 1 });
+                    back(&mut rt, json!({}));
+                    assert_eq!(saves(&rt), if answered { vec![] } else { vec![expected.clone()] }, "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_plugin_job_lasts_until_its_own_answer() {
+        for refused in [false, true] {
+            let mut rt = typing("plugins", "Repository", "Ava");
+            press_on(&mut rt, "Show drafts");
+            let [(text, _), (switch, _)] = &requests(&rt)[..] else { panic!("the text and the switch") };
+            get(&mut rt, reviews());
+            done(&mut rt, text);
+            assert!(shows(&rt, "Saving…"), "the plugins and the answer were for the text");
+            click(&mut rt, "settings-back");
+            reopen(&mut rt, "plugins");
+            assert!(shows(&rt, "Saving…"), "it goes on while Settings is closed");
+            if refused {
+                get(&mut rt, message(json!({ "type": "error", "message": "The disk is full.", "reqId": switch })));
+            } else {
+                done(&mut rt, switch);
+            }
+            assert!(!shows(&rt, "Saving…"), "refused: {refused}");
+        }
+    }
+
+    #[test]
+    fn a_plugin_job_the_connection_cut_off_ends() {
+        let mut rt = on_page("plugins");
+        press_on(&mut rt, "Show drafts");
+        assert_eq!(saves(&rt).len(), 1);
+        assert!(shows(&rt, "Saving…"));
+        get(&mut rt, Event::Reconnecting { reason: "restarting".into(), attempt: 1 });
+        back(&mut rt, json!({}));
+        assert!(!shows(&rt, "Saving…"), "no answer can come");
+    }
+
+    #[test]
+    fn text_the_core_has_gives_way_to_what_another_client_saves() {
+        let mut rt = typing("projects", "Project name", "Ava");
+        press(&mut rt, Key::Tab);
+        let id = requests(&rt).remove(0).0;
+        answer(&mut rt, json!({ "name": "Ava" }));
+        done(&mut rt, &id);
+        answer(&mut rt, json!({ "name": "Bo" }));
+        assert!(shows(&rt, "Bo") && !shows(&rt, "Ava"));
+    }
+
+    #[test]
+    fn nothing_waits_for_an_answer_from_a_core_that_sends_none() {
+        for (page, field, expected) in text_settings() {
+            let mut rt = window();
+            back_to(&mut rt, older_core(), json!({}));
+            reopen(&mut rt, page);
+            press_on(&mut rt, field);
+            type_words(&mut rt, "Ava");
+            click(&mut rt, "settings-core");
+            assert_eq!(saves(&rt), [expected], "{field}");
+            get(&mut rt, Event::Reconnecting { reason: "restarting".into(), attempt: 1 });
+            back(&mut rt, json!({}));
+            assert!(saves(&rt).is_empty(), "{field}: no answer was due");
+        }
+        let mut rt = window();
+        back_to(&mut rt, older_core(), json!({}));
+        reopen(&mut rt, "plugins");
+        press_on(&mut rt, "Show drafts");
+        assert!(shows(&rt, "Saving…"));
+        get(&mut rt, settings_of(json!({})));
+        assert!(shows(&rt, "Saving…"), "another setting was saved");
+        get(&mut rt, reviews());
+        assert!(!shows(&rt, "Saving…"));
     }
 
     #[test]
@@ -1382,9 +1494,13 @@ mod tests {
     }
 
     fn back(rt: &mut Runtime<Comet>, projects: serde_json::Value) {
-        get(rt, Event::Ready(crate::shell::local_core()));
+        back_to(rt, Event::Ready(crate::shell::local_core()), projects);
+    }
+
+    fn back_to(rt: &mut Runtime<Comet>, core: Event, projects: serde_json::Value) {
+        get(rt, core);
         assert!(saves(rt).is_empty(), "the core's settings come first");
-        get(rt, message(json!({ "type": "settings", "settings": { "appearance": { "theme": "dark", "fontSize": 14 }, "threads": { "agent": "claude", "followUp": "steer" }, "agents": {}, "projects": projects } })));
+        get(rt, settings_of(projects));
         let tabs = rt.state.workspace.tabs.clone();
         get(rt, Event::Message(CoreMessage::Tabs { tabs, active: Some("t".into()) }));
     }
@@ -1400,7 +1516,11 @@ mod tests {
 
     /// What the core sends after each save it takes, in order.
     fn answer(rt: &mut Runtime<Comet>, project: serde_json::Value) {
-        get(rt, message(json!({ "type": "settings", "settings": { "appearance": { "theme": "dark", "fontSize": 14 }, "threads": { "agent": "claude", "followUp": "steer" }, "agents": {}, "projects": { "/code/y": project } } })));
+        get(rt, settings_of(json!({ "/code/y": project })));
+    }
+
+    fn settings_of(projects: serde_json::Value) -> Event {
+        message(json!({ "type": "settings", "settings": { "appearance": { "theme": "dark", "fontSize": 14 }, "threads": { "agent": "claude", "followUp": "steer" }, "agents": {}, "projects": projects } }))
     }
 
     fn project_saves(rt: &Runtime<Comet>) -> Vec<(String, serde_json::Value)> {

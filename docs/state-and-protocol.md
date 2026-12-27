@@ -63,6 +63,9 @@ Each device keeps this state. It never goes through the core.
 - MCP sign-in also goes over it. The client sends `mcp.server.signIn` with a `redirectUri`, opens the browser, catches the answer and sends `mcp.server.signInComplete`.
 - Its first message must be `hello`, with `minProtocol`, `protocol` and `appVersion`.
 - The core picks the highest protocol both sides speak, and answers `welcome` with `ok: true`. The welcome also carries the core version, home folder, hostname, instance and features.
+- A request with a `reqId` ends with one answer, sent only to the client that asked. The answer is the request's own reply, an `error` with that `reqId`, or `done` with that `reqId`. `done` means that the core did what was asked and the request has no reply of its own, as with `settings.update` and `plugin.add`. It comes after the messages that tell every client what changed.
+- The core sends `done` only to a client that lists `request-done` in its `hello`. If the core's `welcome` does not list it, the client must not wait for `done`.
+- A lost connection loses the answers. The Mac app then sends a text setting again once it has the core's settings.
 - After the welcome, the core sends `settings`, the plugin state, `widths`, `recent`, `tabs`, the thread facts of each tab and `agents`.
 - `widths` is a legacy copy of the pane widths. A client uses it once, only if it has no `panes.json` yet, and saves it there. It ignores every later `widths`.
 - If no protocol fits, the core sends `welcome` with `ok: false` and a reason that names the versions. It then closes with code 4000.

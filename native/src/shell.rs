@@ -214,6 +214,7 @@ impl Comet {
         self.plugins.forget_asked();
         self.forget_subagent_load();
         self.account.project_saves.clear();
+        self.resync_settings();
         self.start.forget_read();
         self.resync_folder_picker();
         self.sync_panel();
@@ -256,6 +257,10 @@ impl Comet {
 
     pub fn is_same_user_local(&self) -> bool {
         std::env::var_os("COMET_SOCKET").is_none() && self.core_info.as_ref().is_none_or(|c| c.uid == Some(local_uid()))
+    }
+
+    pub fn core_has(&self, feature: &str) -> bool {
+        self.core_info.as_ref().is_some_and(|info| info.features.iter().any(|f| f == feature))
     }
 
     pub fn core_home(&self) -> Option<&str> {
@@ -595,12 +600,13 @@ impl Comet {
                     self.fail_panel_req(id);
                     self.fail_worktree_check(id);
                     self.fail_setups_req(id);
-                    self.fail_setting(id);
+                    self.settle_setting(id, false);
                     self.fail_subagent_load(id);
                     self.fail_folder_listing(id, &message);
                 }
                 self.toasts.error(message, detail);
             }
+            CoreMessage::Done { req_id } => self.settle_setting(&req_id, true),
             CoreMessage::Notice { message } => self.toasts.show(message, false),
             CoreMessage::Plugins { plugins } => self.take_plugins(plugins),
             CoreMessage::Skills { skills, problem } => self.take_skills(skills, problem),
@@ -826,7 +832,7 @@ fn local_uid() -> u32 {
 
 #[cfg(test)]
 pub fn local_core() -> crate::protocol::CoreInfo {
-    crate::protocol::CoreInfo { uid: Some(local_uid()), ..Default::default() }
+    crate::protocol::CoreInfo { uid: Some(local_uid()), features: vec![crate::protocol::REQUEST_DONE.into()], ..Default::default() }
 }
 
 pub fn ime(s: &mut Comet, event: &rune::Ime, _: &mut Tx) -> bool {

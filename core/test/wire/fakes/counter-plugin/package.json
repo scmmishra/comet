@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "comet": {
     "name": "counter",
-    "api": "*"
+    "api": "*",
+    "settings": [{ "key": "label", "title": "Label", "type": "string" }]
   }
 }

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { applyOps, type CoreMessage, type TabInfo, type UiNode } from "@comet/protocol"
+import { applyOps, PROTOCOL_FEATURES, REQUEST_DONE, type CoreMessage, type TabInfo, type UiNode } from "@comet/protocol"
 import { join } from "node:path"
 import { startWireWorld, type WireTestWorld } from "./harness"
 
@@ -52,4 +52,31 @@ test("a setting the core refuses is answered to the client that asked, with its 
   ])
   await other.waitFor(() => other.received.some((m) => m.type === "plugins"), 5000, "the plugins, sent after the refusal")
   expect(errors(other)).toEqual([])
+  expect(asker.received.some((m) => m.type === "done")).toBe(false)
 }, 15_000)
+
+test("a request with no reply of its own is answered once it is done, after what it changed", async () => {
+  world = await startWireWorld()
+  const [asker, other, older] = [await world.connect(), await world.connect(), await world.connect({ features: PROTOCOL_FEATURES.filter((f) => f !== REQUEST_DONE) })]
+  expect(asker.welcome!.features).toContain(REQUEST_DONE)
+  const answers = (c: typeof asker) => c.received.filter((m) => "reqId" in m), before = (id: string) => asker.received.slice(0, asker.received.findIndex((m) => m.type === "done" && m.reqId === id))
+  const counter = (messages: readonly CoreMessage[]) => messages.findLast((m) => m.type === "plugins")?.plugins.find((plugin) => plugin.name === "counter")
+  const font = (uiFont: string) => ({ type: "settings.update", change: { appearance: { uiFont } } }) as const
+
+  expect(await asker.request({ type: "plugin.add", source: COUNTER_PLUGIN }, 10_000)).toEqual({ type: "done", reqId: "req-1" })
+  expect(counter(before("req-1"))).toBeDefined()
+  expect(await asker.request({ type: "plugin.setting", name: "counter", key: "label", value: "Ada" })).toEqual({ type: "done", reqId: "req-2" })
+  expect(counter(before("req-2"))?.values).toEqual({ label: "Ada" })
+  expect(await asker.request(font("Avenir"))).toEqual({ type: "done", reqId: "req-3" })
+  expect(before("req-3").findLast((m) => m.type === "settings")?.settings.appearance.uiFont).toBe("Avenir")
+  await expect(asker.request({ type: "plugin.remove", name: "ghost" })).rejects.toThrow("Comet could not remove ghost")
+  expect(await asker.request({ type: "file.check", path: world.repoDir })).toMatchObject({ type: "file.checked", reqId: "req-5" })
+
+  older.send({ ...font("Menlo"), reqId: "o-1" })
+  asker.send(font("Futura"))
+  asker.send({ type: "plugin.setting", name: "counter", key: "label", value: "Bo" })
+  await older.waitFor(() => older.settings?.appearance.uiFont === "Futura" && counter(older.received)?.values.label === "Bo", 5000, "both saves with no answer")
+  expect(await asker.request(font("Ava"))).toEqual({ type: "done", reqId: "req-6" })
+  expect(answers(asker)).toHaveLength(6)
+  expect([...answers(other), ...answers(older)]).toEqual([])
+}, 30_000)
