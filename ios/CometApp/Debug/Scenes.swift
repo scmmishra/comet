@@ -101,6 +101,7 @@ enum DebugScene: String, CaseIterable {
     case reviewComment = "review-comment"
     case composerComments = "composer-comments"
     case file
+    case fileFinder = "file-finder"
     case spaceRunning = "space-running"
     case subagent
     case subagentDone = "subagent-done"
@@ -172,7 +173,7 @@ enum DebugScene: String, CaseIterable {
         switch self {
         case .thread, .threadError, .threadMention, .threadMentionEmpty, .threadSkills, .threadSkillPicked, .threadSkillPick, .modelSheet, .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts,
              .spaceSheet, .review, .reviewLoading, .reviewEmpty, .reviewError, .threadImages, .composerImages, .imageViewer, .threadScrollEnd, .threadScrollEndNew, .threadRefreshError,
-             .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys, .threadVisual, .threadRewind, .threadForked, .threadClosedFold, .threadFind, .reviewAtFile, .reviewComment, .composerComments, .file:
+             .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys, .threadVisual, .threadRewind, .threadForked, .threadClosedFold, .threadFind, .reviewAtFile, .reviewComment, .composerComments, .file, .fileFinder:
             .conversation
         case .threadRich: .rich
         case .threadWorking, .threadSendSwipe, .threadSendArmed, .ipadThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSpace, .ipadSpaceSwipe,
@@ -262,6 +263,7 @@ enum DebugScene: String, CaseIterable {
         case .newThreadModel: .newThreadModel(agent: .codex)
         case .threadRewind: .rewind(tabId: tabId, messageId: "u1")
         case .folders, .foldersError: .folders
+        case .fileFinder: .files(tabId: tabId)
         case .macSheet, .macSheetDemo: .mac
         case .spaceSheet, .spaceRunning: .space(tabId: tabId)
         case .spaceSheetEmpty: .space(tabId: "labels")
@@ -616,7 +618,7 @@ enum DebugScene: String, CaseIterable {
             store.sessions[tabId]?.history = .stale
             store.sessions[tabId]?.historyError = "Comet could not read this thread from your Mac."
         case .agents, .agentClaude, .agentCodex, .agentSignedOut, .projects, .project, .mcpServers, .mcpServer, .mcpServerFailed, .skills, .plugins, .plugin, .pluginSetup, .home, .homeWorkspace, .homeWorkspaceSearch, .homeWorkspaceSearchEmpty, .ipadWorkspace, .ipadWorkspaceSearch, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .usage, .thread, .threadRich, .threadWorking, .threadPermission, .threadApproveSlide, .threadApproveArmed, .threadQuestion,
-             .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadRunning, .threadSelfStarted, .threadForked, .reviewAtFile, .file, .spaceRunning, .subagent, .subagentDone, .subagentWaiting, .subagentWorktree, .subagentDeep, .subagentEarlier, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
+             .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadRunning, .threadSelfStarted, .threadForked, .reviewAtFile, .file, .fileFinder, .spaceRunning, .subagent, .subagentDone, .subagentWaiting, .subagentWorktree, .subagentDeep, .subagentEarlier, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
              .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts, .spaceSheet, .spaceSheetEmpty,
              .review, .reviewLoading, .reviewEmpty, .reviewError, .ipadThread, .ipadNoThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSplit, .ipadResize, .ipadResizeSheet,
              .ipadSpace, .ipadSubagent, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadSpaceSwipe, .ipadNoThreadKeys,

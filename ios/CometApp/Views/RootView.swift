@@ -9,6 +9,7 @@ enum ActiveSheet: Hashable, Identifiable {
     case newThreadModel(agent: AgentId? = nil)
     case rewind(tabId: String, messageId: String)
     case folders
+    case files(tabId: String)
     case settings(page: SettingsPage? = nil)
     case customizeDock
 
@@ -126,6 +127,14 @@ struct RootView: View {
             case .folders:
                 FolderBrowser(store: store)
                     .presentationSizing(.form)
+            case .files(let tabId):
+                if let tab = store.tabs.first(where: { $0.id == tabId }) {
+                    FileFinderSheet(store: store, project: tab.project) { file in
+                        nav.sheet = nil
+                        nav.show(.file(file), tabId: tabId, on: store)
+                    }
+                    .presentationSizing(.form)
+                }
             case .settings(let page):
                 SettingsSheet(store: store, page: page)
                     .presentationDetents([.large])

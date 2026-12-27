@@ -25,6 +25,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On iPhone and iPad, Settings has a Plugins page. You install, update and remove plugins, choose the projects each runs in, and fill in its settings.
 - On iPhone and iPad, Comet now uses the color theme you picked on your Mac, also for code. Light and dark stay a setting of the phone.
 - On iPad, ⌘F finds text in a thread. It searches your messages, replies, notices, errors, visuals and the name of each step, but not a step's output. A match in a folded turn opens it. Return and ⌘G go to the next match, ⇧Return and ⇧⌘G to the one before, and Escape closes the search.
+- On iPad, ⌘P finds a file of the open thread's project by name. The arrow keys and Return pick one, and it opens read-only.
 
 ### Fixed
 

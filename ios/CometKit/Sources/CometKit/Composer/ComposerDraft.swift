@@ -108,8 +108,11 @@ public struct ComposerDraft: Sendable, Equatable {
     // The arrow keys move through the list's rows, and wrap at either end, as on the Mac.
     public mutating func moveSelection(by step: Int, among count: Int) {
         guard count > 0, let trigger else { return }
-        let row = ((selectedRow(among: count) + step) % count + count) % count
-        selection = Selection(trigger: trigger, row: row)
+        selection = Selection(trigger: trigger, row: Self.row(selectedRow(among: count), movedBy: step, among: count))
+    }
+
+    static func row(_ row: Int, movedBy step: Int, among count: Int) -> Int {
+        ((row + step) % count + count) % count
     }
 
     public var tokenRanges: [NSRange] {

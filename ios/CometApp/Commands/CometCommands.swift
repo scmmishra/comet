@@ -36,6 +36,7 @@ struct WindowActions: Equatable {
     let space: Toggle?
     private(set) var browse: (() -> Void)?
     private(set) var stop: (() -> Void)?
+    private(set) var searchFiles: (() -> Void)?
     private(set) var find: (() -> Void)?
     // One match on, or back. Only while the find bar is open.
     private(set) var findStep: ((_ forward: Bool) -> Void)?
@@ -80,6 +81,10 @@ struct WindowActions: Equatable {
         if let tabId = nav.wrappedValue.tabId {
             state.open = tabId
             close = { nav.close(tabId, on: store) }
+            searchFiles = {
+                clearPanels()
+                nav.wrappedValue.sheet = .files(tabId: tabId)
+            }
             if store.session(for: tabId).canStop {
                 state.canStop = true
                 stop = { store.interrupt(tabId: tabId) }
@@ -170,6 +175,8 @@ struct CometCommands: Commands {
         CommandMenu("Projects") {
             item("Browse Folders", window?.browse)
                 .keyboardShortcut("o", modifiers: .command)
+            item("Search Files", window?.searchFiles)
+                .keyboardShortcut("p", modifiers: .command)
         }
     }
 

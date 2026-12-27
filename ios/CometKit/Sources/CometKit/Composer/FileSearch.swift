@@ -11,6 +11,12 @@ public struct FileResults: Sendable, Equatable {
     public let state: State
 }
 
+// The lists that search files. Each keeps its own search, so the file finder does not disturb an `@` in the message box.
+public enum FileSearchPlace: String, Sendable, CaseIterable {
+    case message = "files"
+    case finder
+}
+
 // One `files.search` in flight at a time, as the Mac app's `file_search.rs`. While the core answers a new query, the
 // list keeps the last answer, narrowed to the paths that still hold the query's letters in order.
 struct FileSearch: Sendable {
@@ -20,11 +26,16 @@ struct FileSearch: Sendable {
     private var state = FileResults.State.done
     private var found: (project: String, query: String, paths: [String])?
     private var seq = 0
+    private let place: FileSearchPlace
+
+    init(_ place: FileSearchPlace) {
+        self.place = place
+    }
 
     mutating func ask(project: String, query: String) -> Request? {
         if let asked, state != .failed, asked.project == project, asked.query == query { return nil }
         seq += 1
-        let request = (project, query, "files-\(seq)")
+        let request = (project, query, "\(place.rawValue)-\(seq)")
         asked = request
         state = .searching
         return request

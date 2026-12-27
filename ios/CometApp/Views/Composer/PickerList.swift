@@ -6,7 +6,6 @@ struct PickerList<Content: View>: View {
     private static var maxHeight: CGFloat { 300 }
     private static var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 24, style: .continuous) }
 
-    // The row the arrow keys moved to, which the list scrolls into view.
     let selected: Int
     @ViewBuilder let content: Content
     @State private var height: CGFloat = 0
@@ -14,20 +13,7 @@ struct PickerList<Content: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        content
-                    }
-                    .padding(6)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
-                    .id(PickerPlace.top)
-                }
-                .onChange(of: selected) { _, row in
-                    // The first row has a header above it, so the list goes all the way up.
-                    if row == 0 { proxy.scrollTo(PickerPlace.top, anchor: .top) } else { proxy.scrollTo(PickerPlace.row(row)) }
-                }
-            }
+            PickerScroll(selected: selected, onHeight: { height = $0 }) { content }
             .scrollBounceBehavior(.basedOnSize)
             .frame(height: min(height, Self.maxHeight))
             if keyboard { PickerKeys() }
@@ -39,6 +25,30 @@ struct PickerList<Content: View>: View {
         .clipShape(Self.shape)
         .overlay { Self.shape.strokeBorder(CometTheme.glassEdge, lineWidth: 0.5) }
         .shadow(color: .black.opacity(0.28), radius: 12, y: 8)
+    }
+}
+
+struct PickerScroll<Content: View>: View {
+    // The row the arrow keys moved to, which the list scrolls into view.
+    let selected: Int
+    var onHeight: (CGFloat) -> Void = { _ in }
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    content
+                }
+                .padding(6)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight($0) }
+                .id(PickerPlace.top)
+            }
+            .onChange(of: selected) { _, row in
+                // The first row has a header above it, so the list goes all the way up.
+                if row == 0 { proxy.scrollTo(PickerPlace.top, anchor: .top) } else { proxy.scrollTo(PickerPlace.row(row)) }
+            }
+        }
     }
 }
 

@@ -454,7 +454,8 @@ public final class CometStore {
     private var fetchedLayouts: Set<String> = []
     private var fetchedProjectPlugins: Set<String> = []
     private var lastPluginVisible: (tabId: String?, views: [String])?
-    private var fileSearch = FileSearch()
+    private var fileSearches = CometStore.noFileSearches
+    private static let noFileSearches = Dictionary(uniqueKeysWithValues: FileSearchPlace.allCases.map { ($0, FileSearch($0)) })
     private var demoFiles: [String: [String]] = [:]
     private var demoFolders: [String: [FsEntry]] = [:]
     private var demoLocked: Set<String> = []
@@ -1606,11 +1607,11 @@ public final class CometStore {
         return Set(skills(project: tab.project, agent: tab.agent).map(\.name))
     }
 
-    public func searchFiles(project: String, query: String) {
-        guard let request = fileSearch.ask(project: project, query: query) else { return }
+    public func searchFiles(project: String, query: String, for place: FileSearchPlace = .message) {
+        guard let request = fileSearches[place]?.ask(project: project, query: query) else { return }
         if demoMode {
             let paths = (demoFiles[project] ?? []).filter { FileSearch.holds($0, query) }
-            fileSearch.take(project: project, query: query, paths: paths, reqId: request.reqId)
+            fileSearches[place]?.take(project: project, query: query, paths: paths, reqId: request.reqId)
             return
         }
         sendFileSearch(request)
@@ -1620,8 +1621,8 @@ public final class CometStore {
         sendOutbound { try OutboundMessage.filesSearch(project: request.project, query: request.query, reqId: request.reqId) }
     }
 
-    public func fileResults(project: String, query: String) -> FileResults {
-        fileSearch.results(project: project, query: query)
+    public func fileResults(project: String, query: String, for place: FileSearchPlace = .message) -> FileResults {
+        fileSearches[place, default: FileSearch(place)].results(project: project, query: query)
     }
 
     public func sendQueued(tabId: String, id: String) {
@@ -2269,7 +2270,7 @@ public final class CometStore {
             sessions.mutate(tabId) { $0.subagentLoads[subagent.id]?.loaded = subagent }
 
         case .filesFound(let project, let query, let paths, let reqId):
-            fileSearch.take(project: project, query: query, paths: paths, reqId: reqId)
+            for place in FileSearchPlace.allCases { fileSearches[place]?.take(project: project, query: query, paths: paths, reqId: reqId) }
 
         case .sessionHistory(let tabId, let items, let context, let rows, let older, let forkedFrom):
             sessions.mutate(tabId) { s in
@@ -2385,7 +2386,7 @@ public final class CometStore {
             sendAssetRequests(assets.receive(key: key, mediaType: mediaType, data: data, missing: missing))
 
         case .error(let message, let detail, let reqId):
-            if let reqId, fileSearch.fail(reqId: reqId) { break }
+            if let reqId, FileSearchPlace.allCases.contains(where: { fileSearches[$0]?.fail(reqId: reqId) == true }) { break }
             if let reqId, failIconSearch(reqId: reqId, message: message) { break }
             if let reqId, settleList(reqId: reqId, message: message, detail: detail) { break }
             // The core holds no such part of the thread any more, so the phone stops asking and keeps what it has.
@@ -2593,7 +2594,9 @@ public final class CometStore {
             connectionState = .connected(mac)
             sendAssetRequests(assets.resetPending())
             for project in unanswered { loadPastThreads(project: project) }
-            if let search = fileSearch.askAgain() { sendFileSearch(search) }
+            for place in FileSearchPlace.allCases {
+                if let search = fileSearches[place]?.askAgain() { sendFileSearch(search) }
+            }
 
         case .message(let msg):
             handleIncoming(msg)
@@ -2762,7 +2765,7 @@ public final class CometStore {
         questionDrafts = [:]
         awaitedQuestions = [:]
         outboundSends.clear()
-        fileSearch = FileSearch()
+        fileSearches = Self.noFileSearches
         demoFiles = [:]
         demoFolders = [:]
         demoLocked = []
