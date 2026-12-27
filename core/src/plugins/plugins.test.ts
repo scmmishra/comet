@@ -647,6 +647,31 @@ test("a plugin that failed with the files it has now stays failed when another o
   plugins.stop()
 }, 20_000)
 
+test("a plugin that failed before it was built stays failed until a file of its own changes", async () => {
+  const folder = (name: string) => join(process.env.COMET_HOME!, "plugins", name)
+  installPlugin("syntax", `import { label } from "./label"\nexport const used = label\n${INBOX}`)
+  writeFileSync(join(folder("syntax"), "label.ts"), "export const label = (")
+  installPlugin("newer", INBOX)
+  writeFileSync(join(folder("newer"), "package.json"), JSON.stringify({ name: "comet-newer", version: "1.0.0", comet: { name: "newer", api: ">=99" } }))
+  turnOn({ everywhere: ["syntax", "newer", "missing"] })
+  const { plugins, offers, project, errors, installChanged } = harness()
+  await offers(project)
+  const failed = () => errors().map((error) => error.split(" ")[1]).sort()
+  expect(failed()).toEqual(["missing", "newer", "syntax"])
+  installPlugin("counter", COUNTER)
+  await installChanged()
+  await offers(project)
+  expect(failed()).toEqual(["missing", "newer", "syntax"])
+
+  writeFileSync(join(folder("syntax"), "label.ts"), `export const label = "Inbox"`)
+  writeFileSync(join(folder("newer"), "package.json"), JSON.stringify({ name: "comet-newer", version: "1.0.1", comet: { name: "newer", api: "*" } }))
+  installPlugin("missing", INBOX)
+  await installChanged()
+  expect((await offers(project)).cards.map((card) => card.id)).toEqual(["syntax.count", "newer.count", "missing.count"])
+  expect(failed()).toHaveLength(3)
+  plugins.stop()
+}, 20_000)
+
 test("a reload while a plugin is built starts it once, and one that turns it off does not start it", async () => {
   process.env.COMET_TEST_STARTS = join(tempFolder("starts"), "log")
   installPlugin("starts", STARTS(`comet.card("main", { title: "Main", view: () => null })`))

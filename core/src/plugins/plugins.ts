@@ -8,7 +8,7 @@ import { isInside } from "../platform/checkouts"
 import { cometHome } from "../platform/data-files"
 import { errorMessage } from "../platform/errors"
 import type { Send } from "../platform/handlers"
-import { bundlePlugin, isBuilt } from "./bundle"
+import { bundlePlugin, folderStamp, isBuilt } from "./bundle"
 import { enabledPlugins, pluginProjects, pluginsOn } from "./config"
 import { checkPlugin, readManifest } from "./manifest"
 import type { PluginRun, RunOptions } from "./runs"
@@ -30,7 +30,7 @@ interface PluginHooks {
   readonly onActiveRunsChanged?: () => void
 }
 /** One start of a plugin. It counts for as long as it is the one in `running`. */
-interface Launch { readonly ready: Promise<Running>; running?: Running; /** Ends it before it is ready. */ cancel: (error: Error) => void }
+interface Launch { readonly ready: Promise<Running>; running?: Running; /** The files of a start that got no build. */ unbuilt?: string; /** Ends it before it is ready. */ cancel: (error: Error) => void }
 interface Running {
   readonly worker: Worker; readonly offers: Offers; readonly snapshotReplies: Send[]; stopped: boolean
   readonly showing: Map<number, { readonly resolve: (views: readonly ViewResult[]) => void; readonly reject: (error: Error) => void; readonly timer: ReturnType<typeof setTimeout> }>
@@ -42,7 +42,7 @@ const named = <K extends keyof Offers>(kind: K, plugins: readonly { readonly plu
 
 export class Plugins {
   private running = new Map<string, Launch>()
-  private failed = new Map<string, Error>()
+  private failed = new Map<string, { readonly error: Error; readonly unbuilt?: string }>()
   private visibleSent = new Map<string, string>()
   private seq = 0
   private closed = false
@@ -140,8 +140,11 @@ export class Plugins {
   /** The plugins an install changed. An install may change the config too, as a removal does. */
   async changed(): Promise<string[]> {
     const active = enabledPlugins(), names = this.names()
-    const built = await Promise.all(names.map((p) => { const entry = entryOf(p); return entry !== undefined && isBuilt(p, entry) }))
-    return names.filter((p, i) => !active.has(p) || !built[i])
+    const same = await Promise.all(names.map(async (p) => {
+      const unbuilt = this.failed.get(p)?.unbuilt, entry = entryOf(p)
+      return unbuilt !== undefined ? unbuilt === (await folderStamp(join(pluginsFolder(), p))) : entry !== undefined && isBuilt(p, entry)
+    }))
+    return names.filter((p, i) => !active.has(p) || !same[i])
   }
   /** Answers whether a plugin that failed may start again, since it now has every setting it needs. */
   async settingsChanged(plugin: string): Promise<boolean> {
@@ -170,27 +173,30 @@ export class Plugins {
   /** Waits for a plugin, also over a reload while it starts, unless it is off by then. */
   private async started(plugin: string): Promise<Running> {
     const failure = this.failed.get(plugin)
-    if (failure) throw failure
+    if (failure) throw failure.error
     return this.start(plugin).ready.catch((e) => { if (e === RELOADED && enabledPlugins().has(plugin)) return this.started(plugin); throw e })
   }
   private start(plugin: string): Launch {
     const known = this.running.get(plugin)
     if (known) return known
     const { promise: ready, resolve, reject } = Promise.withResolvers<Running>(), launch: Launch = { ready, cancel: reject }
-    ready.catch((e: Error) => this.running.get(plugin) === launch && this.fail(plugin, e, "could not start"))
+    ready.catch((e: Error) => this.running.get(plugin) === launch && this.fail(plugin, e, "could not start", launch.unbuilt))
     this.running.set(plugin, launch)
     this.launch(plugin, launch).then(resolve, reject)
     return launch
   }
-  private fail(plugin: string, error: Error, what: string) {
-    this.running.delete(plugin); this.visibleSent.delete(plugin); this.failed.set(plugin, error)
+  private fail(plugin: string, error: Error, what: string, unbuilt?: string) {
+    this.running.delete(plugin); this.visibleSent.delete(plugin); this.failed.set(plugin, { error, ...(unbuilt !== undefined ? { unbuilt } : {}) })
     this.hooks.broadcast({ type: "error", message: `The ${plugin} plugin ${what}`, detail: error.message })
   }
 
-  private async launch(plugin: string, launch: Launch): Promise<Running> {
+  private async build(plugin: string) {
     const folder = join(pluginsFolder(), plugin), entry = entryOf(plugin)
     if (!entry) throw new Error(`Comet found no plugin at ${folder}. A plugin starts from index.tsx or index.ts.`)
-    const settings = checkPlugin(folder, plugin)?.settings ?? [], bundle = await bundlePlugin(plugin, entry)
+    return { settings: checkPlugin(folder, plugin)?.settings ?? [], bundle: await bundlePlugin(plugin, entry) }
+  }
+  private async launch(plugin: string, launch: Launch): Promise<Running> {
+    const { settings, bundle } = await this.build(plugin).catch(async (e) => { launch.unbuilt = await folderStamp(join(pluginsFolder(), plugin)); throw e })
     if (this.running.get(plugin) !== launch) return launch.ready
     // A Bun Worker gets the startup environment, not the login PATH, so it gets a copy.
     const worker = new Worker(bundle, { env: Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined)) })

@@ -1,5 +1,5 @@
 import type { BunPlugin } from "bun"
-import { mkdir, realpath } from "node:fs/promises"
+import { mkdir, readdir, realpath } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { CORE_PROGRAM, PLUGIN_PACKAGE } from "../platform/core-files"
 import { instanceHome, readJsonFile, writeJsonFileAsync } from "../platform/data-files"
@@ -57,4 +57,11 @@ export async function isBuilt(name: string, plugin: string): Promise<boolean> {
   const built = readJsonFile<Built>(builtFile(buildFolder(), name))
   if (!built || built.bun !== Bun.version || built.plugin !== (await realpath(plugin).catch(() => undefined))) return false
   return Promise.all([...built.wrote.map(async (f) => { if (!(await Bun.file(f).exists())) throw 0 }), ...Object.entries(built.read).map(async ([p, [s0, m0]]) => { const [s, m] = await fileMeta(p); if (s !== s0 || m !== m0) throw 0 })]).then(() => true, () => false)
+}
+
+const filesIn = async (dir: string): Promise<string[]> => (await Promise.all((await readdir(dir, { withFileTypes: true }).catch(() => [])).map((e) => { const path = join(dir, e.name); return e.name.startsWith(".") ? [] : e.isDirectory() && e.name !== "node_modules" ? filesIn(path) : [path] }))).flat()
+/** Names a plugin's own files as they are now. A failed build leaves no record of what it read, so this stands in for one. */
+export async function folderStamp(folder: string): Promise<string> {
+  const files = (await filesIn(await realpath(folder).catch(() => folder))).sort()
+  return JSON.stringify(await Promise.all(files.map(async (p) => [p, await fileMeta(p)])))
 }

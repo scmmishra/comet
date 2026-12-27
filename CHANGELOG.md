@@ -31,7 +31,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - When you rewind or delete an Antigravity thread, Comet now also removes the conversations of the subagents and swarm workers it started.
 - The model picker now lists Antigravity's models before your first thread, also if you signed in from a terminal.
 - The Background card now lists the dev servers and other commands that Antigravity leaves running. It has no Stop button for them, since `agy` cannot stop one command.
-- When you install, update or remove a plugin, only that plugin starts again. The views of the others stay as they are, and the agent work they started goes on.
+- When you install, update or remove a plugin, only that plugin starts again. The views of the others stay as they are, and the agent work they started goes on. A plugin that failed is tried again only once its own files change, so its error does not come back each time.
 - A plugin that is slow to start or draw no longer holds up the others. Their views, commands and setups show at once, and the slow plugin's come when it is ready.
 - On Mac, the `@` file list and the file search in ⌘P ask again after a lost connection. Before, a search the connection took stayed empty until you changed the words. A search that fails now says why in the list.
 
