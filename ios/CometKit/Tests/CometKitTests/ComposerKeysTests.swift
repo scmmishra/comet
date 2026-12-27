@@ -11,13 +11,10 @@ struct ComposerKeysTests {
         (.enter, false, .send),
         (.up, false, .recall(back: true)),
         (.down, false, .recall(back: false)),
+        (.escape, false, .stop),
     ])
     func `keys act on an open list first, and otherwise on the message`(key: ComposerKey, listOpen: Bool, expected: ComposerKeyAction) {
         #expect(ComposerKeys.action(for: key, listOpen: listOpen, composing: false) == expected)
-    }
-
-    @Test func `with no list open Escape stays with the field`() {
-        #expect(ComposerKeys.action(for: .escape, listOpen: false, composing: false) == nil)
     }
 
     @Test(arguments: [ComposerKey.up, .down])

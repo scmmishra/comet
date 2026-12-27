@@ -1047,4 +1047,52 @@ struct CometStoreThreadTests {
         }
         #expect(store.draft(.thread("t1")).tokenRanges.count == 1)
     }
+
+    private func working(_ store: CometStore) throws {
+        store.sentForTesting = []
+        let mac = PairedMac(deviceId: "d", deviceName: "iPad", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s")
+        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me", features: []))
+        for id in ["t1", "t2"] {
+            store.handleIncoming(.sessionEvent(tabId: id, event: .status(busy: true, canStop: true)))
+        }
+        store.sentForTesting = []
+    }
+
+    private func stops(_ store: CometStore) -> Int {
+        (store.sentForTesting ?? []).count { $0.contains("session.interrupt") }
+    }
+
+    @Test func `Escape twice stops the agent, and the first press says so`() throws {
+        let store = try store()
+        try working(store)
+        let start = ContinuousClock.now
+        #expect(store.pressEscape(tabId: "t1", at: start))
+        #expect(stops(store) == 0)
+        #expect(store.notice?.message == "Press Esc again to stop Claude Code.")
+        #expect(store.pressEscape(tabId: "t1", at: start + .seconds(1)))
+        #expect(stops(store) == 1)
+        #expect(store.pressEscape(tabId: "t1", at: start + .seconds(1.1)))
+        #expect(stops(store) == 1, "a third press starts over")
+    }
+
+    @Test func `a second Escape that is late, or in another thread, stops nothing`() throws {
+        let store = try store()
+        try working(store)
+        let start = ContinuousClock.now
+        #expect(store.pressEscape(tabId: "t1", at: start))
+        #expect(store.pressEscape(tabId: "t1", at: start + .seconds(1.5)))
+        #expect(store.pressEscape(tabId: "t2", at: start + .seconds(2)))
+        #expect(stops(store) == 0)
+    }
+
+    @Test func `Escape stays with the field while nothing works`() throws {
+        let store = try store()
+        try working(store)
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .status(busy: false, canStop: false)))
+        #expect(!store.pressEscape(tabId: "t1"))
+        #expect(store.notice == nil)
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .status(busy: false, canStop: true)))
+        #expect(store.pressEscape(tabId: "t1"))
+        #expect(store.notice?.message == "Press Esc again to stop the subagents.")
+    }
 }

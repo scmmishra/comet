@@ -7,9 +7,9 @@ struct ToastView: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: kind == .error ? "exclamationmark.circle.fill" : "checkmark")
+            Image(systemName: mark.symbol)
                 .cometFont(15, weight: .semibold)
-                .foregroundStyle(kind == .error ? CometTheme.red : CometTheme.green)
+                .foregroundStyle(mark.color)
             Text(message)
                 .cometFont(14.5, weight: .medium)
                 .foregroundStyle(CometTheme.fg)
@@ -21,5 +21,13 @@ struct ToastView: View {
         .frame(minHeight: 40)
         .cometGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .accessibilityElement(children: .combine)
+    }
+
+    private var mark: (symbol: String, color: Color) {
+        switch kind {
+        case .success: ("checkmark", CometTheme.green)
+        case .info: ("info.circle", CometTheme.fg2)
+        case .error: ("exclamationmark.circle.fill", CometTheme.red)
+        }
     }
 }
