@@ -187,14 +187,39 @@ function legacyRoutes(token: Route = tokenRoute()) {
   return fakeFetch({ [MCP]: unauthorized(), "https://mcp.test/register": registerRoute(), "https://mcp.test/token": token })
 }
 
-test("signIn rejects a callback with the wrong state or an error, and a failed token exchange", async () => {
-  const store = memoryCredentials()
-  const wrongState = answerBrowser(() => ({ code: "code-1", state: "forged" }))
-  await expect(signIn(MCP, store, { open: wrongState.open, signal: new AbortController().signal, fetch: legacyRoutes().fetch })).rejects.toThrow(/did not match/)
-  expect(await wrongState.browsed[0]).toContain("Sign-in failed")
+test("signIn ignores a callback with the wrong state, and takes the real answer that follows", async () => {
+  const store = memoryCredentials(), fake = legacyRoutes(), stray: { status: number; text: string }[] = []
+  const answered = async (link: string) => {
+    const { searchParams } = new URL(link), callback = searchParams.get("redirect_uri")!
+    for (const query of ["code=forged&state=forged", "error=access_denied&state=forged", "code=forged", ""]) {
+      const answer = await globalThis.fetch(`${callback}?${query}`)
+      stray.push({ status: answer.status, text: await answer.text() })
+    }
+    return (await globalThis.fetch(`${callback}?code=code-1&state=${searchParams.get("state")}`)).text()
+  }
+  let real: Promise<string> | undefined
+  await signIn(MCP, store, { open: (link) => { real = answered(link) }, signal: new AbortController().signal, fetch: fake.fetch, timeoutMs: 5_000 })
+  expect(await real).toContain("Signed in")
+  expect(stray).toEqual(Array.from({ length: 4 }, () => ({ status: 404, text: "Not found" })))
+  expect(new URLSearchParams(fake.find("https://mcp.test/token")[0]!.body).get("code")).toBe("code-1")
+  expect((await store.get(MCP))!.accessToken).toBe("access-1")
+})
 
+test("signIn that hears only a wrong state times out", async () => {
+  const wrongState = answerBrowser(() => ({ code: "code-1", state: "forged" })), fake = legacyRoutes()
+  await expect(signIn(MCP, memoryCredentials(), { open: wrongState.open, signal: new AbortController().signal, fetch: fake.fetch, timeoutMs: 100 })).rejects.toThrow(/timed out/)
+  expect(await wrongState.browsed[0]).toBe("Not found")
+  expect(fake.find("https://mcp.test/token")).toEqual([])
+})
+
+test("signIn rejects an answer with an error or no code, and a failed token exchange", async () => {
+  const store = memoryCredentials()
   const denied = answerBrowser((params) => ({ error: "access_denied", error_description: "The user said no.", state: params.get("state")! }))
   await expect(signIn(MCP, store, { open: denied.open, signal: new AbortController().signal, fetch: legacyRoutes().fetch })).rejects.toThrow("The user said no.")
+  expect(await denied.browsed[0]).toContain("Sign-in failed")
+
+  const empty = answerBrowser((params) => ({ state: params.get("state")! }))
+  await expect(signIn(MCP, store, { open: empty.open, signal: new AbortController().signal, fetch: legacyRoutes().fetch })).rejects.toThrow("The sign-in answer had no authorization code.")
 
   const badCode = legacyRoutes(() => Response.json({ error: "invalid_grant", error_description: "Code expired." }, { status: 400 }))
   await expect(signIn(MCP, store, { open: approve().open, signal: new AbortController().signal, fetch: badCode.fetch })).rejects.toThrow("Code expired.")

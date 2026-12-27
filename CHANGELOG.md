@@ -108,6 +108,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On the Mac, a long answer to a question wraps onto more lines. Before, it ran under its number and was cut off.
 - On the Mac, the number beside an answer to a question now picks it. While you type in a text box, hold Control and press the number, so a plain number still types. The label beside each answer shows the keys that work.
 - A skill installs from an address with an `@` in it, such as `ssh://git@github.com/owner/repo.git`. Before, Comet took the part after the `@` for a skill's name. A local folder whose own name has an `@` needs a `/` at its end.
+- Signing in to an MCP server goes on when some other request reaches Comet's sign-in address first, such as an old sign-in page. Before, Comet stopped waiting, and the real answer from your browser failed.
 
 ## 0.7.1
 

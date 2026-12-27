@@ -201,8 +201,8 @@ test("a sign-in with a client redirect publishes the link instead of opening it,
   expect(link.searchParams.get("redirect_uri")).toBe(LOOPBACK)
   expect(server("linear")).toMatchObject({ signingIn: true })
 
-  expect(() => settings.completeSignIn("linear", "forged", "code-1")).toThrow("The sign-in answer did not match Comet's request.")
-  expect(() => settings.completeSignIn("linear", "", "code-1")).toThrow("The sign-in answer did not match Comet's request.")
+  settings.completeSignIn("linear", "forged", "code-1")
+  settings.completeSignIn("linear", "", undefined, "access_denied")
   await Bun.sleep(20)
   expect(server("linear")).toMatchObject({ signingIn: true, signInLink: link.href })
   expect(await gateway.credentials.get(LINEAR)).toBeUndefined()
