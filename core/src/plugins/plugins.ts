@@ -107,7 +107,7 @@ export class Plugins {
   turnEnded(tabId: string, threadKey: string, outcome: TurnOutcome) { const { plugin, name } = splitContributionId(threadKey), p = this.running.get(plugin); if (p) this.post(p, { type: "turnEnd", tabId, key: name, outcome }) }
   threadShown(tabId: string, threadKey?: string) { for (const [p, pending] of this.running) { const key = ownKey(p, threadKey); this.post(pending, { type: "threadShown", tabId, ...(key ? { key } : {}) }) } }
   dropTab(tabId: string) { this.shows.delete(tabId); this.each((r) => { r.worker.postMessage({ type: "drop", tabId } satisfies ToPlugin); for (const { tabId: t, run } of r.runs.values()) if (t === tabId) run.stop() }) }
-  stopRunsIn(folder: string) { this.each((r) => { for (const { run } of r.runs.values()) if (isInside(folder, run.dir)) run.stop() }) }
+  closeRunsIn(folder: string) { this.each((r) => { for (const { run } of r.runs.values()) if (isInside(folder, run.dir)) run.close() }) }
   resend(target: Send = this.hooks.broadcast) { this.each((r) => { r.snapshotReplies.push(target); r.worker.postMessage({ type: "snapshot" } satisfies ToPlugin) }) }
   stop() { this.each((r) => this.stopRunning(r, "resolve-empty")) }
   reload() { const stopping = [...this.running]; this.generation++; this.failed.clear(); for (const [p, r] of stopping) this.unload(p, r) }

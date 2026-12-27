@@ -44,7 +44,10 @@ export function harness(options: { readonly startTimeoutMs?: number; readonly sh
           run.stopped = true
           reject(new Error("The run was stopped before it finished."))
         },
-        close: () => void (run.closed = true),
+        close: () => {
+          run.closed = true
+          reject(new Error("The run was stopped before it finished."))
+        },
       }
     },
     store: { projectOf: (tabId) => folders[tabId] ?? project, layout: (tabId) => saved[tabId], setLayout: (tabId, layout) => (saved[tabId] = layout), activeTab: () => screen.active, threadKeyOf: (tabId) => shownThreads[tabId] },

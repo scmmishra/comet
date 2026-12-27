@@ -402,7 +402,7 @@ test("stops a run when its plugin aborts it or its tab closes, and ends a stoppi
   await until(() => runs[3]!.closed)
 }, 20_000)
 
-test("stops the runs that work in a folder that goes, also of a tab that has left it", async () => {
+test("closes the runs that work in a folder that goes, also of a tab that has left it", async () => {
   installPlugin("runner", RUNNER)
   turnOn({ everywhere: ["runner"] })
   const { plugins, project, folders, runs } = harness()
@@ -411,9 +411,9 @@ test("stops the runs that work in a folder that goes, also of a tab that has lef
   for (const tabId of ["tab-1", "tab-2"]) await plugins.command(tabId, project, "runner.ask", "Go.")
   await until(() => runs.length === 2)
   folders["tab-1"] = "/elsewhere"
-  plugins.stopRunsIn(project)
-  await until(() => runs.some((run) => run.stopped))
-  expect(runs.map((run) => [run.tabId, run.stopped]).sort()).toEqual([["tab-1", true], ["tab-2", false]])
+  plugins.closeRunsIn(project)
+  await until(() => plugins.activeRunCount() === 1)
+  expect(runs.map((run) => [run.tabId, run.closed]).sort()).toEqual([["tab-1", true], ["tab-2", false]])
   plugins.stop()
 }, 20_000)
 

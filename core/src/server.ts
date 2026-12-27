@@ -189,7 +189,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     broadcast, terminals, agents, loopStore, delegations, tools, mcpGateway,
     tabClosed: (tabId) => { clients.forget(tabId); ui?.dropTab(tabId) },
     projectClosed: (dir) => mcpGateway.release(dir),
-    worktreeGoing: (root) => { commands.stopInside(root); ui?.plugins.stopRunsIn(root) },
+    worktreeGoing: (root) => { commands.stopInside(root); ui?.plugins.closeRunsIn(root) },
     turnEnded: (tabId, threadKey, outcome) => ui?.plugins.turnEnded(tabId, threadKey, outcome),
     tabMoved: (tabId) => void ui?.layouts.resend(tabId).catch(report),
     tabsChanged: () => ui?.layouts.sendVisible(),
