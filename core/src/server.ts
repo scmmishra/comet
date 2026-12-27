@@ -1,4 +1,4 @@
-import { decodePtyFrame, encodePtyOutput, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, HISTORY_ON_REQUEST, REQUEST_DONE, TERMINAL_ANSWERS, type AgentId, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
+import { decodePtyFrame, encodePtyOutput, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, HISTORY_ON_REQUEST, REQUEST_DONE, TERMINAL_ANSWERS, type AgentId, type ClientMessage, type CoreMessage, type CoreUpdate, type ProjectPart, type ProjectParts } from "@comet/protocol"
 import { join } from "node:path"
 import cargo from "../../native/Cargo.toml"
 import { Delegations } from "./delegate/delegations"
@@ -33,6 +33,7 @@ import { errorMessage } from "./platform/errors"
 import type { Socket } from "./platform/clients"
 import { dispatch, type Handlers, type Send } from "./platform/handlers"
 import { PowerAssertion, type PowerAssertionOptions } from "./platform/power"
+import { updateFor, watchReleases, type ReleaseSource } from "./platform/releases"
 import { DeviceStore } from "./platform/remote/auth"
 import { RemoteBridge } from "./platform/remote/bridge"
 import type { TailscaleProvider } from "./platform/remote/tailscale"
@@ -106,13 +107,23 @@ export interface CoreOptions {
   readonly protocolVersion?: number
   readonly minProtocolVersion?: number
   readonly coreVersion?: string
-  readonly onShutdown?: () => void
+  /** `restart` is true when the core should come back, as on an update. */
+  readonly onShutdown?: (restart: boolean) => void
   readonly remote?: RemoteCoreOptions
   readonly power?: PowerAssertionOptions
+  /** Where to look for a newer Comet. Without it, the core never looks. */
+  readonly releases?: ReleaseSource
+}
+
+interface ClientState {
+  readonly origin: ClientOrigin
+  readonly appVersion: string
+  readonly reply: Send
+  readonly requests: Map<string, AbortController>
 }
 
 // Clients reach the core through the local Unix socket (`0o600`), or the edge Tailscale bridge when enabled.
-export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtocolVersion = MIN_PROTOCOL_VERSION, coreVersion = CORE_VERSION, onShutdown, remote, power: powerOptions }: CoreOptions): CoreServer {
+export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtocolVersion = MIN_PROTOCOL_VERSION, coreVersion = CORE_VERSION, onShutdown, remote, power: powerOptions, releases }: CoreOptions): CoreServer {
   const versions: CoreVersions = { min: minProtocolVersion, max: protocolVersion, coreVersion }
   const clients = new DesktopClients(), broadcast = clients.broadcast
   const project = <K extends ProjectPart>(dir: string, part: K, value: ProjectParts[K]) => ({ type: "project", project: dir, part, value }) as CoreMessage
@@ -126,6 +137,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   const answeredByClient = new Map<Send, Set<string>>()
   const terminalWatchers = new Map<string, Set<Socket>>()
   const replyToSocket = new WeakMap<Send, Socket>()
+  const wsState = new Map<Socket, ClientState>()
   const terminals = new Terminals(
     {
       output: (id, data) => clients.sendBinaryTo(terminalWatchers.get(id) ?? [], encodePtyOutput(id, data)),
@@ -142,15 +154,20 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   const snapshotReaders = new WeakSet<Send>(), doneReaders = new WeakSet<Send>()
   const startedAt = Date.now()
   let draining = false, stopped = false, shutdownRequested = false, drainWaiting = false, intentionalStop = false
+  let update: CoreUpdate | undefined
   const activeWorkCount = () => desktop.sessions.activeTurnCount() + (ui?.plugins.activeRunCount() ?? 0)
   let remoteEnabled = () => deviceStore.enabled
   const updatePower = () => power.update({ activeTurns: activeWorkCount() > 0, stayAwakePluggedIn: remoteEnabled() && deviceStore.stayAwakePluggedIn })
-  const statusMessage = (): CoreMessage => ({ type: "core.status", pid: process.pid, version: coreVersion, startedAt, activeTurns: activeWorkCount(), clients: clients.size, draining })
-  const publishStatus = () => broadcast(statusMessage())
+  const statusFor = (client: ClientState | undefined): CoreMessage => {
+    // Only someone at the Mac can install an update, and a device's app has version numbers of its own.
+    const news = client?.origin.kind === "local" ? updateFor(client.appVersion, update) : undefined
+    return { type: "core.status", pid: process.pid, version: coreVersion, startedAt, activeTurns: activeWorkCount(), clients: clients.size, draining, ...(news ? { update: news } : {}) }
+  }
+  const publishStatus = () => { for (const client of wsState.values()) client.reply(statusFor(client)) }
   const requestShutdown = () => {
     if (shutdownRequested) return
     shutdownRequested = true
-    const finish = () => { if (onShutdown) onShutdown(); else core.stop() }
+    const finish = () => { if (onShutdown) onShutdown(!intentionalStop); else core.stop() }
     // Flush the 4002 close frame before tearing down the socket, so every client stays stopped instead of respawning.
     if (intentionalStop && clients.size > 0) {
       clients.closeAll(CLOSE_CORE_STOPPED, CORE_STOPPED)
@@ -201,8 +218,8 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   const manager = pluginManager(broadcast)
   const skillLibrary = skillManager(broadcast, () => agents.forgetCommands())
   const mcpServers = mcpSettings(mcpGateway, broadcast)
-  const stopWatching = watchInstalls((reason) => void (reason === "config" ? ui.configChanged() : ui.reload()).catch(report))
-  const stopWatchingSettings = watchSettings((plugin) => void plugins.settingsChanged(plugin).catch(report))
+  const stopWatching = watchInstalls((reason) => { manager.announce(); void (reason === "config" ? ui.configChanged() : ui.reload()).catch(report) })
+  const stopWatchingSettings = watchSettings((plugin) => void ui.settingsChanged(plugin).catch(report))
 
   const readers: { [K in ProjectPart]: (dir: string, reply: (value: ProjectParts[K]) => void, signal?: AbortSignal) => unknown } = {
     space: (dir, reply, signal) => sendSpace(dir, reply, signal),
@@ -290,10 +307,11 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     "devices.pair.decline": (m) => { remoteBridge.declinePairing(m.id) },
     "devices.rename": (m) => { remoteBridge.renameDevice(m.id, m.name) },
     "devices.remove": (m) => { remoteBridge.removeDevice(m.id) },
-    "core.status": (_, reply) => reply(statusMessage()),
+    "core.status": (_, reply) => reply(statusFor(wsState.get(replyToSocket.get(reply)!))),
     "core.stop": (m) => {
       draining = true
-      intentionalStop = !m.restart
+      // A restart, as an update asks for, does not undo a stop the user asked for.
+      intentionalStop ||= !m.restart
       publishStatus()
       if (!m.whenIdle) setTimeout(requestShutdown, STOP_DELAY_MS)
       else if (activeWorkCount() === 0) setTimeout(maybeFinishDrain, STOP_DELAY_MS)
@@ -302,7 +320,6 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     cancel: () => undefined,
   }
 
-  const wsState = new Map<Socket, { readonly origin: ClientOrigin; readonly reply: Send; readonly requests: Map<string, AbortController> }>()
   const awaitingHello = new Map<Socket, { readonly timer: ReturnType<typeof setTimeout>; readonly origin: ClientOrigin }>()
   const handle = async (message: ClientMessage, reply: Send, signal: AbortSignal | undefined, origin: ClientOrigin) => {
     if (origin.kind === "remote") {
@@ -357,14 +374,14 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     if (pending) {
       clearTimeout(pending.timer)
       awaitingHello.delete(ws)
-      const { welcome, close, features = [] } = answerHello(typeof raw === "string" ? raw : undefined, versions)
+      const { welcome, close, features = [], appVersion = "" } = answerHello(typeof raw === "string" ? raw : undefined, versions)
       ws.send(JSON.stringify(welcome))
       if (close) return ws.close(close.code, close.reason)
       clients.add(ws)
       const reply = clients.replyTo(ws)
       replyToSocket.set(reply, ws)
       binaryReplies.set(reply, clients.replyBinaryTo(ws))
-      wsState.set(ws, { origin: pending.origin, reply, requests: new Map() })
+      wsState.set(ws, { origin: pending.origin, appVersion, reply, requests: new Map() })
       if (!features.includes(TERMINAL_ANSWERS)) answeredByClient.set(reply, new Set())
       const snapshots = snapshotFeature()
       if (snapshots && features.includes(snapshots)) snapshotReaders.add(reply)
@@ -457,6 +474,8 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   })
   engine.setToolsUrl(`http://127.0.0.1:${mcpServer.port}${MCP_PATH}`)
 
+  const stopWatchingReleases = releases && watchReleases(coreVersion, (found) => { update = found; publishStatus() }, releases)
+
   const core: CoreServer = {
     socket: unix,
     mcpPort: mcpServer.port!,
@@ -470,7 +489,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
       if (intentionalStop) clients.closeAll(CLOSE_CORE_STOPPED, CORE_STOPPED)
       remoteBridge.stop(intentionalStop)
       power.stop()
-      desktop.stop(); mcpServers.close(); engine.close(); stopWatching(); stopWatchingSettings(); plugins.stop(); terminals.closeAll()
+      desktop.stop(); mcpServers.close(); engine.close(); stopWatching(); stopWatchingSettings(); stopWatchingReleases?.(); plugins.stop(); terminals.closeAll()
       server.stop(true); mcpServer.stop(true)
       cleanupSocketFiles(unix)
     },

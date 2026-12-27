@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
-import { existsSync, mkdirSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { useTempHome } from "../../test-support"
+import { tempFolder, useTempHome } from "../../test-support"
 import { APP_DATA, geminiHome, removeSessionFiles } from "./home"
 
 useTempHome()
@@ -27,6 +27,30 @@ test("removes what agy keeps for one session, and nothing of another", async () 
   expect(existsSync(join(geminiHome(), APP_DATA, "brain", ID))).toBe(false)
   expect(kept.filter((file) => existsSync(file))).toEqual(kept)
   await removeSessionFiles(ID)
+})
+
+test("removes nothing outside the folder agy has, also through a link in it", async () => {
+  const id = "2d8f9e30-ac4f-4e5d-9a3b-4c5d6e7f8091", outside = tempFolder("outside"), app = join(geminiHome(), APP_DATA)
+  const linked = (folder: string) => {
+    const target = join(outside, folder)
+    mkdirSync(join(target, id), { recursive: true })
+    writeFileSync(join(target, id, "notes.md"), "")
+    writeFileSync(join(target, `${id}.db`), "")
+    return target
+  }
+  const removed = sessionFiles(id)
+  symlinkSync(linked("own"), join(app, "brain", id, "own"))
+  await removeSessionFiles(id)
+  expect(removed.filter((file) => existsSync(file))).toEqual([])
+  expect(existsSync(join(outside, "own", id, "notes.md"))).toBe(true)
+
+  for (const folder of ["brain", "conversations"]) {
+    rmSync(join(app, folder), { recursive: true })
+    symlinkSync(linked(folder), join(app, folder))
+  }
+  await removeSessionFiles(id)
+  expect([join(outside, "brain", id, "notes.md"), join(outside, "conversations", `${id}.db`)].filter((file) => !existsSync(file))).toEqual([])
+  for (const folder of ["brain", "conversations"]) unlinkSync(join(app, folder))
 })
 
 test("removes nothing for an id that is not agy's", async () => {

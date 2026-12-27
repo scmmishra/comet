@@ -4,7 +4,7 @@ import { commandLabel, cutOutput, cutSummary, editStep, PLAN_UPDATED, relativeTo
 import { clampPercent } from "../../engine/usage"
 import { parseJson } from "../../platform/data-files"
 import { isRecord, stringField } from "../../platform/text"
-import { argument, childCallTitle } from "./children"
+import { argument, childCallTitle, exitCodeIn } from "./children"
 import type { SessionUpdate, ToolCall, ToolKind } from "./protocol"
 
 const SIMPLE_KINDS: Partial<Record<ToolKind, readonly [string, StepKind, string, boolean]>> = {
@@ -35,8 +35,7 @@ export const antigravityTools: ToolReader = {
     const raw = isRecord(call.rawOutput) ? call.rawOutput : {}
     const field = ["exitCode", "exit_code"].map((k) => raw[k]).find((v): v is number => typeof v === "number")
     if (field !== undefined) return field
-    const m = /^Command exited with code (-?\d+)\.$/m.exec(acpToolReader.output(call) ?? "")
-    return m ? Number(m[1]) : undefined
+    return exitCodeIn(acpToolReader.output(call) ?? "")
   },
   title: childCallTitle,
 }

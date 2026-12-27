@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 pub const PAGES: [(&str, &str, &rune::Icon); 8] = [
-    ("providers", "Providers", &ic::PROVIDERS),
+    ("providers", "Agents", &ic::PROVIDERS),
     ("appearance", "Appearance", &ic::APPEARANCE),
     ("projects", "Projects", &ic::FOLDER),
     ("devices", "Devices", &ic::MONITOR),
@@ -66,8 +66,9 @@ pub struct SettingsUi {
     drafts: HashMap<String, Draft>,
     pub(crate) fields: HashMap<String, TextEdit>,
     plugins: Option<Vec<PluginListing>>,
-    /// The id of the request, and what it does.
-    plugin_job: Option<(String, String)>,
+    plugin_problem: Option<String>,
+    /// With the id of its request.
+    plugin_job: Option<(String, ClientMessage)>,
     install_link: Option<String>,
     skills: Option<Vec<SkillListing>>,
     skill_problem: Option<String>,
@@ -83,20 +84,39 @@ impl Comet {
         }
         self.edit(|w| w.settings_page = Some(page.to_owned()));
         self.settings.open_select = None;
-        if page == "providers" {
-            self.tell(ClientMessage::AgentsGet);
+        self.read_settings_page();
+    }
+
+    fn read_settings_page(&self) {
+        let read = match self.workspace.settings_page.as_deref() {
+            Some("providers") => ClientMessage::AgentsGet,
+            Some("plugins") => ClientMessage::PluginsGet,
+            Some("skills") => ClientMessage::SkillsGet,
+            Some("mcp") => ClientMessage::McpServersGet,
+            Some("devices") => ClientMessage::DevicesGet,
+            _ => return,
+        };
+        self.tell(read);
+    }
+
+    /// The core may never have had what the lost connection still waited for. Each text is saved again, and the user can send the rest again.
+    pub fn resync_settings(&mut self) {
+        self.settings.drafts.values_mut().filter(|draft| draft.unanswered.is_some()).for_each(|draft| (draft.saved, draft.unanswered) = (None, None));
+        self.settings.devices.state = None;
+        self.settings.mcp.forget_asked();
+        if let Some((_, ClientMessage::PluginAdd { source, .. })) = self.settings.plugin_job.take() {
+            self.return_source(PLUGIN_SOURCE, source);
         }
-        if page == "plugins" {
-            self.tell(ClientMessage::PluginsGet);
+        if let Some(ClientMessage::SkillAdd { source }) = self.settings.skill_job.take() {
+            self.return_source(SKILL_SOURCE, source);
         }
-        if page == "skills" {
-            self.tell(ClientMessage::SkillsGet);
-        }
-        if page == "mcp" {
-            self.tell(ClientMessage::McpServersGet);
-        }
-        if page == "devices" {
-            self.tell(ClientMessage::DevicesGet);
+        self.read_settings_page();
+    }
+
+    fn return_source(&mut self, field: &str, source: String) {
+        let edit = self.settings.fields.entry(field.into()).or_insert_with(|| TextEdit::new(""));
+        if edit.text.is_empty() {
+            *edit = TextEdit::new(source);
         }
     }
 
@@ -123,8 +143,9 @@ impl Comet {
         self.run_skill_job(ClientMessage::SkillAdd { source });
     }
 
-    pub fn take_plugins(&mut self, plugins: Vec<PluginListing>) {
+    pub fn take_plugins(&mut self, plugins: Vec<PluginListing>, problem: Option<String>) {
         self.settings.plugins = Some(plugins);
+        self.settings.plugin_problem = problem;
         let answers = self.core_has(REQUEST_DONE);
         self.settings.plugin_job.take_if(|_| !answers);
     }
@@ -135,10 +156,11 @@ impl Comet {
         self.settings.install_link = Some(source);
     }
 
-    fn manage_plugins(&mut self, doing: String, message: impl FnOnce(Option<String>) -> ClientMessage) {
+    fn manage_plugins(&mut self, message: impl FnOnce(Option<String>) -> ClientMessage) {
         let req_id = self.next_req_id();
-        self.tell(message(Some(req_id.clone())));
-        self.settings.plugin_job = Some((req_id, doing));
+        let job = message(Some(req_id.clone()));
+        self.tell(job.clone());
+        self.settings.plugin_job = Some((req_id, job));
     }
 
     fn install_plugin(&mut self) {
@@ -148,7 +170,7 @@ impl Comet {
         }
         self.settings.install_link = None;
         self.settings.fields.insert(PLUGIN_SOURCE.into(), TextEdit::new(""));
-        self.manage_plugins(format!("Installing {source}…"), |req_id| ClientMessage::PluginAdd { source, req_id });
+        self.manage_plugins(|req_id| ClientMessage::PluginAdd { source, req_id });
     }
 
     pub fn show_settings_agent(&mut self, agent: &str) {
@@ -165,12 +187,6 @@ impl Comet {
     fn reset_settings(&mut self) {
         let SettingsUi { drafts, plugin_job, .. } = std::mem::take(&mut self.settings);
         self.settings = SettingsUi { drafts, plugin_job, ..SettingsUi::default() };
-    }
-
-    /// No answer comes for what the lost connection sent, so each text is saved again.
-    pub fn resync_settings(&mut self) {
-        self.settings.plugin_job = None;
-        self.settings.drafts.values_mut().filter(|draft| draft.unanswered.is_some()).for_each(|draft| (draft.saved, draft.unanswered) = (None, None));
     }
 
     /// With no core to take it, the text waits for one, and for its settings and tabs. By then a field that the lost
@@ -415,7 +431,7 @@ fn providers(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
         let heading = (!heading_hidden(agent)).then(|| agent_heading(agent, k));
         sections.push(section_with(agent_tabs(s, &agent.id, k), col().w_full().gap(12.0).children(heading).child(agent_settings(s, agent, k, layer))));
     }
-    col().w_full().child(header(k, "Providers", "The coding agents Comet runs, and what a new tab starts with.")).child(body(sections))
+    col().w_full().child(header(k, "Agents", "The coding agents Comet runs, and what a new tab starts with.")).child(body(sections))
 }
 
 fn new_tabs(s: &Comet, threads: &crate::protocol::ThreadSettings, k: &Kit, layer: &mut Vec<El>) -> El {
@@ -685,9 +701,7 @@ fn skills(s: &Comet, k: &Kit) -> El {
         .build(k);
     let update_row = setting(k, title(k, "Update skills"), Some("Takes the newest version of each installed skill from its repo.".into()), Some(update_all));
     let mut sections = vec![list(k, vec![install_row, update_row])];
-    if let Some(problem) = &s.settings.skill_problem {
-        sections.push(text(problem.clone()).font(crate::theme::text(13.0)).color(k.c.text_muted).wrap());
-    }
+    sections.extend(problem_note(&s.settings.skill_problem, k));
     match &s.settings.skills {
         None => sections.push(row().gap(8.0).items_center().child(Spinner::new().size(SPINNER).color(k.c.icon_muted).build(k)).child(text("Reading the skills…").font(crate::theme::text(13.0)).color(k.c.text_faint))),
         Some(listed) if listed.is_empty() && s.settings.skill_problem.is_none() => sections.push(text("No skills yet.").font(crate::theme::text(13.0)).color(k.c.text_faint)),
@@ -846,6 +860,20 @@ fn agent_slot(s: &Comet, skill: &SkillListing, agent: &str, agent_name: &str, k:
         .child(mark(agent, AGENT_MARK, k).group_opacity(UNLOADED, 1.0))
 }
 
+pub(crate) fn problem_note(problem: &Option<String>, k: &Kit) -> Option<El> {
+    problem.as_ref().map(|problem| text(problem.clone()).font(crate::theme::text(13.0)).color(k.c.text_muted).wrap())
+}
+
+fn doing(job: &ClientMessage) -> String {
+    match job {
+        ClientMessage::PluginAdd { source, .. } => format!("Installing {source}…"),
+        ClientMessage::PluginRemove { name, .. } => format!("Removing {name}…"),
+        ClientMessage::PluginsUpdate { names: Some(names), .. } => format!("Updating {}…", names.join(", ")),
+        ClientMessage::PluginToggle { name, on, .. } => format!("Turning {name} {}…", if *on { "on" } else { "off" }),
+        _ => "Saving…".into(),
+    }
+}
+
 fn plugins(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
     let busy = s.settings.plugin_job.is_some();
     let install = crate::theme::small_button("Install").variant(ButtonVariant::Contrast).disabled(busy).on_press(|s: &mut Comet| s.install_plugin()).build(k);
@@ -860,12 +888,13 @@ fn plugins(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
         Some(row().gap(8.0).items_center().child(source).child(install)),
     );
     let mut sections = vec![list(k, vec![install_row])];
-    if let Some((_, doing)) = &s.settings.plugin_job {
-        sections.push(text(doing.clone()).font(crate::theme::text(13.0)).color(k.c.text_muted));
+    if let Some((_, job)) = &s.settings.plugin_job {
+        sections.push(text(doing(job)).font(crate::theme::text(13.0)).color(k.c.text_muted));
     }
+    sections.extend(problem_note(&s.settings.plugin_problem, k));
     match &s.settings.plugins {
         None => sections.push(text("Reading the plugins…").font(crate::theme::text(13.0)).color(k.c.text_faint)),
-        Some(listed) if listed.is_empty() => sections.push(text("No plugins yet.").font(crate::theme::text(13.0)).color(k.c.text_faint)),
+        Some(listed) if listed.is_empty() && s.settings.plugin_problem.is_none() => sections.push(text("No plugins yet.").font(crate::theme::text(13.0)).color(k.c.text_faint)),
         Some(listed) => sections.extend(listed.iter().map(|plugin| plugin_section(s, plugin, busy, k, layer))),
     }
     col()
@@ -885,7 +914,7 @@ fn plugin_section(s: &Comet, plugin: &PluginListing, busy: bool, k: &Kit, layer:
     let (update, remove, about) = (name.clone(), name.clone(), format!("plugin-{name}"));
     let actions = match plugin.kind {
         PluginKind::Local => None,
-        _ if s.asks(&about) => Some(question(&about, format!("Remove {named}?"), "Remove", move |s| s.manage_plugins(format!("Removing {remove}…"), |req_id| ClientMessage::PluginRemove { name: remove.clone(), req_id }), k)),
+        _ if s.asks(&about) => Some(question(&about, format!("Remove {named}?"), "Remove", move |s| s.manage_plugins(|req_id| ClientMessage::PluginRemove { name: remove.clone(), req_id }), k)),
         kind => Some(
             row()
                 .gap(8.0)
@@ -893,7 +922,7 @@ fn plugin_section(s: &Comet, plugin: &PluginListing, busy: bool, k: &Kit, layer:
                     crate::theme::small_button(format!("Update to {newer}"))
                         .variant(ButtonVariant::Ghost)
                         .disabled(busy)
-                        .on_press(move |s: &mut Comet| s.manage_plugins(format!("Updating {update}…"), |req_id| ClientMessage::PluginsUpdate { names: Some(vec![update.clone()]), req_id }))
+                        .on_press(move |s: &mut Comet| s.manage_plugins(|req_id| ClientMessage::PluginsUpdate { names: Some(vec![update.clone()]), req_id }))
                         .build(k)
                 }))
                 .child(
@@ -937,7 +966,7 @@ fn plugin_section(s: &Comet, plugin: &PluginListing, busy: bool, k: &Kit, layer:
 
 fn runs_in(s: &Comet, plugin: &PluginListing, busy: bool, k: &Kit) -> El {
     let toggle = |name: String, on: bool, project: Option<String>| {
-        move |s: &mut Comet| s.manage_plugins(format!("Turning {name} {}…", if on { "on" } else { "off" }), |req_id| ClientMessage::PluginToggle { name: name.clone(), on, project: project.clone(), req_id })
+        move |s: &mut Comet| s.manage_plugins(|req_id| ClientMessage::PluginToggle { name: name.clone(), on, project: project.clone(), req_id })
     };
     let (name, everywhere) = (plugin.name.clone(), plugin.everywhere);
     let scope = SegmentedControl::new(&["Everywhere", "Some projects"], Some(usize::from(!everywhere)))
@@ -994,12 +1023,12 @@ fn plugin_setting(s: &Comet, plugin: &PluginListing, wanted: &crate::protocol::P
     match wanted.kind.as_str() {
         "boolean" => {
             let on = value.and_then(|v| v.as_bool()).unwrap_or(false);
-            let control = Switch::new(on).web().label(label).hide_label().disabled(busy).on_toggle(move |s: &mut Comet| s.manage_plugins("Saving…".into(), |id| message((!on).into(), id))).build(k);
+            let control = Switch::new(on).web().label(label).hide_label().disabled(busy).on_toggle(move |s: &mut Comet| s.manage_plugins(|id| message((!on).into(), id))).build(k);
             setting(k, heading, wanted.description.clone(), Some(control))
         }
         "select" => {
             let options: Vec<(String, String)> = wanted.options.iter().map(|o| (o.clone(), o.clone())).collect();
-            let control = select(s, k, layer, &draft_key, &options, &shown, move |s: &mut Comet, picked: &str| s.manage_plugins("Saving…".into(), |id| message(picked.into(), id)));
+            let control = select(s, k, layer, &draft_key, &options, &shown, move |s: &mut Comet, picked: &str| s.manage_plugins(|id| message(picked.into(), id)));
             setting(k, heading, wanted.description.clone(), Some(control))
         }
         "text" => {
@@ -1207,7 +1236,7 @@ mod tests {
 
     fn reviews() -> Event {
         let setting = |key: &str, title: &str, kind: &str| json!({ "key": key, "title": title, "type": kind });
-        let plugin = json!({ "name": "reviews", "kind": "installed", "source": "github:a/reviews", "everywhere": true, "projects": [], "settings": [setting("repo", "Repository", "string"), setting("context", "Extra context", "text"), setting("drafts", "Show drafts", "boolean")], "values": {}, "missing": [] });
+        let plugin = json!({ "name": "reviews", "kind": "installed", "source": "github:a/reviews", "update": "1.1.0", "everywhere": true, "projects": [], "settings": [setting("repo", "Repository", "string"), setting("context", "Extra context", "text"), setting("drafts", "Show drafts", "boolean")], "values": {}, "missing": [] });
         message(json!({ "type": "plugins", "plugins": [plugin] }))
     }
 
@@ -1578,6 +1607,48 @@ mod tests {
     }
 
     #[test]
+    fn a_broken_plugins_file_shows_what_is_wrong_in_place_of_the_list() {
+        let mut rt = window();
+        rt.update(|s, _| s.open_settings("plugins"));
+        settle(&mut rt);
+        assert!(shows(&rt, "Reading the plugins…"));
+        let problem = "/Users/me/.comet/plugins.json is not valid JSON, so no plugin is on.";
+        get(&mut rt, message(json!({ "type": "plugins", "plugins": [], "problem": problem })));
+        assert!(shows(&rt, problem));
+        assert!(!shows(&rt, "Reading the plugins…") && !shows(&rt, "No plugins yet."));
+        get(&mut rt, message(json!({ "type": "plugins", "plugins": [] })));
+        assert!(!shows(&rt, problem) && shows(&rt, "No plugins yet."));
+    }
+
+    #[test]
+    fn a_plugin_job_says_what_it_does_until_it_is_done() {
+        let jobs: [Way; 5] = [
+            ("Installing a/b…", |rt| {
+                press_on(rt, "Plugin source");
+                type_words(rt, "a/b");
+                press_on(rt, "Install");
+            }),
+            ("Removing reviews…", |rt| {
+                press_on(rt, "Remove");
+                press_on(rt, "Remove");
+            }),
+            ("Updating reviews…", |rt| press_on(rt, "Update to 1.1.0")),
+            ("Turning reviews off…", |rt| press_on(rt, "Some projects")),
+            ("Saving…", |rt| press_on(rt, "Show drafts")),
+        ];
+        for (words, start) in jobs {
+            let mut rt = on_page("plugins");
+            assert!(!shows(&rt, words), "{words}");
+            start(&mut rt);
+            let id = rt.state.sent().iter().find_map(|m| m["reqId"].as_str().map(str::to_owned));
+            get(&mut rt, reviews());
+            assert!(shows(&rt, words), "{words}");
+            done(&mut rt, &id);
+            assert!(!shows(&rt, words), "{words}");
+        }
+    }
+
+    #[test]
     fn an_install_field_waits_for_enter_or_its_button() {
         for (page, field, kind) in [("plugins", "Plugin source", "plugin.add"), ("skills", "Skill source", "skill.add")] {
             for how in ["Enter", "Install"] {
@@ -1646,6 +1717,58 @@ mod tests {
         press(&mut rt, Key::Escape);
         get(&mut rt, Event::Ready(crate::shell::local_core()));
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("linear")), "the name is still there");
+    }
+
+    fn gone(rt: &mut Runtime<Comet>) {
+        get(rt, Event::Reconnecting { reason: "restarting".into(), attempt: 1 });
+    }
+
+    #[test]
+    fn an_install_the_connection_cut_off_can_be_sent_again() {
+        for (page, field, kind) in [("plugins", "Plugin source", "plugin.add"), ("skills", "Skill source", "skill.add")] {
+            for later in [None, Some("c/d")] {
+                let mut rt = typing(page, field, "a/b");
+                press_on(&mut rt, "Install");
+                let install = json!({ "type": kind, "source": "a/b" });
+                assert_eq!(saves(&rt), std::slice::from_ref(&install), "{page}");
+                if let Some(words) = later {
+                    press_on(&mut rt, field);
+                    type_words(&mut rt, words);
+                }
+                gone(&mut rt);
+                back(&mut rt, json!({}));
+                press_on(&mut rt, "Install");
+                assert_eq!(saves(&rt), [json!({ "type": kind, "source": later.unwrap_or("a/b") })], "{page}: the core answers a lost request never");
+            }
+        }
+    }
+
+    #[test]
+    fn a_server_the_connection_cut_off_can_be_saved_again() {
+        let mut rt = on_page("mcp");
+        rt.update(|s, _| s.open_mcp_form(None));
+        settle(&mut rt);
+        press_on(&mut rt, "Name");
+        type_words(&mut rt, "linear");
+        let save = |rt: &mut Runtime<Comet>| {
+            press_on(rt, "Save");
+            rt.state.sent().into_iter().filter(|m| m["type"] == "mcp.server.save").map(|m| m["name"].clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(save(&mut rt), ["linear"]);
+        gone(&mut rt);
+        back(&mut rt, json!({}));
+        assert_eq!(save(&mut rt), ["linear"]);
+    }
+
+    #[test]
+    fn each_page_reads_what_it_shows_again_once_the_core_is_back() {
+        for (page, kind) in [("providers", "agents.get"), ("skills", "skills.get"), ("mcp", "mcp.servers.get"), ("plugins", "plugins.get"), ("devices", "devices.get")] {
+            let mut rt = on_page(page);
+            gone(&mut rt);
+            let _ = rt.state.sent();
+            get(&mut rt, Event::Ready(crate::shell::local_core()));
+            assert!(rt.state.sent().iter().any(|m| m["type"] == kind), "{page}");
+        }
     }
 
     #[test]

@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, useTempHome } from "../../test-support"
-import { consumeLaunch } from "./launch"
+import { consumeLaunch, saveLaunchPrompt } from "./launch"
 
 useTempHome()
 
@@ -63,4 +63,11 @@ test("a 64-character id is plain", () => {
   const id = "A-9".repeat(21) + "z"
   writeFileSync(join(folder, `${id}.txt`), "long id")
   expect(consumeLaunch(project, id, folder)).toEqual({ dir: project, prompt: "long id" })
+})
+
+test("a saved prompt is read back by its id, from a file only its owner may read", () => {
+  const { root } = launchFolder(), folder = join(root, "new", "launch")
+  const id = saveLaunchPrompt("Fix the tests", folder)
+  expect(statSync(join(folder, `${id}.txt`)).mode & 0o777).toBe(0o600)
+  expect(consumeLaunch(project, id, folder)).toEqual({ dir: project, prompt: "Fix the tests" })
 })

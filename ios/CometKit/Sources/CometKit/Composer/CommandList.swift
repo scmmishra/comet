@@ -27,7 +27,7 @@ public enum CometCommand: String, Sendable, CaseIterable {
     public var description: String {
         switch self {
         case .model: "Switch the model for this thread"
-        case .clear: "Start a fresh session; the thread starts empty"
+        case .clear: "Start over with an empty thread"
         }
     }
 }

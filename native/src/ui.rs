@@ -41,6 +41,17 @@ fn arc(value: f32) -> &'static Icon {
     arc
 }
 
+/// What stands in for content that is not there: a title, why, and the button that goes on.
+pub fn notice(k: &Kit, title: &str, reason: Option<&str>, button: El) -> El {
+    col()
+        .items_center()
+        .gap(6.0)
+        .max_w(420.0)
+        .child(text(title.to_owned()).font(crate::theme::medium(14.0)).color(k.c.text_base))
+        .children(reason.map(|reason| text(reason.to_owned()).font(crate::theme::text(13.0)).color(k.c.text_muted).wrap()))
+        .child(button)
+}
+
 /// A plugin row's badge needs tints such as blue and orange, which rune-kit's Badge variants do not have.
 pub fn tinted_badge(label: impl Into<String>, fill: Color, ink: Color) -> El {
     row()

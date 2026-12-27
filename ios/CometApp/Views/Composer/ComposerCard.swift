@@ -46,6 +46,9 @@ struct ComposerCard<Context: View>: View {
     let triggers: TriggerList?
     let onSend: (FollowUp?) -> Void
     var onStop: () -> Void = {}
+    // Up, Down and Escape with no list open. True takes the key.
+    var onRecall: (_ back: Bool) -> Bool = { _ in false }
+    var onEscape: () -> Bool = { false }
     let openModel: ModelOpener
     let modelPopover: ModelSheet
     let onAttach: ([Data]) -> Void
@@ -134,13 +137,15 @@ struct ComposerCard<Context: View>: View {
         focused?.wrappedValue = true
     }
 
-    private func key(_ key: ComposerKey, composing: Bool) -> Bool {
-        guard let action = ComposerKeys.action(for: key, listOpen: triggers?.isOpen == true, composing: composing) else { return false }
+    private func key(_ key: ComposerKey, composing: Bool, selecting: Bool) -> Bool {
+        guard let action = ComposerKeys.action(for: key, listOpen: triggers?.isOpen == true, composing: composing, selecting: selecting) else { return false }
         switch action {
         case .pick: if triggers?.pickSelected() != true { send() }
         case .move(let step): triggers?.move(by: step)
         case .closeList: triggers?.close()
         case .send: send()
+        case .recall(let back): return onRecall(back)
+        case .stop: return onEscape()
         }
         return true
     }
@@ -179,12 +184,14 @@ struct ComposerCard<Context: View>: View {
 extension ComposerCard where Context == EmptyView {
     init(
         draft: Binding<ComposerDraft>, placeholder: String, agent: AgentId, model: String, effort: String?, fast: Bool = false, hint: String?, canStop: Bool, followUp: FollowUpChoice?,
-        canSend: Bool = true, focused: Binding<Bool>, triggers: TriggerList?, onSend: @escaping (FollowUp?) -> Void, onStop: @escaping () -> Void, openModel: ModelOpener,
+        canSend: Bool = true, focused: Binding<Bool>, triggers: TriggerList?, onSend: @escaping (FollowUp?) -> Void, onStop: @escaping () -> Void, onRecall: @escaping (_ back: Bool) -> Bool,
+        onEscape: @escaping () -> Bool,
+        openModel: ModelOpener,
         modelPopover: ModelSheet, onAttach: @escaping ([Data]) -> Void, onRemoveImage: @escaping (UUID) -> Void
     ) {
         self.init(
             draft: draft, placeholder: placeholder, agent: agent, model: model, effort: effort, fast: fast, hint: hint, canStop: canStop, followUp: followUp, canSend: canSend, focused: focused,
-            triggers: triggers, onSend: onSend, onStop: onStop, openModel: openModel, modelPopover: modelPopover, onAttach: onAttach, onRemoveImage: onRemoveImage
+            triggers: triggers, onSend: onSend, onStop: onStop, onRecall: onRecall, onEscape: onEscape, openModel: openModel, modelPopover: modelPopover, onAttach: onAttach, onRemoveImage: onRemoveImage
         ) {
             EmptyView()
         }

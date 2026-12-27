@@ -1,4 +1,5 @@
-import { readFileSync, rmSync } from "node:fs"
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import { cometHome } from "../../platform/data-files"
 import { isProjectFolder, notAFolder } from "./project-path"
@@ -12,7 +13,18 @@ export interface LaunchPrompt {
   readonly error?: string
 }
 
-// `bin/comet` leaves the prompt in a file and names it in the link. The prompt is read once, then the file goes.
+/**
+ * Any web page can open a comet:// link, so the `comet` command keeps the prompt out of it. The prompt goes in a file only this user can write.
+ * The installed Comet takes the link, so the file goes in its folder, not in the COMET_HOME of the terminal the command runs in.
+ */
+export function saveLaunchPrompt(prompt: string, launchDir = join(homedir(), ".comet", "launch")): string {
+  const id = crypto.randomUUID()
+  mkdirSync(launchDir, { recursive: true })
+  writeFileSync(join(launchDir, `${id}.txt`), prompt, { mode: 0o600 })
+  return id
+}
+
+// The prompt is read once, then the file goes.
 export function consumeLaunch(dir: string, id: string, launchDir = join(cometHome(), "launch")): LaunchPrompt {
   if (!isProjectFolder(dir)) return { dir, error: notAFolder(dir).message }
   if (!LAUNCH_ID.test(id)) return { dir }

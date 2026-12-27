@@ -1,6 +1,6 @@
 use crate::confirm::question;
 use crate::protocol::{ClientMessage, McpServerForm, McpServerListing};
-use crate::settings::{SPINNER, body, compact_list, header, list, setting, title, working_button};
+use crate::settings::{SPINNER, body, compact_list, header, list, problem_note, setting, title, working_button};
 use crate::shell::Comet;
 use crate::theme::small_button;
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, text};
@@ -46,6 +46,15 @@ struct Form {
     url: bool,
     saving: bool,
     error: Option<String>,
+}
+
+impl McpPage {
+    pub fn forget_asked(&mut self) {
+        self.job = None;
+        if let Some(form) = &mut self.form {
+            form.saving = false;
+        }
+    }
 }
 
 impl Comet {
@@ -177,9 +186,7 @@ pub fn page(s: &Comet, k: &Kit) -> El {
             sections.push(list(k, vec![setting(k, title(k, "Add a server"), Some("A command that Comet starts, or the URL of a remote server.".into()), Some(add))]));
         }
     }
-    if let Some(problem) = &page.problem {
-        sections.push(text(problem.clone()).font(crate::theme::text(13.0)).color(k.c.text_muted).wrap());
-    }
+    sections.extend(problem_note(&page.problem, k));
     match &page.servers {
         None => sections.push(row().gap(8.0).items_center().child(Spinner::new().size(SPINNER).color(k.c.icon_muted).build(k)).child(text("Reading the servers…").font(crate::theme::text(13.0)).color(k.c.text_faint))),
         Some(servers) if servers.is_empty() => {

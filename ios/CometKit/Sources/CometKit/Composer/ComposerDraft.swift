@@ -44,6 +44,11 @@ public struct ComposerDraft: Sendable, Equatable {
         let start: Int
     }
 
+    struct SentPrompt: Sendable, Equatable {
+        let id: String
+        let text: String
+    }
+
     public var text: String {
         didSet { forgetClosedList() }
     }
@@ -56,6 +61,8 @@ public struct ComposerDraft: Sendable, Equatable {
     private var selection: Selection?
     // The trigger whose list Escape closed. It stays closed until the caret leaves it, as on the Mac.
     private var closed: Closed?
+    // The earlier prompt the message holds. Any change to its text ends the walk through them.
+    private var recalled: SentPrompt?
 
     public init(text: String = "", caret: Int? = nil, picked: Set<String> = [], images: [DraftImage] = []) {
         self.text = text
@@ -197,6 +204,25 @@ public struct ComposerDraft: Sendable, Equatable {
     private mutating func pickTokens(in restored: String, skills: Set<String>) {
         let ns = restored as NSString
         picked.formUnion(Self.marks(in: restored, skills: skills).map { ns.substring(with: $0) })
+    }
+
+    // Up and Down bring back the prompts sent before, as the Mac's `recall_prompt` does. False leaves the key to the field:
+    // the arrow still has a line to move to, or the message holds words or images of the user's own. A prompt sent twice in
+    // a row is one step.
+    mutating func recall(back: Bool, from sent: [SentPrompt], skills: Set<String>) -> Bool {
+        let ns = text as NSString
+        guard images.isEmpty, caret <= ns.length, !(back ? ns.substring(to: caret) : ns.substring(from: caret)).contains(where: \.isNewline) else { return false }
+        let current = recalled.flatMap { recalled in recalled.text == text ? sent.firstIndex { $0.id == recalled.id } : nil }
+        guard current != nil || (back && text.isEmpty) else { return false }
+        let at = current ?? sent.count
+        let next = back ? sent[..<at].last { $0.text != text } : sent[at...].first { $0.text != text }
+        if back && next == nil { return current != nil }
+        text = next?.text ?? ""
+        caret = text.utf16.count
+        pickTokens(in: text, skills: skills)
+        closeList()
+        recalled = next
+        return true
     }
 
     // The skill just picked at the end of the message, so its argument hint shows until anything follows it.

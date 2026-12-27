@@ -24,6 +24,7 @@ struct WideLayout: View {
     @State private var slidOver: Bool
     @State private var spaceShown: Bool
     @State private var macShown = false
+    @FocusState private var searchFocused: Bool
     @State private var spaceDrag = PanelDrag(width: Self.spaceWidth + Self.margin)
     @State private var pastDrag = PanelDrag(width: Self.sidebarWidth)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -122,10 +123,6 @@ struct WideLayout: View {
         .onChange(of: store.lastReopened?.id) {
             if let id = store.lastReopened?.tabId { open(id) }
         }
-        // Search shows at the foot of the sidebar, so ⇧⌘O brings the sidebar back.
-        .onChange(of: nav.searching) { _, searching in
-            if searching && !sidebarShown { showSidebar() }
-        }
         // A docked sidebar shows a workspace beside its own canvas. One that slides over leaves the open thread alone
         // until the user picks an item.
         .onChange(of: homePage) { _, next in
@@ -175,6 +172,7 @@ struct WideLayout: View {
             HomeView(
                 store: store,
                 nav: $nav,
+                searchFocused: $searchFocused,
                 covered: nav.sheet != nil,
                 onOpenTab: open,
                 onOpenSheet: { nav.sheet = $0 },
@@ -257,7 +255,7 @@ struct WideLayout: View {
         let space = tab.flatMap { tab in
             reviewing ? nil : WindowActions.Toggle(shown: spaceOpen) { openSheet(.space(tabId: tab.id)) }
         }
-        return WindowActions(store: store, nav: $nav, layout: .wide(docked: docked, spaceColumn: spaceColumn), open: open, sidebar: sidebar, space: space)
+        return WindowActions(store: store, nav: $nav, layout: .wide(docked: docked, spaceColumn: spaceColumn), open: open, search: reviewing ? nil : { openSearch() }, sidebar: sidebar, space: space)
     }
 
     private var leading: ThreadHeader.Leading {
@@ -276,6 +274,13 @@ struct WideLayout: View {
     private func open(_ tabId: String) {
         nav.open(tabId)
         if !docked { withAnimation(Self.slide) { slidOver = false } }
+    }
+
+    // Search shows at the foot of the sidebar, and may still be open there from the last time.
+    private func openSearch() {
+        nav.openSearch(listBesideThread: true)
+        searchFocused = true
+        showSidebar()
     }
 
     private func showSidebar() {

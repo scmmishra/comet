@@ -201,7 +201,7 @@ test("refuses a task it cannot run, in words the asking agent can pass on", asyn
   expect(codex.sessions).toEqual([])
   expect(store.listTasks(threadId)).toEqual([])
   const signedOut = await delegations("default", { state: "signed-out", problem: "Sign in to use your ChatGPT plan." })
-  expect(await signedOut.refusal("delegate", { agent: "codex", task: "x" })).toBe("Fake codex is not ready: Sign in to use your ChatGPT plan. The user can set it up in Comet's Settings, under Providers.")
+  expect(await signedOut.refusal("delegate", { agent: "codex", task: "x" })).toBe("Fake codex is not ready: Sign in to use your ChatGPT plan. The user can set it up in Comet's Settings, under Agents.")
 })
 
 test("names a model by its value or the name it runs under", async () => {
@@ -1196,7 +1196,7 @@ test("a task with no saved session starts a new conversation, and one whose agen
   const { store, threadId, use, codex, service, refusal } = await delegations()
   const id = store.createThread({ project: OTHER, agent: "codex", title: "Old", parentThreadId: threadId, task: { model: "default", run: 1, startedAt: 1 } })
   const info = service["agents"].info, away = spyOn(service["agents"], "info").mockImplementation((agent) => ({ ...info(agent)!, state: "signed-out", problem: "Sign in." }))
-  expect(await refusal("task_send", { task: id, message: "Go on." })).toBe("Fake codex is not ready: Sign in. The user can set it up in Comet's Settings, under Providers.")
+  expect(await refusal("task_send", { task: id, message: "Go on." })).toBe("Fake codex is not ready: Sign in. The user can set it up in Comet's Settings, under Agents.")
   expect(codex.sessions).toEqual([])
   away.mockRestore()
   expect(await use("task_send", { task: id, message: "Go on." })).toMatchObject({ run: 2, delivery: "started" })

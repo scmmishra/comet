@@ -1,7 +1,7 @@
-import { DEFAULT_MODEL, type Effort, type ModelOption, type PermissionMode, type Skill } from "@comet/protocol"
+import { DEFAULT_MODEL, type Effort, type ModelOption, type PermissionMode } from "@comet/protocol"
 import { existsSync, readFileSync } from "node:fs"
-import { parseJson, readJsonFile, writeJsonFile } from "../../platform/data-files"
-import type { AvailableCommand, ConfigOption, SelectChoice } from "./protocol"
+import { parseJson, writeJsonFile } from "../../platform/data-files"
+import type { ConfigOption, SelectChoice } from "./protocol"
 
 // agy has no mode that never asks, and refuses `yolo`.
 const MODES: Partial<Record<PermissionMode, string>> = { default: "default", acceptEdits: "accept-edits", auto: "auto" }
@@ -68,19 +68,4 @@ function modelOptions({ current, models, efforts, defaultEfforts, modes }: Cache
     return [make(m.value, label, m.description ?? "")]
   })
   return [{ ...make(DEFAULT_MODEL, "Default", "", current), ...(runs ? { runs } : {}) }, ...unique]
-}
-
-// agy names its commands and skills only to a running session. Keep each folder's last list plus a shared fallback file.
-export class CommandCache {
-  private readonly folders = new Map<string, Skill[]>()
-  constructor(private readonly path: () => string) {}
-  learn(dir: string, commands: readonly AvailableCommand[]) {
-    const names = new Set<string>()
-    const listed = commands.flatMap((c) => {
-      const name = c.name.trim(), hint = c.input?.hint.trim()
-      return !name || names.has(name) ? [] : (names.add(name), [{ name, description: c.description.trim(), ...(hint ? { argumentHint: hint } : {}), builtin: true, ownProject: false, group: "Antigravity" }])
-    })
-    this.folders.set(dir, listed); writeJsonFile(this.path(), listed)
-  }
-  of = (dir: string): Skill[] => this.folders.get(dir) ?? readJsonFile<Skill[]>(this.path()) ?? []
 }

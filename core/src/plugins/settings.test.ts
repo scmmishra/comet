@@ -77,12 +77,41 @@ export default definePlugin((comet) => {
   const settings: PluginSetting[] = [{ key: "greeting", title: "Greeting", type: "string", default: "hello" }]
   writeFileSync(join(process.env.COMET_HOME!, "plugins", "greeter", "package.json"), JSON.stringify({ comet: { name: "greeter", api: "^0.2.0", settings } }))
   turnOn({ everywhere: ["greeter"] })
-  const { plugins, layouts, layout, textOf } = harness()
+  const { plugins, layouts, settingsChanged, layout, textOf } = harness()
   await layouts.openPanel("tab-1", "greeter.main")
   const shown = () => textOf("greeter", layout("tab-1")!.panels[0]!.root)
   await until(() => shown() === "hello then hello")
   savePluginSetting("greeter", settings, "greeting", "hi")
-  await plugins.settingsChanged("greeter")
+  await settingsChanged("greeter")
   await until(() => shown() === "hello then hi")
+  plugins.stop()
+}, 20_000)
+
+test("a plugin that could not start without a setting starts once its last missing one is saved", async () => {
+  installPlugin(
+    "needy",
+    `import { definePlugin, Text } from "@comet/plugin"
+export default definePlugin((comet) => {
+  const where = ["repo", "team"].map((key) => { const value = comet.settings.get(key); if (!value) throw new Error("Needs " + key); return value }).join(" ")
+  comet.card("main", { title: "Main", view: () => <Text>{where}</Text> })
+})
+`,
+  )
+  const settings: PluginSetting[] = ["repo", "team"].map((key) => ({ key, title: key, type: "string", required: true }))
+  writeFileSync(join(process.env.COMET_HOME!, "plugins", "needy", "package.json"), JSON.stringify({ comet: { name: "needy", api: "^0.2.0", settings } }))
+  turnOn({ everywhere: ["needy"] })
+  const { plugins, layouts, settingsChanged, layout, textOf, errors } = harness()
+  await layouts.send("tab-1")
+  expect(errors()).toEqual(["The needy plugin could not start: Needs repo"])
+
+  savePluginSetting("needy", settings, "repo", "web")
+  await settingsChanged("needy")
+  expect(errors()).toHaveLength(1)
+  expect(layout("tab-1")!.cards).toEqual([])
+
+  savePluginSetting("needy", settings, "team", "core")
+  await settingsChanged("needy")
+  await until(() => textOf("needy", layout("tab-1")!.cards[0]!.root) === "web core")
+  expect(errors()).toHaveLength(1)
   plugins.stop()
 }, 20_000)

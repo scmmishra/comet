@@ -56,6 +56,14 @@ pub struct CoreStatus {
     pub active_turns: u32,
     pub clients: u32,
     pub draining: bool,
+    #[serde(default)]
+    pub update: Option<CoreUpdate>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct CoreUpdate {
+    pub version: String,
+    pub url: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -1345,7 +1353,7 @@ pub enum CoreMessage {
     #[serde(rename = "notice")]
     Notice { message: String },
     #[serde(rename = "plugins")]
-    Plugins { plugins: Vec<PluginListing> },
+    Plugins { plugins: Vec<PluginListing>, problem: Option<String> },
     #[serde(rename = "skills")]
     Skills { skills: Vec<SkillListing>, problem: Option<String> },
     #[serde(rename = "mcp.servers")]

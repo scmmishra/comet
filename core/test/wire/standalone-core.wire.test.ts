@@ -71,4 +71,23 @@ describe("wire: standalone core", () => {
     expect(existsSync(world.socket)).toBe(false)
     expect(existsSync(`${world.socket}.json`)).toBe(false)
   })
+
+  test("a drained core that must restart exits with a failure, so launchd starts the new one, unless the user asked for a stop", async () => {
+    for (const { before, stop, code } of [{ before: false, stop: false, code: 75 }, { before: false, stop: true, code: 0 }, { before: true, stop: false, code: 0 }]) {
+      world = await startWireWorld()
+      const client = await world.connect()
+      await client.waitFor(() => client.settings !== undefined, 8000, "settings")
+      client.send({ type: "tabs.save", tabs: [{ ...tab, project: world.repoDir }], active: "t1" })
+      client.send({ type: "session.send", tabId: "t1", text: "[ask-permission]" })
+      const asked = await client.waitFor(() => client.tab("t1").busy && openPermission(client.tab("t1").items), 8000, "permission prompt")
+      if (before) client.send({ type: "core.stop", whenIdle: true })
+      client.send({ type: "core.stop", whenIdle: true, restart: true })
+      await client.waitFor(() => client.coreStatus?.draining, 8000, "draining")
+      client.send(stop ? { type: "core.stop" } : { type: "permission.answer", tabId: "t1", requestId: asked.requestId, answer: "allow" })
+      expect(await exitsWithin(world, 8000)).toBe(true)
+      expect(await world.exited).toBe(code)
+      expect(existsSync(world.socket)).toBe(false)
+      await world.stop()
+    }
+  }, 40_000)
 })

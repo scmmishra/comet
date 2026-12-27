@@ -73,6 +73,7 @@ public struct ReopenedTab: Sendable, Equatable {
 public struct StoreNotice: Sendable, Equatable, Identifiable {
     public enum Kind: Sendable, Equatable {
         case success
+        case info
         case error
     }
 
@@ -387,6 +388,9 @@ public final class CometStore {
     public var searchQuery: String = ""
     public var filterMode: TabFilterMode = .all
     public private(set) var notice: StoreNotice?
+    // The Mac's `STOP_AGAIN`.
+    private static let stopAgain = Duration.seconds(1.5)
+    private var escaped: (tabId: String, at: ContinuousClock.Instant)?
     // The demo data stands in for a Mac, so nothing goes to a core.
     public private(set) var demoMode: Bool = false
     // The app says it shows demo data. Debug scenes load the same data as a paired Mac's, so screenshots show the
@@ -1115,6 +1119,17 @@ public final class CometStore {
         }
     }
 
+    public func recallPrompt(tabId: String, back: Bool) -> Bool {
+        let sent = session(for: tabId).items.compactMap { item -> ComposerDraft.SentPrompt? in
+            guard case .user(let id, let text, _, _, _, _, _) = item else { return nil }
+            let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return prompt.isEmpty ? nil : ComposerDraft.SentPrompt(id: id, text: prompt)
+        }
+        var taken = false
+        editDraft(.thread(tabId)) { taken = $0.recall(back: back, from: sent, skills: skillNames(for: tabId)) }
+        return taken
+    }
+
     // Photos are made to fit the core's limits as they are picked, so the draft only ever holds images it can send.
     public func attachImages(_ sources: [Data], to target: DraftTarget) async {
         guard !sources.isEmpty else { return }
@@ -1138,6 +1153,21 @@ public final class CometStore {
         } else {
             sessions[tabId]?.open.remove(id)
         }
+    }
+
+    // The second Escape in a thread stops its agent, as on the Mac. False leaves the key to the field.
+    public func pressEscape(tabId: String, at now: ContinuousClock.Instant = .now) -> Bool {
+        let session = session(for: tabId)
+        guard session.canStop, let tab = tabs.first(where: { $0.id == tabId }) else { return false }
+        let first = escaped
+        escaped = nil
+        if let first, first.tabId == tabId, now - first.at < Self.stopAgain {
+            interrupt(tabId: tabId)
+        } else {
+            escaped = (tabId, now)
+            notice = StoreNotice(id: UUID(), kind: .info, message: "Press Esc again to stop \(session.busy ? tab.agent.displayName : "the subagents").")
+        }
+        return true
     }
 
     public func interrupt(tabId: String) {
@@ -1413,7 +1443,7 @@ public final class CometStore {
         sendOutbound { try OutboundMessage.queueResume(tabId: tabId) }
     }
 
-    // MARK: - Space, Scripts and Review
+    // MARK: - Space, Commands and Review
 
     // The Space sheet reads the project afresh each time it opens. The core pushes a new Space after a turn only while
     // the project is in the Mac's front tab, so the one read when the phone connected can be out of date.

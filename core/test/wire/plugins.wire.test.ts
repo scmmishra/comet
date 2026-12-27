@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { applyOps, PROTOCOL_FEATURES, REQUEST_DONE, type CoreMessage, type TabInfo, type UiNode } from "@comet/protocol"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { startWireWorld, type WireTestWorld } from "./harness"
 
@@ -79,4 +80,48 @@ test("a request with no reply of its own is answered once it is done, after what
   expect(await asker.request(font("Ava"))).toEqual({ type: "done", reqId: "req-6" })
   expect(answers(asker)).toHaveLength(6)
   expect([...answers(other), ...answers(older)]).toEqual([])
+}, 30_000)
+
+test("a plugin that could not start for a missing setting draws once the setting is saved", async () => {
+  world = await startWireWorld()
+  const folder = join(world.cometHome, "plugins", "needy")
+  mkdirSync(folder, { recursive: true })
+  writeFileSync(join(folder, "package.json"), JSON.stringify({ comet: { name: "needy", api: "*", settings: [{ key: "repo", title: "Repository", type: "string", required: true }] } }))
+  writeFileSync(
+    join(folder, "index.tsx"),
+    `import { definePlugin, Text } from "@comet/plugin"
+export default definePlugin((comet) => {
+  const repo = comet.settings.get("repo")
+  if (!repo) throw new Error("Needs a repository")
+  comet.card("main", { title: "Main", view: () => <Text>{repo}</Text> })
+})
+`,
+  )
+  writeFileSync(join(world.cometHome, "plugins.json"), JSON.stringify({ everywhere: ["needy"] }))
+  await world.restart()
+  const c = await world.connect()
+  c.send({ type: "tabs.save", tabs: [{ id: "t1", title: "New session", project: world.repoDir, terminals: [], agent: "codex", model: "default", permissionMode: "default" }], active: "t1" })
+  c.send({ type: "layout.get", tabId: "t1" })
+  await c.waitFor(() => c.errors.some((m) => m.detail === "Needs a repository"), 10_000, "the failed start")
+  c.send({ type: "plugin.setting", name: "needy", key: "repo", value: "web" })
+  await c.waitFor(() => c.received.some((m) => m.type === "layout" && m.layout.cards.some((card) => card.id === "needy.main")), 10_000, "the plugin's card")
+}, 30_000)
+
+test("a broken plugins.json answers the plugin list with what is wrong, and stays as it is", async () => {
+  world = await startWireWorld()
+  const file = join(world.cometHome, "plugins.json"), broken = '{ "everywhere": ["demo"], // on\n'
+  mkdirSync(join(world.cometHome, "plugins", "demo"), { recursive: true })
+  writeFileSync(file, broken)
+  const c = await world.connect()
+  const problems = () => c.received.flatMap((m) => (m.type === "plugins" ? [m.problem] : []))
+  c.send({ type: "plugins.get" })
+  await c.waitFor(() => problems().length > 0, 5000, "the plugin list")
+  c.send({ type: "plugin.toggle", name: "demo", on: true })
+  await c.waitFor(() => c.errors.some((m) => m.message === "Comet could not turn demo on"), 5000, "the refused toggle")
+  expect(new Set(problems())).toEqual(new Set([`${file} is not valid JSON, so no plugin is on.`]))
+  expect(readFileSync(file, "utf8")).toBe(broken)
+
+  writeFileSync(file, '{ "everywhere": ["demo"] }')
+  const last = await c.waitFor(() => c.received.findLast((m) => m.type === "plugins" && !m.problem), 5000, "the list once the user fixed the file")
+  expect(last).toMatchObject({ plugins: [{ name: "demo", everywhere: true }] })
 }, 30_000)

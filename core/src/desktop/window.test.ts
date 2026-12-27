@@ -4273,9 +4273,31 @@ test("a mirror-backed rewind to empty deletes the sessions of the thread's tasks
   codex.holdDelete.catch(() => undefined)
   expect(await ask(window, { type: "thread.rewind", tabId: "a", messageId: "u1", restoreFiles: false })).toEqual([{ type: "thread.rewound", tabId: "a", messageId: "u1" }])
   expect([claude.calls, codex.calls]).toEqual([["delete grandchild"], ["delete child"]])
-  expect(antigravity.calls.filter((call) => call.startsWith("delete"))).toEqual([])
+  expect(antigravity.calls.filter((call) => call.startsWith("delete"))).toEqual(["delete antigravity-session-1"])
   expect([parent, child, grandchild].map((id) => ls.getThreadById(id))).toEqual([undefined, undefined, undefined])
-  expect(sent).toContainEqual({ type: "error", message: "Comet could not delete the session of a subagent the rewound thread had", detail: "No such session" })
+  expect(sent).toContainEqual({ type: "error", message: "The thread is rewound, but Comet could not delete a session it left behind", detail: "No such session" })
+})
+
+test("a mirror-backed rewind deletes the session it replaced once the thread is rewound, and a failure does not fail it", async () => {
+  const project = tempFolder("agy-rewind-files")
+  const { window, sent, antigravity } = openWithMirrorAgents({ tabs: [agyTab("a", project)], threads: {}, recent: [] })
+  const deleted = () => antigravity.calls.filter((call) => call.startsWith("delete"))
+  for (const text of ["One", "Two", "Three"]) {
+    await send(window, "a", text)
+    antigravity.sessions[0]!.finish()
+  }
+  await expect(ask(window, { type: "thread.rewind", tabId: "a", messageId: "gone", restoreFiles: false })).rejects.toThrow("could not find that message")
+  await expect(ask(window, { type: "thread.rewind", tabId: "a", messageId: "u3", restoreFiles: true })).rejects.toThrow("no Git checkpoint")
+  expect(deleted()).toEqual([])
+
+  await ask(window, { type: "thread.rewind", tabId: "a", messageId: "u3", restoreFiles: false })
+  expect(antigravity.calls.slice(-2)).toEqual(["close", "delete antigravity-session-1"])
+  expect(window.loopStore.getItems("antigravity", "antigravity-session-1").map((i) => i.id)).toEqual(["u1", "r1", "u2", "r2"])
+
+  antigravity.holdDelete = Promise.reject(new Error("EACCES"))
+  antigravity.holdDelete.catch(() => undefined)
+  expect(await ask(window, { type: "thread.rewind", tabId: "a", messageId: "u2", restoreFiles: false })).toEqual([{ type: "thread.rewound", tabId: "a", messageId: "u2" }])
+  expect(sent).toContainEqual({ type: "error", message: "The thread is rewound, but Comet could not delete a session it left behind", detail: "EACCES" })
 })
 
 test("mirror-backed fork (whole thread and from message) preserves lineage, replays on first send, and rekeys", async () => {

@@ -81,7 +81,7 @@ fn devices(s: &mut Comet) {
 
 fn settings_core(s: &mut Comet) {
     settings(s);
-    s.core_status = Some(crate::protocol::CoreStatus { pid: 4242, version: "0.7.1".into(), started_at: 0.0, active_turns: 2, clients: 2, draining: false });
+    s.core_status = Some(crate::protocol::CoreStatus { pid: 4242, version: "0.7.1".into(), started_at: 0.0, active_turns: 2, clients: 2, draining: false, update: Some(crate::protocol::CoreUpdate { version: "0.8.0".into(), url: "https://github.com/scmmishra/comet/releases/tag/v0.8.0".into() }) });
     s.open_settings("core");
 }
 
@@ -100,7 +100,7 @@ fn settings_plugins(s: &mut Comet) {
           "values": { "base": "develop", "drafts": false, "sort": "updated" }, "missing": ["repo"] },
         { "name": "support", "kind": "local", "everywhere": true, "projects": [], "settings": [], "values": {}, "missing": [], "error": "support needs Comet's plugin API ^2.0.0, and this Comet has 0.2.0. Update Comet or the plugin." }
     ]);
-    s.take_plugins(serde_json::from_value(plugins).expect("the scene's plugins decode"));
+    s.take_plugins(serde_json::from_value(plugins).expect("the scene's plugins decode"), None);
 }
 
 fn settings_skills(s: &mut Comet) {
@@ -286,7 +286,7 @@ fn start(s: &mut Comet) {
     let now = crate::format::now_ms();
     let messages = serde_json::json!([
         { "type": "recent", "projects": ["/Users/me/code/web", "/Users/me/code/api"] },
-        { "type": "tabs", "active": "tab", "tabs": [{ "id": "tab", "title": "New session", "project": "/Users/me/code/web", "terminals": [], "agent": "claude", "model": "default", "permissionMode": "auto" }] },
+        { "type": "tabs", "active": "tab", "tabs": [{ "id": "tab", "title": "New thread", "project": "/Users/me/code/web", "terminals": [], "agent": "claude", "model": "default", "permissionMode": "auto" }] },
         { "type": "project", "project": "/Users/me/code/web", "part": "space", "value": { "name": "web", "root": "/Users/me/code/web", "branch": "main", "changes": {} } },
         { "type": "project", "project": "/Users/me/code/web", "part": "threads", "value": [
             { "id": "s1", "agent": "claude", "title": "Fix the login form", "updatedAt": now - 5.0 * 60_000.0, "project": "/Users/me/code/web" },
@@ -306,7 +306,7 @@ fn worktree(s: &mut Comet) {
     let dir = "/Users/me/.comet/worktrees/web/dark-theme";
     let messages = serde_json::json!([
         { "type": "recent", "projects": ["/Users/me/code/web"] },
-        { "type": "tabs", "active": "tab", "tabs": [{ "id": "tab", "title": "New session", "project": dir, "terminals": [], "agent": "claude", "model": "default", "permissionMode": "auto" }] },
+        { "type": "tabs", "active": "tab", "tabs": [{ "id": "tab", "title": "New thread", "project": dir, "terminals": [], "agent": "claude", "model": "default", "permissionMode": "auto" }] },
         { "type": "project", "project": dir, "part": "space", "value": { "name": "dark-theme", "root": dir, "branch": "comet/dark-theme", "worktree": { "main": "/Users/me/code/web" }, "changes": { "files": 2, "additions": 12, "deletions": 3 } } },
         { "type": "project", "project": dir, "part": "worktrees", "value": [
             { "path": "/Users/me/code/web", "branch": "main", "main": true },

@@ -287,7 +287,7 @@ mod tests {
 
     fn comet() -> Comet {
         let mut s = Comet::default();
-        let tab = |id: &str| serde_json::json!({ "id": id, "title": "New session", "project": "/code/web", "terminals": [], "agent": "claude", "model": "default", "permissionMode": "auto" });
+        let tab = |id: &str| serde_json::json!({ "id": id, "title": "New thread", "project": "/code/web", "terminals": [], "agent": "claude", "model": "default", "permissionMode": "auto" });
         let messages = serde_json::json!([{ "type": "tabs", "active": "t", "tabs": [tab("t"), tab("u")] }]);
         for message in serde_json::from_value::<Vec<CoreMessage>>(messages).unwrap() {
             s.receive(Event::Message(message)).unwrap();
@@ -440,7 +440,7 @@ mod tests {
         assert!(!shows(&texts, "Moving after this turn") && shows(&texts, "7 files"), "{texts:?}");
 
         texts_after(moving("/w/side".into()));
-        texts_after(Event::Ready(crate::shell::local_core()));
+        texts_after(Event::Reconnecting { reason: "restarting".into(), attempt: 1 });
         let texts = texts_after(Event::Ready(crate::shell::local_core()));
         assert!(!shows(&texts, "Moving after this turn"), "a core that started again has no move waiting: {texts:?}");
     }

@@ -2,7 +2,7 @@ import { Silence } from "../../engine/silence"
 import type { SessionUpdate, ToolCall } from "./protocol"
 
 export interface BackgroundWork {
-  outlivesPrompt(call: ToolCall): boolean; endsReply(update: SessionUpdate): boolean
+  outlivesPrompt(call: ToolCall): boolean; runsOn?(call: ToolCall): boolean; endsReply(update: SessionUpdate): boolean
   pendingReply?(sessionId: string): boolean; startsChildren?(call: ToolCall): boolean; childrenAtWork?(sessionId: string): boolean
 }
 export interface SilenceWatch { readonly limitMs: number; watchReply(sessionId: string): () => boolean }

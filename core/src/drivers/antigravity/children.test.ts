@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test"
+import type { ThreadItem } from "@comet/protocol"
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { tempFolder, useTempHome } from "../../test-support"
 import type { ToolCall } from "./protocol"
-import { childCallTitle, childrenAtWork, extractChildLaunch, readChildren, readChildrenAsync, readChildTranscript, readChildTranscriptAsync, startsChildren, type ChildTranscriptState } from "./children"
+import { childCallTitle, childrenAtWork, extractChildLaunch, readChildren, readChildrenAsync, readChildTranscript, readChildTranscriptAsync, newTranscript, startsChildren } from "./children"
 import { brainFolder } from "./home"
 
 useTempHome()
@@ -216,7 +217,7 @@ test("incrementally parses child transcript JSONL without reading incomplete lin
     content: "Checked a.ts.",
   })
   write(childId, "logs/transcript.jsonl", `${line1}\n{"step_index":2,"type":"PLANNER_RESPONSE"`)
-  const state: ChildTranscriptState = { offset: 0, seq: 0 }
+  const state = newTranscript()
   const first = readChildTranscript(childId, state)
   expect(first.model).toBe("gemini-4-neon")
   expect(first.items).toMatchObject([
@@ -229,8 +230,68 @@ test("incrementally parses child transcript JSONL without reading incomplete lin
   expect(prevOffset).toBe(Buffer.byteLength(`${line1}\n`, "utf8"))
   expect(readChildTranscript(childId, state).items).toEqual([])
   expect(state.offset).toBe(prevOffset)
-  expect(readChildTranscript("../escape", { offset: 0, seq: 0 }).items).toEqual([])
-  expect(readChildTranscript("missing-child", { offset: 0, seq: 0 }).items).toEqual([])
+  expect(readChildTranscript("../escape", newTranscript()).items).toEqual([])
+  expect(readChildTranscript("missing-child", newTranscript()).items).toEqual([])
+})
+
+const answer = (step_index: number, tool_calls: readonly { name: string; args?: object }[], content?: string) => ({ step_index, type: "PLANNER_RESPONSE", status: "DONE", tool_calls, ...(content ? { content } : {}) })
+const result = (step_index: number, content: string, extra: object = {}) => ({ step_index, type: "GENERIC", status: "DONE", content, ...extra })
+const command = (line: string) => ({ name: "run_command", args: { CommandLine: JSON.stringify(line) } })
+
+function transcriptReader() {
+  const id = nextChild(), state = newTranscript(), lines: object[] = [], items = new Map<string, ThreadItem>()
+  const read = (...added: object[]) => {
+    lines.push(...added)
+    write(id, "logs/transcript.jsonl", lines.map((line) => `${JSON.stringify(line)}\n`).join(""))
+    for (const item of readChildTranscript(id, state).items) items.set(item.id, item)
+    return [...items.values()]
+  }
+  return { read, state }
+}
+
+test("gives each step of a subagent its own result, as it comes in", () => {
+  const { read } = transcriptReader()
+  const calls = answer(1, [{ name: "read_file", args: { Path: '"/repo/a.ts"' } }, command("jest"), command("eslint"), { name: "write_to_file", args: { TargetFile: '"/repo/b.ts"' } }])
+  expect(read(calls).map((item) => item.type === "tool" && [item.label, item.result])).toEqual([["Read /repo/a.ts", undefined], ["Running jest", undefined], ["Running eslint", undefined], ["Edited /repo/b.ts", undefined]])
+
+  read(result(2, "Created At: 2026-12-06T11:24:12+05:30\nCompleted At: 2026-12-06T11:24:13+05:30\nCommand exited with code 1."), { step_index: 3, type: "CHECKPOINT", content: "Summary" }, result(4, "3 pass"))
+  const steps = read(result(5, "Created At: 2026-12-06T11:24:12+05:30\nCommand exited with code 2.\n\nCommand output:\nerror"), result(6, "Encountered error", { status: "ERROR", error: "No such folder" })).filter((item) => item.type === "tool")
+  expect(steps.map((step) => [step.label, step.result])).toEqual([
+    ["Read /repo/a.ts", { output: "Command exited with code 1.", isError: false }],
+    ["Ran jest", { output: "3 pass", isError: false }],
+    ["Failed eslint", { output: "Command exited with code 2.\n\nCommand output:\nerror", isError: true }],
+    ["Failed to edit /repo/b.ts", { output: "No such folder", isError: true }],
+  ])
+})
+
+test("keeps a subagent's background command running until agy says it finished", () => {
+  const { read, state } = transcriptReader()
+  const labels = (items: readonly ThreadItem[]) => items.flatMap((item) => (item.type === "tool" ? [item.label] : []))
+  const started = (step: number, task: string) => result(step, `Tool is running as a background task with task id: ${task}`, { type: "RUN_COMMAND", status: "RUNNING" })
+  read(answer(1, [command("jest")]), started(2, "w/task-1"), answer(3, [command("vite")]), started(4, "w/task-2"), answer(5, [command("eslint")]))
+  expect(labels(read(result(6, "clean")))).toEqual(["Running jest", "Running vite", "Ran eslint"])
+  const done = read({ step_index: 7, type: "SYSTEM_MESSAGE", content: 'The following is a <SYSTEM_MESSAGE>\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-06T06:00:00Z sender=w/task-1 priority=MESSAGE_PRIORITY_HIGH content=Task id "w/task-1" finished with result:\nCommand exited with code 1.\n</SYSTEM_MESSAGE>' })
+  expect(labels(done)).toEqual(["Failed jest", "Running vite", "Ran eslint"])
+  expect(done[0]).toMatchObject({ result: { output: "Command exited with code 1.", isError: true } })
+  const cancelled = read(answer(8, [{ name: "manage_task" }]), result(9, 'Created At: 2026-12-06T11:24:12+05:30\nTask "w/task-2" cancelled.'))
+  expect(labels(cancelled)).toEqual(["Failed jest", "Stopped vite", "Ran eslint", "manage_task"])
+  expect(state.running).toEqual([])
+})
+
+test("shows only what the subagent wrote as its messages, and an error agy hit as an error", () => {
+  const { read } = transcriptReader()
+  const items = read(
+    { step_index: 0, type: "SYSTEM_MESSAGE", content: "Count lines" }, answer(1, [command("wc")], "Counting."), result(2, "42 a.ts"),
+    { step_index: 3, type: "USER_INPUT", content: "Go on" }, { step_index: 4, type: "CHECKPOINT", content: "Summary" },
+    { step_index: 5, type: "ERROR_MESSAGE", status: "ERROR", error: "The model is overloaded" }, { step_index: 6, type: "ERROR_MESSAGE" }, answer(7, [], "42 lines."),
+  )
+  expect(items.map((item) => (item.type === "text" ? item.text : item.type === "error" ? item.message : item.type))).toEqual(["tool", "Counting.", "The model is overloaded", "42 lines."])
+})
+
+test("ends a step with no recorded result once the subagent goes on", () => {
+  const { read } = transcriptReader()
+  read(answer(1, [command("jest"), command("eslint")]), result(2, "3 pass"))
+  expect(read(answer(3, [command("ls")])).flatMap((item) => (item.type === "tool" ? [item.label] : []))).toEqual(["Ran jest", "Ran eslint", "Running ls"])
 })
 
 test("tracks subagents even when subagents/ has more than 64 records or messages/ has more than 256 files", () => {
@@ -262,12 +323,12 @@ test("readChildrenAsync and readChildTranscriptAsync match synchronous output ac
   })
   expect(await readChildrenAsync(root)).toEqual(readChildren(root))
 
-  const line = JSON.stringify({ model: "gemini-4-neon", tool_calls: [{ name: "read_file", args: { Path: '"/repo/b.ts"' } }], content: "Checked." })
+  const line = JSON.stringify({ type: "PLANNER_RESPONSE", model: "gemini-4-neon", tool_calls: [{ name: "read_file", args: { Path: '"/repo/b.ts"' } }], content: "Checked." })
   write(doneChild, "logs/transcript.jsonl", `${line}\n{"partial":`)
-  const syncState: ChildTranscriptState = { offset: 0, seq: 0 }
-  const asyncState: ChildTranscriptState = { offset: 0, seq: 0 }
+  const syncState = newTranscript()
+  const asyncState = newTranscript()
   expect(await readChildTranscriptAsync(doneChild, asyncState)).toEqual(readChildTranscript(doneChild, syncState))
   expect(asyncState).toEqual(syncState)
   expect(await readChildTranscriptAsync(doneChild, asyncState)).toEqual({ items: [] })
-  expect(await readChildTranscriptAsync("../escape", { offset: 0, seq: 0 })).toEqual({ items: [] })
+  expect(await readChildTranscriptAsync("../escape", newTranscript())).toEqual({ items: [] })
 })

@@ -17,7 +17,7 @@ pub fn button(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<
     let trigger = IconButton::new(&ic::OUTLINE_DOTS)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Regular)
-        .label("Session actions")
+        .label("Thread actions")
         .on_press(|s: &mut Comet| s.session_menu.open = !s.session_menu.open)
         .build(k);
     let (rename, fork, delete) = (tab.clone(), tab.id.clone(), tab.id.clone());
@@ -66,7 +66,7 @@ fn rename_dialog(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) {
         .child(row().grow(1.0))
         .child(crate::theme::button("Cancel").variant(ButtonVariant::Ghost).on_press(|s: &mut Comet| s.session_menu.renaming = None).build(k))
         .child(crate::theme::button("Rename").variant(ButtonVariant::Submit).disabled(edit.text.trim().is_empty()).on_press(|s: &mut Comet| s.rename_session()).build(k));
-    Dialog::new("rename-session", "Rename session")
+    Dialog::new("rename-session", "Rename thread")
         .open(true)
         .fit()
         .on_close(|s: &mut Comet| s.session_menu.renaming = None)
@@ -84,7 +84,7 @@ fn delete_dialog(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) {
         .child(row().grow(1.0))
         .child(crate::theme::button("Cancel").variant(ButtonVariant::Ghost).on_press(|s: &mut Comet| s.session_menu.deleting = None).build(k))
         .child(crate::theme::button("Delete").variant(ButtonVariant::Danger).on_press(|s: &mut Comet| s.delete_session()).build(k));
-    Dialog::new("delete-session", "Delete session?")
+    Dialog::new("delete-session", "Delete thread?")
         .description(format!("“{}” and its transcript are deleted from this Mac. If {} is working, it stops. This cannot be undone.", tab.title, s.agent_name(&tab.agent)))
         .open(true)
         .fit()

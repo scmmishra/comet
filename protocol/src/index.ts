@@ -988,6 +988,12 @@ export interface PluginListing {
   readonly missing: readonly string[]
 }
 
+/** A release of Comet that is newer than the running core and the app that gets it. `url` is its page. */
+export interface CoreUpdate {
+  readonly version: string
+  readonly url: string
+}
+
 interface WelcomeVersions {
   readonly type: "welcome"
   readonly protocol: number
@@ -1019,7 +1025,7 @@ export type CoreMessage =
   | { readonly type: "asset"; readonly key: string; readonly mediaType?: string; readonly data?: string; readonly missing?: boolean; readonly reqId?: string }
   | { readonly type: "fs.entries"; readonly path: string; readonly parent?: string; readonly home: string; readonly entries: readonly FsEntry[]; readonly error?: string; readonly reqId?: string }
   | { readonly type: "file.checked"; readonly project?: string; readonly path: string; readonly exists: boolean; readonly reqId?: string }
-  | { readonly type: "core.status"; readonly pid: number; readonly version: string; readonly startedAt: number; readonly activeTurns: number; readonly clients: number; readonly draining: boolean }
+  | { readonly type: "core.status"; readonly pid: number; readonly version: string; readonly startedAt: number; readonly activeTurns: number; readonly clients: number; readonly draining: boolean; readonly update?: CoreUpdate }
   | { readonly type: "launch.consumed"; readonly dir: string; readonly prompt?: string; readonly error?: string; readonly reqId?: string }
   | { readonly type: "file.found"; readonly project: string; readonly path: string; readonly file: string; readonly reqId?: string }
   | { readonly type: "thread.branch"; readonly tabId: string; readonly branch?: string }
@@ -1055,7 +1061,8 @@ export type CoreMessage =
   | { readonly type: "error"; readonly message: string; readonly detail?: string; readonly reqId?: string }
   | { readonly type: "done"; readonly reqId: string }
   | { readonly type: "notice"; readonly message: string }
-  | { readonly type: "plugins"; readonly plugins: readonly PluginListing[] }
+  /** `problem` says why Comet could not list them, as when `~/.comet/plugins.json` is broken. */
+  | { readonly type: "plugins"; readonly plugins: readonly PluginListing[]; readonly problem?: string }
   /** `problem` says why Comet could not list them. */
   | { readonly type: "skills"; readonly skills: readonly SkillListing[]; readonly problem?: string }
   /** `problem` says why Comet could not read `~/.comet/mcp.json`. */

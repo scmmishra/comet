@@ -52,7 +52,8 @@ apply_core_step() {
     keep) echo "Leaving current core running until you restart it." ;;
     drain)
       echo "Comet core has $ACTIVE active turn(s); draining cleanly once turns finish."
-      # The core exits once its turns end. The app starts the new core when it reconnects.
+      # The old core starts the new one as it exits, also while the app is closed. Nothing waits for it here, since
+      # an agent in the core may have started this script.
       "$cli" core stop --when-idle --restart
       ;;
   esac

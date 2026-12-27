@@ -1,9 +1,10 @@
 use crate::confirm::question;
 use crate::format::plural;
+use crate::reply::open_link;
 use crate::settings::{body, header, list, setting, title};
 use crate::shell::Comet;
 use crate::theme::{small_button, text as font};
-use rune::{El, col, row, text};
+use rune::{El, Tx, col, row, text};
 use rune_kit::{ButtonVariant, Kit};
 
 const STOP: &str = "core";
@@ -24,6 +25,11 @@ fn details(s: &Comet, k: &Kit, draining: bool) -> Vec<El> {
     }
     if let Some(info) = s.core_info.as_ref().filter(|i| !i.core_version.is_empty()) {
         rows.push(value_row(k, "Version", format!("v{}", info.core_version)));
+    }
+    if let Some(update) = s.core_status.as_ref().and_then(|status| status.update.as_ref()) {
+        let url = update.url.clone();
+        let view = small_button("View release").variant(ButtonVariant::Contrast).on_press(move |s: &mut Comet, tx: &mut Tx| open_link(s, &url, tx)).build(k).key("core-update");
+        rows.push(setting(k, title(k, &format!("Comet {} is out", update.version)), Some("Download it from its release page. Comet does not install it for you.".into()), Some(view)));
     }
     if let Some(status) = &s.core_status {
         rows.push(value_row(k, "PID", status.pid.to_string()));
@@ -57,16 +63,17 @@ fn value_row(k: &Kit, label: &str, value: String) -> El {
 
 #[cfg(test)]
 mod tests {
-    use crate::keyboard::tests::{click, sent, settle};
+    use crate::keyboard::tests::{click, get, message, sent, settle};
     use crate::protocol::{CoreInfo, CoreStatus};
     use crate::shell::{Comet, CoreState, view};
     use rune::{Env, Runtime};
+    use serde_json::json;
 
     fn runtime(active_turns: u32, draining: bool) -> Runtime<Comet> {
         let mut s = Comet::default();
         s.status = CoreState::Ready;
         s.core_info = Some(CoreInfo { hostname: "studio.local".into(), core_version: "0.4.2".into(), ..Default::default() });
-        s.core_status = Some(CoreStatus { pid: 4242, version: "0.4.2".into(), started_at: 0.0, active_turns, clients: 1, draining });
+        s.core_status = Some(CoreStatus { pid: 4242, version: "0.4.2".into(), started_at: 0.0, active_turns, clients: 1, draining, update: None });
         s.open_settings("core");
         let mut rt = Runtime::new(s, view, (1280.0, 820.0), Env { system_dark: true, scale: 2.0 });
         settle(&mut rt);
@@ -108,5 +115,25 @@ mod tests {
         assert!(texts(&rt).contains(&"Stopping".to_owned()));
         assert!(rt.find("core-stop-idle").is_none());
         assert!(rt.find("core-stop-now").is_some());
+    }
+    #[test]
+    fn a_newer_release_shows_with_a_link_to_its_page_until_it_is_gone() {
+        let status = |update: serde_json::Value| {
+            let mut status = json!({ "type": "core.status", "pid": 4242, "version": "0.4.2", "startedAt": 0.0, "activeTurns": 0, "clients": 1, "draining": false });
+            if !update.is_null() {
+                status["update"] = update;
+            }
+            message(status)
+        };
+        let mut rt = runtime(0, false);
+        assert!(rt.find("core-update").is_none());
+
+        get(&mut rt, status(json!({ "version": "0.5.0", "url": "https://github.com/scmmishra/comet/releases/tag/v0.5.0" })));
+        assert!(texts(&rt).contains(&"Comet 0.5.0 is out".to_owned()));
+        click(&mut rt, "core-update");
+        assert_eq!(rt.take_url_requests(), ["https://github.com/scmmishra/comet/releases/tag/v0.5.0"]);
+
+        get(&mut rt, status(serde_json::Value::Null));
+        assert!(rt.find("core-update").is_none());
     }
 }

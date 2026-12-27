@@ -22,6 +22,7 @@ export interface HelloAnswer {
   readonly welcome: Welcome
   readonly close?: { readonly code: number; readonly reason: string }
   readonly features?: readonly string[]
+  readonly appVersion?: string
 }
 
 type Hello = Extract<ClientMessage, { type: "hello" }>
@@ -46,5 +47,5 @@ export function answerHello(raw: string | undefined, { min, max, coreVersion }: 
   if (!result.ok) return { welcome: { ...versions, ok: false, reason: result.reason }, close: { code: CLOSE_INCOMPATIBLE, reason: INCOMPATIBLE } }
   const uid = typeof process.getuid === "function" ? { uid: process.getuid() } : {}
   const features = Array.isArray(message.features) ? message.features.filter((f): f is string => typeof f === "string") : []
-  return { welcome: { ...versions, ok: true, protocol: result.protocol, features: PROTOCOL_FEATURES, home: homedir(), hostname: hostname(), ...uid, instance: instanceName() }, features }
+  return { welcome: { ...versions, ok: true, protocol: result.protocol, features: PROTOCOL_FEATURES, home: homedir(), hostname: hostname(), ...uid, instance: instanceName() }, features, appVersion: message.appVersion }
 }

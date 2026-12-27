@@ -42,6 +42,24 @@ struct CometStorePagesTests {
         return (try #require(message["before"] as? String), try #require(message["reqId"] as? String))
     }
 
+    @Test func `Up and Down go on from the same prompt when older ones load or a new one arrives`() throws {
+        let store = store()
+        store.openTab("t1")
+        func shown(_ keys: [Bool]) -> [String] {
+            keys.map { back in
+                _ = store.recallPrompt(tabId: "t1", back: back)
+                return store.draft(.thread("t1")).text
+            }
+        }
+        store.handleIncoming(.sessionHistory(tabId: "t1", items: [user("u3"), user("u4")], context: nil, rows: nil, older: "u3"))
+        #expect(shown([true, true, true]) == ["u4", "u3", "u3"])
+        let sentTwice = ThreadItem.user(id: "again", text: "u3", images: [], at: nil, steered: nil, waiting: nil)
+        store.handleIncoming(.sessionOlder(tabId: "t1", before: "u3", older: nil, items: [user("u1"), user("u2"), sentTwice]))
+        #expect(shown([true, true, false, false, false]) == ["u2", "u1", "u2", "u3", "u4"])
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .item(user("u5"))))
+        #expect(shown([true, false, false, false]) == ["u3", "u4", "u5", ""])
+    }
+
     @Test func `a thread asks for its end first, then each older page in the background, until it is whole`() throws {
         let store = store()
         store.openTab("t1")

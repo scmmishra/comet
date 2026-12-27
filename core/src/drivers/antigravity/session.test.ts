@@ -12,9 +12,10 @@ import { brainFolder, modelsPath } from "./home"
 import { ModelCache } from "./models"
 import { FAKE_OPTIONS, fakeAcpAgent } from "./test-agent"
 import { CHILD_POLL_MS, HOLD_LIMIT_MS, REPLY_LIMIT_MS, SETTLE_MS, type BackgroundWork, type SilenceWatch } from "./after-prompt"
+import type { ChildTranscriptState } from "./children"
 import type { PromptCheck } from "./prompt-outcome"
 import { START_TIMEOUT_MS, type ConfigOption, type SessionUpdate } from "./protocol"
-import { AntigravitySession, CANCEL_EXIT_GRACE_MS, type AntigravityHooks } from "./session"
+import { antigravityBackground, AntigravitySession, CANCEL_EXIT_GRACE_MS, type AntigravityHooks } from "./session"
 import { acpToolReader } from "./tools"
 
 const SETTINGS: RunSettings = { agent: "antigravity", model: "claude-sonnet", effort: "low", permissionMode: "bypassPermissions" }
@@ -66,7 +67,6 @@ function start(options: Partial<DriverSessionConfig> = {}, handlers: Parameters<
       recorder?.flush()
       return store.history("antigravity", id)
     },
-    delete: async (_dir: string, id: string) => store.delete("antigravity", id),
   }
   const items = () => events.flatMap((event) => (event.kind === "item" ? [event.item] : []))
   const last = <T extends ThreadItem["type"]>(type: T) => items().findLast((item): item is Extract<ThreadItem, { type: T }> => item.type === type)
@@ -2190,4 +2190,212 @@ test("a needed sign-in is why the process ended, before its subagents stop, and 
     expect(run.last("error")?.message).toContain("exited with code 2")
     expect(run.signedOut()).toBe(1)
   }
+})
+
+const IDLE_MS = 20 * 60_000
+const exited = (agent: ReturnType<typeof fakeAcpAgent>) => {
+  const seen = { exited: false }
+  void agent.process.exited.then(() => (seen.exited = true))
+  return () => seen.exited
+}
+
+/** A session whose first turn is over, on fake time. */
+async function idleSession(parts: { readonly background?: Partial<BackgroundWork>; readonly hooks?: Partial<AntigravityHooks>; readonly updates?: readonly SessionUpdate[] }, body: (run: ReturnType<typeof start>, isClosed: () => boolean, exits: string[]) => Promise<void>) {
+  const exits: string[] = []
+  await fakeTime(async () => {
+    const run = start({ onExit: (why) => void exits.push(why) }, {}, undefined, { ...antigravityBackground, pendingReply: () => false, childrenAtWork: () => false, ...parts.background }, undefined, parts.hooks)
+    const isClosed = exited(run.agent())
+    run.session.send("Hello")
+    await land()
+    for (const update of parts.updates ?? []) run.agent().update(update)
+    run.agent().update(USAGE)
+    await land()
+    run.agent().endTurn()
+    await land()
+    await body(run, isClosed, exits)
+    run.session.close()
+  })
+}
+const wait = async (ms: number) => { jest.advanceTimersByTime(ms); await land() }
+
+test("an idle session closes agy after 20 minutes and shows nothing for it, and the next message resumes the conversation", async () => {
+  await idleSession({}, async (run, isClosed, exits) => {
+    const shown = run.events.length
+    await wait(IDLE_MS - 1)
+    expect(isClosed()).toBe(false)
+    await wait(1)
+    expect(isClosed()).toBe(true)
+    expect([run.events.length, exits, run.session.busy]).toEqual([shown, [], false])
+
+    run.agents.push(fakeAcpAgent())
+    run.session.send("Go on")
+    await land()
+    expect(run.agent().sent("session/resume")).toEqual([expect.objectContaining({ sessionId: "s1", cwd: "/repo" })])
+    expect(run.agent().sent("session/set_mode")).toEqual([{ sessionId: "s1", modeId: "never-ask" }])
+    expect(run.agent().sent("session/prompt")).toEqual([{ sessionId: "s1", prompt: [{ type: "text", text: "Go on" }] }])
+    run.agent().endTurn()
+    await land()
+    expect(run.last("result")).toMatchObject({ isError: false })
+    expect(run.ids).toEqual(["s1"])
+  })
+})
+
+test("a message starts the 20 minutes again, and a turn that runs keeps agy however long it takes", async () => {
+  await idleSession({}, async (run, isClosed) => {
+    await wait(IDLE_MS - 1)
+    run.session.send("Long work")
+    await land()
+    await wait(3 * IDLE_MS)
+    expect(isClosed()).toBe(false)
+    run.agent().endTurn()
+    await land()
+    await wait(IDLE_MS - 1)
+    expect(isClosed()).toBe(false)
+    await wait(1)
+    expect(isClosed()).toBe(true)
+  })
+})
+
+test("a session keeps agy while a command runs in the background, and waits 20 minutes again once it ends", async () => {
+  await idleSession({ updates: [command("t1", "in_progress", true)] }, async (run, isClosed) => {
+    expect(run.session.busy).toBe(false)
+    for (let i = 0; i < 6; i++) await wait(IDLE_MS)
+    expect(isClosed()).toBe(false)
+    run.agent().update(command("t1-update", "completed", true))
+    await land()
+    await wait(IDLE_MS - 1)
+    expect(isClosed()).toBe(false)
+    await wait(1)
+    expect(isClosed()).toBe(true)
+  })
+})
+
+test("a session keeps agy when its turn gave up on a command that still runs", async () => {
+  await idleSession({ updates: [command("t1", "in_progress")] }, async (run, isClosed) => {
+    expect(run.session.busy).toBe(true)
+    await wait(HOLD_LIMIT_MS)
+    expect(run.session.busy).toBe(false)
+    await wait(3 * IDLE_MS)
+    expect(isClosed()).toBe(false)
+  })
+})
+
+test("a session keeps agy while a reply waits in its inbox or a subagent works, and closes it once neither does", async () => {
+  let pending = false, works = false
+  await idleSession({ background: { pendingReply: () => pending, childrenAtWork: () => works } }, async (_run, isClosed) => {
+    pending = true
+    await wait(IDLE_MS)
+    pending = false; works = true
+    await wait(IDLE_MS)
+    expect(isClosed()).toBe(false)
+    works = false
+    await wait(IDLE_MS)
+    expect(isClosed()).toBe(true)
+  })
+})
+
+test("a session keeps agy while a command of a subagent that reported still runs, or the subagent goes on by itself", async () => {
+  let lines: ThreadItem[] = [], transcript!: ChildTranscriptState
+  const hooks: Partial<AntigravityHooks> = {
+    readChildren: () => [{ id: CHILD, description: "Auditor", status: "completed" }],
+    readChildTranscript: (_id, state) => {
+      transcript = state
+      if (!state.seq++) state.running.push({ id: "old", name: "run_command", args: {}, task: "t0", startedAt: 0 }, { id: "dev", name: "run_command", args: {}, task: "t1", startedAt: Date.now() })
+      return { items: lines.splice(0) }
+    },
+  }
+  await idleSession({ updates: [CHILD_CALL], hooks }, async (run, isClosed) => {
+    await wait(2 * IDLE_MS)
+    expect(isClosed()).toBe(false)
+    transcript.running.pop()
+    lines = [{ type: "text", id: "late", text: "The server stopped.", done: true }]
+    await wait(IDLE_MS)
+    expect(isClosed()).toBe(false)
+    expect(run.events).toContainEqual(expect.objectContaining({ kind: "subagent.items", id: CHILD, items: [expect.objectContaining({ id: "late" })] }))
+    await wait(IDLE_MS)
+    expect(isClosed()).toBe(true)
+  })
+})
+
+test("a session closes agy when its files say for longer than a turn would wait that a reply is due or a subagent works", async () => {
+  for (const [due, works, looks] of [[true, false, 1], [false, true, 2], [true, true, 2]] as const) {
+    let idle = false
+    await idleSession({ background: { pendingReply: () => idle && due, childrenAtWork: () => idle && works } }, async (_run, isClosed) => {
+      idle = true
+      for (let i = 0; i < looks; i++) await wait(IDLE_MS)
+      expect(isClosed()).toBe(false)
+      await wait(IDLE_MS)
+      expect(isClosed()).toBe(true)
+    })
+  }
+})
+
+test("a new turn starts the wait for a reply again", async () => {
+  let due = false
+  await idleSession({ background: { pendingReply: () => due } }, async (run, isClosed) => {
+    due = true
+    await wait(IDLE_MS)
+    run.agent().update(text("The reply"))
+    await land()
+    run.agent().update(USAGE)
+    await wait(SETTLE_MS + REPLY_LIMIT_MS)
+    await wait(SETTLE_MS)
+    expect(run.session.busy).toBe(false)
+    await wait(IDLE_MS)
+    expect(isClosed()).toBe(false)
+    await wait(IDLE_MS)
+    expect(isClosed()).toBe(true)
+  })
+})
+
+test("a session closes agy when a subagent's transcript never says that a command ended, and shows the command as stopped", async () => {
+  const hooks: Partial<AntigravityHooks> = {
+    readChildren: () => [{ id: CHILD, description: "Auditor", status: "completed" }],
+    readChildTranscript: (_id, state) => {
+      if (!state.seq++) state.running.push({ id: "dev", name: "run_command", args: { CommandLine: "vite" }, task: "t1", startedAt: Date.now() })
+      return { items: [] }
+    },
+  }
+  await idleSession({ updates: [CHILD_CALL], hooks }, async (run, isClosed) => {
+    await wait(IDLE_MS)
+    await wait(IDLE_MS)
+    expect(isClosed()).toBe(false)
+    await wait(IDLE_MS)
+    expect(isClosed()).toBe(true)
+    expect(run.events).toContainEqual(expect.objectContaining({ kind: "subagent.items", id: CHILD, items: [expect.objectContaining({ id: "dev", label: "Stopped vite" })] }))
+  })
+})
+
+test("a message that comes while an idle close looks for work keeps agy", async () => {
+  let release: (() => void) | undefined, hold = false
+  const hooks: Partial<AntigravityHooks> = {
+    readChildren: () => [{ id: CHILD, description: "Auditor", status: "completed" }],
+    readChildTranscript: () => (hold ? new Promise((resolve) => (release = () => resolve({ items: [] }))) : { items: [] }),
+  }
+  await idleSession({ updates: [CHILD_CALL], hooks }, async (run, isClosed) => {
+    hold = true
+    await wait(IDLE_MS)
+    expect(release).toBeDefined()
+    run.session.send("Wait")
+    release!()
+    await land()
+    expect(isClosed()).toBe(false)
+    expect(run.agent().sent("session/prompt")).toHaveLength(2)
+  })
+})
+
+test("a background command ends with the agy that ran it, so the next one can close when idle", async () => {
+  await idleSession({ updates: [command("t1", "in_progress", true)] }, async (run) => {
+    run.agent().die("crashed", 2)
+    await land()
+    expect(run.items().findLast((item) => item.id === "t1")).toMatchObject({ result: { isError: true } })
+    run.agents.push(fakeAcpAgent())
+    const isClosed = exited(run.agent())
+    run.session.send("Again")
+    await land()
+    run.agent().endTurn()
+    await land()
+    await wait(IDLE_MS)
+    expect(isClosed()).toBe(true)
+  })
 })

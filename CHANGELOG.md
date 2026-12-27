@@ -19,7 +19,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Settings → Devices now says what approving a device grants: full control of Comet on the Mac, with agents, commands, terminals and project files.
 - The iPhone app has a new design. Home lists your threads by project, and each row shows what its thread is doing. A thread folds a finished turn into “Worked for…”, as the Mac app does, shows code and diffs edge to edge, and shows the images in a message.
 - On iPhone, one sheet picks the agent, model, effort and mode. You start a thread by typing first, and can attach photos, mention files with `@` and run skills with `/`.
-- On iPhone, a thread's title opens its project: the changes with a full review, the pull request, the project's scripts to run or stop, and the session's model, mode and context.
+- On iPhone, a thread's title opens its project: the changes with a full review, the pull request, the project's commands to run or stop, and the thread's model, mode and context.
 - On iPhone, while the agent works, Send uses your default of Steer or Queue. Hold Send to pick, or swipe up on it to send the other way. A slash command always queues.
 - On iPhone, `/` offers skills anywhere in a message, as on the Mac. The `@` and `/` lists float above the composer, so the thread stays still.
 - On iPhone, a thread scrolled more than two screens up shows a button that goes back to the end. A dot on it says a new message came in.
@@ -60,6 +60,11 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On iPhone and iPad, a subagent that waits for your answer or approval shows an amber dot and “Needs you”. The thread's title counts those apart from the ones that run.
 - On iPhone and iPad, a subagent's screen shows more of it: its full title, its agent, model and effort, its role, what started it, its own worktree and branch, the task it got, the subagents it started, and its steps. A question it waits on shows in full. A tap on what started it, or on a subagent it started, opens that one.
 - A time over an hour reads in hours, such as “2 h 4 min”, and a count groups its digits, such as “1,284 tool uses”.
+- On the Mac, Settings → Core says when a new version of Comet is out, and links to its release page. Comet asks GitHub for the latest release when its core starts and then once a day, and sends nothing about you. It does not install the new version.
+- On the Mac, a click on an image in a message or a reply opens it at its full size. Scroll or pinch to zoom and move it. Escape or a click outside closes it.
+- On iPad with a keyboard, Up and Down in the message box bring back the messages you sent in the thread, as on the Mac.
+- On iPad with a keyboard, Escape twice in the message box stops the agent, as on the Mac.
+- On iPad with a keyboard, ⌘K searches your threads, as ⇧⌘O does.
 
 ### Fixed
 
@@ -132,6 +137,21 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On the Mac, a file that is opened again while it is in front shows its newest text at once. Before, it could show its old text until the turn ended.
 - When a thread is about to move into a worktree, a file its agent opens comes from that worktree. Before, it came from the old folder.
 - On iPhone and iPad, an `@` file search that got no answer is sent again after a reconnect. Before, it could say “Searching…” until you changed the text. A search that failed now says so, not “No files match”.
+- `comet --help` and `comet --version` work, also after a command, as in `comet core stop --help`. Before, they started an agent, or ran the command. `comet ~/code/repo "Fix the tests"` now opens that folder and sends the message there.
+- `comet` says so when a folder, a command or an option does not exist, and exits with an error. Before, it sent a mistyped folder to an agent as a message. One plain word, such as `comet continue`, now counts as a mistake too. `comet . continue` sends it. A command refuses words it has no use for, as in `comet plugin on demo ~/repo`, which needs `--project` before the folder.
+- After an update that waits for running work, the new core starts by itself, also when the Mac app is closed. So the iPhone and iPad app can connect again. Before, no core ran until you opened Comet or logged in again. This holds from the update after this one, since the core you update from does the restart.
+- A plugin that could not start without a setting now starts when you save the last setting it needs. Before, you had to turn it off and on again.
+- If `~/.comet/plugins.json` has a mistake in it, Settings → Plugins now says what is wrong. Before, it said “Reading the plugins…” forever. Comet never writes over the broken file. Once you fix it, the page shows your plugins again.
+- The Extensions menu now lists Antigravity's skills, and a click opens one. The `/` list says which skills belong to the project, and no longer shows the skills of another project. Antigravity's own commands, such as `/goal`, stay out of the menu.
+- Each step of a subagent that Antigravity starts now says whether it finished or failed, and holds its own output. Before, a finished command still said “Running”.
+- The output of each step of a subagent that Antigravity starts no longer shows as a message from the subagent. It shows in the step.
+- Rewinding an Antigravity thread now removes the files of the conversation it replaced. Before, they stayed on disk for good.
+- An Antigravity tab closes its process after 20 minutes without work, as a Claude Code tab does, and frees its memory. Your next message starts it again and goes on in the same conversation. Comet keeps the process while a turn, a subagent or a command in the background still runs.
+- The Mac and the iPhone and iPad apps now use the same names. Settings → Providers is now Settings → Agents. What you start, rename and delete is a thread, not a session. The project's commands are Commands, not Scripts, on iPhone and iPad too.
+- On the Mac, a Review or a file that could not load says why in its pane, with a Retry button. Before, the pane said “Loading changes…” or “Reading the file…” forever.
+- On the Mac, Settings works again after the connection to Comet's core drops while it installs or saves something. What you typed stays, so you can send it again. Before, its buttons could stay off.
+- On the Mac, if Comet's core does not start, or its version does not match the app, the window has a Retry button. Before, you had to quit Comet and open it again.
+- On the Mac, a window with no tabs has an “Open folder…” button.
 
 ## 0.7.1
 

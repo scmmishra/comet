@@ -1,5 +1,5 @@
 import { DEFAULT_MODEL, isCompactCommand, isSlashCommand, PERMISSION_MODES, PERMISSION_NAMES, type ContextReading, type ImageAttachment, type PermissionAnswer, type PermissionMode, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
-import { NULL_PRESENTER, type CometToolPresenter, type DriverHost, type DriverSession, type DriverSessionConfig, type Emit, type McpEndpoint } from "../../engine/driver"
+import { IDLE_CLOSE_MS, NULL_PRESENTER, type CometToolPresenter, type DriverHost, type DriverSession, type DriverSessionConfig, type Emit, type McpEndpoint } from "../../engine/driver"
 import { RequestBroker, type OpenRequest } from "../../engine/requests"
 import { SteerBuffer } from "../../engine/steers"
 import { Stop } from "../../engine/stopping"
@@ -7,19 +7,20 @@ import { conversationLost, errorItem, resultId, selfStartedItem, userItem } from
 import { RpcError } from "../../platform/json-rpc"
 import type { Process } from "../../platform/process"
 import { isRecord } from "../../platform/text"
-import { AfterPrompt, isOutput, opensTurn, PromptSilence, type BackgroundWork, type SilenceWatch } from "./after-prompt"
+import { AfterPrompt, HOLD_LIMIT_MS, isOutput, opensTurn, PromptSilence, REPLY_LIMIT_MS, type BackgroundWork, type SilenceWatch } from "./after-prompt"
 import { pendingReply, TranscriptUsageReader } from "./brain"
 import { AntigravitySubagents, childrenAtWork, readChildrenAsync, readChildTranscriptAsync, startsChildren, type ChildSnapshot, type ChildTranscriptDelta, type ChildTranscriptState, type MaybePromise } from "./children"
 import { removeSessionFiles } from "./home"
-import { choices, currentName, modeId, modelOption, resolvedMode, thoughtOption, type CommandCache, type ModelCache, type ResolvedMode } from "./models"
+import { choices, currentName, modeId, modelOption, resolvedMode, thoughtOption, type ModelCache, type ResolvedMode } from "./models"
 import { CANCELLED, permissionItem, permissionResponse, questionItem, questionResponse, readForm, type FormQuestions } from "./permissions"
 import { watchCompaction, watchPrompt, watchReply, type CompactionCheck, type PromptCheck, type PromptFailure } from "./prompt-outcome"
-import { AcpConnection, AUTH_REQUIRED, StartTimeout, type AvailableCommand, type ConfigOption, type ConnectOptions, type ContentBlock, type ElicitationRequest, type ElicitationResponse, type InitializeResult, type McpServer, type PermissionRequest, type PermissionResponse, type SessionNotification, type SessionParams, type StopReason } from "./protocol"
+import { AcpConnection, AUTH_REQUIRED, StartTimeout, type AvailableCommand, type ConfigOption, type ConnectOptions, type ContentBlock, type ElicitationRequest, type ElicitationResponse, type InitializeResult, type McpServer, type PermissionRequest, type PermissionResponse, type SessionNotification, type SessionParams, type StopReason, type ToolCall } from "./protocol"
 import { launchAntigravity, SIGN_IN_PROBLEM, signInLink, type Usage } from "./runtime"
+import type { CommandCache } from "./skills"
 import { allowsCometTool, antigravityTools, UpdateMapper, type ToolReader } from "./tools"
 
 export interface AntigravityHooks {
-  launch(dir: string): Process; readonly connect: ConnectOptions; loaded?(process: Process): Promise<void>
+  launch(dir: string): Process; readonly connect: ConnectOptions; loaded?(process: Process): Promise<void>; exiting?(sessionId: string, exited: Promise<unknown>): void
   modeId(mode: PermissionMode): string; resolveMode?(mode: PermissionMode): ResolvedMode; readonly tools: ToolReader
   instructionsMeta?(agent: InitializeResult, instructions: string): Readonly<Record<string, unknown>> | undefined
   isQuestion?(request: PermissionRequest): boolean; readForm?(request: ElicitationRequest): FormQuestions | undefined
@@ -40,8 +41,10 @@ const UNFINISHED_STOPS: Partial<Record<StopReason, string>> = {
   max_tokens: "The agent stopped because its reply reached the output token limit.",
   max_turn_requests: "The agent stopped because it reached its request limit for this turn.",
 }
+const runsOn = (call: ToolCall) => SCHEDULE_TITLES.has(call.title ?? "") || call.kind === "execute"
 export const antigravityBackground: BackgroundWork = {
-  outlivesPrompt: (call) => SCHEDULE_TITLES.has(call.title ?? "") || (call.kind === "execute" && !(isRecord(call.rawInput) && call.rawInput.IsDaemon === true)),
+  outlivesPrompt: (call) => runsOn(call) && !(call.kind === "execute" && isRecord(call.rawInput) && call.rawInput.IsDaemon === true),
+  runsOn,
   endsReply: (update) => update.sessionUpdate === "usage_update",
   pendingReply, startsChildren, childrenAtWork,
 }
@@ -60,7 +63,7 @@ export const antigravityHooks = (host: DriverHost, models: ModelCache, usage: Pi
   learn: (opts, opened) => host.publish({ models: models.learn(opts, opened) }),
   modelName: models.name,
   learnModes: (modes) => host.publish({ models: models.learnModes(modes) }),
-  learnCommands: (dir, available) => commands?.learn(dir, available),
+  learnCommands: (dir, available) => void commands?.learn(dir, available).catch(() => undefined),
 })
 
 interface Live { readonly connection: AcpConnection; readonly sessionId: string; mode?: string }
@@ -84,11 +87,12 @@ export class AntigravitySession implements DriverSession {
   private turn?: Turn; private nextCheck?: PromptCheck; private commands?: ReadonlySet<string>; private defaultModel?: string
   private instruct: boolean; private metaInstructed = false; private signInProblem?: string; private exitReason?: string; private closed = false; private contextGen = 0
   private applying?: Promise<void>; private applyDirty = false
+  private readonly commandsRunning = new Set<string>(); private readonly claims = new Map<string, number>(); private idleTimer?: ReturnType<typeof setTimeout>
   private transcriptUsage?: { readonly sessionId: string; readonly reader: TranscriptUsageReader }
 
   constructor(private readonly dir: string, private readonly emit: Emit, private readonly options: DriverSessionConfig, private readonly hooks: AntigravityHooks, presenter: CometToolPresenter = NULL_PRESENTER) {
     this.mapper = new UpdateMapper(dir, hooks.tools, presenter); this.stop = new Stop(emit); this.requests = new RequestBroker(emit)
-    this.subagents = new AntigravitySubagents(emit, (id) => hooks.readChildren?.(id), (id, state) => hooks.readChildTranscript?.(id, state) ?? { items: [] }, hooks.childPollMs)
+    this.subagents = new AntigravitySubagents((event) => { emit(event); this.waitIdle() }, (id) => hooks.readChildren?.(id), (id, state) => hooks.readChildTranscript?.(id, state) ?? { items: [] }, hooks.childPollMs)
     this.sessionId = options.resume; this.settings = options.settings; this.instruct = !options.resume && !!options.tools
   }
 
@@ -119,11 +123,45 @@ export class AntigravitySession implements DriverSession {
   answerQuestion(id: string, answers: Readonly<Record<string, string>> | undefined) { this.requests.answerQuestion(id, answers, (o, a) => o.reply?.(a), () => this.answered()) }
   close() {
     if (this.closed) return
-    this.closed = true
-    const ephemeralId = this.options.ephemeral ? this.sessionId : undefined, exited = this.process?.exited
+    this.closed = true; clearTimeout(this.idleTimer)
+    const ephemeralId = this.options.ephemeral ? this.sessionId : undefined, { process } = this
     this.turn?.steers.returnToQueue(); this.clearTurn()
-    this.requests.settleAll((r) => r.cancelled); this.subagents.stopRunning(); this.mapper.clearClosed(); this.process?.close()
-    if (ephemeralId) void Promise.resolve(exited).then(() => removeSessionFiles(ephemeralId)).catch(() => undefined)
+    this.requests.settleAll((r) => r.cancelled); this.subagents.stopRunning(); this.mapper.clearClosed(); this.release(); process?.close()
+    if (ephemeralId) void Promise.resolve(process?.exited).then(() => removeSessionFiles(ephemeralId)).catch(() => undefined)
+  }
+
+  private get idle() { return !!this.live && !this.turn && !this.subagents.running }
+  private waitIdle() { this.claims.clear(); this.countIdle() }
+  private countIdle() { clearTimeout(this.idleTimer); if (this.idle) this.idleTimer = setTimeout(() => { if (this.idle) void this.closeIdle(this.live!) }, IDLE_CLOSE_MS) }
+  private async closeIdle(live: Live) {
+    if (await this.worksOn(live).catch(() => true)) return this.countIdle()
+    if (this.live !== live || !this.idle) return
+    this.release(); live.connection.close(); this.subagents.stopRunning()
+  }
+  // agy's files can go on saying that it works, so a claim of theirs holds agy no longer than it would hold a turn.
+  // It counts the checks and not the clock, which runs on while the Mac sleeps.
+  private claimed(claim: "reply" | "children", says: boolean, limitMs: number) {
+    if (!says) { this.claims.delete(claim); return false }
+    const heldMs = this.claims.get(claim) ?? 0
+    this.claims.set(claim, heldMs + IDLE_CLOSE_MS)
+    return heldMs < limitMs
+  }
+  // What agy still has to do with no turn open. A command that Comet saw start holds agy until it ends.
+  private async worksOn({ sessionId }: Live) {
+    const { background } = this.hooks
+    const replyDue = this.claimed("reply", !!background?.pendingReply?.(sessionId), REPLY_LIMIT_MS)
+    const childrenWork = this.claimed("children", this.subagents.commandsRun || !!background?.childrenAtWork?.(sessionId), HOLD_LIMIT_MS)
+    return this.commandsRunning.size > 0 || replyDue || childrenWork || (await this.subagents.worked())
+  }
+  // A turn may end while a command it started still runs, and the thread then may show the command as failed.
+  private noteCommand(call: ToolCall) {
+    if (call.status === "completed" || call.status === "failed") this.commandsRunning.delete(call.toolCallId)
+    else if (call.status === "in_progress" && this.hooks.background?.runsOn?.(call)) this.commandsRunning.add(call.toolCallId)
+  }
+  /** Lets the process go. What ends it from here on is no news. */
+  private release() {
+    if (this.process && this.sessionId) this.hooks.exiting?.(this.sessionId, this.process.exited)
+    this.process = this.live = this.starting = this.commands = undefined; this.metaInstructed = false; this.commandsRunning.clear()
   }
 
   private emitItem(item: ThreadItem) { this.emit({ kind: "item", item }) }
@@ -198,6 +236,7 @@ export class AntigravitySession implements DriverSession {
 
   private async start(): Promise<Live> {
     const process = (this.process = this.hooks.launch(this.dir))
+    this.subagents.processStartedAt = Date.now()
     this.signInProblem = this.exitReason = undefined
     let replaying = false, gone: Error | undefined
     const checkOpen = () => { if (this.closed || gone) throw gone ?? new Error("The session was closed.") }
@@ -232,12 +271,13 @@ export class AntigravitySession implements DriverSession {
 
   private ended(process: Process, error: Error) {
     if (this.process !== process) return
-    this.live = this.starting = this.commands = undefined; this.metaInstructed = false
+    this.release()
     const why = this.exitReason ?? error.message
     this.exitReason = undefined
     this.options.onExit?.(why)
     this.requests.settleAll((r) => r.cancelled); this.subagents.stopRunning()
-    if (this.turn && !this.turn.prompting) this.fail(this.turn, error)
+    if (!this.turn) { this.emitAll(this.mapper.endTools("failed")); this.mapper.clearClosed() }
+    else if (!this.turn.prompting) this.fail(this.turn, error)
   }
 
   private syncSettings(live: Live): Promise<void> {
@@ -309,10 +349,11 @@ export class AntigravitySession implements DriverSession {
       } else this.emit(event)
     }
     if ((update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") && this.live) {
-      const call = this.mapper.call(update.toolCallId); if (call) this.subagents.onToolCall(call, this.live.sessionId)
+      const call = this.mapper.call(update.toolCallId)
+      if (call) { this.noteCommand(call); this.subagents.onToolCall(call, this.live.sessionId) }
     }
     const turn = this.turn
-    if (!turn) return
+    if (!turn) return this.waitIdle()
     if (isOutput(update)) turn.producedOutput = true
     turn.after?.take(update, turn.prompting)
     const endsReply = this.hooks.background?.endsReply(update)
@@ -428,7 +469,7 @@ export class AntigravitySession implements DriverSession {
     this.clearTurn()
     this.mapper.clearClosed()
     if (turn.after) this.nextCheck = this.live ? this.hooks.watchPrompt?.(this.live.sessionId) : undefined
-    this.emit({ kind: "status", busy: false })
+    this.emit({ kind: "status", busy: false }); this.waitIdle()
   }
   private async emitContext(reading: ContextReading) {
     const gen = ++this.contextGen

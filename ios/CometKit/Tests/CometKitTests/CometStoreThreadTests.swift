@@ -991,4 +991,108 @@ struct CometStoreThreadTests {
         #expect(store.spaceForBranch(of: tab) == nil)
         #expect(store.status(for: tab) == .idle(branch: "feature", changes: nil))
     }
+
+    private func sent(_ store: CometStore, _ texts: [String]) {
+        store.handleIncoming(.sessionHistory(tabId: "t1", items: texts.enumerated().map { .user(id: "u\($0)", text: $1, images: [], at: nil, steered: nil, waiting: nil) } + [
+            .selfStarted(id: "s", text: "A background command ended.", at: nil),
+            .taskReport(id: "r", text: "Comet: The Codex subagent “Fix it” finished."),
+        ], context: nil, rows: nil))
+    }
+
+    private func shown(_ store: CometStore, _ keys: [Bool]) -> [String] {
+        keys.map { back in
+            _ = store.recallPrompt(tabId: "t1", back: back)
+            return store.draft(.thread("t1")).text
+        }
+    }
+
+    @Test func `Up and Down walk the prompts sent in the thread, as on the Mac`() throws {
+        let store = try store()
+        sent(store, ["Fix it", "Add tests", "Add tests"])
+        #expect(shown(store, [true, true, true, false, false]) == ["Add tests", "Fix it", "Fix it", "Add tests", ""])
+        #expect(!store.recallPrompt(tabId: "t1", back: false), "past the last one, Down is the field's")
+        #expect(!store.recallPrompt(tabId: "t2", back: true), "a thread with no prompts")
+    }
+
+    @Test func `a prompt never takes the place of words or an image the user added`() throws {
+        let store = try store()
+        sent(store, ["Fix it", "Add tests"])
+        store.drafts["t1"] = ComposerDraft(text: "Draft")
+        #expect(shown(store, [true]) == ["Draft"])
+        store.drafts["t1"] = ComposerDraft(images: [DraftImage(attachment: ImageAttachment(mediaType: "image/png", data: "iVBORw=="))])
+        #expect(shown(store, [true]) == [""])
+        store.drafts["t1"] = ComposerDraft()
+        #expect(shown(store, [true]) == ["Add tests"])
+        store.drafts["t1"]?.text += " now"
+        #expect(shown(store, [true, false]) == ["Add tests now", "Add tests now"], "typing ends the walk")
+    }
+
+    @Test func `in a prompt of several lines the arrows move the caret until its first or last line`() throws {
+        let store = try store()
+        sent(store, ["Fix it", "One\nTwo"])
+        _ = store.recallPrompt(tabId: "t1", back: true)
+        #expect(store.draft(.thread("t1")).caret == 7)
+        #expect(!store.recallPrompt(tabId: "t1", back: true))
+        store.drafts["t1"]?.caret = 2
+        #expect(!store.recallPrompt(tabId: "t1", back: false))
+        #expect(shown(store, [true]) == ["Fix it"])
+    }
+
+    @Test func `a prompt that reads as a command or a mention opens no list`() throws {
+        let store = try store()
+        sent(store, ["Look at @src/app.ts", "/review"])
+        for _ in 0..<2 {
+            _ = store.recallPrompt(tabId: "t1", back: true)
+            #expect(store.draft(.thread("t1")).trigger == nil)
+        }
+        #expect(store.draft(.thread("t1")).tokenRanges.count == 1)
+    }
+
+    private func working(_ store: CometStore) throws {
+        store.sentForTesting = []
+        let mac = PairedMac(deviceId: "d", deviceName: "iPad", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s")
+        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me", features: []))
+        for id in ["t1", "t2"] {
+            store.handleIncoming(.sessionEvent(tabId: id, event: .status(busy: true, canStop: true)))
+        }
+        store.sentForTesting = []
+    }
+
+    private func stops(_ store: CometStore) -> Int {
+        (store.sentForTesting ?? []).count { $0.contains("session.interrupt") }
+    }
+
+    @Test func `Escape twice stops the agent, and the first press says so`() throws {
+        let store = try store()
+        try working(store)
+        let start = ContinuousClock.now
+        #expect(store.pressEscape(tabId: "t1", at: start))
+        #expect(stops(store) == 0)
+        #expect(store.notice?.message == "Press Esc again to stop Claude Code.")
+        #expect(store.pressEscape(tabId: "t1", at: start + .seconds(1)))
+        #expect(stops(store) == 1)
+        #expect(store.pressEscape(tabId: "t1", at: start + .seconds(1.1)))
+        #expect(stops(store) == 1, "a third press starts over")
+    }
+
+    @Test func `a second Escape that is late, or in another thread, stops nothing`() throws {
+        let store = try store()
+        try working(store)
+        let start = ContinuousClock.now
+        #expect(store.pressEscape(tabId: "t1", at: start))
+        #expect(store.pressEscape(tabId: "t1", at: start + .seconds(1.5)))
+        #expect(store.pressEscape(tabId: "t2", at: start + .seconds(2)))
+        #expect(stops(store) == 0)
+    }
+
+    @Test func `Escape stays with the field while nothing works`() throws {
+        let store = try store()
+        try working(store)
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .status(busy: false, canStop: false)))
+        #expect(!store.pressEscape(tabId: "t1"))
+        #expect(store.notice == nil)
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .status(busy: false, canStop: true)))
+        #expect(store.pressEscape(tabId: "t1"))
+        #expect(store.notice?.message == "Press Esc again to stop the subagents.")
+    }
 }

@@ -1,6 +1,6 @@
 import { beforeEach, expect, test } from "bun:test"
 import type { CoreMessage } from "@comet/protocol"
-import { lstatSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
+import { lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, until, useTempHome } from "../test-support"
 import { pluginManager } from "./manage"
@@ -158,7 +158,7 @@ test("answers a list at once, then sends it again when a check finds an update",
   expect((broadcast[0] as Extract<CoreMessage, { type: "plugins" }>).plugins[0]!.update).toMatch(/^[0-9a-f]{7}$/)
 }, 60_000)
 
-test("keeps processing later plugin actions after after() fails on corrupt plugins.json, and blocks bad names over the socket", async () => {
+test("says what is wrong with a corrupt plugins.json and never writes over it, then works again once it is fixed, and blocks bad names over the socket", async () => {
   mkdirSync(join(process.env.COMET_HOME!, "plugins", "demo"), { recursive: true })
   writeFileSync(join(process.env.COMET_HOME!, "plugins", "demo", "package.json"), JSON.stringify({ comet: { name: "demo", api: "^0.2.0" } }))
   writeFileSync(join(process.env.COMET_HOME!, "plugins", "demo", "index.tsx"), "export default 1\n")
@@ -170,9 +170,21 @@ test("keeps processing later plugin actions after after() fails on corrupt plugi
   const sent: CoreMessage[] = [], hear = (message: CoreMessage) => void sent.push(message)
   const manager = pluginManager(hear)
 
-  writeFileSync(join(process.env.COMET_HOME!, "plugins.json"), "{ not json")
+  const file = join(process.env.COMET_HOME!, "plugins.json"), broken = '{ "everywhere": ["demo"], // on\n'
+  writeFileSync(file, broken)
+  const listing = { type: "plugins", plugins: [], problem: `${file} is not valid JSON, so no plugin is on.` } as const
+  const replied: CoreMessage[] = []
+  manager.list((message) => replied.push(message))
+  expect(replied).toEqual([listing])
   await manager.toggle("demo", true, undefined, hear)
-  expect(sent.filter((m) => m.type === "error")).toHaveLength(2)
+  await manager.toggle("demo", false, undefined, hear)
+  expect(sent).toEqual([
+    { type: "error", message: "Comet could not turn demo on", detail: listing.problem },
+    listing,
+    { type: "error", message: "Comet could not turn demo off", detail: listing.problem },
+    listing,
+  ])
+  expect(readFileSync(file, "utf8")).toBe(broken)
 
   writeFileSync(join(process.env.COMET_HOME!, "plugins.json"), JSON.stringify({ everywhere: [] }))
   sent.length = 0

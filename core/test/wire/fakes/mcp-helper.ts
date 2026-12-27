@@ -19,6 +19,7 @@ export type PromptDirective =
   | { readonly kind: "speed" }
   | { readonly kind: "reroute" }
   | { readonly kind: "sign-out" }
+  | { readonly kind: "subagent" }
   | { readonly kind: "echo" }
 
 export function parsePromptInput(raw: string): {
@@ -64,6 +65,9 @@ export function parsePromptInput(raw: string): {
   }
   if (userText === "[sign-out]") {
     return { userText, hasContext, hasHandoff, directive: { kind: "sign-out" } }
+  }
+  if (userText === "[subagent]") {
+    return { userText, hasContext, hasHandoff, directive: { kind: "subagent" } }
   }
   if (userText === "[fail]") {
     return { userText, hasContext, hasHandoff, directive: { kind: "fail" } }

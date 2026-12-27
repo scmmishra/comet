@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import type { Subagent, ThreadEvent, ThreadItem } from "@comet/protocol"
+import { until } from "../../test-support"
 import { AntigravitySubagents, type ChildSnapshot, type ChildTranscriptState } from "./children"
 
 let active: AntigravitySubagents[] = []
@@ -124,6 +125,68 @@ test("polls active subagents automatically until none remain running and stopRun
   h.subagents.stopRunning(90)
   expect(h.subagents.running).toBe(false)
   expect(h.byId(child2)).toMatchObject({ status: "stopped", endedAt: 90 })
+})
+
+test("ends the steps a subagent left open as it ends", () => {
+  const steps = (status: "completed" | "stopped" | "session closed" | "completed, then session closed" | "completed, then stopped") => {
+    const childId = "0b1f8d3e-6666-4a5b-8c7d-000000000001"
+    const h = harness({
+      children: [{ id: childId, description: "Worker", status: "running" }],
+      transcript: (_id, state) => {
+        if (!state.seq) {
+          state.waiting.push({ id: `c${++state.seq}`, name: "run_command", args: { CommandLine: "eslint" } })
+          state.running.push({ id: `c${++state.seq}`, name: "run_command", args: { CommandLine: "vite" }, task: "t1", startedAt: 150 })
+        }
+        return { items: [] }
+      },
+    })
+    h.subagents.sync("root-1", 100)
+    if (status === "session closed") h.subagents.stopRunning(200)
+    else {
+      h.setChildren([{ id: childId, description: "Worker", status: status === "stopped" ? status : "completed" }])
+      h.subagents.sync("root-1", 200)
+      if (status.endsWith("closed")) h.subagents.stopRunning(300)
+      if (status.endsWith("then stopped")) {
+        h.setChildren([{ id: childId, description: "Worker", status: "stopped" }])
+        h.subagents.sync("root-1", 300)
+      }
+    }
+    return h.byId(childId)?.items.flatMap((item) => (item.type === "tool" ? [item.label] : []))
+  }
+  expect(steps("completed")).toEqual(["Ran eslint"])
+  expect(steps("completed, then session closed")).toEqual(["Ran eslint", "Stopped vite"])
+  expect(steps("completed, then stopped")).toEqual(["Ran eslint", "Stopped vite"])
+  expect(steps("stopped")).toEqual(["Stopped eslint", "Stopped vite"])
+  expect(steps("session closed")).toEqual(["Stopped eslint", "Stopped vite"])
+})
+
+test("follows a command that a subagent left running after it reported, until it ends", async () => {
+  const childId = "0b1f8d3e-7777-4a5b-8c7d-000000000001", dev = { id: "dev", name: "run_command", args: { CommandLine: "vite" }, task: "t1", startedAt: 150 }
+  const old = { ...dev, id: "old", task: "t0", startedAt: 50 }
+  let ended = false, reads = 0
+  const h = harness({
+    children: [{ id: childId, description: "Worker", status: "completed" }],
+    transcript: (_id, state) => {
+      reads++
+      if (!state.seq++) state.running.push(old, dev)
+      if (!ended || !state.running.length) return { items: [] }
+      state.running = []
+      return { items: [{ type: "tool", id: "dev", name: "Bash", kind: "command", summary: "vite", label: "Ran vite", result: { output: "", isError: false } }] }
+    },
+    pollMs: 5,
+  })
+  h.subagents.processStartedAt = 100
+  h.subagents.sync("root-1", 200)
+  const labels = () => h.byId(childId)?.items.flatMap((item) => (item.type === "tool" ? [item.label] : []))
+  expect(labels()).toEqual(["Stopped vite"])
+  expect(h.subagents.commandsRun).toBe(true)
+  ended = true
+  await until(() => labels()?.length === 2)
+  expect(labels()).toEqual(["Stopped vite", "Ran vite"])
+  const settled = reads
+  await Bun.sleep(25)
+  expect(reads).toBe(settled)
+  expect([h.subagents.commandsRun, await h.subagents.worked()]).toEqual([false, false])
 })
 
 test("consumes pending launch metadata when tool_call_update delivers conversationId so sibling children stay isolated", () => {

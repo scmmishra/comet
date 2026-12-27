@@ -1,7 +1,9 @@
 use crate::ids;
 use crate::protocol::{CommandInfo, TabInfo};
 
-pub const NEW_TAB_TITLE: &str = "New session";
+pub const NEW_TAB_TITLE: &str = "New thread";
+// The title an older Comet saved, and an iPhone app of that time still sends.
+const OLD_NEW_TAB_TITLE: &str = "New session";
 const TITLE_LENGTH: usize = 40;
 pub const NUMBERED_TABS: usize = 9;
 
@@ -10,7 +12,7 @@ pub fn tab_number(index: usize) -> Option<usize> {
 }
 
 pub fn is_untitled(tab: &TabInfo) -> bool {
-    tab.title == NEW_TAB_TITLE
+    [NEW_TAB_TITLE, OLD_NEW_TAB_TITLE].contains(&tab.title.as_str())
 }
 
 #[derive(Clone, Debug, PartialEq)]

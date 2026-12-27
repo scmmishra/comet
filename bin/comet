@@ -1,12 +1,6 @@
 #!/bin/bash
-# Opens Comet in a new tab:
-#   comet                  this folder, on the new session page
-#   comet ~/code/repo      that folder, when the one argument is a folder
-#   comet "What's up"      this folder, and sends the prompt on the default agent and model
-# It opens the link comet://open?dir=<folder>, which the system hands to the running Comet, or to the
-# one it starts. `comet plugin …` manages plugins, `comet restore …` undoes a file restore and `comet core …`
-# runs the core, instead, with the core's CLI. None of them opens the window.
-# `mise run install` installs Comet. Comet links the copy inside Comet.app into ~/.local/bin as `comet` when it starts.
+# Runs Comet's command line, which `comet --help` describes. `core/src/cli.ts` is the whole of it: this only finds
+# the app that carries it. Comet links the copy inside Comet.app into ~/.local/bin as `comet` when it starts.
 set -euo pipefail
 # The copy inside Comet.app serves that app. The repo's copy serves the installed Comet.
 self="$(readlink -f "$0")"
@@ -18,28 +12,5 @@ if [ ! -d "$app" ]; then
   echo "Comet is not installed. Run \`mise run install\` in the Comet repo." >&2
   exit 1
 fi
-if [ "${1:-}" = "plugin" ] || [ "${1:-}" = "restore" ] || [ "${1:-}" = "core" ]; then
-  # The app carries the compiled CLI and the Bun that runs it, as `scripts/stage-core.sh` lays them out.
-  exec "$app/Contents/Resources/bun" --aot-program-file "$app/Contents/Resources/core/cli.aot" "$@"
-fi
-if [ $# -eq 1 ] && [ -d "$1" ]; then
-  folder="$(cd "$1" && pwd)"
-  prompt=""
-else
-  folder="$(pwd)"
-  prompt="$*"
-fi
-# Every byte but unreserved ones and slashes is escaped, so any folder name survives the link.
-escaped="$(printf '%s' "$folder" | perl -pe 's/([^A-Za-z0-9\/._~-])/sprintf("%%%02X", ord($1))/ge')"
-link="comet://open?dir=$escaped"
-if [ -n "$prompt" ]; then
-  # Any web page can open a Comet link, so the prompt goes in a file only this user can write, and the
-  # link names the file. Comet sends only a prompt it finds there (native/src/opening.rs).
-  launch="$HOME/.comet/launch"
-  mkdir -p "$launch"
-  id="$(uuidgen | tr '[:upper:]' '[:lower:]')"
-  (umask 077 && printf '%s' "$prompt" > "$launch/$id.txt")
-  link="$link&prompt=$id"
-fi
-# -a names the installed app, so another Comet.app on the Mac, such as a build in dist, never takes the link.
-exec open -a "$app" "$link"
+# The app carries the compiled CLI and the Bun that runs it, as `scripts/stage-core.sh` lays them out.
+exec "$app/Contents/Resources/bun" --aot-program-file "$app/Contents/Resources/core/cli.aot" "$@"

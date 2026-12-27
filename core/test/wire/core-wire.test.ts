@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { encodePtyInput, encodePtyTaken, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
-import { statSync } from "node:fs"
+import { existsSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { startWireWorld, type WireTestWorld } from "./harness"
 
@@ -389,6 +389,69 @@ describe("Wire Protocol v2 black-box suite", () => {
     expect(agy()).toMatchObject({ state: "signed-out" })
     expect(agy()?.usage ?? undefined).toBeUndefined()
   }, 15_000)
+
+  test("Journey 7g: an Antigravity skill has its file and shows only in its project", async () => {
+    world = await startWireWorld()
+    world.writeRepoFile(".agents/skills/ship/SKILL.md", "---\nname: ship\ndescription: Ships it\n---\n")
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir, agent: "antigravity" })], active: "t1" })
+    await client.runTurn("t1", "Hello agy")
+    await client.waitFor(() => existsSync(join(world!.cometHome, "agents", "antigravity", "shared-commands.json")), 5000, "the saved commands")
+
+    const skillsOf = (project: string) => {
+      client.send({ type: "project.get", project, part: "skills" })
+      return client.waitFor(() => client.received.flatMap((m) => (m.type === "project" && m.project === project && m.part === "skills" ? [m.value.antigravity] : [])).at(-1), 8000, "the skills")
+    }
+    const goal = { name: "goal", description: "Runs goal", builtin: true, ownProject: false, group: "Antigravity" }
+    const path = join(world.repoDir, ".agents", "skills", "ship", "SKILL.md")
+    expect(await skillsOf(world.repoDir)).toEqual([goal, { name: "ship", description: "Runs ship", path, ownProject: true, group: "Project" }])
+    expect(await skillsOf(world.home)).toEqual([goal])
+  }, 15_000)
+
+  test("Journey 7h: each step of Antigravity's own subagent says how it ended, with its output, and only its own words show as messages", async () => {
+    world = await startWireWorld()
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir, agent: "antigravity" })], active: "t1" })
+    await client.runTurn("t1", "[subagent]")
+    const subagent = await client.waitFor(() => [...client.tab("t1").subagents.values()].find((s) => s.status === "completed"), 8000, "the subagent's end")
+    expect(subagent.items.flatMap((item) => (item.type === "tool" ? [[item.label, item.result]] : []))).toEqual([
+      ["Read /repo/a.ts", { output: "export const a = 1", isError: false }],
+      ["Failed bun", { output: "Command exited with code 1.\n\nCommand output:\n1 fail", isError: true }],
+    ])
+    expect(subagent.items.flatMap((item) => (item.type === "text" ? [item.text] : []))).toEqual(["One test fails."])
+  }, 15_000)
+
+  test("Journey 7i: rewinding an Antigravity thread removes the files of the conversation it replaced, and no others", async () => {
+    world = await startWireWorld()
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+    client.send({ type: "tabs.save", tabs: ["t1", "t2"].map((id) => tab({ id, project: world!.repoDir, agent: "antigravity" })), active: "t1" })
+    const filesOf = (sessionId: string) => join(world!.cometHome, "agents", "antigravity", "home", "antigravity-acp", "brain", sessionId)
+    await client.runTurn("t2", "Another thread")
+    await client.runTurn("t1", "One")
+    await client.runTurn("t1", "Two")
+    const [first, other] = [client.tab("t1").sessionId!, client.tab("t2").sessionId!]
+    expect([first, other].map((id) => existsSync(filesOf(id)))).toEqual([true, true])
+
+    const rewindTo = async (index: number) => {
+      const count = client.rewound.length
+      client.send({ type: "thread.rewind", tabId: "t1", messageId: userMessages(client.tab("t1").items)[index]!.id, restoreFiles: false })
+      await client.waitFor(() => client.rewound.length > count, 8000, "the rewind")
+    }
+    await rewindTo(1)
+    await client.waitFor(() => !existsSync(filesOf(first)), 5000, "the replaced files to go")
+    await client.runTurn("t1", "Two again")
+    const second = client.tab("t1").sessionId!
+    expect(second).not.toBe(first)
+    expect(existsSync(filesOf(second))).toBe(true)
+
+    await rewindTo(0)
+    await client.waitFor(() => !existsSync(filesOf(second)), 5000, "the files of the emptied thread to go")
+    expect(existsSync(filesOf(other))).toBe(true)
+    expect(client.errors).toEqual([])
+  }, 20_000)
 
   test("Journey 8: exchanges binary PTY frames with a live terminal session", async () => {
     world = await startWireWorld()

@@ -11,7 +11,7 @@ use crate::tabs::NeedsFolder;
 use crate::workspace::{Place, Workspace};
 use rune::{Color, Cx, El, Tx, col, row, text};
 use std::time::Duration;
-use rune_kit::CopyButtonState;
+use rune_kit::{ButtonVariant, CopyButtonState};
 use rune_kit::shell::WindowTitlebar;
 
 pub const TITLEBAR_HEIGHT: f32 = 44.0;
@@ -93,6 +93,7 @@ pub struct Comet {
     pub projects: crate::projects::Projects,
     pub start: crate::start_screen::Start,
     pub images: crate::images::Images,
+    pub viewer: crate::image_viewer::ImageViewer,
     pub panel: crate::panel::Panel,
     pub terminals: crate::terminal_view::Terminals,
     pub copied: Copied,
@@ -124,7 +125,8 @@ pub struct Comet {
     pub window_frame: crate::window_frame::WindowFrame,
     pub core_info: Option<crate::protocol::CoreInfo>,
     pub core_status: Option<crate::protocol::CoreStatus>,
-    connected_once: bool,
+    // What the app asked before the last connection ended, or failed to start, is gone.
+    asks_lost: bool,
     pending_launches: Vec<(String, String)>,
     req_seq: u64,
 }
@@ -150,6 +152,7 @@ impl Comet {
             projects: Default::default(),
             start: Default::default(),
             images: Default::default(),
+            viewer: Default::default(),
             panel: Default::default(),
             terminals: Default::default(),
             copied: Default::default(),
@@ -181,7 +184,7 @@ impl Comet {
             window_frame: Default::default(),
             core_info: Default::default(),
             core_status: Default::default(),
-            connected_once: Default::default(),
+            asks_lost: Default::default(),
             pending_launches: Default::default(),
             req_seq: Default::default(),
         };
@@ -190,13 +193,12 @@ impl Comet {
     }
 
     fn connected(&mut self, info: crate::protocol::CoreInfo) {
-        let reconnected = std::mem::replace(&mut self.connected_once, true);
         self.core_info = Some(info);
         self.status = CoreState::Ready;
         for (dir, id) in std::mem::take(&mut self.pending_launches) {
             self.consume_launch(dir, id);
         }
-        if reconnected {
+        if std::mem::take(&mut self.asks_lost) {
             self.resync();
         }
     }
@@ -213,15 +215,11 @@ impl Comet {
         self.worktrees.forget_moves();
         self.plugins.forget_asked();
         self.forget_subagent_load();
-        self.resync_settings();
         self.start.forget_read();
         self.resync_folder_picker();
         self.sync_panel();
         self.sync_start();
-        self.settings.devices.state = None;
-        if self.workspace.settings_page.as_deref() == Some("devices") {
-            self.tell(ClientMessage::DevicesGet);
-        }
+        self.resync_settings();
         self.tell(ClientMessage::AgentsGet);
     }
 
@@ -238,14 +236,10 @@ impl Comet {
         self.core.start_again();
     }
 
-    fn core_stopped(&mut self) {
-        self.status = CoreState::Stopped;
+    fn core_away(&mut self, status: CoreState) {
+        self.status = status;
         self.core_status = None;
-        self.workspace.awaiting_core_tabs = true;
-    }
-
-    fn core_reconnecting(&mut self, reason: String, attempt: u32) {
-        self.status = CoreState::Reconnecting { reason, attempt };
+        self.asks_lost = true;
         self.workspace.awaiting_core_tabs = true;
     }
 
@@ -277,10 +271,10 @@ impl Comet {
     pub fn receive(&mut self, event: Event) -> Result<(), NeedsFolder> {
         match event {
             Event::Ready(info) => self.connected(info),
-            Event::Incompatible(reason) => self.status = CoreState::Incompatible(reason),
-            Event::Failed(reason) => self.status = CoreState::Failed(reason),
-            Event::Reconnecting { reason, attempt } => self.core_reconnecting(reason, attempt),
-            Event::Stopped => self.core_stopped(),
+            Event::Incompatible(reason) => self.core_away(CoreState::Incompatible(reason)),
+            Event::Failed(reason) => self.core_away(CoreState::Failed(reason)),
+            Event::Reconnecting { reason, attempt } => self.core_away(CoreState::Reconnecting { reason, attempt }),
+            Event::Stopped => self.core_away(CoreState::Stopped),
             Event::Message(message) => return self.apply_batch(vec![message], None).1,
             Event::Batch(messages) => return self.apply_batch(messages, None).1,
         }
@@ -289,28 +283,12 @@ impl Comet {
 
     pub fn receive_if(&mut self, event: Event, tx: &mut Tx) -> bool {
         match event {
-            Event::Ready(info) => {
-                self.connected(info);
-                true
-            }
-            Event::Incompatible(reason) => {
-                self.status = CoreState::Incompatible(reason);
-                true
-            }
-            Event::Failed(reason) => {
-                self.status = CoreState::Failed(reason);
-                true
-            }
-            Event::Reconnecting { reason, attempt } => {
-                self.core_reconnecting(reason, attempt);
-                true
-            }
-            Event::Stopped => {
-                self.core_stopped();
-                true
-            }
             Event::Message(message) => self.apply_batch(vec![message], Some(tx)).0,
             Event::Batch(messages) => self.apply_batch(messages, Some(tx)).0,
+            event => {
+                let _ = self.receive(event);
+                true
+            }
         }
     }
 
@@ -369,6 +347,7 @@ impl Comet {
         self.plugins.forget_tab(id);
         self.panel.forget_tab(id);
         self.drafts.tab_closed(id);
+        self.close_image_of(id);
     }
 
     fn keep_threads(&mut self) {
@@ -596,7 +575,7 @@ impl Comet {
                 if let Some(id) = req_id.as_deref() {
                     self.drafts.fail_file_search(id);
                     self.fail_palette_files(id);
-                    self.fail_panel_req(id);
+                    self.fail_panel_req(id, &message);
                     self.fail_worktree_check(id);
                     self.fail_setups_req(id);
                     self.settle_setting(id, false);
@@ -607,7 +586,7 @@ impl Comet {
             }
             CoreMessage::Done { req_id } => self.settle_setting(&req_id, true),
             CoreMessage::Notice { message } => self.toasts.show(message, false),
-            CoreMessage::Plugins { plugins } => self.take_plugins(plugins),
+            CoreMessage::Plugins { plugins, problem } => self.take_plugins(plugins, problem),
             CoreMessage::Skills { skills, problem } => self.take_skills(skills, problem),
             CoreMessage::McpServers { servers, problem } => self.take_mcp_servers(servers, problem, tx),
             CoreMessage::McpServerSaved { error } => self.mcp_saved(error),
@@ -742,7 +721,7 @@ pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     crate::window_frame::poll(s, tx);
     crate::appearance::poll(s, tx);
     crate::panes::poll(s, tx);
-    let composed = composer::poll(s, tx) | crate::keyboard::answers_poll(s, tx) | s.copied.state.poll(clock) | toasts_poll(s, tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | crate::approvals::poll(s, clock, tx) | s.images.landed() | tab_numbers_poll(s, clock, tx);
+    let composed = composer::poll(s, tx) | crate::keyboard::answers_poll(s, tx) | s.copied.state.poll(clock) | toasts_poll(s, tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | crate::approvals::poll(s, clock, tx) | s.images.landed() | s.viewer.zoom.poll(clock, tx) | tab_numbers_poll(s, clock, tx);
     if s.status == CoreState::Ready {
         let next = s.refresh_usage();
         tx.wake_after(next);
@@ -887,7 +866,6 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
 
     let dark = s.dark(cx);
     s.terminals.drawn(dark);
-    let line = |words: String| text(words).font(crate::theme::text(13.0)).color(k.c.text_muted);
     let card = |key: &str, child: El| col().key(key.to_owned()).w_frac(1.0).grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0).fill(k.c.bg_base).radius(PANEL_RADIUS).clip_rounded(PANEL_RADIUS).border(1.0, k.c.border_muted).padding(1.0).child(child);
     let settings_open = s.status == CoreState::Ready && w.settings_page.is_some();
     let cards = match (&s.status, w.active_tab()) {
@@ -912,24 +890,16 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
         }
         (status, _) => {
             let words = match status {
-                CoreState::Starting => line("Starting…".into()),
-                CoreState::Reconnecting { reason, .. } => col()
-                    .items_center()
-                    .gap(6.0)
-                    .max_w(420.0)
-                    .child(text("Reconnecting to core…").font(crate::theme::medium(14.0)).color(k.c.text_base))
-                    .child(line(reason.clone()).wrap())
-                    .child(retry_button(k)),
-                CoreState::Incompatible(reason) => col()
-                    .items_center()
-                    .gap(6.0)
-                    .max_w(420.0)
-                    .child(text("Version mismatch").font(crate::theme::medium(14.0)).color(k.c.text_base))
-                    .child(line(reason.clone()).wrap()),
-                CoreState::Failed(reason) => text(reason.clone()).font(crate::theme::text(13.0)).color(k.c.danger.fg),
-                CoreState::Stopped => col().items_center().gap(6.0).child(text(CORE_STOPPED).font(crate::theme::medium(14.0)).color(k.c.text_base)).child(start_button(k)),
+                CoreState::Starting => text("Starting…").font(crate::theme::text(13.0)).color(k.c.text_muted),
+                CoreState::Reconnecting { reason, .. } => crate::ui::notice(k, "Reconnecting to core…", Some(reason), retry_button(ButtonVariant::Contrast, k)),
+                CoreState::Incompatible(reason) => crate::ui::notice(k, "Version mismatch", Some(reason), start_button("Retry", ButtonVariant::Contrast, k)),
+                CoreState::Failed(reason) => crate::ui::notice(k, "The core did not start", Some(reason), start_button("Retry", ButtonVariant::Contrast, k)),
+                CoreState::Stopped => crate::ui::notice(k, CORE_STOPPED, None, start_button("Start Core", ButtonVariant::Contrast, k)),
                 CoreState::Ready if !s.workspace.restored() => rune::el(),
-                CoreState::Ready => line("No tabs".into()),
+                CoreState::Ready => {
+                    let open = theme::small_button("Open folder…").variant(ButtonVariant::Contrast).on_press(commands::open_folder).build(k).key("open-folder");
+                    crate::ui::notice(k, "No tabs", None, open)
+                }
             };
             row().w_full().grow(1.0).min_h(0.0).child(card("body", col().w_full().h_full().center().child(words.key("status"))))
         }
@@ -955,7 +925,11 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
     };
     let main = col().key("main").w_full().grow(1.0).min_h(0.0).px(PANEL_INSET).pb(PANEL_INSET).children(banner).child(cards).children(settings);
     crate::terminal_view::paste_dialog(s, k, &mut layer);
-    let window_height = cx.layout_size("window").map_or(820.0, |size| size[1]);
+    let window_size = cx.layout_size("window").unwrap_or([1280.0, 820.0]);
+    let window_height = window_size[1];
+    if let Some(tab) = w.active_tab().filter(|_| !settings_open) {
+        crate::image_viewer::viewer(s, &tab.id, window_size, cx.is_reduced_motion(), k, &mut layer);
+    }
     crate::folder_picker::modal(s, window_height, k, &mut layer);
     crate::palette::palette(s, window_height, k, &mut layer);
     layer.extend(crate::toasts::region(s, k));
@@ -988,7 +962,7 @@ fn reconnect_banner(reason: &str, attempt: u32, k: &rune_kit::Kit) -> El {
         .child(text(format!("Connection lost — reconnecting (attempt {attempt})…")).font(crate::theme::medium(13.0)).color(k.c.text_base))
         .child(text(reason.to_owned()).font(crate::theme::text(13.0)).color(k.c.text_muted).truncate().shrink().min_w(0.0))
         .child(row().grow(1.0))
-        .child(retry_button(k))
+        .child(retry_button(ButtonVariant::Ghost, k))
 }
 
 fn stopped_banner(k: &rune_kit::Kit) -> El {
@@ -1005,15 +979,15 @@ fn stopped_banner(k: &rune_kit::Kit) -> El {
         .border(1.0, k.c.border_muted)
         .child(text(CORE_STOPPED).font(crate::theme::medium(13.0)).color(k.c.text_base))
         .child(row().grow(1.0))
-        .child(start_button(k))
+        .child(start_button("Start Core", ButtonVariant::Ghost, k))
 }
 
-fn start_button(k: &rune_kit::Kit) -> El {
-    crate::theme::small_button("Start Core").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut Comet| s.start_core()).build(k).key("core-start-button")
+fn start_button(words: &str, variant: ButtonVariant, k: &rune_kit::Kit) -> El {
+    crate::theme::small_button(words).variant(variant).on_press(|s: &mut Comet| s.start_core()).build(k).key("core-start-button")
 }
 
-fn retry_button(k: &rune_kit::Kit) -> El {
-    crate::theme::small_button("Retry now").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut Comet| s.retry_core()).build(k).key("reconnect-retry")
+fn retry_button(variant: ButtonVariant, k: &rune_kit::Kit) -> El {
+    crate::theme::small_button("Retry now").variant(variant).on_press(|s: &mut Comet| s.retry_core()).build(k).key("reconnect-retry")
 }
 
 fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window: Option<[f32; 2]>, layer: &mut Vec<El>) -> El {
@@ -1192,9 +1166,9 @@ mod tests {
 
     #[test]
     fn the_tab_bar_shows_each_tab_and_the_header_its_project() {
-        let rt = runtime(vec![tab("a", "Fix the login form"), tab("b", "New session")], "b");
+        let rt = runtime(vec![tab("a", "Fix the login form"), tab("b", "New thread")], "b");
         let texts = texts(&rt);
-        for words in ["Fix the login form", "New session", "b"] {
+        for words in ["Fix the login form", "New thread", "b"] {
             assert!(texts.iter().any(|t| t == words), "{words:?} shows in {texts:?}");
         }
     }
@@ -1275,6 +1249,47 @@ mod tests {
         assert!(matches!(rt.state.threads.get("a").and_then(|t| t.item("m1")), Some(crate::protocol::ThreadItem::Text { text, .. }) if text == "hello"));
     }
 
+    #[test]
+    fn a_core_that_did_not_start_shows_why_and_retry_starts_it_again() {
+        for with_tab in [false, true] {
+            for event in [Event::Failed("The core exited before it started.".into()), Event::Incompatible("The core exited before it started.".into())] {
+                let mut rt = Runtime::new(Comet::default(), view, (1280.0, 820.0), Env { system_dark: true, scale: 2.0 });
+                if with_tab {
+                    rt = runtime(vec![tab("a", "First")], "a");
+                }
+                crate::keyboard::tests::get(&mut rt, event);
+                assert!(texts(&rt).iter().any(|t| t == "The core exited before it started."));
+                crate::keyboard::tests::click(&mut rt, "core-start-button");
+                assert_eq!(rt.state.status, CoreState::Starting);
+                assert!(texts(&rt).iter().any(|t| t == "Starting…"));
+            }
+        }
+    }
+
+    #[test]
+    fn what_the_app_asked_before_its_first_connection_failed_is_asked_again() {
+        for lost in [Event::Failed("no".into()), Event::Incompatible("no".into()), Event::Reconnecting { reason: "no".into(), attempt: 1 }] {
+            let mut s = Comet::default();
+            s.receive(lost).unwrap();
+            s.start_core();
+            s.receive(Event::Ready(local_core())).unwrap();
+            assert!(s.sent().iter().any(|m| m["type"] == "agents.get"));
+        }
+    }
+
+    #[test]
+    fn the_empty_window_opens_a_folder_as_the_shortcut_does() {
+        use crate::keyboard::tests::{click, get, press};
+        let mut rt = Runtime::new(Comet::default(), view, (1280.0, 820.0), Env { system_dark: true, scale: 2.0 });
+        get(&mut rt, Event::Ready(local_core()));
+        get(&mut rt, Event::Message(CoreMessage::Tabs { tabs: vec![], active: None }));
+        assert!(rt.state.folder_picker.open, "a window with no tabs asks for a folder first");
+        press(&mut rt, rune::Key::Escape);
+        assert!(!rt.state.folder_picker.open);
+        click(&mut rt, "open-folder");
+        assert!(rt.state.folder_picker.open && rt.state.folder_picker.purpose == crate::folder_picker::Purpose::OpenTab);
+    }
+
     fn lose_core(rt: &mut Runtime<Comet>) {
         rt.update(|s, tx| s.receive_in(Event::Reconnecting { reason: "The core stopped.".into(), attempt: 1 }, tx));
     }
@@ -1282,7 +1297,6 @@ mod tests {
     #[test]
     fn a_tab_change_with_no_core_is_not_saved_and_the_core_s_list_wins_on_reconnect() {
         let mut rt = runtime(vec![tab("a", "First"), tab("b", "Second")], "b");
-        rt.state.connected_once = true;
         let _ = rt.state.sent();
         lose_core(&mut rt);
         rt.update(|s, _| s.edit(|w| w.active = Some("a".into())));
@@ -1313,7 +1327,6 @@ mod tests {
     #[test]
     fn a_reconnect_clears_what_each_thread_had_live_until_the_core_sends_it_again() {
         let mut rt = runtime(vec![tab("a", "First"), tab("b", "Second")], "a");
-        rt.state.connected_once = true;
         let question = |tab: &str| -> CoreMessage {
             serde_json::from_value(serde_json::json!({
                 "type": "session.event", "tabId": tab,
@@ -1379,7 +1392,7 @@ mod tests {
 
     #[test]
     fn recent_threads_leave_out_the_ones_a_tab_has_open() {
-        let mut rt = runtime(vec![tab("a", "New session"), tab("b", "Fix login")], "a");
+        let mut rt = runtime(vec![tab("a", "New thread"), tab("b", "Fix login")], "a");
         let threads = serde_json::from_value(serde_json::json!({ "part": "threads", "value": [{ "id": "s1", "agent": "claude", "title": "Fix login", "updatedAt": 0.0, "project": "/code/a" }] })).unwrap();
         rt.update(move |s, tx| s.receive_in(Event::Message(CoreMessage::Project { project: "/code/a".into(), data: threads }), tx));
         rt.frame(1.0);

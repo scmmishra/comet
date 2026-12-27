@@ -11,8 +11,8 @@ const tab = (overrides: Partial<TabInfo> & Pick<TabInfo, "id" | "project">): Tab
   title: "New session", terminals: [], agent: "codex", model: "default", permissionMode: "default", ...overrides,
 })
 
-async function startRemoteWorld() {
-  world = await startWireWorld(undefined, { extraEnv: { COMET_REMOTE_BIND: "127.0.0.1", COMET_REMOTE_PORT: "0" } })
+async function startRemoteWorld(more: Record<string, string> = {}) {
+  world = await startWireWorld(undefined, { extraEnv: { COMET_REMOTE_BIND: "127.0.0.1", COMET_REMOTE_PORT: "0", ...more } })
   return { world, local: await world.connect() }
 }
 
@@ -50,6 +50,16 @@ describe("Phase 1 remote bridge black-box suite", () => {
     const { local } = await startRemoteWorld()
     const reply = await local.request<Extract<CoreMessage, { type: "devices.state" }>>({ type: "devices.get" })
     expect(reply.state.enabled).toBe(false); expect(reply.state.listening).toBe(false); expect(reply.state.addresses).toEqual([])
+  }, 15_000)
+
+  test("1b. A remote device hears of no release, since only the Mac can install one", async () => {
+    const github = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ tag_name: "v999.0.0", draft: false, prerelease: false }) })
+    try {
+      const { local } = await startRemoteWorld({ COMET_RELEASE_URL: `http://127.0.0.1:${github.port}/latest` })
+      await local.waitFor(() => local.coreStatus?.update, 8_000, "the update on the Mac")
+      const { client: remote } = await pairThroughMac(local)
+      expect(await remote.waitFor(() => remote.coreStatus, 8_000, "core.status")).not.toHaveProperty("update")
+    } finally { github.stop(true) }
   }, 15_000)
 
   test("2. Pairs with matching confirmation code and runs an agent thread including permission answer", async () => {

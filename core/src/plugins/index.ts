@@ -18,5 +18,11 @@ export function startPlugins(host: {
     ...(startTimeoutMs !== undefined ? { startTimeoutMs } : {}), ...(showTimeoutMs !== undefined ? { showTimeoutMs } : {}),
   })
   const layouts = new Layouts(plugins, store, broadcast)
-  return { plugins, layouts, configChanged: () => { plugins.configChanged(); return layouts.redrawAll() }, reload: () => { plugins.reload(); return layouts.redrawAll() }, dropTab: (tabId: string) => { plugins.dropTab(tabId); layouts.dropTab(tabId) } }
+  return {
+    plugins, layouts,
+    configChanged: () => { plugins.configChanged(); return layouts.redrawAll() },
+    settingsChanged: async (plugin: string) => { if (await plugins.settingsChanged(plugin)) await layouts.redrawAll() },
+    reload: () => { plugins.reload(); return layouts.redrawAll() },
+    dropTab: (tabId: string) => { plugins.dropTab(tabId); layouts.dropTab(tabId) },
+  }
 }

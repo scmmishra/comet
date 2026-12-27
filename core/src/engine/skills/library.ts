@@ -2,8 +2,8 @@ import { AGENTS, type AgentId, type SkillListing } from "@comet/protocol"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { execOutput } from "../../platform/environment"
+import { skillFrontmatter } from "../../platform/frontmatter"
 import { textEnd } from "../../platform/text"
-import { skillDescription } from "./frontmatter"
 
 // Pinned, because Comet reads the JSON that `skills ls` prints; each entry pairs the `-a` flag with the label `skills ls` prints.
 const SKILLS_CLI = "skills@1.10.1"
@@ -18,7 +18,7 @@ export const skillsNamed = (names: readonly string[]) => (names.length === 1 ? n
 export async function listSkills(cli: SkillsCli = skillsCli): Promise<SkillListing[]> {
   const listed = JSON.parse(await cli(["ls", "-g", "--json", "-a", ...AGENT_LIST])) as { name: string; path: string; agents: string[]; source?: string | null }[]
   return Promise.all(listed.map(async (s) => ({
-    name: s.name, description: await Bun.file(join(s.path, "SKILL.md")).text().then(skillDescription, () => ""),
+    name: s.name, description: await Bun.file(join(s.path, "SKILL.md")).text().then((raw) => skillFrontmatter(raw).description ?? "", () => ""),
     ...(s.source ? { source: s.source } : {}), path: s.path, agents: s.agents.flatMap((n) => (AGENT_NAMES[n] ? [AGENT_NAMES[n]] : [])),
   })))
 }

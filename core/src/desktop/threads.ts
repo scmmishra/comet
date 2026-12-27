@@ -66,10 +66,10 @@ export class Threads {
     await this.deleteWithTasks({ ...row, agent: agent.id, project })
   }
   // An agent refuses to delete a session it no longer has, and a slow one may never answer. Neither must keep the thread, so the rows go first.
-  private async deleteWithTasks(row: MirroredThreadMeta, { keepSession = false } = {}) {
+  private async deleteWithTasks(row: MirroredThreadMeta) {
     const ls = this.store.loopStore
     this.hooks.delegations.closeUnder(row.id)
-    const sessions = [...ls.tasksUnder(row.id), ...(keepSession ? [] : [row])].flatMap(({ agent, project, nativeSessionId: id }) => (agent && id ? [{ agent, project, id, ref: threadRef(agent, id) }] : []))
+    const sessions = [...ls.tasksUnder(row.id), row].flatMap(({ agent, project, nativeSessionId: id }) => (agent && id ? [{ agent, project, id, ref: threadRef(agent, id) }] : []))
     // Without its row, a session its agent still lists would show as a thread, and a task's too.
     for (const { ref } of sessions) this.deleting.add(ref)
     ls.deleteById(row.id); this.listsStale(row.project)
@@ -133,14 +133,15 @@ export class Threads {
     requireFeature(agent, "rewind", "rewind a thread")
     if (restoreFiles) requireFeature(agent, "restore-files", "restore the files a thread changed")
     this.sessions.requireIdle(tabId, "rewind the thread")
-    const emptied = await this.sessions.pause(tabId, () => this.rewindPaused(tabId, messageId, restoreFiles, reply))
-    if (!emptied) return
-    // The thread is already rewound, so a task's session its agent does not delete must not fail the request.
-    await this.deleteWithTasks(emptied, { keepSession: true }).catch((e) => this.hooks.broadcast({ type: "error", message: "Comet could not delete the session of a subagent the rewound thread had", detail: errorMessage(e) }))
+    const left = await this.sessions.pause(tabId, () => this.rewindPaused(tabId, messageId, restoreFiles, reply))
+    if (!left) return
+    const { row, emptied } = left, dropped = emptied ? this.deleteWithTasks(row) : row.nativeSessionId && agent.threads.delete?.(row.project, row.nativeSessionId)
+    // The thread is already rewound, so a session its agent does not delete must not fail the request.
+    await Promise.resolve(dropped).catch((e) => this.hooks.broadcast({ type: "error", message: "The thread is rewound, but Comet could not delete a session it left behind", detail: errorMessage(e) }))
   }
 
-  /** Returns the row a rewind through the mirror left empty, which the caller deletes. */
-  private async rewindPaused(tabId: string, messageId: string, restoreFiles: boolean, reply: Send): Promise<MirroredThreadMeta | undefined> {
+  /** Returns the row as it was before a rewind through the mirror, which leaves its session behind, and whether the thread is now empty. */
+  private async rewindPaused(tabId: string, messageId: string, restoreFiles: boolean, reply: Send): Promise<{ readonly row: MirroredThreadMeta; readonly emptied: boolean } | undefined> {
     const ls = this.store.loopStore, { agent, project, row } = this.started(tabId), still = this.store.watch(tabId)
     const requireStill = () => { if (!still()) throw new Error("The thread left the tab before it was rewound.") }
     let cachedItems: ThreadItem[] | undefined
@@ -197,7 +198,7 @@ export class Threads {
       this.hooks.broadcast(this.transcripts.message(id, await this.transcripts.read(id)))
       this.sessions.catchUp(id, this.hooks.broadcast)
     }
-    return mirrorRewind && rewound.empty ? row : undefined
+    return mirrorRewind ? { row, emptied: rewound.empty } : undefined
   }
 
   async list(project: string): Promise<ThreadSummary[]> {

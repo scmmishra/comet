@@ -187,8 +187,8 @@ fn rail(s: &Comet, tab: &TabInfo, viewed: &str, k: &Kit) -> El {
         .radius(8.0)
         .hover(k.c.hover)
         .role("button")
-        .label("Provider settings")
-        .help("Provider settings")
+        .label("Agent settings")
+        .help("Agent settings")
         .help_side(rune::Side::Right)
         .on_press(|s: &mut Comet| {
             s.picker = Picker::default();
@@ -393,7 +393,7 @@ mod tests {
                 { "id": "claude", "name": "Claude Code", "state": "ready", "features": [], "models": [model("default", false), model("claude-opus-4-8", true), model("sonnet", false)] },
                 { "id": "codex", "name": "Codex", "state": "ready", "features": [], "models": [model("default", false), model("gpt-6-astra", false)] },
             ] },
-            { "type": "tabs", "active": "t", "tabs": [{ "id": "t", "title": "New session", "project": "/code/web", "terminals": [], "agent": "claude", "model": "default", "fast": true, "permissionMode": "auto" }] }
+            { "type": "tabs", "active": "t", "tabs": [{ "id": "t", "title": "New thread", "project": "/code/web", "terminals": [], "agent": "claude", "model": "default", "fast": true, "permissionMode": "auto" }] }
         ]);
         for m in serde_json::from_value::<Vec<CoreMessage>>(messages).unwrap() {
             s.receive(Event::Message(m)).unwrap();

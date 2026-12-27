@@ -14,6 +14,8 @@ pub const FILE_POINTS: f32 = 32.0;
 const FILE_SCALE: f32 = 2.0;
 pub const PICTURE_POINTS: f32 = 720.0;
 pub const ATTACHED_POINTS: f32 = 240.0;
+// 3072 pixels, as the iOS viewer decodes.
+pub const VIEWED_POINTS: f32 = 1536.0;
 const PROJECT_ICON: &str = "project-icon";
 const IMAGE: &str = "image";
 
@@ -89,10 +91,15 @@ impl Images {
         Fetch::image(project, path, points).run(&self.assets, &self.use_clock, self.core.as_ref())
     }
 
+    pub fn forget_image(&self, project: Option<&str>, path: &str, points: f32) {
+        self.assets.borrow_mut().remove(&Fetch::image(project, path, points).key);
+    }
+
     pub fn take_asset(&self, key: String, data: Option<String>, missing: bool) -> bool {
+        // A closed viewer forgets its image, and the core's answer may still come.
         let points = match self.assets.borrow().get(&key) {
             Some(AssetEntry::Pending { points }) => *points,
-            _ => PICTURE_POINTS,
+            _ => return false,
         };
         let picture = if missing { None } else { data.and_then(|data| self.decode_base64(&data, points)) };
         let entry = match picture {
@@ -445,6 +452,12 @@ pub mod tests {
         assert!(!images.landed());
     }
 
+    impl Images {
+        pub fn decoded(&self) {
+            self.assets.borrow().values().for_each(|entry| if let AssetEntry::Ready { image, .. } = entry { image.wait().unwrap(); });
+        }
+    }
+
     pub fn load_id(picture: &Image) -> u64 {
         picture.pixels().signature().0
     }
@@ -565,6 +578,7 @@ pub mod tests {
         images.reset_pending();
         assert_eq!(images.version(), v1, "second reset is a no-op");
 
+        let _ = images.image_asset(None, "/missing.png", PICTURE_POINTS);
         images.take_asset("image@720pt:/missing.png".into(), None, true);
         let v2 = images.version();
         images.clear_missing();
@@ -575,10 +589,14 @@ pub mod tests {
     fn ready_image_cache_evicts_oldest_images_and_keeps_project_icons() {
         let mut images = Images::default();
         images.setup(std::sync::Arc::new(|| {}));
+        images.attach_core(Core::default());
         let png = base64::encode(include_bytes!("../assets/Comet.icon/Assets/logo.png"));
+        let _ = images.project_icon("/repo", "icon.png");
+        let _ = images.image_asset(None, "/plugin-item.png", FILE_POINTS);
         images.take_asset("project-icon:/repo\0icon.png".into(), Some(png.clone()), false);
         images.take_asset("image@32pt:/plugin-item.png".into(), Some(png.clone()), false);
         for i in 0..(MAX_READY_IMAGES + 4) {
+            let _ = images.image_asset(None, &format!("/shot-{i}.png"), PICTURE_POINTS);
             images.take_asset(format!("image@720pt:/shot-{i}.png"), Some(png.clone()), false);
         }
         let assets = images.assets.borrow();

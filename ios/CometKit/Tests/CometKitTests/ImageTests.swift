@@ -165,7 +165,7 @@ struct ImageTests {
         await store.attachImages([try noise(width: 16, height: 16)], to: .newThread)
         #expect(store.canSendNewThread)
         let id = try #require(store.sendNewThread())
-        #expect(store.tabs.first { $0.id == id }?.title == "New session")
+        #expect(store.tabs.first { $0.id == id }?.title == "New thread")
         let messages = try sent(store)
         #expect(messages.map { $0["type"] as? String } == ["tabs.save", "session.send"])
         #expect((messages[1]["images"] as? [Any])?.count == 1)

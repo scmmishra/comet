@@ -23,6 +23,7 @@ mod folder_picker;
 mod format;
 mod icons;
 mod ids;
+mod image_viewer;
 mod images;
 mod instance;
 mod keyboard;
@@ -85,7 +86,7 @@ const APP_MENU: &str = "";
 const NO_KEYS: &str = "";
 
 const COMMANDS: &[Command] = &[
-    ("New Session", keys::NEW_SESSION, "File", commands::new_session),
+    ("New Thread", keys::NEW_SESSION, "File", commands::new_session),
     ("New Terminal", NO_KEYS, "File", commands::new_terminal),
     ("Open Folder…", keys::OPEN_FOLDER, "File", commands::open_folder),
     ("Close Tab", "cmd+w", "File", commands::close_tab),

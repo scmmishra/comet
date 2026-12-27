@@ -1,7 +1,7 @@
 import type { query, CanUseTool, PermissionResult, PermissionUpdate, Query, SDKMessage, SDKRateLimitInfo, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import type { UUID } from "node:crypto"
 import { PERMISSION_MODES, type ContextTokenBreakdown, type ImageAttachment, type PermissionAnswer, type RunSettings, type ThreadEvent } from "@comet/protocol"
-import { NULL_PRESENTER, type CometToolPresenter, type DriverHost, type DriverSession, type DriverSessionConfig, type Emit } from "../../engine/driver"
+import { IDLE_CLOSE_MS, NULL_PRESENTER, type CometToolPresenter, type DriverHost, type DriverSession, type DriverSessionConfig, type Emit } from "../../engine/driver"
 import { RequestBroker, type OpenRequest } from "../../engine/requests"
 import { Silence } from "../../engine/silence"
 import { SteerBuffer } from "../../engine/steers"
@@ -30,7 +30,7 @@ interface ClaudeRequest extends OpenRequest<PermissionResult> {
 const AUTO_REFUSED = "Claude Code did not start in Auto, so it asks before more of its actions. A setting may turn auto mode off, or the model may have none."
 const WORKTREE_TOOLS = new Set(["EnterWorktree", "ExitWorktree"])
 const TASK_FRAMES = new Set(["task_started", "task_progress", "task_updated", "task_notification", "background_tasks_changed"])
-const IDLE_CLOSE_MS = 20 * 60_000, REQUEST_LIMIT_MS = 10 * 60_000, BACKGROUND_MOVE_MS = 5_000
+const REQUEST_LIMIT_MS = 10 * 60_000, BACKGROUND_MOVE_MS = 5_000
 
 const createRuntime = (dir: string, emit: Emit, options: ClaudeSessionOptions, deps: ClaudeSessionDeps, onSilence: () => void) => {
   const presenter = deps.presenter ?? NULL_PRESENTER, requests = new RequestBroker<PermissionResult, ClaudeRequest>(emit)

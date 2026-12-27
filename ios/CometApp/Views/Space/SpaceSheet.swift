@@ -2,7 +2,7 @@ import CometKit
 import SwiftUI
 
 // The project a thread works in, as the Mac's card stack shows it: the Space, plugin cards, the thread's subagents and
-// background commands, its scripts and the session. The phone shows it in a sheet, and a subagent opens on its own screen. The
+// background commands, the project's commands and the thread's settings. The phone shows it in a sheet, and a subagent opens on its own screen. The
 // wide layout shows it in a panel beside or over the thread, and a subagent opens in a popover beside its row.
 struct SpaceSheet: View {
     enum Presentation {
@@ -130,7 +130,7 @@ struct SpaceSheet: View {
                     }
                 }
                 if !entries.isEmpty {
-                    SheetGroup(label: "Scripts") {
+                    SheetGroup(label: "Commands") {
                         ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                             if index > 0 { SheetDivider() }
                             ScriptRow(entry: entry, canSend: store.canSend) {
@@ -141,7 +141,7 @@ struct SpaceSheet: View {
                         }
                     }
                 }
-                SheetGroup(label: "Session") {
+                SheetGroup(label: "Thread") {
                     let model = store.modelLabel(for: tab)
                     SessionRows(agent: tab.agent, model: model.name, effort: model.effort, fast: store.isFast(for: tab), mode: tab.permissionMode, context: session.context)
                 }
