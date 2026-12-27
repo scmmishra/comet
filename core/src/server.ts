@@ -226,7 +226,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   const skillLibrary = skillManager(broadcast, () => agents.forgetCommands())
   const mcpServers = mcpSettings(mcpGateway, broadcast)
   const stopWatching = watchInstalls((reason) => { manager.announce(); void (reason === "config" ? ui.configChanged() : ui.installChanged()).catch(report) })
-  const stopWatchingSettings = watchSettings((plugin) => void ui.settingsChanged(plugin).catch(report))
+  const stopWatchingSettings = watchSettings((plugin) => { manager.announce(); void ui.settingsChanged(plugin).catch(report) })
 
   const readers: { [K in ProjectPart]: (dir: string, reply: (value: ProjectParts[K]) => void, signal?: AbortSignal) => unknown } = {
     space: (dir, reply, signal) => sendSpace(dir, reply, signal),
