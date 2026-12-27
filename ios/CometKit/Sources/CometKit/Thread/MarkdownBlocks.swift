@@ -292,9 +292,9 @@ public enum MarkdownBlocks {
         let width = max(header.count, rows.values.map { ($0.keys.max() ?? -1) + 1 }.max() ?? 0)
         let body = rows.keys.sorted().map { index in (0..<width).map { rows[index]?[$0] ?? AttributedString() } }
         header += Array(repeating: AttributedString(), count: width - header.count)
-        let images = (header + body.joined()).flatMap { images(in: pieces(of: $0)) }
+        let found = (header + body.joined()).flatMap { images(in: pieces(of: $0)) }
         return [.table(header: header.map(cleanInline), rows: body.map { $0.map(cleanInline) })]
-            + images.map { .image(alt: $0.alt, source: $0.source) }
+            + found.map { .image(alt: $0.alt, source: $0.source) }
     }
 }
 
