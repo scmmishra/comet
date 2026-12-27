@@ -142,6 +142,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Each step of a subagent that Antigravity starts now says whether it finished or failed, and holds its own output. Before, a finished command still said “Running”.
 - The output of each step of a subagent that Antigravity starts no longer shows as a message from the subagent. It shows in the step.
 - Rewinding an Antigravity thread now removes the files of the conversation it replaced. Before, they stayed on disk for good.
+- An Antigravity tab closes its process after 20 minutes without work, as a Claude Code tab does, and frees its memory. Your next message starts it again and goes on in the same conversation. Comet keeps the process while a turn, a subagent or a command in the background still runs.
 
 ## 0.7.1
 

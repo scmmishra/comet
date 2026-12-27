@@ -19,7 +19,7 @@ const ALL_STOPPED = "[Notice] All your subagents and background tasks have been 
 export interface ChildSnapshot { readonly id: string; readonly description: string; readonly type?: string; readonly status: "running" | "completed" | "stopped"; readonly endedAt?: number; readonly summary?: string }
 export interface ChildLaunch { readonly description?: string; readonly type?: string; readonly prompt?: string; readonly ids: readonly string[] }
 /** A call in a subagent's transcript that has no result yet. One in the background has the task agy names when it finishes. */
-interface OpenCall { readonly id: string; readonly name: string; readonly args: unknown; readonly task?: string }
+interface OpenCall { readonly id: string; readonly name: string; readonly args: unknown; readonly task?: string; readonly startedAt?: number }
 export interface ChildTranscriptState extends JsonlCursor { seq: number; waiting: OpenCall[]; running: OpenCall[] }
 export const newTranscript = (): ChildTranscriptState => ({ offset: 0, seq: 0, waiting: [], running: [] })
 export interface ChildTranscriptDelta { readonly items: readonly ThreadItem[]; readonly model?: string }
@@ -108,10 +108,11 @@ function stepItem({ id, name, args }: OpenCall, result?: StepResult): ThreadItem
 const resultOf = ({ name }: OpenCall, output: string, failed = false): StepResult =>
   ({ output: cutOutput(output), isError: failed || (TRANSCRIPT_TOOLS.get(name)?.kind === "command" && (exitCodeIn(output) ?? 0) !== 0) })
 
-/** Ends the calls a subagent left open as it ends. One that reported may leave a command running in the background. */
+/** Ends the calls a subagent left open as it goes on or ends. It may leave a command running in the background, which has a task. */
 function endCalls(state: ChildTranscriptState, stopped: boolean): ThreadItem[] {
-  const calls = [...state.waiting.splice(0), ...(stopped ? state.running.splice(0) : [])]
-  return calls.map((call) => stepItem(call, stopped ? unfinishedResult("stopped") : NO_RECORD))
+  const left = stopped ? [] : state.running.filter((c) => c.task !== undefined), over = [...state.waiting, ...state.running.filter((c) => !left.includes(c))]
+  state.waiting = []; state.running = left
+  return over.map((call) => stepItem(call, stopped ? unfinishedResult("stopped") : NO_RECORD))
 }
 
 // agy writes a line for each result, in the order of the calls, before the subagent goes on.
@@ -121,7 +122,7 @@ function takeResult(state: ChildTranscriptState, entry: Record<string, unknown>)
   const content = stringField(entry, "content")?.replace(TIMES, "").trim(), error = stringField(entry, "error"), output = (failed ? error ?? content : content ?? error) ?? ""
   if (!STILL_RUNS.has(status)) return [...(call.name === "manage_task" ? endTask(state, /^Task "([^"]+)" cancelled\.$/.exec(output)?.[1], () => unfinishedResult("stopped")) : []), stepItem(call, resultOf(call, output, failed))]
   const task = /^Tool is running as a background task with task id: (\S+)$/m.exec(output)?.[1]
-  state.running.push({ ...call, ...(task ? { task } : {}) })
+  state.running.push({ ...call, startedAt: Date.parse(stringField(entry, "created_at") ?? ""), ...(task ? { task } : {}) })
   return []
 }
 // agy never rewrites the line of a command it put in the background. The task itself tells the subagent that it finished.
@@ -269,6 +270,7 @@ export class AntigravitySubagents {
   private readonly tracker: SubagentTracker; private readonly launches = new Map<string, RecordedLaunch>()
   private readonly pending = new Map<string, RecordedLaunch>(); private readonly transcripts = new Map<string, ChildTranscriptState>()
   private timer?: ReturnType<typeof setInterval>; private sessionId?: string; private syncGen = 0; private syncing = false
+  processStartedAt = 0
   private queuedSync?: { readonly sessionId: string; readonly now: number }
   constructor(
     emit: Emit,
@@ -378,27 +380,50 @@ export class AntigravitySubagents {
       this.tracker.reopen(snap.id, { description: snap.description, ...(snap.type ? { type: snap.type } : {}) })
     }
     // Skip re-reading transcripts for already-settled subagents.
-    if (tracked && tracked.status !== "running" && snap.status !== "running") return undefined
+    if (tracked && tracked.status !== "running" && snap.status !== "running" && !this.transcripts.get(snap.id)?.running.length) return undefined
     return this.transcripts.get(snap.id) ?? this.transcripts.set(snap.id, newTranscript()).get(snap.id)!
   }
 
   private applySnap(snap: ChildSnapshot, delta: ChildTranscriptDelta, now: number) {
     if (delta.model && delta.model !== this.tracker.get(snap.id)?.model) this.tracker.update(snap.id, { model: delta.model })
-    if (delta.items.length > 0) this.tracker.addItems(snap.id, delta.items, true)
-    if (snap.status === "running" || this.tracker.get(snap.id)?.status !== "running") return
-    this.endCalls(snap.id, snap.status === "stopped")
-    this.tracker.end(snap.id, snap.status, snap.endedAt ?? now, { ...(snap.summary !== undefined ? { summary: snap.summary } : {}) })
+    this.tracker.addItems(snap.id, [...delta.items, ...this.endLost(snap.id)], true)
+    if (snap.status === "running") return
+    const ends = this.tracker.get(snap.id)?.status === "running"
+    if (ends || snap.status === "stopped") this.endCalls(snap.id, snap.status === "stopped")
+    if (ends) this.tracker.end(snap.id, snap.status, snap.endedAt ?? now, { ...(snap.summary !== undefined ? { summary: snap.summary } : {}) })
+  }
+
+  private get commandsRun() { return [...this.transcripts.values()].some((s) => s.running.length > 0) }
+  /** Whether a subagent still runs a command, or wrote anything since the last look. One that reported goes on when its command ends. */
+  async worked(): Promise<boolean> {
+    // The poll reads these transcripts now.
+    if (this.syncing || this.commandsRun) return true
+    let worked = false
+    for (const [id, state] of this.transcripts) {
+      const { items } = await this.readTranscriptFn(id, state)
+      this.tracker.addItems(id, items, true)
+      worked ||= items.length > 0
+    }
+    this.updateTimer()
+    return worked
   }
 
   private endCalls(id: string, stopped: boolean) { const state = this.transcripts.get(id); if (state) this.tracker.addItems(id, endCalls(state, stopped), true) }
 
+  /** Ends the commands that an earlier process ran. They ended with it, and no one wrote that down. */
+  private endLost(id: string): ThreadItem[] {
+    const state = this.transcripts.get(id), lost = state?.running.filter((c) => c.startedAt! < this.processStartedAt) ?? []
+    if (lost.length) state!.running = state!.running.filter((c) => !lost.includes(c))
+    return lost.map((call) => stepItem(call, unfinishedResult("stopped")))
+  }
+
   private updateTimer() {
-    if (!this.tracker.running || !this.sessionId) { clearInterval(this.timer); this.timer = undefined }
+    if (!(this.tracker.running || this.commandsRun) || !this.sessionId) { clearInterval(this.timer); this.timer = undefined }
     else if (!this.timer) { this.timer = setInterval(() => { if (this.sessionId) this.sync(this.sessionId) }, this.pollMs); this.timer.unref?.() }
   }
 
   stopRunning(now = Date.now()) {
-    for (const id of this.transcripts.keys()) if (this.tracker.get(id)?.status === "running") this.endCalls(id, true)
+    for (const id of this.transcripts.keys()) this.endCalls(id, true)
     this.syncGen++; this.syncing = false; this.queuedSync = undefined; clearInterval(this.timer); this.timer = this.sessionId = undefined; this.pending.clear(); this.launches.clear(); this.transcripts.clear(); this.tracker.stopRunning(now)
   }
 

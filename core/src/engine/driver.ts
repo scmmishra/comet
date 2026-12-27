@@ -5,6 +5,8 @@ import type {
 import { textStart } from "../platform/text"
 
 export const THREAD_LIMIT = 200
+/** A session with no work closes its agent's process after this long. */
+export const IDLE_CLOSE_MS = 20 * 60_000
 export type Emit = (event: ThreadEvent) => void
 
 export interface CometToolPresenter {

@@ -1,4 +1,5 @@
 import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionMode, type Question, type RunSettings, type ThreadEvent } from "@comet/protocol"
+import { IDLE_CLOSE_MS } from "../engine/driver"
 import { currentBranch } from "../engine/git/space"
 import { createWorktree } from "../engine/git/worktrees"
 import type { McpGateway, McpLease } from "../engine/mcp/gateway"
@@ -23,7 +24,6 @@ import { BACKGROUND_WAIT, CHILD_INSTRUCTION, DELEGATE, DELEGATE_TOOLS, INSTRUCTI
 
 const WAKE_BYTES = 16_000
 const TASKS_NAMED = 10
-const IDLE_CLOSE_MS = 20 * 60_000
 
 export interface DelegationHost {
   readonly threadId: string; readonly project: string; readonly escapesMidPromptSlashCommands?: boolean

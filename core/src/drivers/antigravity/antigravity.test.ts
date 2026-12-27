@@ -81,7 +81,7 @@ test("allows a permission request for Comet's own tools by the server it names, 
   expect(hooks.allowsCometTool?.(request({ title: "Run mcp_comet_delegate", kind: "other" }), "auto", undefined)).toBe(false)
 })
 
-test("holds a turn for a command or a scheduled wake that runs past the prompt, but not for a daemon", () => {
+test("holds a turn for a command or a scheduled wake that runs past the prompt, but not for a daemon, which only keeps agy", () => {
   const background = hooks.background!
   const command = (rawInput: unknown): ToolCall => ({ toolCallId: "t1", kind: "execute", title: "sleep 20", status: "in_progress", rawInput })
   expect(background.outlivesPrompt(command({ CommandLine: "sleep 20", IsDaemon: false }))).toBe(true)
@@ -91,6 +91,8 @@ test("holds a turn for a command or a scheduled wake that runs past the prompt, 
   expect(background.outlivesPrompt(command({ CommandLine: "python3 -m http.server", IsDaemon: true }))).toBe(false)
   expect(background.outlivesPrompt({ toolCallId: "t2", kind: "other", title: "Run schedule", rawInput: { DurationSeconds: 20 } })).toBe(true)
   expect(background.outlivesPrompt({ toolCallId: "t3", kind: "read", title: "Read a.ts" })).toBe(false)
+  expect(background.runsOn?.(command({ CommandLine: "python3 -m http.server", IsDaemon: true }))).toBe(true)
+  expect(background.runsOn?.({ toolCallId: "t3", kind: "read", title: "Read a.ts" })).toBe(false)
   expect(background.endsReply({ sessionUpdate: "usage_update", used: 1, size: 2 })).toBe(true)
   expect(background.endsReply({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "DONE" } })).toBe(false)
 })
