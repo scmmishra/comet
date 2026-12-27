@@ -271,8 +271,14 @@ export class AntigravitySession implements DriverSession {
       if (opened || this.defaultModel === undefined) this.defaultModel = model.currentValue
       if (thought && typeof thought.currentValue === "string" && (opened || !this.defaultEfforts.has(model.currentValue))) this.defaultEfforts.set(model.currentValue, thought.currentValue)
     }
-    const name = model && currentName(model)
+    const name = this.pickedName()
     if (name) this.emit({ kind: "init", model: name })
+  }
+  private pickedName(): string | undefined {
+    const picked = modelOption(this.configOptions), name = picked && currentName(picked)
+    if (!name) return undefined
+    const id = String(picked.currentValue), label = this.hooks.modelName?.(id)
+    return label && label !== id ? label : name
   }
 
   private update = ({ update }: SessionNotification) => {
@@ -428,7 +434,7 @@ export class AntigravitySession implements DriverSession {
     const gen = ++this.contextGen
     const extra = await this.readTranscriptUsage().catch(() => undefined)
     if (this.closed || gen !== this.contextGen) return
-    const picked = modelOption(this.configOptions), model = extra?.model ? this.hooks.modelName?.(extra.model) ?? extra.model : picked && currentName(picked)
+    const model = extra?.model ? this.hooks.modelName?.(extra.model) ?? extra.model : this.pickedName()
     this.emit({ kind: "context", reading: { ...reading, ...extra, ...(model ? { model } : {}) } })
   }
   private readTranscriptUsage() {

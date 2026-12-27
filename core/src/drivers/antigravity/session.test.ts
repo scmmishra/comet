@@ -2041,6 +2041,20 @@ test("enriches usage_update context readings from transcript.jsonl when present"
   await until(() => !run.session.busy)
 })
 
+test("tells apart two models with one name, as the picker does, when no transcript names the model", async () => {
+  const [model, thinking] = FAKE_OPTIONS as [ConfigOption, ConfigOption]
+  const configOptions = [{ ...model, currentValue: "gemini-pro-preview", options: [{ value: "gemini-pro", name: "Gemini Pro" }, { value: "gemini-pro-preview", name: "Gemini Pro" }] }, thinking]
+  const run = start({ settings: { ...SETTINGS, model: "default", effort: undefined } }, { "session/new": () => ({ sessionId: "s1", configOptions, modes: { currentModeId: "default" } }) })
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update({ sessionUpdate: "usage_update", used: 20_500, size: 200_000 })
+  await until(() => run.events.some((event) => event.kind === "context"))
+  const named = run.events.flatMap((event) => (event.kind === "init" ? [event.model] : event.kind === "context" ? [event.reading?.model] : []))
+  expect(new Set(named)).toEqual(new Set(["Gemini Pro (gemini-pro-preview)"]))
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+})
+
 test("drops stale async transcript usage read if compaction clears context mid-read", async () => {
   const sid = "0b1f8d3e-aaaa-4a5b-8c7d-000000000003"
   const transcriptPath = join(brainFolder(sid), ".system_generated", "logs", "transcript.jsonl")
