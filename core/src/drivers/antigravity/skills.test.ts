@@ -1,8 +1,9 @@
 import { beforeEach, expect, test } from "bun:test"
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
+import { readJsonFile } from "../../platform/data-files"
 import { tempFolder, useTempHome } from "../../test-support"
-import { commandsPath, geminiHome } from "./home"
+import { antigravityHome, commandsPath, geminiHome } from "./home"
 import { CommandCache } from "./skills"
 
 beforeEach(() => useTempHome())
@@ -49,10 +50,15 @@ test("shows a project's skills only in that project, also after a restart", asyn
   }
 })
 
-test("reads no list that an older Comet saved, since it holds the skills of its last project too", async () => {
-  mkdirSync(dirname(commandsPath()), { recursive: true })
-  writeFileSync(commandsPath(), JSON.stringify([GOAL, { name: "ship", description: "Does ship", builtin: true, ownProject: false, group: "Antigravity" }]))
-  expect(await new CommandCache(commandsPath).of(tempFolder("project"))).toEqual([])
+test("leaves the list of an older Comet to it, and does not read it, since it holds the skills of its last project too", async () => {
+  const project = tempFolder("project"), older = join(antigravityHome(), "commands.json"), list = [GOAL, { name: "ship", description: "Does ship", builtin: true, ownProject: false, group: "Antigravity" }]
+  mkdirSync(antigravityHome(), { recursive: true })
+  writeFileSync(older, JSON.stringify(list))
+  const cache = new CommandCache(commandsPath)
+  expect(await cache.of(project)).toEqual([])
+  await cache.learn(project, offered("plan"))
+  expect(readJsonFile<unknown[]>(older)).toEqual(list)
+  expect((await new CommandCache(commandsPath).of(project)).map((s) => s.name)).toEqual(["goal", "plan"])
 })
 
 test("takes no file too large for a skill, and a project's own list only from the project", async () => {

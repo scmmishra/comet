@@ -16,7 +16,8 @@ export const geminiHome = () => join(antigravityHome(), "home")
 export const sessionLog = (sessionId: string) => join(geminiHome(), APP_DATA, "conversations", `${sessionId}.db`)
 export const brainFolder = (sessionId: string) => join(geminiHome(), APP_DATA, "brain", sessionId)
 export const modelsPath = () => join(antigravityHome(), "models.json")
-export const commandsPath = () => join(antigravityHome(), "commands.json")
+// An older Comet keeps a list of its own in `commands.json`, and may run beside this one.
+export const commandsPath = () => join(antigravityHome(), "shared-commands.json")
 export const signInFolder = () => join(antigravityHome(), "sign-in")
 // The old ACP server unpacked about 1 GB here per start and a crash left it behind.
 export const serverTemp = () => join(instanceHome(), "agents", "antigravity", "tmp")

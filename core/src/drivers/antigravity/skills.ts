@@ -65,7 +65,6 @@ const placed = (commands: readonly Pick<Skill, "name" | "description" | "argumen
   }).sort((a, b) => GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group))
 
 // agy names its commands and skills only to a running session, in one list. Comet keeps each folder's last list, and saves what holds in every project.
-// An older Comet saved a bare list, with the skills of its last project in it.
 export class CommandCache {
   private readonly folders = new Map<string, readonly Skill[]>()
   constructor(private readonly path: () => string) {}
@@ -80,12 +79,12 @@ export class CommandCache {
     const skills = placed(listed, await findSkills(dir))
     if (this.folders.get(dir) !== listed) return
     this.folders.set(dir, skills)
-    await writeJsonFileAsync(this.path(), { shared: skills.filter((s) => !s.ownProject) })
+    await writeJsonFileAsync(this.path(), skills.filter((s) => !s.ownProject))
   }
 
   async of(dir: string): Promise<Skill[]> {
     const found = await findSkills(dir), learned = this.folders.get(dir)
-    const known = (learned ?? readJsonFile<{ shared?: Skill[] }>(this.path())?.shared ?? []).filter((s) => !s.path || found.has(s.name))
+    const known = (learned ?? readJsonFile<Skill[]>(this.path()) ?? []).filter((s) => !s.path || found.has(s.name))
     const unnamed = learned ? [] : [...found.values()].filter((s) => s.ownProject && !known.some((k) => k.name === s.name))
     return placed([...known, ...unnamed], found)
   }

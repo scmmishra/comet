@@ -397,7 +397,7 @@ describe("Wire Protocol v2 black-box suite", () => {
     await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
     client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir, agent: "antigravity" })], active: "t1" })
     await client.runTurn("t1", "Hello agy")
-    await client.waitFor(() => existsSync(join(world!.cometHome, "agents", "antigravity", "commands.json")), 5000, "the saved commands")
+    await client.waitFor(() => existsSync(join(world!.cometHome, "agents", "antigravity", "shared-commands.json")), 5000, "the saved commands")
 
     const skillsOf = (project: string) => {
       client.send({ type: "project.get", project, part: "skills" })
