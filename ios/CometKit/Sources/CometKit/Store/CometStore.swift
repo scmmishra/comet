@@ -276,18 +276,9 @@ public struct TabSessionState: Sendable, Equatable {
         subagentLoads[id] == nil && earlierSubagents.contains { $0.id == id && $0.items == nil }
     }
 
-    public var runningSubagents: Int {
-        subagents.count(where: { $0.state == .running })
-    }
-
-    // What the title pill counts as running work.
+    // What the title pill counts as running work. It counts a subagent that needs the user apart.
     public var runningWork: Int {
-        runningSubagents + background.count
-    }
-
-    // Headings as the Mac app's subagents and background cards put them.
-    public var subagentsHeading: String {
-        runningSubagents > 0 ? "Subagents · \(runningSubagents) running" : "Subagents"
+        subagents.count { $0.state == .running } + background.count
     }
 
     public var backgroundHeading: String {

@@ -13,6 +13,7 @@ struct SpaceSheet: View {
 
     private static let closeSize = SidebarButton.size
     private static let panelTop: CGFloat = 20
+    private static let earlierTrees = 3
 
     @Bindable var store: CometStore
     let tab: TabInfo
@@ -20,6 +21,7 @@ struct SpaceSheet: View {
     let onReview: () -> Void
     @State private var height: CGFloat = 420
     @State private var openSubagent: String?
+    @State private var allEarlier = false
 
     private var space: Space? { store.spaces[tab.project] }
     private var entries: [CommandEntry] { store.commandEntries(project: tab.project) }
@@ -87,10 +89,27 @@ struct SpaceSheet: View {
                     }
                 }
                 if !session.subagents.isEmpty {
-                    SheetGroup(label: session.subagentsHeading) {
-                        ForEach(Array(session.subagentsByStart.enumerated()), id: \.element.id) { index, subagent in
-                            if index > 0 { SheetDivider() }
-                            subagentRow(subagent)
+                    SheetGroup(label: session.subagents.heading) {
+                        SubagentTree(nodes: session.subagentsByStart.tree(), row: subagentRow)
+                    }
+                }
+                if !session.earlierSubagents.isEmpty {
+                    let trees = session.earlierSubagents.tree()
+                    let cut = !allEarlier && trees.count > Self.earlierTrees
+                    SheetGroup(label: "Earlier turns") {
+                        SubagentTree(nodes: cut ? Array(trees.prefix(Self.earlierTrees)) : trees, row: subagentRow)
+                        if cut {
+                            SheetDivider()
+                            Button { allEarlier = true } label: {
+                                Text("Show all \(session.earlierSubagents.count)")
+                                    .cometFont(16)
+                                    .foregroundStyle(CometTheme.accent)
+                                    .padding(.horizontal, 16)
+                                    .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .hoverEffect(.highlight)
                         }
                     }
                 }
@@ -139,22 +158,16 @@ struct SpaceSheet: View {
     }
 
     @ViewBuilder
-    private func subagentRow(_ subagent: Subagent) -> some View {
-        let onStop: (() -> Void)? = store.canSend && store.canStopSubagent(subagent, in: tab) ? { store.stopSubagent(tabId: tab.id, id: subagent.id) } : nil
-        let row = SubagentRow(subagent: subagent, agent: subagent.mark(in: tab), onStop: onStop) {
-            switch presentation {
-            case .sheet(let onSubagent): onSubagent(subagent.id)
-            case .panel: openSubagent = subagent.id
-            }
-        }
-        if isPanel {
-            row
-                .background(openSubagent == subagent.id ? CometTheme.fill : .clear)
-                .popover(isPresented: Binding(get: { openSubagent == subagent.id }, set: { if !$0 { openSubagent = nil } }), arrowEdge: .trailing) {
-                    SubagentPopover(store: store, tab: tab, subagentId: subagent.id).popoverSurface()
+    private func subagentRow(_ node: SubagentNode) -> some View {
+        switch presentation {
+        case .sheet(let onSubagent):
+            SubagentRow(store: store, tab: tab, node: node, onOpen: onSubagent)
+        case .panel:
+            SubagentRow(store: store, tab: tab, node: node) { openSubagent = $0 }
+                .background(openSubagent == node.id ? CometTheme.fill : .clear)
+                .popover(isPresented: Binding(get: { openSubagent == node.id }, set: { if !$0 { openSubagent = nil } }), arrowEdge: .trailing) {
+                    SubagentPopover(store: store, tab: tab, subagentId: node.id).popoverSurface()
                 }
-        } else {
-            row
         }
     }
 }

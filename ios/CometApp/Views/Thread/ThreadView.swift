@@ -109,6 +109,7 @@ struct ThreadView: View {
                 title: tab?.title ?? "Thread",
                 subtitle: tab.map(store.place) ?? "",
                 running: session.runningWork,
+                needYou: session.subagents.needYou,
                 attention: store.otherAttention(excluding: tabId),
                 canStop: session.canStop,
                 leading: leading,

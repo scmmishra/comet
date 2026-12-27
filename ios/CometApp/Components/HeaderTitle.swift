@@ -1,11 +1,12 @@
 import SwiftUI
 
 // The title and the line under it in the glass pill at the top of a thread, a review or a subagent. A thread's line
-// ends with its running work, which stays in full while the words before it truncate.
+// ends with its running work and the subagents that need the user, in full while the words before it truncate.
 struct HeaderTitle: View {
     let title: String
     let subtitle: String
     var running = 0
+    var needYou: String?
     // The phone's pill fills the space between the side buttons. The wide layout's pill fits its text and centres.
     var fills = true
 
@@ -25,6 +26,11 @@ struct HeaderTitle: View {
                             .foregroundStyle(CometTheme.accent)
                     }
                     .fixedSize()
+                }
+                if let needYou {
+                    Text(needYou)
+                        .foregroundStyle(CometTheme.amber)
+                        .fixedSize()
                 }
             }
             .cometFont(11.5)

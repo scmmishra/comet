@@ -275,6 +275,7 @@ struct PluginWorkspaceView: View {
                 title: activePanel?.title ?? tab?.title ?? "Thread",
                 subtitle: activePanel != nil && agentNeedsYou ? "Agent needs approval" : tab.map(store.place) ?? "",
                 running: session.runningWork,
+                needYou: session.subagents.needYou,
                 fills: fills
             )
             .contentShape(Capsule())

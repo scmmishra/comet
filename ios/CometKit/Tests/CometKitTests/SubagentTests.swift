@@ -83,14 +83,14 @@ struct SubagentTests {
         try apply(store, #"{"kind": "background", "tasks": [{"id": "b1", "label": "mise run dev", "startedAt": 5}]}"#)
         var session = store.session(for: "t1")
         #expect(session.runningWork == 2)
-        #expect(session.subagentsHeading == "Subagents · 1 running")
+        #expect(session.subagents.heading == "Subagents · 1 running")
         #expect(session.backgroundHeading == "Background · 1 running")
 
         try apply(store, #"{"kind": "subagent.meta", "subagent": {"id": "s1", "description": "Review", "status": "completed", "background": true, "startedAt": 1000, "toolUses": 0}}"#)
         try apply(store, #"{"kind": "background", "tasks": []}"#)
         session = store.session(for: "t1")
         #expect(session.runningWork == 0)
-        #expect(session.subagentsHeading == "Subagents")
+        #expect(session.subagents.heading == "Subagents")
     }
 
     @Test func `only the core says which subagents leave the list`() throws {
@@ -255,6 +255,44 @@ struct SubagentTests {
         try apply(store, #"{"kind": "status", "busy": true}"#)
         #expect(store.backgroundNote(tab: tab) == nil)
         #expect(self.store(features: ["stop-subagents"]).backgroundNote(tab: tab) == nil)
+    }
+
+    private func list(_ parents: KeyValuePairs<String, String?>) -> [Subagent] {
+        parents.map { Subagent(id: $0.key, parentId: $0.value, description: "", status: "completed", startedAt: 0) }
+    }
+
+    private func outline(_ nodes: [SubagentNode]) -> [String] {
+        nodes.flatMap { ["\($0.level) \($0.id)"] + outline($0.children) }
+    }
+
+    @Test func `a subagent follows its parent, and the deepest stay at the third level`() {
+        let list = list(["b1": "b", "a": nil, "b": nil, "c": "b1", "d": "c", "e": "d", "f": "e", "a1": "a", "a2": "a"])
+        #expect(outline(list.tree()) == ["0 a", "1 a1", "1 a2", "0 b", "1 b1", "2 c", "3 d", "3 e", "3 f"])
+        #expect(outline(list.tree(under: "b1")) == ["0 c", "1 d", "2 e", "3 f"])
+        #expect(list.tree(under: "f").isEmpty)
+        #expect(list.tree(under: "b").all.map(\.id) == ["b1", "c", "d", "e", "f"])
+    }
+
+    @Test func `a subagent whose parent is not in the list is a root`() {
+        #expect(outline(list(["a": "gone", "a1": "a"]).tree()) == ["0 a", "1 a1"])
+    }
+
+    @Test func `the heading counts who needs the user apart from who runs`() {
+        func told(asking: Int, running: Int) -> [Subagent] {
+            (0..<asking + running).map { Subagent(id: "\($0)", description: "", status: "running", asks: $0 < asking ? "Which one?" : nil, startedAt: 0) } + list(["done": nil])
+        }
+        #expect(told(asking: 0, running: 0).heading == "Subagents")
+        #expect(told(asking: 1, running: 4).heading == "Subagents · 1 needs you · 4 running")
+        #expect(told(asking: 2, running: 0).heading == "Subagents · 2 need you")
+        #expect(told(asking: 0, running: 1_200).heading == "Subagents · \(1_200.formatted()) running")
+    }
+
+    @Test(arguments: [
+        ("running", nil, nil, "Running · 4 s"), ("running", "Bash", nil, "Needs you · 4 s"), ("completed", nil, 3_000, "Done · 2 s"),
+        ("failed", nil, 3_000, "Failed · 2 s"), ("stopped", nil, nil, "Stopped"),
+    ] as [(String, String?, Double?, String)])
+    func `a status has its word, and a time only when it is known`(status: String, asks: String?, endedAt: Double?, line: String) {
+        #expect(Subagent(id: "s", description: "", status: status, asks: asks, startedAt: 1_000, endedAt: endedAt).statusLine(now: Date(timeIntervalSince1970: 5)) == line)
     }
 
     @Test func `the steps are the subagent's tools, thoughts and texts`() {

@@ -2,26 +2,24 @@ import CometKit
 import SwiftUI
 
 struct SubagentRow: View {
-    let subagent: Subagent
-    let agent: AgentId?
-    var onStop: (() -> Void)? = nil
-    let onOpen: () -> Void
+    let store: CometStore
+    let tab: TabInfo
+    let node: SubagentNode
+    let onOpen: (String) -> Void
 
     var body: some View {
+        let subagent = node.subagent
+        let stops = store.canSend && store.canStopSubagent(subagent, in: tab)
         HStack(spacing: 8) {
-            Button(action: onOpen) {
+            Button { onOpen(subagent.id) } label: {
                 HStack(spacing: 12) {
-                    SubagentMark(state: subagent.state, agent: agent, size: 30)
+                    SubagentMark(subagent: subagent, tab: tab, size: SubagentMetrics.tile)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(subagent.description.oneLine)
                             .cometFont(16)
                             .foregroundStyle(CometTheme.fg)
-                        TimelineView(.periodic(from: .now, by: 1)) { context in
-                            Text(subagent.statusLine(now: context.date))
-                                .cometFont(13)
-                                .monospacedDigit()
-                                .foregroundStyle(subagent.state == .running ? CometTheme.accent : CometTheme.fg2)
-                        }
+                        SubagentStatus(subagent: subagent)
+                            .cometFont(13)
                     }
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -35,8 +33,8 @@ struct SubagentRow: View {
             }
             .buttonStyle(.plain)
             .hoverEffect(.highlight)
-            if let onStop {
-                Button(action: onStop) {
+            if stops {
+                Button { store.stopSubagent(tabId: tab.id, id: subagent.id) } label: {
                     Image(systemName: "stop.fill")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(CometTheme.fg)
@@ -49,32 +47,53 @@ struct SubagentRow: View {
                 .accessibilityLabel("Stop \(subagent.description.oneLine)")
             }
         }
-        .padding(.leading, 16)
-        .padding(.trailing, onStop == nil ? 16 : 12)
+        .padding(.leading, SubagentMetrics.inset(node.level))
+        .padding(.trailing, stops ? 12 : 16)
     }
 }
 
-// The agent's tile, with a dot for the subagent's state.
+// Its state, and how long it has run or ran.
+struct SubagentStatus: View {
+    let subagent: Subagent
+    var failed = CometTheme.fg2
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1, paused: !subagent.isRunning)) { context in
+            Text(subagent.statusLine(now: context.date))
+                .monospacedDigit()
+                .foregroundStyle(ink)
+        }
+    }
+
+    private var ink: Color {
+        switch subagent.state {
+        case .needsYou, .running: subagent.state.color
+        case .failed: failed
+        case .done, .stopped: CometTheme.fg2
+        }
+    }
+}
+
+// The agent's tile, with a dot for the subagent's state in a hole at its corner.
 struct SubagentMark: View {
-    let state: SubagentState
-    let agent: AgentId?
+    let subagent: Subagent
+    let tab: TabInfo
     let size: CGFloat
 
     var body: some View {
-        AgentTile(agent: agent, size: size)
-            .overlay(alignment: .bottomTrailing) {
-                Circle()
-                    .fill(state.color)
-                    .frame(width: 9, height: 9)
-                    .padding(2)
-                    .background(CometTheme.card2, in: Circle())
-                    .offset(x: 4, y: 4)
-            }
+        AgentTile(agent: subagent.mark(in: tab), size: size)
+            .overlay(alignment: .bottomTrailing) { dot(13).blendMode(.destinationOut) }
+            .compositingGroup()
+            .overlay(alignment: .bottomTrailing) { dot(9).foregroundStyle(subagent.state.color) }
+    }
+
+    private func dot(_ size: CGFloat) -> some View {
+        Circle().frame(width: size, height: size).frame(width: 13, height: 13).offset(x: 6, y: 6)
     }
 }
 
 extension SubagentState {
-    // As the Mac app's `cards::status` colours each state.
+    // As the Mac app's `Status::look` colours each state.
     var color: Color {
         switch self {
         case .needsYou: CometTheme.amber

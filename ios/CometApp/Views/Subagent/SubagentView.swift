@@ -55,7 +55,7 @@ struct SubagentPopover: View {
         VStack(alignment: .leading, spacing: 8) {
             if let subagent {
                 HStack(spacing: 10) {
-                    SubagentMark(state: subagent.state, agent: subagent.mark(in: tab), size: 24)
+                    SubagentMark(subagent: subagent, tab: tab, size: 24)
                     Text(subagent.description.oneLine)
                         .cometFont(16, weight: .semibold)
                         .tracking(-0.24)
