@@ -7,9 +7,10 @@ import { parseJson, readNewJsonlLinesAsync, type JsonlCursor } from "../../platf
 import { isRecord, trimString } from "../../platform/text"
 import { brainFolder } from "./home"
 
-const SESSION_ID = /^[A-Za-z0-9-]{1,64}$/, HIGH = "MESSAGE_PRIORITY_HIGH", PLANNER_RESPONSE = "PLANNER_RESPONSE"
+const SESSION_ID = /^[A-Za-z0-9-]{1,64}$/, HIGH = "MESSAGE_PRIORITY_HIGH"
 const recordCache = new Map<string, { readonly stamp: string; readonly value: object | undefined }>()
 
+export const PLANNER_RESPONSE = "PLANNER_RESPONSE"
 export const READ_RECEIPTS = "read.json"
 export const isSessionId = (id: string) => SESSION_ID.test(id)
 export const recordsOf = (sessionId: string) => (SESSION_ID.test(sessionId) ? join(brainFolder(sessionId), ".system_generated") : undefined)

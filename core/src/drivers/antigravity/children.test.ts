@@ -278,6 +278,16 @@ test("keeps a subagent's background command running until agy says it finished",
   expect(state.running).toEqual([])
 })
 
+test("shows only what the subagent wrote as its messages, and an error agy hit as an error", () => {
+  const { read } = transcriptReader()
+  const items = read(
+    { step_index: 0, type: "SYSTEM_MESSAGE", content: "Count lines" }, answer(1, [command("wc")], "Counting."), result(2, "42 a.ts"),
+    { step_index: 3, type: "USER_INPUT", content: "Go on" }, { step_index: 4, type: "CHECKPOINT", content: "Summary" },
+    { step_index: 5, type: "ERROR_MESSAGE", status: "ERROR", error: "The model is overloaded" }, { step_index: 6, type: "ERROR_MESSAGE" }, answer(7, [], "42 lines."),
+  )
+  expect(items.map((item) => (item.type === "text" ? item.text : item.type === "error" ? item.message : item.type))).toEqual(["tool", "Counting.", "The model is overloaded", "42 lines."])
+})
+
 test("ends a step with no recorded result once the subagent goes on", () => {
   const { read } = transcriptReader()
   read(answer(1, [command("jest"), command("eslint")]), result(2, "3 pass"))

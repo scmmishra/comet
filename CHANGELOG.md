@@ -140,6 +140,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - If `~/.comet/plugins.json` has a mistake in it, Settings → Plugins now says what is wrong. Before, it said “Reading the plugins…” forever. Comet never writes over the broken file.
 - The Extensions menu now lists Antigravity's skills, and a click opens one. The `/` list says which skills belong to the project, and no longer shows the skills of another project. Antigravity's own commands, such as `/goal`, stay out of the menu.
 - Each step of a subagent that Antigravity starts now says whether it finished or failed, and holds its own output. Before, a finished command still said “Running”.
+- The output of each step of a subagent that Antigravity starts no longer shows as a message from the subagent. It shows in the step.
 
 ## 0.7.1
 

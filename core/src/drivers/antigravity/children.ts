@@ -8,7 +8,7 @@ import { SubagentTracker } from "../../engine/subagents"
 import { parseJson, readNewJsonlLines, readNewJsonlLinesAsync, type JsonlCursor } from "../../platform/data-files"
 import { firstLine, isRecord, stringField, trimString } from "../../platform/text"
 import type { ToolCall } from "./protocol"
-import { inbox, inboxAsync, isSessionId, present, record, recordAsync, recordsOf, type InboxMessage } from "./brain"
+import { inbox, inboxAsync, isSessionId, PLANNER_RESPONSE, present, record, recordAsync, recordsOf, type InboxMessage } from "./brain"
 
 const SUBAGENT_TITLES = new Set(["Running start_subagent", "Run start_subagent?", "Running invoke_subagent", "Run invoke_subagent?", "Run invoke_subagent"])
 const SWARM_TITLES = new Set(["Running swarm", "Run swarm?", "Run swarm"]), STOPPED_STATES = new Set(["KILLED", "STOPPED"])
@@ -89,7 +89,7 @@ export function extractChildLaunch(call: ToolCall): ChildLaunch | undefined {
 
 type StepResult = Extract<ThreadItem, { type: "tool" }>["result"]
 const NO_RECORD: StepResult = { output: "", isError: false }
-const NOT_RESULTS = new Set(["PLANNER_RESPONSE", "SYSTEM_MESSAGE", "USER_INPUT", "CHECKPOINT", "ERROR_MESSAGE"])
+const NOT_RESULTS = new Set([PLANNER_RESPONSE, "SYSTEM_MESSAGE", "USER_INPUT", "CHECKPOINT", "ERROR_MESSAGE"])
 const STILL_RUNS = new Set(["RUNNING", "PENDING", "IN_PROGRESS"]), FAILED = new Set(["ERROR", "FAILED", "CANCELED", "CANCELLED"])
 const TIMES = /^(?:(?:Created|Completed) At: .*\n?)+/
 
@@ -142,10 +142,12 @@ function parseChildTranscriptLines(childId: string, state: ChildTranscriptState,
   for (const line of lines) {
     const entry = parseJson<Record<string, unknown>>(line.trim())
     if (!isRecord(entry)) continue
-    const type = stringField(entry, "type") ?? ""
-    if (type === "PLANNER_RESPONSE") items.push(...endCalls(state, false))
-    else if (type === "SYSTEM_MESSAGE") items.push(...takeFinishedTask(state, stringField(entry, "content") ?? ""))
-    else if (!NOT_RESULTS.has(type)) items.push(...takeResult(state, entry))
+    const type = stringField(entry, "type") ?? "", content = stringField(entry, "content")
+    if (type === "SYSTEM_MESSAGE") items.push(...takeFinishedTask(state, content ?? ""))
+    if (type === "ERROR_MESSAGE") { const message = stringField(entry, "error") ?? content; if (message) items.push({ type: "error", id: `${childId}:er:${++state.seq}`, message }) }
+    if (!NOT_RESULTS.has(type)) items.push(...takeResult(state, entry))
+    if (type !== PLANNER_RESPONSE) continue
+    items.push(...endCalls(state, false))
     model = trimString(entry.model) ?? model
     if (trimString(entry.thinking)) items.push(thought(`${childId}:th:${++state.seq}`, entry.thinking as string))
     if (Array.isArray(entry.tool_calls)) for (const rawCall of entry.tool_calls) {
@@ -154,7 +156,6 @@ function parseChildTranscriptLines(childId: string, state: ChildTranscriptState,
       const call: OpenCall = { id: `${childId}:tl:${++state.seq}`, name, args: (rawCall as { args?: unknown }).args }
       state.waiting.push(call); items.push(stepItem(call))
     }
-    const content = trimString(entry.content)
     if (content) items.push({ type: "text", id: `${childId}:tx:${++state.seq}`, text: content, done: true })
   }
   return { items, ...(model ? { model } : {}) }

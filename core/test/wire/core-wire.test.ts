@@ -409,7 +409,7 @@ describe("Wire Protocol v2 black-box suite", () => {
     expect(await skillsOf(world.home)).toEqual([goal])
   }, 15_000)
 
-  test("Journey 7h: each step of Antigravity's own subagent says how it ended, with its output", async () => {
+  test("Journey 7h: each step of Antigravity's own subagent says how it ended, with its output, and only its own words show as messages", async () => {
     world = await startWireWorld()
     const client = await world.connect()
     await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
@@ -420,6 +420,7 @@ describe("Wire Protocol v2 black-box suite", () => {
       ["Read /repo/a.ts", { output: "export const a = 1", isError: false }],
       ["Failed bun", { output: "Command exited with code 1.\n\nCommand output:\n1 fail", isError: true }],
     ])
+    expect(subagent.items.flatMap((item) => (item.type === "text" ? [item.text] : []))).toEqual(["One test fails."])
   }, 15_000)
 
   test("Journey 8: exchanges binary PTY frames with a live terminal session", async () => {
