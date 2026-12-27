@@ -41,9 +41,12 @@ export const PARTIAL_LAYOUTS = "partial-layouts"
 export const PLAN_MODE = "plan-mode"
 // A core that lists this answers `terminal.read`.
 export const TERMINAL_READ = "terminal-read"
+// A core that lists this answers a refused change of a skill or an MCP server with an `error` that carries its `reqId`. An older core sends every client
+// one without it, then `done`.
+export const SETTINGS_REPLIES = "settings-replies"
 // A core that lists `thread-load` answers `thread.load`. A core that lists `thread-pages` sends a thread in pages.
 // A core that lists `send-client-id` echoes a client's `clientId` on `session.send` user items, queue entries, and `session.unsent`.
-export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE, PROJECT_MODELS, FORK_SUBAGENT, PARTIAL_LAYOUTS, DELETE_RETITLES, PLAN_MODE, TERMINAL_READ] as const
+export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE, PROJECT_MODELS, FORK_SUBAGENT, PARTIAL_LAYOUTS, DELETE_RETITLES, PLAN_MODE, TERMINAL_READ, SETTINGS_REPLIES] as const
 
 export interface ProtocolRange {
   readonly min: number

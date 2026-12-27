@@ -4731,11 +4731,12 @@ test("worktree.remove closes the plugin sessions no tab shows in that worktree b
   await window.sessions.openKey("w1", { key: "conv-wt-2" })
   expect(claude.calls).not.toContain("close")
   await ask(window, { type: "worktree.remove", tabId: "w1" })
-  expect(closedProjects).toEqual([side])
+  // Once before the folder goes, and once its tab closes.
+  expect(closedProjects).toEqual([side, side])
   expect(claude.calls.filter((c) => c === "close")).toHaveLength(1)
   awayInWt.finish()
   await Bun.sleep(10)
-  expect(closedProjects).toEqual([side])
+  expect(closedProjects).toEqual([side, side])
 })
 
 test("a removed worktree takes the sessions no tab shows in its subfolders along", async () => {
@@ -4828,6 +4829,43 @@ test("a worktree that is being removed takes no new work, and its tab stays as i
   expect(agent.sessions[2]!).toMatchObject({ dir: worktree, options: { resume: "claude-session" } })
   await ask(window, { type: "worktree.remove", tabId: "b" })
   expect(existsSync(worktree)).toBe(false)
+})
+
+test("a removed worktree's tab closes for every client, also when the one that asked has gone", async () => {
+  const { repo, worktree, window, tabIn } = openInRepo(), main = tabIn(repo.dir), other = { ...tabIn(repo.dir), id: "c" }, side = { ...tabIn(worktree), id: "b" }
+  const connect = async () => { const got: CoreMessage[] = [], reply = (message: CoreMessage) => got.push(message); await window.tabs.greet(reply); got.length = 0; return { got, reply } }
+  await saveTabs(window, [main, side, other], "b")
+  const [mac, phone, gone] = [await connect(), await connect(), await connect()]
+  const removal = holdRemoval(), removed = dispatch(window.handlers, { type: "worktree.remove", tabId: "b" }, mac.reply)
+  await removal.started
+  window.tabs.forgetClient(gone.reply)
+  expect([mac, phone].flatMap(({ got }) => got.filter((m) => m.type === "tabs"))).toEqual([])
+  removal.finish()
+  await removed
+  const tabs: CoreMessage = { type: "tabs", tabs: [main, other], active: "a" }
+  expect(mac.got.filter((m) => m.type === "tabs" || m.type === "worktree.removed")).toEqual([tabs, { type: "worktree.removed", tabId: "b" }])
+  expect(phone.got.filter((m) => m.type === "tabs" || m.type === "worktree.removed")).toEqual([tabs])
+  expect(gone.got).toEqual([])
+  expect(saved()).toMatchObject({ tabs: [main, other], active: "a" })
+
+  // A Mac from before this change closes the tab itself too, and one that saved just before it heard still names it.
+  phone.got.length = 0
+  await dispatch(window.handlers, { type: "tabs.save", tabs: [main, other], active: "a" }, mac.reply)
+  await expect(ask(window, { type: "tabs.save", tabs: [main, side, other], active: "b" })).rejects.toThrow(worktree)
+  expect(phone.got).toEqual([])
+  expect(saved().tabs).toEqual([main, other])
+})
+
+test("a removed worktree's tab leaves the tab in front alone, and may be the last one", async () => {
+  const { repo, worktree, window, tabIn } = openInRepo(), main = tabIn(repo.dir), side = { ...tabIn(worktree), id: "b" }
+  await saveTabs(window, [side, main], "a")
+  await ask(window, { type: "worktree.remove", tabId: "b" })
+  expect(saved()).toMatchObject({ tabs: [main], active: "a" })
+  repo.git("worktree", "add", "-q", worktree, "side")
+  await saveTabs(window, [side], "b")
+  await ask(window, { type: "worktree.remove", tabId: "b" })
+  expect(saved().tabs).toEqual([])
+  expect(saved().active).toBeUndefined()
 })
 
 test("defers synchronous callbacks fired during agent.open() until live session is registered", async () => {

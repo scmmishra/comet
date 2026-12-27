@@ -5,6 +5,7 @@ import { interactiveShell } from "../../platform/shell"
 import { isRecord } from "../../platform/text"
 import type { Terminals } from "../terminal/terminals"
 
+const GONE = "This command was deleted or changed somewhere else, so Comet did not save it. Look at the list, then edit it again."
 const IDLE: CommandRun = { state: "idle" }
 const commandsPath = (dir: string) => projectDataPath("commands", dir)
 const isCommand = (v: unknown): v is SpaceCommand => isRecord(v) && ["id", "name", "command"].every((k) => typeof v[k] === "string")
@@ -54,7 +55,9 @@ export class CommandsByFolder {
     const commands: Commands = {
       list,
       save: (name, listIn, replacing) => {
-        const cur = saved(), next = draftCommands(name, listIn, new Set(replacing))
+        const cur = saved()
+        if (replacing.some((id) => !cur.some((c) => c.id === id))) throw new Error(GONE)
+        const next = draftCommands(name, listIn, new Set(replacing))
         const at = cur.findIndex((c) => replacing.includes(c.id)), rest = cur.filter((c) => !replacing.includes(c.id))
         const index = at < 0 ? rest.length : cur.slice(0, at).filter((c) => !replacing.includes(c.id)).length
         persist([...rest.slice(0, index), ...next, ...rest.slice(index)])

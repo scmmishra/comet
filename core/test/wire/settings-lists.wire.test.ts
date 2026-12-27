@@ -69,10 +69,11 @@ test("a refused change to a settings list answers only the client that asked, on
     [{ type: "mcp.server.signOut", name: "ghost" }, "Comet could not sign out of ghost", 'Comet has no MCP server named "ghost".'],
     [{ type: "mcp.server.start", name: "ghost" }, "Comet could not start ghost", 'Comet has no MCP server named "ghost".'],
     [{ type: "commands.save", project: repoDir, name: "", processes: [], replacing: [] }, "Enter a name.", undefined],
+    [{ type: "commands.save", project: repoDir, name: "Dev", processes: [{ id: "gone", name: "", command: "bun dev" }], replacing: ["gone"] }, "This command was deleted or changed somewhere else", undefined],
   ] as const
   for (const [message, words] of refused) await expect(asker.request(message, 15_000)).rejects.toThrow(words)
   await other.waitFor(() => other.received.some((m) => m.type === "mcp.servers"), 5000, "the servers, sent after a refusal")
-  expect(errorsOf(asker).map((m) => [m.message, m.reqId])).toEqual(refused.map(([, words], i) => [words, `req-${i + 1}`]))
+  expect(errorsOf(asker).map((m) => [m.message, m.reqId])).toEqual(refused.map(([, words], i) => [expect.stringContaining(words), `req-${i + 1}`]))
   for (const [i, [, , detail]] of refused.entries()) if (detail) expect(errorsOf(asker)[i]?.detail).toBe(detail)
   expect(answersOf(asker)).toHaveLength(refused.length)
   expect(errorsOf(other)).toEqual([])

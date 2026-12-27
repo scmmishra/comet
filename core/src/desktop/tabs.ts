@@ -48,7 +48,9 @@ export class Tabs {
       // Checked once Git has answered, in the same step that closes the rest, so nothing can start in between. From then on nothing can start there.
       this.requireFree(tabId, root)
       this.sessions.closeWorktreeTab(tabId, root); this.sessions.closeIn(root); this.retainTerminals(tabId); this.hooks.worktreeGoing(root); this.hooks.projectClosed?.(project)
-      await removeWorktree(worktree); reply({ type: "worktree.removed", tabId })
+      await removeWorktree(worktree); this.closeTab(tabId)
+      // A client from before the core closed the tab closes it on this.
+      reply({ type: "worktree.removed", tabId })
     },
   }
   constructor(
@@ -200,6 +202,12 @@ export class Tabs {
     if (active && active !== saved.active) void this.sessions.catchUpWithAgent(active)
     if (active) { this.sessions.flush(active); for (const [c, s] of this.clients) if (s.pending.has(active)) void this.hydrateOne(c, s, active) }
     if (refused.length) { this.send(reply); throw cannotOpen(refused[0]!.project) }
+  }
+
+  // For a tab whose folder Comet removed. The client that asked for that may be gone by now, so the core closes the tab itself and tells every client.
+  private closeTab(tabId: string) {
+    const { tabs, active } = this.store.saved, index = tabs.findIndex((t) => t.id === tabId), left = tabs.filter((t) => t.id !== tabId)
+    if (index >= 0) this.save(left, active === tabId ? left[Math.max(0, index - 1)]?.id : active, () => {})
   }
 
   // Every client shows the same tabs, so a save from one reaches the others. A tab new to a client waits to load until it is in front.

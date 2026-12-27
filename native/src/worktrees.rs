@@ -464,6 +464,26 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_the_core_closed_with_its_worktree_is_not_closed_again() {
+        let mut s = comet();
+        let mut hear = |message: serde_json::Value| {
+            s.receive(crate::keyboard::tests::message(message)).unwrap();
+            let saves = sent(&s).iter().filter(|t| *t == "tabs.save").count();
+            (s.workspace.tabs.iter().map(|t| t.id.clone()).collect::<Vec<_>>(), s.workspace.active.clone(), saves)
+        };
+        let other = serde_json::to_value(TabInfo::test("u", "/code/web")).unwrap();
+        let removed = serde_json::json!({ "type": "worktree.removed", "tabId": "t" });
+        let left = (vec!["u".to_owned()], Some("u".to_owned()), 0);
+        assert_eq!(hear(serde_json::json!({ "type": "tabs", "tabs": [other], "active": "u" })), left);
+        assert_eq!(hear(removed.clone()), left);
+
+        assert_eq!(hear(serde_json::json!({ "type": "recent", "projects": ["/code/web"] })), left);
+        let (tabs, active, saves) = hear(serde_json::json!({ "type": "tabs", "tabs": [] }));
+        assert_eq!((tabs.len(), saves), (1, 1), "a window keeps one tab, so the last one is replaced");
+        assert_eq!(hear(removed), (tabs, active, 0));
+    }
+
+    #[test]
     fn an_answer_opens_the_confirmation_only_for_the_tab_that_asked_while_it_is_in_front() {
         let mut s = comet();
         let answer = |tab: &str| Event::Message(CoreMessage::WorktreeLosses { tab_id: tab.into(), losses: WorktreeLosses { uncommitted: None, ignored: false, branch: None, commits: None, repos: Vec::new() }, req_id: None });
