@@ -100,6 +100,18 @@ struct Shown {
     view: View,
 }
 
+/// What a pane that reads from the core waits for: the answer to a request, or a retry. An answer ends it.
+enum Read {
+    Asked(String),
+    Failed(String),
+}
+
+impl Read {
+    fn asked(&self, req_id: &str) -> bool {
+        matches!(self, Read::Asked(id) if id == req_id)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum View {
     Review { scope: String, thread: Option<String> },
@@ -123,8 +135,8 @@ pub struct Panel {
     split: bool,
     scope_open: bool,
     followed: Option<(String, String)>,
-    review_reqs: HashMap<String, String>,
-    file_reqs: HashMap<(String, String), String>,
+    review_reads: HashMap<String, Read>,
+    file_reads: HashMap<(String, String), Read>,
     comments: comments::Comments,
 }
 
@@ -148,10 +160,11 @@ impl Comet {
     #[allow(clippy::too_many_arguments)]
     pub fn take_review_req(&mut self, tab: String, scope: String, dir: Option<String>, rev: Option<String>, unchanged: bool, files: Vec<FileChange>, req_id: Option<String>) -> bool {
         if let Some(id) = req_id.as_deref()
-            && self.panel.review_reqs.get(&tab).map(String::as_str) != Some(id)
+            && !self.panel.review_reads.get(&tab).is_some_and(|read| read.asked(id))
         {
             return false;
         }
+        self.panel.review_reads.remove(&tab);
         let had = self.panel.reviews.get(&tab).is_some_and(|r| r.scope == scope);
         self.take_review(tab, scope, dir, rev, unchanged, files);
         !(unchanged && had)
@@ -198,11 +211,11 @@ impl Comet {
     pub fn take_file_req(&mut self, project: String, path: String, file: FileView, req_id: Option<String>) -> bool {
         let key = (project, path);
         if let Some(id) = req_id.as_deref()
-            && self.panel.file_reqs.get(&key).map(String::as_str) != Some(id)
+            && !self.panel.file_reads.get(&key).is_some_and(|read| read.asked(id))
         {
             return false;
         }
-        self.panel.file_reqs.remove(&key);
+        self.panel.file_reads.remove(&key);
         self.take_file(key.0, key.1, file) | !self.panel.to_line.is_empty()
     }
 
@@ -253,7 +266,7 @@ impl Comet {
         match (&shown.view, file) {
             (View::Review { scope, .. }, _) => {
                 let req_id = self.next_req_id();
-                self.panel.review_reqs.insert(tab.id.clone(), req_id.clone());
+                self.panel.review_reads.insert(tab.id.clone(), Read::Asked(req_id.clone()));
                 let rev = self.panel.reviews.get(&tab.id).filter(|r| r.scope == *scope).and_then(|r| r.rev.clone());
                 self.tell(ClientMessage::ReviewGet { tab_id: tab.id.clone(), scope: scope.clone(), rev, req_id: Some(req_id) });
             }
@@ -264,7 +277,7 @@ impl Comet {
                 let req_id = self.next_req_id();
                 let key = (tab.project.clone(), file.path.clone());
                 let stamp = self.panel.files.get(&key).filter(|shown| shown.file.image).and_then(|shown| shown.file.stamp.clone());
-                self.panel.file_reqs.insert(key, req_id.clone());
+                self.panel.file_reads.insert(key, Read::Asked(req_id.clone()));
                 self.tell(ClientMessage::FileRead { project: tab.project.clone(), path: file.path.clone(), stamp, req_id: Some(req_id) });
             }
             _ => {}
@@ -342,7 +355,9 @@ impl Comet {
         }
         let Some(Shown { tab, project, view: View::File(id) }) = &self.panel.shown else { return };
         let Some(file) = self.workspace.active_tab().filter(|t| t.id == *tab).and_then(|t| t.files.iter().find(|f| f.id == *id)) else { return };
-        if self.panel.file_reqs.contains_key(&(project.clone(), file.path.clone())) || !self.panel.to_line.remove(&(tab.clone(), file.path.clone())) {
+        let key = (project.clone(), file.path.clone());
+        let reads = matches!(self.panel.file_reads.get(&key), Some(Read::Asked(_))) || !self.panel.files.contains_key(&key);
+        if reads || !self.panel.to_line.remove(&(tab.clone(), file.path.clone())) {
             return;
         }
         if let Some(row) = file.line.and_then(|line| line.checked_sub(1)) {
@@ -380,14 +395,16 @@ impl Comet {
         self.open_file(&finding.tab, file, finding.line);
     }
 
-    pub fn fail_panel_req(&mut self, req_id: &str) -> bool {
-        let mut matched = self.panel.finding.take_if(|f| f.req_id == req_id).is_some();
-        let before_rev = self.panel.review_reqs.len();
-        self.panel.review_reqs.retain(|_, id| id != req_id);
-        matched |= self.panel.review_reqs.len() != before_rev;
-        let before_files = self.panel.file_reqs.len();
-        self.panel.file_reqs.retain(|_, id| id != req_id);
-        matched | (self.panel.file_reqs.len() != before_files)
+    pub fn fail_panel_req(&mut self, req_id: &str, reason: &str) {
+        self.panel.finding.take_if(|f| f.req_id == req_id);
+        if let Some(read) = self.panel.review_reads.values_mut().chain(self.panel.file_reads.values_mut()).find(|read| read.asked(req_id)) {
+            *read = Read::Failed(reason.to_owned());
+        }
+    }
+
+    fn read_again(&mut self) {
+        self.panel.stale = true;
+        self.sync_panel();
     }
 
     fn show_panel_tab(&mut self, tab: &str, panel: Option<String>, tx: &mut Tx) {
@@ -425,6 +442,7 @@ impl Panel {
     pub fn forget_tab(&mut self, tab: &str) {
         self.shown.take_if(|shown| shown.tab == tab);
         self.reviews.remove(tab);
+        self.review_reads.remove(tab);
         self.revealing.remove(tab);
         self.comments.forget_tab(tab);
     }
@@ -443,7 +461,9 @@ impl Panel {
     }
 
     pub fn keep(&mut self, tabs: &[TabInfo]) {
-        self.files.retain(|(project, path), _| tabs.iter().any(|t| t.project == *project && t.files.iter().any(|f| f.path == *path)));
+        let open = |(project, path): &(String, String)| tabs.iter().any(|t| t.project == *project && t.files.iter().any(|f| f.path == *path));
+        self.files.retain(|key, _| open(key));
+        self.file_reads.retain(|key, _| open(key));
         self.to_line.retain(|(tab, path)| tabs.iter().any(|t| t.id == *tab && t.files.iter().any(|f| f.path == *path)));
         self.markdown_source.retain(|id, _| tabs.iter().any(|t| t.files.iter().any(|f| f.id == *id)));
     }
@@ -653,7 +673,7 @@ fn review_view(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
     });
     let controls = row().w_full().gap(8.0).items_center().px(12.0).pb(8.0).pt(2.0).child(select).children(counts).child(row().grow(1.0)).children(fold_all).child(style);
     let content = match review {
-        None => centred(k, "Loading changes…"),
+        None => unread(k, s.panel.review_reads.get(&tab.id), "Loading changes…", "Comet could not load the changes"),
         Some(r) if r.files.is_empty() => centred(k, scope_words(scope).1),
         Some(_) => {
             let (get, get_mut) = (tab.id.clone(), tab.id.clone());
@@ -741,6 +761,12 @@ fn centred(k: &Kit, words: &str) -> El {
     col().w_full().grow(1.0).center().px(24.0).child(text(words.to_owned()).font(crate::theme::text(13.0)).color(k.c.text_faint).wrap())
 }
 
+fn unread(k: &Kit, read: Option<&Read>, waiting: &str, failed: &str) -> El {
+    let Some(Read::Failed(reason)) = read else { return centred(k, waiting) };
+    let retry = crate::theme::small_button("Retry").variant(ButtonVariant::Ghost).on_press(|s: &mut Comet| s.read_again()).build(k).key("read-retry");
+    col().w_full().grow(1.0).center().px(24.0).child(crate::ui::notice(k, failed, Some(reason), retry))
+}
+
 fn is_markdown(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, ext)| MARKDOWN_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
 }
@@ -752,7 +778,8 @@ fn shows_source(s: &Comet, file: &FileTabInfo) -> bool {
 fn file_view(s: &Comet, tab: &TabInfo, file: &FileTabInfo, k: &Kit) -> El {
     let (path, line) = (file.path.as_str(), file.line);
     let (project, open_path) = (tab.project.clone(), path.to_owned());
-    let shown = s.panel.files.get(&(tab.project.clone(), path.to_owned()));
+    let key = (tab.project.clone(), path.to_owned());
+    let shown = s.panel.files.get(&key);
     let missing = shown.is_some_and(|shown| shown.file.missing);
     let markdown = is_markdown(path) && !missing;
     let source = !markdown || shows_source(s, file);
@@ -782,7 +809,7 @@ fn file_view(s: &Comet, tab: &TabInfo, file: &FileTabInfo, k: &Kit) -> El {
                 .build(k)
         }));
     let body = match shown {
-        None => centred(k, "Reading the file…"),
+        None => unread(k, s.panel.file_reads.get(&key), "Reading the file…", "Comet could not read the file"),
         Some(_) if missing => centred(k, "No file is at this path."),
         Some(shown) if shown.file.binary => centred(k, "This is a binary file. Open it in the editor to see it."),
         Some(shown) if shown.file.image && shown.file.truncated => centred(k, "This image is too large to preview."),
@@ -1574,6 +1601,19 @@ mod tests {
     }
 
     #[test]
+    fn a_file_opened_at_a_line_scrolls_to_it_once_a_retry_reads_it() {
+        use crate::keyboard::tests::{click, get, message, sent, window};
+        let at = "/code/x/a.rs";
+        let mut rt = window();
+        get(&mut rt, file_show(at, Some(400)));
+        let id = sent(&rt, "file.read")[0]["reqId"].clone();
+        get(&mut rt, message(serde_json::json!({ "type": "error", "message": "no", "reqId": id })));
+        click(&mut rt, "read-retry");
+        answer_read(&mut rt, at, numbered(900));
+        assert!(line_at(&rt, at, 400).is_some());
+    }
+
+    #[test]
     fn a_file_opened_again_while_in_front_is_read_again() {
         use crate::keyboard::tests::{get, sent, window};
         let at = "/code/x/a.rs";
@@ -1728,5 +1768,80 @@ mod tests {
         })));
         assert_eq!(rt.state.panel.reviews["t"].files.len(), 1);
         assert!(rt.state.panel.revealing.is_empty(), "revealing completes even when review is unchanged");
+    }
+
+    fn opened(open: fn(&mut Comet)) -> rune::Runtime<Comet> {
+        let mut rt = crate::keyboard::tests::window();
+        let _ = rt.state.sent();
+        rt.update(|s, _| open(s));
+        crate::keyboard::tests::settle(&mut rt);
+        rt
+    }
+
+    // Each pane that reads from the core: how it opens, what it asks, what it says as it waits, and its answer.
+    type Pane = (fn(&mut Comet), &'static str, &'static str, serde_json::Value, &'static str);
+
+    fn panes() -> [Pane; 2] {
+        let review = serde_json::json!({ "type": "review", "tabId": "t", "scope": "git", "files": [] });
+        let file = serde_json::json!({ "type": "file", "project": "/code/x", "path": "/code/x/a.rs", "file": { "path": "a.rs", "text": "fn main() {}" } });
+        [
+            (|s| s.open_review("t", "git"), "review.get", "Loading changes…", review, "There are no uncommitted changes."),
+            (|s| s.open_file("t", "a.rs", None), "file.read", "Reading the file…", file, "fn main() {}"),
+        ]
+    }
+
+    #[test]
+    fn a_failed_read_says_why_and_retry_asks_again() {
+        use crate::keyboard::tests::{click, get, message, sent};
+        for (open, kind, waiting, answer, shown) in panes() {
+            let mut rt = opened(open);
+            assert!(shows_text(&rt, waiting));
+            for reason in ["git diff exited with code 128", "still broken"] {
+                let asked = sent(&rt, kind);
+                assert_eq!(asked.len(), 1, "{kind}");
+                get(&mut rt, message(serde_json::json!({ "type": "error", "message": reason, "reqId": asked[0]["reqId"] })));
+                rt.update(|s, _| s.toasts = Default::default());
+                crate::keyboard::tests::settle(&mut rt);
+                assert!(shows_text(&rt, reason) && !shows_text(&rt, waiting), "{kind}: the pane itself says why");
+                assert!(rt.state.sent().is_empty(), "{kind}: only the user asks again");
+                click(&mut rt, "read-retry");
+                assert!(shows_text(&rt, waiting) && !shows_text(&rt, reason), "{kind}");
+            }
+            let mut answer = answer;
+            answer["reqId"] = sent(&rt, kind)[0]["reqId"].clone();
+            get(&mut rt, message(answer));
+            assert!(shows_text(&rt, shown) && !shows_text(&rt, waiting), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_read_that_fails_again_keeps_what_the_pane_shows() {
+        use crate::keyboard::tests::{get, message, sent};
+        for (open, kind, _, mut answer, shown) in panes() {
+            let mut rt = opened(open);
+            answer["reqId"] = sent(&rt, kind)[0]["reqId"].clone();
+            get(&mut rt, message(answer));
+            rt.update(|s, _| {
+                s.pane_stale("t");
+                s.sync_panel();
+            });
+            let id = sent(&rt, kind)[0]["reqId"].clone();
+            get(&mut rt, message(serde_json::json!({ "type": "error", "message": "no", "reqId": id })));
+            assert!(shows_text(&rt, shown) && rt.find("read-retry").is_none(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_failed_read_is_asked_again_once_the_core_is_back() {
+        use crate::keyboard::tests::{get, message, sent};
+        for (open, kind, waiting, ..) in panes() {
+            let mut rt = opened(open);
+            let id = sent(&rt, kind)[0]["reqId"].clone();
+            get(&mut rt, message(serde_json::json!({ "type": "error", "message": "no", "reqId": id })));
+            get(&mut rt, Event::Reconnecting { reason: "restarting".into(), attempt: 1 });
+            get(&mut rt, Event::Ready(crate::shell::local_core()));
+            assert_eq!(sent(&rt, kind).len(), 1, "{kind}");
+            assert!(shows_text(&rt, waiting), "{kind}");
+        }
     }
 }

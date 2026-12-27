@@ -596,7 +596,7 @@ impl Comet {
                 if let Some(id) = req_id.as_deref() {
                     self.drafts.fail_file_search(id);
                     self.fail_palette_files(id);
-                    self.fail_panel_req(id);
+                    self.fail_panel_req(id, &message);
                     self.fail_worktree_check(id);
                     self.fail_setups_req(id);
                     self.settle_setting(id, false);
