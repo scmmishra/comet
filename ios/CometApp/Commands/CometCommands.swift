@@ -13,7 +13,7 @@ struct WindowActions: Equatable {
     }
 
     private struct State: Equatable {
-        // The sidebar and Space toggles act on the layout they were made for.
+        // The sidebar and Space toggles and the search act on the layout they were made for.
         var layout: WindowLayout
         var listed = false
         var threads: [String] = []
@@ -38,9 +38,8 @@ struct WindowActions: Equatable {
     private var state: State
 
     @MainActor
-    init(store: CometStore, nav: Binding<Navigation<ActiveSheet>>, layout: WindowLayout, open: @escaping (String) -> Void, sidebar: Toggle?, space: Toggle?) {
+    init(store: CometStore, nav: Binding<Navigation<ActiveSheet>>, layout: WindowLayout, open: @escaping (String) -> Void, search: (() -> Void)?, sidebar: Toggle?, space: Toggle?) {
         state = State(layout: layout)
-        let listBesideThread = layout != .phone
         // The phone shows the past threads in a sheet.
         let pastSheet = layout == .phone && nav.wrappedValue.pastThreads != nil
         if nav.wrappedValue.sheet != nil || pastSheet {
@@ -60,7 +59,7 @@ struct WindowActions: Equatable {
             let listed = (1...CometStore.numberedTabs).compactMap(store.tab(number:)).map(\.id)
             state.threads = listed
             newThread = { nav.startNewThread(on: store) }
-            search = { nav.wrappedValue.openSearch(listBesideThread: listBesideThread) }
+            self.search = search
             threads = listed.map { id in { open(id) } }
             browse = {
                 if !nav.wrappedValue.composing || store.newThread == nil {

@@ -35,6 +35,7 @@ struct RootView: View {
     @State private var next: Next?
     // The sheet that a change to the wide layout closes calls its binding late, with the layout it was shown in.
     @State private var phoneWidth = true
+    @FocusState private var searchFocused: Bool
 
     init(store: CometStore) {
         self.store = store
@@ -184,6 +185,7 @@ struct RootView: View {
             HomeView(
                 store: store,
                 nav: $nav,
+                searchFocused: $searchFocused,
                 covered: phoneCovered,
                 onOpenTab: { nav.open($0) },
                 onOpenSheet: { nav.sheet = $0 },
@@ -215,7 +217,11 @@ struct RootView: View {
             let shown = if case .space = nav.sheet { true } else { false }
             return WindowActions.Toggle(shown: shown) { nav.sheet = shown ? nil : .space(tabId: tabId) }
         }
-        return WindowActions(store: store, nav: $nav, layout: .phone, open: { nav.open($0) }, sidebar: nil, space: space)
+        let search = {
+            nav.openSearch(listBesideThread: false)
+            searchFocused = true
+        }
+        return WindowActions(store: store, nav: $nav, layout: .phone, open: { nav.open($0) }, search: search, sidebar: nil, space: space)
     }
 
     private var initialScanNotice: QRScannerView.Notice? {

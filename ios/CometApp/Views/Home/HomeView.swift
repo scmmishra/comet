@@ -18,12 +18,13 @@ struct HomeView: View {
     let onOpenSheet: (ActiveSheet) -> Void
     let onScan: () -> Void
     @Binding var nav: Navigation<ActiveSheet>
+    // The window's, so ⌘K and ⇧⌘O give the field the keyboard also while search is open.
+    @FocusState.Binding var searchFocused: Bool
     let covered: Bool
     let homePage: Binding<HomePage>?
     let sidebar: HomeSidebar?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @FocusState private var searchFocused: Bool
     @State private var collapsed: Set<String> = []
     @State private var closingProject: String?
     @State private var swipedRow: String?
@@ -33,12 +34,13 @@ struct HomeView: View {
     // it opens from anywhere in the window.
     @State private var pageQuery: String?
 
-    init(store: CometStore, nav: Binding<Navigation<ActiveSheet>>, covered: Bool, onOpenTab: @escaping (String) -> Void, onOpenSheet: @escaping (ActiveSheet) -> Void, onScan: @escaping () -> Void, homePage: Binding<HomePage>? = nil, sidebar: HomeSidebar? = nil) {
+    init(store: CometStore, nav: Binding<Navigation<ActiveSheet>>, searchFocused: FocusState<Bool>.Binding, covered: Bool, onOpenTab: @escaping (String) -> Void, onOpenSheet: @escaping (ActiveSheet) -> Void, onScan: @escaping () -> Void, homePage: Binding<HomePage>? = nil, sidebar: HomeSidebar? = nil) {
         self.store = store
         self.onOpenTab = onOpenTab
         self.onOpenSheet = onOpenSheet
         self.onScan = onScan
         _nav = nav
+        _searchFocused = searchFocused
         self.covered = covered
         self.homePage = homePage
         self.sidebar = sidebar
@@ -157,7 +159,6 @@ struct HomeView: View {
                 store.runPluginCommand(tabId: tabId, command: command.id, input: input)
             }
         }
-        // ⌘K and ⇧⌘O open search from anywhere in the window.
         .onChange(of: nav.searching) { _, searching in
             if searching { startSearch() }
         }
