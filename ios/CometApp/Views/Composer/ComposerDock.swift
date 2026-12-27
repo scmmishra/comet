@@ -145,6 +145,7 @@ struct ComposerDock: View {
                     triggers: triggers,
                     onSend: { store.sendDraft(tabId: tab.id, followUp: $0) },
                     onStop: { store.interrupt(tabId: tab.id) },
+                    onRecall: { store.recallPrompt(tabId: tab.id, back: $0) },
                     openModel: openModel,
                     modelPopover: ModelSheet(store: store, tab: tab, presentation: .popover),
                     onAttach: { photos in Task { await store.attachImages(photos, to: .thread(tab.id)) } },

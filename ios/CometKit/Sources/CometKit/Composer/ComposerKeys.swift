@@ -14,13 +14,15 @@ public enum ComposerKeyAction: Sendable, Equatable {
     case move(Int)
     case closeList
     case send
+    case recall(back: Bool)
 }
 
 public enum ComposerKeys {
     // What a key does, or nil to leave it to the text field. A word the input method still composes takes every key,
-    // so Return commits it and never sends. An open list takes the arrows, Return and Escape. Otherwise Return sends,
-    // as on the Mac, and Shift-Return, which never comes here, adds a line.
-    public static func action(for key: ComposerKey, listOpen: Bool, composing: Bool) -> ComposerKeyAction? {
+    // so Return commits it and never sends. An open list takes the arrows, Return and Escape. Otherwise, as on the
+    // Mac, Return sends, and the arrows bring back earlier prompts unless they move the ends of a selection.
+    // Shift-Return, which never comes here, adds a line.
+    public static func action(for key: ComposerKey, listOpen: Bool, composing: Bool, selecting: Bool = false) -> ComposerKeyAction? {
         guard !composing else { return nil }
         switch (key, listOpen) {
         case (.enter, true): return .pick
@@ -28,7 +30,9 @@ public enum ComposerKeys {
         case (.down, true): return .move(1)
         case (.escape, true): return .closeList
         case (.enter, false): return .send
-        case (.up, false), (.down, false), (.escape, false): return nil
+        case (.up, false): return selecting ? nil : .recall(back: true)
+        case (.down, false): return selecting ? nil : .recall(back: false)
+        case (.escape, false): return nil
         }
     }
 }

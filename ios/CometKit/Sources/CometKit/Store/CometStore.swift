@@ -1115,6 +1115,18 @@ public final class CometStore {
         }
     }
 
+    // A prompt sent twice in a row is one step.
+    public func recallPrompt(tabId: String, back: Bool) -> Bool {
+        let sent = session(for: tabId).items.reduce(into: [String]()) { sent, item in
+            guard case .user(_, let text, _, _, _, _, _) = item else { return }
+            let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !prompt.isEmpty, prompt != sent.last { sent.append(prompt) }
+        }
+        var taken = false
+        editDraft(.thread(tabId)) { taken = $0.recall(back: back, from: sent, skills: skillNames(for: tabId)) }
+        return taken
+    }
+
     // Photos are made to fit the core's limits as they are picked, so the draft only ever holds images it can send.
     public func attachImages(_ sources: [Data], to target: DraftTarget) async {
         guard !sources.isEmpty else { return }

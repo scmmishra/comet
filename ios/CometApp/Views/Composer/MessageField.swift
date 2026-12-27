@@ -14,8 +14,9 @@ struct MessageField: UIViewRepresentable {
     // Set, the field takes and gives up the keyboard as the binding says.
     var focused: Binding<Bool>?
     let onReturn: () -> Bool
-    // A key from a hardware keyboard, with whether the input method still composes a word. True takes the key.
-    let onKey: (ComposerKey, Bool) -> Bool
+    // A key from a hardware keyboard, with whether the input method still composes a word, and whether text is selected.
+    // True takes the key.
+    let onKey: (ComposerKey, _ composing: Bool, _ selecting: Bool) -> Bool
     let onPasteImages: ([Data]) -> Void
     var field: ComposerField?
 
@@ -159,7 +160,7 @@ final class ComposerField {
         if view.markedTextRange != nil {
             view.unmarkText()
         } else {
-            _ = view.onKey(.enter, false)
+            _ = view.onKey(.enter, false, false)
         }
     }
 }
@@ -169,7 +170,7 @@ final class ComposerField {
 // skill's argument hint after the text.
 final class ComposerTextView: UITextView {
     var onPasteImages: ([Data]) -> Void = { _ in }
-    var onKey: (ComposerKey, Bool) -> Bool = { _, _ in false }
+    var onKey: (ComposerKey, _ composing: Bool, _ selecting: Bool) -> Bool = { _, _, _ in false }
     private var taken: Set<UIKeyboardHIDUsage> = []
     let hint = UILabel()
     var hintText: String? {
@@ -193,7 +194,7 @@ final class ComposerTextView: UITextView {
     // Only a hardware keyboard sends presses. The on-screen keyboard's Return arrives as typed text, in the delegate.
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         let rest = presses.filter { press in
-            guard let key = press.key, let composerKey = Self.composerKey(key), onKey(composerKey, markedTextRange != nil) else { return true }
+            guard let key = press.key, let composerKey = Self.composerKey(key), onKey(composerKey, markedTextRange != nil, selectedRange.length > 0) else { return true }
             taken.insert(key.keyCode)
             return false
         }

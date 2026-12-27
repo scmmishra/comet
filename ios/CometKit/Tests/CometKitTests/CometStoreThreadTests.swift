@@ -991,4 +991,60 @@ struct CometStoreThreadTests {
         #expect(store.spaceForBranch(of: tab) == nil)
         #expect(store.status(for: tab) == .idle(branch: "feature", changes: nil))
     }
+
+    private func sent(_ store: CometStore, _ texts: [String]) {
+        store.handleIncoming(.sessionHistory(tabId: "t1", items: texts.enumerated().map { .user(id: "u\($0)", text: $1, images: [], at: nil, steered: nil, waiting: nil) } + [
+            .selfStarted(id: "s", text: "A background command ended.", at: nil),
+            .taskReport(id: "r", text: "Comet: The Codex subagent “Fix it” finished."),
+        ], context: nil, rows: nil))
+    }
+
+    private func shown(_ store: CometStore, _ keys: [Bool]) -> [String] {
+        keys.map { back in
+            _ = store.recallPrompt(tabId: "t1", back: back)
+            return store.draft(.thread("t1")).text
+        }
+    }
+
+    @Test func `Up and Down walk the prompts sent in the thread, as on the Mac`() throws {
+        let store = try store()
+        sent(store, ["Fix it", "Add tests", "Add tests"])
+        #expect(shown(store, [true, true, true, false, false]) == ["Add tests", "Fix it", "Fix it", "Add tests", ""])
+        #expect(!store.recallPrompt(tabId: "t1", back: false), "past the last one, Down is the field's")
+        #expect(!store.recallPrompt(tabId: "t2", back: true), "a thread with no prompts")
+    }
+
+    @Test func `a prompt never takes the place of words or an image the user added`() throws {
+        let store = try store()
+        sent(store, ["Fix it", "Add tests"])
+        store.drafts["t1"] = ComposerDraft(text: "Draft")
+        #expect(shown(store, [true]) == ["Draft"])
+        store.drafts["t1"] = ComposerDraft(images: [DraftImage(attachment: ImageAttachment(mediaType: "image/png", data: "iVBORw=="))])
+        #expect(shown(store, [true]) == [""])
+        store.drafts["t1"] = ComposerDraft()
+        #expect(shown(store, [true]) == ["Add tests"])
+        store.drafts["t1"]?.text += " now"
+        #expect(shown(store, [true, false]) == ["Add tests now", "Add tests now"], "typing ends the walk")
+    }
+
+    @Test func `in a prompt of several lines the arrows move the caret until its first or last line`() throws {
+        let store = try store()
+        sent(store, ["Fix it", "One\nTwo"])
+        _ = store.recallPrompt(tabId: "t1", back: true)
+        #expect(store.draft(.thread("t1")).caret == 7)
+        #expect(!store.recallPrompt(tabId: "t1", back: true))
+        store.drafts["t1"]?.caret = 2
+        #expect(!store.recallPrompt(tabId: "t1", back: false))
+        #expect(shown(store, [true]) == ["Fix it"])
+    }
+
+    @Test func `a prompt that reads as a command or a mention opens no list`() throws {
+        let store = try store()
+        sent(store, ["Look at @src/app.ts", "/review"])
+        for _ in 0..<2 {
+            _ = store.recallPrompt(tabId: "t1", back: true)
+            #expect(store.draft(.thread("t1")).trigger == nil)
+        }
+        #expect(store.draft(.thread("t1")).tokenRanges.count == 1)
+    }
 }

@@ -9,14 +9,20 @@ struct ComposerKeysTests {
         (.down, true, .move(1)),
         (.escape, true, .closeList),
         (.enter, false, .send),
+        (.up, false, .recall(back: true)),
+        (.down, false, .recall(back: false)),
     ])
-    func `keys act on an open list first, and Return sends otherwise`(key: ComposerKey, listOpen: Bool, expected: ComposerKeyAction) {
+    func `keys act on an open list first, and otherwise on the message`(key: ComposerKey, listOpen: Bool, expected: ComposerKeyAction) {
         #expect(ComposerKeys.action(for: key, listOpen: listOpen, composing: false) == expected)
     }
 
-    @Test(arguments: [ComposerKey.up, .down, .escape])
-    func `with no list open the arrows and Escape stay with the field`(key: ComposerKey) {
-        #expect(ComposerKeys.action(for: key, listOpen: false, composing: false) == nil)
+    @Test func `with no list open Escape stays with the field`() {
+        #expect(ComposerKeys.action(for: .escape, listOpen: false, composing: false) == nil)
+    }
+
+    @Test(arguments: [ComposerKey.up, .down])
+    func `the arrows move the ends of a selection`(key: ComposerKey) {
+        #expect(ComposerKeys.action(for: key, listOpen: false, composing: false, selecting: true) == nil)
     }
 
     @Test(arguments: [ComposerKey.enter, .up, .down, .escape], [true, false])

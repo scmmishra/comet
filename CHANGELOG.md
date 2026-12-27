@@ -62,6 +62,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - A time over an hour reads in hours, such as “2 h 4 min”, and a count groups its digits, such as “1,284 tool uses”.
 - On the Mac, Settings → Core says when a new version of Comet is out, and links to its release page. Comet asks GitHub for the latest release when its core starts and then once a day, and sends nothing about you. It does not install the new version.
 - On the Mac, a click on an image in a message or a reply opens it at its full size. Scroll or pinch to zoom and move it. Escape or a click outside closes it.
+- On iPad with a keyboard, Up and Down in the message box bring back the messages you sent in the thread, as on the Mac.
 
 ### Fixed
 
