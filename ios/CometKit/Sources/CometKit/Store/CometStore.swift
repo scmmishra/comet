@@ -219,8 +219,9 @@ public struct TabSessionState: Sendable, Equatable {
 
     public var pendingPermission: PermissionRequest? { pendingPermissions.first }
 
+    // The oldest first, as with the permissions.
     public var pendingQuestion: (id: String, requestId: String, questions: [Question])? {
-        for item in items.reversed() {
+        for item in items {
             if case .question(let id, let reqId, let questions, let answered) = item,
                answered != true
             {

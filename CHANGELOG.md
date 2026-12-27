@@ -41,6 +41,8 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Settings → Plugins now shows a plugin's new setting at once when you change it outside the app, with `comet plugin set` or by hand in its settings file.
 - When you go on with a thread in a terminal, with `claude --resume` or `codex resume`, Comet now shows those turns once you open the thread or send a message there. Your next message goes to an agent that knows them, and a fork or a thread you hand to another agent includes them.
 - A reply that was cut short now says why: your message cut it, you stopped it, or an error did. Before, the Mac always named your message, and iPhone and iPad always said “Stopped”.
+- On iPhone and iPad, if an agent has more than one question open, the oldest now shows first, as on the Mac.
+- On Mac, when you type your own answer to a question, the options you picked before no longer show as picked, since only your words are sent. Before, a click on one of them then took it away. Now it picks it.
 
 ## 0.8.0
 

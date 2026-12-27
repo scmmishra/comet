@@ -555,6 +555,24 @@ mod tests {
     }
 
     #[test]
+    fn a_pick_after_a_typed_answer_adds_to_no_pick_the_answer_hid() {
+        let mut rt = window();
+        get(&mut rt, asked_of(labels(3), true));
+        click(&mut rt, "option-0");
+        let picked = |rt: &Runtime<Comet>| {
+            let ink = |label: &str| rt.elements().into_iter().find(|e| e.text.as_deref() == Some(label)).expect("the option").text_color;
+            ink("Answer 1") != ink("Answer 2")
+        };
+        assert!(picked(&rt));
+        type_words(&mut rt, "my own");
+        assert!(!picked(&rt), "what was typed is the answer");
+        click(&mut rt, "option-0");
+        assert!(picked(&rt) && shown(&rt).is_empty());
+        click(&mut rt, "answer");
+        assert_eq!(answered(&rt), ["Answer 1"]);
+    }
+
+    #[test]
     fn a_held_number_answers_nothing_and_types_nothing() {
         let mut rt = window();
         get(&mut rt, asked("r", false));

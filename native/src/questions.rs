@@ -18,8 +18,16 @@ pub fn answer_of(question: &Question, draft: &QuestionDraft) -> Option<String> {
     Some(selected.join(", "))
 }
 
+fn has_typed(question: &Question, draft: &QuestionDraft) -> bool {
+    draft.custom.get(question.key()).is_some_and(|t| !t.trim().is_empty())
+}
+
 pub fn pick(question: &Question, draft: &mut QuestionDraft, label: &str) {
+    let typed = has_typed(question, draft);
     let current = draft.selected.entry(question.key().to_owned()).or_default();
+    if typed {
+        current.clear();
+    }
     if !question.multi_select {
         *current = vec![label.to_owned()];
     } else if let Some(at) = current.iter().position(|l| l == label) {
@@ -31,8 +39,7 @@ pub fn pick(question: &Question, draft: &mut QuestionDraft, label: &str) {
 }
 
 pub fn is_picked(question: &Question, draft: &QuestionDraft, label: &str) -> bool {
-    let typed = draft.custom.get(question.key()).is_some_and(|t| !t.trim().is_empty());
-    !typed && draft.selected.get(question.key()).is_some_and(|s| s.iter().any(|l| l == label))
+    !has_typed(question, draft) && draft.selected.get(question.key()).is_some_and(|s| s.iter().any(|l| l == label))
 }
 
 pub enum Advance {
@@ -88,6 +95,18 @@ mod tests {
         pick(&q, &mut draft, "A");
         pick(&q, &mut draft, "A");
         assert_eq!(answer_of(&q, &draft).as_deref(), Some("B, A"));
+    }
+
+    #[test]
+    fn a_pick_after_a_typed_answer_starts_from_nothing_picked() {
+        let q = question("Which?", true);
+        for (typed, answer) in [("my own", Some("A")), ("  ", None)] {
+            let mut draft = QuestionDraft::default();
+            pick(&q, &mut draft, "A");
+            draft.custom.insert("Which?".into(), typed.into());
+            pick(&q, &mut draft, "A");
+            assert_eq!(answer_of(&q, &draft).as_deref(), answer, "after {typed:?}");
+        }
     }
 
     #[test]

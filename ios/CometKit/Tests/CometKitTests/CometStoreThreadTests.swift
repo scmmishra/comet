@@ -566,6 +566,15 @@ struct CometStoreThreadTests {
         #expect(Set(store.questionDrafts.keys) == ["r2"])
     }
 
+    @Test func `questions come one at a time, the oldest first`() throws {
+        let store = try connected()
+        store.handleIncoming(.tabs(tabs: store.tabs, active: "t1"))
+        for id in ["r1", "r2"] { store.handleIncoming(.sessionEvent(tabId: "t1", event: ask(id))) }
+        #expect(store.session(for: "t1").pendingQuestion?.requestId == "r1")
+        store.answerQuestion(tabId: "t1", requestId: "r1", answers: ["q": "Dark"])
+        #expect(store.session(for: "t1").pendingQuestion?.requestId == "r2")
+    }
+
     @Test func `a half-written answer in a background tab outlives a reconnect, until the core settles its question`() throws {
         let store = try connected()
         for id in ["r1", "r2"] {

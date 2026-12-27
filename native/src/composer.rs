@@ -191,11 +191,18 @@ impl Drafts {
         self.pick_waiting = None;
     }
 
-    fn keep_typed(&mut self, request: &str, questions: &[Question]) {
-        let draft = self.questions.entry(request.to_owned()).or_default();
+    /// The answers so far, with the one in the text box.
+    fn question(&self, request: &str, questions: &[Question]) -> QuestionDraft {
+        let mut draft = self.questions.get(request).cloned().unwrap_or_default();
         if let Some(q) = questions.get(draft.index).filter(|_| self.answers.in_field(request)) {
             draft.custom.insert(q.key().to_owned(), self.answers.typed(request).to_owned());
         }
+        draft
+    }
+
+    fn keep_typed(&mut self, request: &str, questions: &[Question]) {
+        let draft = self.question(request, questions);
+        self.questions.insert(request.to_owned(), draft);
     }
 
     fn show_typed(&mut self, request: &str, questions: &[Question]) {
@@ -271,6 +278,7 @@ impl Comet {
 
     fn pick(&mut self, tab: &str, request: &str, label: &str) {
         let Some((_, questions)) = self.question(tab) else { return };
+        self.drafts.keep_typed(request, &questions);
         let draft = self.drafts.questions.entry(request.to_owned()).or_default();
         let Some(q) = questions.get(draft.index) else { return };
         questions::pick(q, draft, label);
@@ -829,8 +837,8 @@ fn thumbnail(s: &Comet, tab: &str, index: usize, image: &Attached, k: &Kit) -> E
 }
 
 fn answer_button(s: &Comet, tab: &str, request: &str, questions: &[Question], k: &Kit) -> El {
-    let draft = s.drafts.questions.get(request).cloned().unwrap_or_default();
-    let answered = !s.drafts.answers.typed(request).is_empty() || questions.get(draft.index).is_some_and(|q| questions::answer_of(q, &draft).is_some());
+    let draft = s.drafts.question(request, questions);
+    let answered = questions.get(draft.index).is_some_and(|q| questions::answer_of(q, &draft).is_some());
     let label = if draft.index + 1 < questions.len() {
         "Next question"
     } else if questions.len() > 1 {
@@ -849,7 +857,7 @@ fn answer_button(s: &Comet, tab: &str, request: &str, questions: &[Question], k:
 }
 
 fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k: &Kit) -> El {
-    let draft = s.drafts.questions.get(request).cloned().unwrap_or_default();
+    let draft = s.drafts.question(request, questions);
     let Some(current) = questions.get(draft.index) else { return el() };
     let folded = s.drafts.folded.contains(request);
     let fold = {
