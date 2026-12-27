@@ -2266,6 +2266,7 @@ test("refuses a schema it cannot use before anything starts", async () => {
     for (const outputSchema of ["{}", [], 5]) expect(await refusal(tool, { ...input, outputSchema })).toBe("`outputSchema` must be a JSON Schema object.")
     expect(await refusal(tool, { ...input, outputSchema: { type: "nope" } })).toBe("Comet cannot read `outputSchema`: Unsupported type: nope")
     expect(await refusal(tool, { ...input, outputSchema: { type: "string", pattern: "^(a+)+$" } })).toBe("`outputSchema` cannot use `pattern` or `patternProperties`.")
+    expect(await refusal(tool, { ...input, outputSchema: { type: "object", properties: { count: { description: "How many." } } } })).toContain("`#/properties/count` has no `type`.")
     expect(await refusal(tool, { ...input, outputSchema: big(32_001) })).toBe("`outputSchema` takes 32000 characters of JSON at most.")
   }
   expect(codex.calls).toHaveLength(1)
