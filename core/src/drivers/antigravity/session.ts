@@ -11,11 +11,12 @@ import { AfterPrompt, isOutput, opensTurn, PromptSilence, type BackgroundWork, t
 import { pendingReply, TranscriptUsageReader } from "./brain"
 import { AntigravitySubagents, childrenAtWork, readChildrenAsync, readChildTranscriptAsync, startsChildren, type ChildSnapshot, type ChildTranscriptDelta, type ChildTranscriptState, type MaybePromise } from "./children"
 import { removeSessionFiles } from "./home"
-import { choices, currentName, modeId, modelOption, resolvedMode, thoughtOption, type CommandCache, type ModelCache, type ResolvedMode } from "./models"
+import { choices, currentName, modeId, modelOption, resolvedMode, thoughtOption, type ModelCache, type ResolvedMode } from "./models"
 import { CANCELLED, permissionItem, permissionResponse, questionItem, questionResponse, readForm, type FormQuestions } from "./permissions"
 import { watchCompaction, watchPrompt, watchReply, type CompactionCheck, type PromptCheck, type PromptFailure } from "./prompt-outcome"
 import { AcpConnection, AUTH_REQUIRED, StartTimeout, type AvailableCommand, type ConfigOption, type ConnectOptions, type ContentBlock, type ElicitationRequest, type ElicitationResponse, type InitializeResult, type McpServer, type PermissionRequest, type PermissionResponse, type SessionNotification, type SessionParams, type StopReason } from "./protocol"
 import { launchAntigravity, SIGN_IN_PROBLEM, signInLink, type Usage } from "./runtime"
+import type { CommandCache } from "./skills"
 import { allowsCometTool, antigravityTools, UpdateMapper, type ToolReader } from "./tools"
 
 export interface AntigravityHooks {
@@ -60,7 +61,7 @@ export const antigravityHooks = (host: DriverHost, models: ModelCache, usage: Pi
   learn: (opts, opened) => host.publish({ models: models.learn(opts, opened) }),
   modelName: models.name,
   learnModes: (modes) => host.publish({ models: models.learnModes(modes) }),
-  learnCommands: (dir, available) => commands?.learn(dir, available),
+  learnCommands: (dir, available) => void commands?.learn(dir, available).catch(() => undefined),
 })
 
 interface Live { readonly connection: AcpConnection; readonly sessionId: string; mode?: string }

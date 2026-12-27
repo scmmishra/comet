@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readdirSync } from "node:fs"
 import { dirname, join } from "node:path"
 import * as readline from "node:readline"
 import { invokeCometMcp, loadJsonState, parsePromptInput, saveJsonState, writeEditFile, type McpTarget } from "./mcp-helper"
@@ -96,6 +96,12 @@ function extractPromptText(prompt: unknown): string {
   return prompt
     .flatMap((block) => (block && typeof block === "object" && (block as { type?: string }).type === "text" ? [String((block as { text?: string }).text ?? "")] : []))
     .join("\n")
+}
+
+// agy lists its own commands and the skills it loaded in one list, with nothing to tell them apart.
+function offerCommands(session: AgySessionRecord) {
+  const folder = join(session.cwd, ".agents", "skills"), skills = existsSync(folder) ? readdirSync(folder) : []
+  notifyUpdate(session.id, { sessionUpdate: "available_commands_update", availableCommands: ["goal", ...skills].map((name) => ({ name, description: `Runs ${name}` })) })
 }
 
 // agy's transcript names the model by an id that ends with its effort.
@@ -202,11 +208,12 @@ async function handleRequest(id: number | string, method: string, params: Record
         mode: "default",
       }
       sessions.set(sessionId, record)
-      return sendResult(id, {
+      sendResult(id, {
         sessionId,
         configOptions: OPTIONS,
         modes: { currentModeId: "default", availableModes: MODES },
       })
+      return offerCommands(record)
     }
     case "session/resume": {
       const sessionId = String(params.sessionId)

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { encodePtyInput, encodePtyTaken, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
-import { statSync } from "node:fs"
+import { existsSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { startWireWorld, type WireTestWorld } from "./harness"
 
@@ -388,6 +388,25 @@ describe("Wire Protocol v2 black-box suite", () => {
     await client.waitFor(() => client.tab("t1").items.some((i) => i.type === "error" && i.message.startsWith("Sign in to Antigravity")), 8000, "the sign-out")
     expect(agy()).toMatchObject({ state: "signed-out" })
     expect(agy()?.usage ?? undefined).toBeUndefined()
+  }, 15_000)
+
+  test("Journey 7g: an Antigravity skill has its file and shows only in its project", async () => {
+    world = await startWireWorld()
+    world.writeRepoFile(".agents/skills/ship/SKILL.md", "---\nname: ship\ndescription: Ships it\n---\n")
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir, agent: "antigravity" })], active: "t1" })
+    await client.runTurn("t1", "Hello agy")
+    await client.waitFor(() => existsSync(join(world!.cometHome, "agents", "antigravity", "commands.json")), 5000, "the saved commands")
+
+    const skillsOf = (project: string) => {
+      client.send({ type: "project.get", project, part: "skills" })
+      return client.waitFor(() => client.received.flatMap((m) => (m.type === "project" && m.project === project && m.part === "skills" ? [m.value.antigravity] : [])).at(-1), 8000, "the skills")
+    }
+    const goal = { name: "goal", description: "Runs goal", builtin: true, ownProject: false, group: "Antigravity" }
+    const path = join(world.repoDir, ".agents", "skills", "ship", "SKILL.md")
+    expect(await skillsOf(world.repoDir)).toEqual([goal, { name: "ship", description: "Runs ship", path, ownProject: true, group: "Project" }])
+    expect(await skillsOf(world.home)).toEqual([goal])
   }, 15_000)
 
   test("Journey 8: exchanges binary PTY frames with a live terminal session", async () => {

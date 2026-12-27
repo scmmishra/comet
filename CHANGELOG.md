@@ -138,6 +138,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - After an update that waits for running work, the new core starts by itself, also when the Mac app is closed. So the iPhone and iPad app can connect again. Before, no core ran until you opened Comet or logged in again. This holds from the update after this one, since the core you update from does the restart.
 - A plugin that could not start without a setting now starts when you save the last setting it needs. Before, you had to turn it off and on again.
 - If `~/.comet/plugins.json` has a mistake in it, Settings → Plugins now says what is wrong. Before, it said “Reading the plugins…” forever. Comet never writes over the broken file.
+- The Extensions menu now lists Antigravity's skills, and a click opens one. The `/` list says which skills belong to the project, and no longer shows the skills of another project. Antigravity's own commands, such as `/goal`, stay out of the menu.
 
 ## 0.7.1
 

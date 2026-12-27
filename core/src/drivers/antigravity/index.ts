@@ -4,9 +4,10 @@ import type { Driver, DriverHost } from "../../engine/driver"
 import { openUrl } from "../../platform/environment"
 import type { Process } from "../../platform/process"
 import { commandsPath, modelsPath, removeSessionFiles, signInFolder } from "./home"
-import { CommandCache, ModelCache } from "./models"
+import { ModelCache } from "./models"
 import { askPathRuntime, checkForUpdate, hasSignIn, installRuntime, launchAntigravity, missingProblem, resolveRuntime, SIGN_IN_PROBLEM, signInWithGoogle, Usage } from "./runtime"
 import { AntigravitySession, antigravityHooks } from "./session"
+import { CommandCache } from "./skills"
 
 export function antigravityAgent(host: DriverHost, options: { readonly checkForUpdate?: (installed: string, updatable: boolean) => Promise<AgentVersion>; readonly hasSignIn?: () => Promise<boolean> } = {}): Driver {
   const models = new ModelCache(modelsPath), commands = new CommandCache(commandsPath), usage = new Usage(host.publish), hooks = antigravityHooks(host, models, usage, commands)
@@ -22,7 +23,7 @@ export function antigravityAgent(host: DriverHost, options: { readonly checkForU
       context: async () => undefined,
       delete: async (_dir, threadId) => { host.mirror?.delete("antigravity", threadId); await removeSessionFiles(threadId) },
     },
-    commands: async (dir) => commands.of(dir),
+    commands: (dir) => commands.of(dir),
     refreshUsage: () => usage.refresh(),
     open: (dir, emit, cfg) => new AntigravitySession(dir, emit, cfg, hooks, host.presenter),
     install: (signal) => installRuntime({ signal }),
