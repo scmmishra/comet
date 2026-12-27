@@ -9,6 +9,7 @@ struct MermaidBlock: View {
     private static let placeholderHeight: CGFloat = 120
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorTheme) private var colorTheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.displayScale) private var displayScale
     let source: String
@@ -22,7 +23,7 @@ struct MermaidBlock: View {
     }
 
     var body: some View {
-        let key = MermaidDrawings.Key(source: source, dark: scheme == .dark, fontSize: CometType.scaled(MermaidDrawings.fontSize, at: dynamicTypeSize))
+        let key = MermaidDrawings.Key(source: source, theme: colorTheme, dark: scheme == .dark, fontSize: CometType.scaled(MermaidDrawings.fontSize, at: dynamicTypeSize))
         let drawing = MermaidDrawings.shared.drawing(for: key) ?? drawn
         Group {
             if case .failed = drawing {
@@ -90,6 +91,7 @@ final class MermaidDrawings {
 
     struct Key: Hashable {
         let source: String
+        let theme: ColorTheme
         let dark: Bool
         let fontSize: CGFloat
     }
@@ -104,7 +106,7 @@ final class MermaidDrawings {
     func draw(_ key: Key, scale: CGFloat) async -> MermaidDrawing {
         if let kept = drawings[key] { return kept }
         let isChart = MermaidXYChart.parse(key.source) != nil
-        let drawing = await Self.render(key.source, theme: Self.theme(dark: key.dark, fontSize: key.fontSize, isChart: isChart), scale: scale)
+        let drawing = await Self.render(key.source, theme: Self.theme(key.theme, dark: key.dark, fontSize: key.fontSize, isChart: isChart), scale: scale)
         if drawings.updateValue(drawing, forKey: key) == nil { order.append(key) }
         if order.count > Self.kept { drawings[order.removeFirst()] = nil }
         return drawing
@@ -165,8 +167,8 @@ final class MermaidDrawings {
     }
 
     // The diagram goes on the code block's own background, in the thread's colors.
-    private static func theme(dark: Bool, fontSize: CGFloat, isChart: Bool) -> DiagramTheme {
-        let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+    private static func theme(_ theme: ColorTheme, dark: Bool, fontSize: CGFloat, isChart: Bool) -> DiagramTheme {
+        let traits = UITraitCollection(colorTheme: theme, dark: dark)
         func color(_ color: Color) -> UIColor { UIColor(color).resolvedColor(with: traits) }
         return DiagramTheme(
             background: color(CometTheme.code),

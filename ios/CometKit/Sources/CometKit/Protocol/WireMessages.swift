@@ -1003,16 +1003,26 @@ public struct ThreadDefaults: Codable, Sendable, Equatable {
     public var followUp: FollowUp
 }
 
-public struct CometSettings: Codable, Sendable, Equatable {
+public struct CometSettings: Decodable, Sendable, Equatable {
     public var threads: ThreadDefaults
     public var agents: [String: AgentDefaults]
     // By the project's folder.
     public var projects: [String: ProjectSettings]
+    public var colorTheme: ColorTheme
 
-    public init(threads: ThreadDefaults, agents: [String: AgentDefaults], projects: [String: ProjectSettings] = [:]) {
+    private enum CodingKeys: String, CodingKey {
+        case threads, agents, projects, appearance
+    }
+
+    private struct Appearance: Decodable {
+        let colorTheme: String?
+    }
+
+    public init(threads: ThreadDefaults, agents: [String: AgentDefaults], projects: [String: ProjectSettings] = [:], colorTheme: ColorTheme = .comet) {
         self.threads = threads
         self.agents = agents
         self.projects = projects
+        self.colorTheme = colorTheme
     }
 
     public init(from decoder: Decoder) throws {
@@ -1020,6 +1030,8 @@ public struct CometSettings: Codable, Sendable, Equatable {
         threads = try c.decode(ThreadDefaults.self, forKey: .threads)
         agents = try c.decode([String: AgentDefaults].self, forKey: .agents)
         projects = try c.decodeIfPresent([String: ProjectSettings].self, forKey: .projects) ?? [:]
+        // A theme of a newer core shows as Comet's own.
+        colorTheme = try c.decodeIfPresent(Appearance.self, forKey: .appearance)?.colorTheme.flatMap(ColorTheme.init) ?? .comet
     }
 }
 

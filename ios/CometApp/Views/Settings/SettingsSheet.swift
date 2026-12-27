@@ -83,7 +83,7 @@ struct SettingsSheet: View {
                         }
                         if !store.allWorkspaceTabs.isEmpty {
                             NavigationLink(value: SettingsPage.dock) {
-                                IconRowLabel(systemImage: "square.stack.3d.up", tint: CometTheme.accent, title: "Workspaces in Dock")
+                                IconRowLabel(systemImage: "square.stack.3d.up", tint: CometTheme.accentFill, title: "Workspaces in Dock")
                             }
                         }
                     }

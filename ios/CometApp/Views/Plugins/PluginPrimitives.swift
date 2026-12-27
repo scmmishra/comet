@@ -382,7 +382,7 @@ private struct PluginButton: View {
 
     private var colors: (foreground: Color, background: Color) {
         switch variant {
-        case "primary": (.white, CometTheme.accent)
+        case "primary": (.white, CometTheme.accentFill)
         case "ghost": (CometTheme.fg2, .clear)
         default: (CometTheme.fg, CometTheme.fill2)
         }

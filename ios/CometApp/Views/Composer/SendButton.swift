@@ -148,7 +148,7 @@ struct SendButton: View {
 
     private var background: Color {
         switch mode {
-        case .send: CometTheme.accent
+        case .send: CometTheme.accentFill
         case .empty: CometTheme.fill2
         case .stop: CometTheme.fg
         }

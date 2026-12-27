@@ -2,7 +2,8 @@
 import CometKit
 import SwiftUI
 
-// Launch with COMET_SCENE=<name> to open the app in a fixed state with demo data, without a Mac. COMET_SCENE_WORST=1 swaps in long strings.
+// Launch with COMET_SCENE=<name> to open the app in a fixed state with demo data, without a Mac. COMET_SCENE_WORST=1 swaps in long strings,
+// and COMET_SCENE_THEME=dracula draws it in another colour theme.
 enum DebugScene: String, CaseIterable {
     case home
     case homeWorkspace = "home-workspace"
@@ -163,6 +164,7 @@ enum DebugScene: String, CaseIterable {
     case ipadResizePast = "ipad-resize-past"
 
     static let current = ProcessInfo.processInfo.environment["COMET_SCENE"].flatMap(DebugScene.init(rawValue:))
+    static let colorTheme = ProcessInfo.processInfo.environment["COMET_SCENE_THEME"].flatMap(ColorTheme.init(rawValue:))
     private static let worstCase = ProcessInfo.processInfo.environment["COMET_SCENE_WORST"] == "1"
 
     var thread: DemoThread? {

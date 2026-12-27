@@ -14,7 +14,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On iPhone and iPad, a file name in a reply is a link. A tap opens the file, read-only, at the line the agent named. Images open too.
 - On iPhone and iPad, when an agent opens a file or a diff for you, its thread now has a button that opens it there too. The button stays in the thread, so it is still there if your phone was away.
 - On iPhone and iPad, tap a line in Review to comment on it, and tap another to comment on every line up to it. Your comments go in front of your next message, as on the Mac. They show above the message box, where you can remove them.
-- On iPhone and iPad, code in a reply, diffs and files now have syntax colours, the same ones as the Comet theme on the Mac.
+- On iPhone and iPad, code in a reply, diffs and files now have syntax colours, the same ones as on the Mac.
 - On Mac, a subagent that has ended has a button, “Continue in a new tab”. It copies the subagent's thread into a thread of your own, on the same agent and in the same folder. The subagent stays as it was.
 - You can now choose Plan for Claude Code, next to the other modes. It plans first, and asks before it runs commands or changes files. Once you approve its plan, the thread goes to Supervised, whatever mode it had before. A subagent on Codex or Antigravity, which have no plan mode, runs Supervised.
 - On iPhone and iPad, a project now shows the name you gave it on your Mac. A thread in a worktree is listed under its main project.
@@ -23,6 +23,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On iPhone and iPad, Settings has an MCP Servers page. You add, edit and remove servers, turn them on and off, see their tools, and sign in to one in a browser on the phone. A server that a repo brings is still approved on your Mac.
 - On iPhone and iPad, Settings has a Skills page. It lists the skills on your Mac by the repo they came from. You install, update and remove them, and add one to another agent.
 - On iPhone and iPad, Settings has a Plugins page. You install, update and remove plugins, choose the projects each runs in, and fill in its settings.
+- On iPhone and iPad, Comet now uses the color theme you picked on your Mac, also for code. Light and dark stay a setting of the phone.
 
 ### Fixed
 

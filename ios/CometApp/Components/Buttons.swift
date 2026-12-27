@@ -39,7 +39,7 @@ struct CapsuleButtonStyle: ButtonStyle {
 
     private var background: Color {
         switch kind {
-        case .primary: CometTheme.accent
+        case .primary: CometTheme.accentFill
         case .secondary: CometTheme.fill2
         case .quiet: .clear
         }
@@ -55,7 +55,7 @@ struct MiniButtonStyle: ButtonStyle {
             .foregroundStyle(primary ? .white : CometTheme.fg)
             .padding(.horizontal, 16)
             .frame(minHeight: 32)
-            .background(primary ? CometTheme.accent : CometTheme.fill2, in: Capsule())
+            .background(primary ? CometTheme.accentFill : CometTheme.fill2, in: Capsule())
             .contentShape(Capsule())
             .opacity(configuration.isPressed ? 0.7 : 1)
     }

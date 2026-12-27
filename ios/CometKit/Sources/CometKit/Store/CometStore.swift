@@ -372,6 +372,8 @@ public final class CometStore {
     public var recentProjects: [String] = []
     public var agents: [AgentInfo] = []
     public var settings: CometSettings?
+    // The theme the Mac said last. The demo has settings of its own, and does not change it.
+    public private(set) var macColorTheme: ColorTheme?
     public var spaces: [String: Space] = [:]
     public var tabBranches: [String: String] = [:]
     public let sessions = Sessions()
@@ -2146,6 +2148,7 @@ public final class CometStore {
         switch message {
         case .settings(let s):
             settings = s
+            macColorTheme = s.colorTheme
 
         case .recent(let projects):
             recentProjects = projects

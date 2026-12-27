@@ -116,7 +116,7 @@ struct HomeDockBar: View {
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
-        .glassEffect(.regular.tint(CometTheme.accent).interactive(), in: .circle)
+        .glassEffect(.regular.tint(CometTheme.accentFill).interactive(), in: .circle)
         .accessibilityLabel("New Thread")
     }
 
