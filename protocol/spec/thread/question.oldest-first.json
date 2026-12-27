@@ -1,0 +1,21 @@
+{
+  "why": "Two open questions come one at a time, the oldest first. A question can be skipped, and then the message has no answers.",
+  "features": [],
+  "status": { "busy": true, "canStop": true },
+  "items": [
+    { "type": "user", "id": "u1", "text": "Restyle it" },
+    { "type": "question", "id": "q1", "requestId": "request-q1", "questions": [{ "header": "Theme", "question": "Which theme?", "options": [{ "label": "Dark" }, { "label": "Light" }], "multiSelect": false }] },
+    { "type": "question", "id": "q2", "requestId": "request-q2", "questions": [{ "header": "Name", "question": "Which name?", "options": [{ "label": "Comet" }, { "label": "Rune" }], "multiSelect": false }] }
+  ],
+  "rows": [
+    { "type": "item", "id": "u1" },
+    { "type": "working", "id": "working:u1" }
+  ],
+  "steps": [
+    { "offers": { "q1": ["answer", "skip"] } },
+    { "do": "answer", "on": "q1", "with": [[{ "pick": "Dark" }]], "sends": [{ "type": "question.answer", "tabId": "t", "requestId": "request-q1", "answers": { "Which theme?": "Dark" } }] },
+    { "gets": { "kind": "item", "item": { "type": "question", "id": "q1", "requestId": "request-q1", "questions": [{ "header": "Theme", "question": "Which theme?", "options": [{ "label": "Dark" }, { "label": "Light" }], "multiSelect": false }], "answered": true } } },
+    { "offers": { "q2": ["answer", "skip"] } },
+    { "do": "skip", "on": "q2", "sends": [{ "type": "question.answer", "tabId": "t", "requestId": "request-q2" }] }
+  ]
+}

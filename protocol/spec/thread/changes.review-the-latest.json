@@ -1,0 +1,27 @@
+{
+  "why": "The core keeps the bounds of the latest turn alone, so only its changes can be reviewed.",
+  "features": [],
+  "status": { "busy": false, "canStop": false },
+  "items": [
+    { "type": "user", "id": "u1", "text": "Fix the form" },
+    { "type": "text", "id": "a1", "text": "Fixed.", "done": true },
+    { "type": "result", "id": "r1", "durationMs": 4000, "isError": false },
+    { "type": "changes", "id": "d1", "files": [{ "path": "src/form.ts", "status": "modified", "additions": 2, "deletions": 1 }] },
+    { "type": "user", "id": "u2", "text": "And its test" },
+    { "type": "text", "id": "a2", "text": "Fixed too.", "done": true },
+    { "type": "result", "id": "r2", "durationMs": 4000, "isError": false },
+    { "type": "changes", "id": "d2", "files": [{ "path": "src/form.test.ts", "status": "modified", "additions": 2, "deletions": 1 }] }
+  ],
+  "rows": [
+    { "type": "item", "id": "u1" },
+    { "type": "item", "id": "a1" },
+    { "type": "item", "id": "d1" },
+    { "type": "item", "id": "u2" },
+    { "type": "item", "id": "a2" },
+    { "type": "item", "id": "d2" }
+  ],
+  "steps": [
+    { "offers": { "d2": ["review"] } },
+    { "do": "review", "on": "d2", "sends": [{ "type": "review.get", "tabId": "t", "scope": "turn" }] }
+  ]
+}

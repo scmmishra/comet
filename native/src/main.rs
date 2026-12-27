@@ -66,6 +66,7 @@ mod theme;
 mod theme_picker;
 mod thread_find;
 mod thread_now;
+mod thread_spec;
 mod thread_view;
 mod terminal;
 mod terminal_view;

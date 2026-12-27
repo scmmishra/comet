@@ -1,0 +1,30 @@
+{
+  "why": "In a thread at rest, every message the user wrote can be forked from and rewound to. A turn the agent started and a subagent's report are not the user's.",
+  "features": ["fork", "rewind"],
+  "status": { "busy": false, "canStop": false },
+  "items": [
+    { "type": "user", "id": "u1", "text": "Run the tests" },
+    { "type": "tool", "id": "c1", "name": "Bash", "summary": "bun test", "kind": "command", "label": "Ran bun test", "result": { "output": "ok", "isError": false } },
+    { "type": "text", "id": "a1", "text": "They pass.", "done": true },
+    { "type": "result", "id": "r1", "durationMs": 4000, "isError": false },
+    { "type": "user", "id": "u2", "text": "Now add one" },
+    { "type": "text", "id": "a2", "text": "Added.", "done": true },
+    { "type": "result", "id": "r2", "durationMs": 4000, "isError": false },
+    { "type": "user", "id": "s1", "text": "A command ended", "selfStarted": true },
+    { "type": "user", "id": "t1", "text": "Comet: The Codex subagent “Review” finished.", "task": true }
+  ],
+  "rows": [
+    { "type": "item", "id": "u1" },
+    { "type": "fold", "id": "fold:u1", "rows": [{ "type": "item", "id": "c1" }], "durationMs": 4000, "stopped": false },
+    { "type": "item", "id": "a1" },
+    { "type": "item", "id": "u2" },
+    { "type": "item", "id": "a2" },
+    { "type": "item", "id": "s1" },
+    { "type": "item", "id": "t1" }
+  ],
+  "steps": [
+    { "offers": { "u1": ["fork", "rewind"], "u2": ["fork", "rewind"] } },
+    { "do": "fork", "on": "u1", "sends": [{ "type": "thread.fork", "tabId": "t", "messageId": "u1" }] },
+    { "do": "rewind", "on": "u2", "sends": [{ "type": "thread.rewind", "tabId": "t", "messageId": "u2", "restoreFiles": false }] }
+  ]
+}
