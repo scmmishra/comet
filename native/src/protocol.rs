@@ -1353,7 +1353,7 @@ pub enum CoreMessage {
     #[serde(rename = "notice")]
     Notice { message: String },
     #[serde(rename = "plugins")]
-    Plugins { plugins: Vec<PluginListing> },
+    Plugins { plugins: Vec<PluginListing>, problem: Option<String> },
     #[serde(rename = "skills")]
     Skills { skills: Vec<SkillListing>, problem: Option<String> },
     #[serde(rename = "mcp.servers")]

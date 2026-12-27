@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { applyOps, PROTOCOL_FEATURES, REQUEST_DONE, type CoreMessage, type TabInfo, type UiNode } from "@comet/protocol"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { startWireWorld, type WireTestWorld } from "./harness"
 
@@ -104,4 +104,19 @@ export default definePlugin((comet) => {
   await c.waitFor(() => c.errors.some((m) => m.detail === "Needs a repository"), 10_000, "the failed start")
   c.send({ type: "plugin.setting", name: "needy", key: "repo", value: "web" })
   await c.waitFor(() => c.received.some((m) => m.type === "layout" && m.layout.cards.some((card) => card.id === "needy.main")), 10_000, "the plugin's card")
+}, 30_000)
+
+test("a broken plugins.json answers the plugin list with what is wrong, and stays as it is", async () => {
+  world = await startWireWorld()
+  const file = join(world.cometHome, "plugins.json"), broken = '{ "everywhere": ["demo"], // on\n'
+  mkdirSync(join(world.cometHome, "plugins", "demo"), { recursive: true })
+  writeFileSync(file, broken)
+  const c = await world.connect()
+  const problems = () => c.received.flatMap((m) => (m.type === "plugins" ? [m.problem] : []))
+  c.send({ type: "plugins.get" })
+  await c.waitFor(() => problems().length > 0, 5000, "the plugin list")
+  c.send({ type: "plugin.toggle", name: "demo", on: true })
+  await c.waitFor(() => c.errors.some((m) => m.message === "Comet could not turn demo on"), 5000, "the refused toggle")
+  expect(new Set(problems())).toEqual(new Set([`${file} is not valid JSON, so no plugin is on.`]))
+  expect(readFileSync(file, "utf8")).toBe(broken)
 }, 30_000)

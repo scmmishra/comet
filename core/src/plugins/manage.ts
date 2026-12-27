@@ -1,5 +1,6 @@
 import type { CoreMessage, PluginListing, PluginSettingValue } from "@comet/protocol"
 import { requireProjectFolder } from "../engine/project/project-path"
+import { errorMessage } from "../platform/errors"
 import { actionQueue, type Send } from "../platform/handlers"
 import { requirePluginName, setPluginOn, whereOn } from "./config"
 import { addPlugin, availableUpdate, listPlugins, removePlugin, updatePlugins } from "./install"
@@ -18,7 +19,9 @@ export function pluginListings(updates: ReadonlyMap<string, string | undefined> 
 
 export function pluginManager(broadcast: Send) {
   const checked = new Map<string, { update?: string; at: number }>()
-  const listing = (): CoreMessage => ({ type: "plugins", plugins: pluginListings(new Map([...checked].map(([n, f]) => [n, f.update]))) })
+  const listing = (): CoreMessage => {
+    try { return { type: "plugins", plugins: pluginListings(new Map([...checked].map(([n, f]) => [n, f.update]))) } } catch (error) { return { type: "plugins", plugins: [], problem: errorMessage(error) } }
+  }
   const run = actionQueue(broadcast, () => broadcast(listing()))
   let checking: Promise<void> | undefined
   const checkUpdates = () => (checking ??= (async () => {

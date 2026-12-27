@@ -100,7 +100,7 @@ fn settings_plugins(s: &mut Comet) {
           "values": { "base": "develop", "drafts": false, "sort": "updated" }, "missing": ["repo"] },
         { "name": "support", "kind": "local", "everywhere": true, "projects": [], "settings": [], "values": {}, "missing": [], "error": "support needs Comet's plugin API ^2.0.0, and this Comet has 0.2.0. Update Comet or the plugin." }
     ]);
-    s.take_plugins(serde_json::from_value(plugins).expect("the scene's plugins decode"));
+    s.take_plugins(serde_json::from_value(plugins).expect("the scene's plugins decode"), None);
 }
 
 fn settings_skills(s: &mut Comet) {

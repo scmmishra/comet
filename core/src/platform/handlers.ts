@@ -20,11 +20,7 @@ export function actionQueue(broadcast: Send, after: () => Promise<void> | void) 
       } catch (error) {
         refuse({ type: "error", message: failure, detail: error instanceof Error ? error.message : String(error) })
       }
-      try {
-        await after()
-      } catch (error) {
-        broadcast({ type: "error", message: error instanceof Error ? error.message : String(error) })
-      }
+      await after()
     })
     return queue
   }

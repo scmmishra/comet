@@ -362,6 +362,7 @@ export const CORE_MESSAGES = [
       { name: "support", kind: "local", everywhere: true, projects: [], settings: [], values: {}, missing: [], error: "support needs Comet's plugin API ^2.0.0, and this Comet has 0.2.0. Update Comet or the plugin." },
     ],
   },
+  { type: "plugins", plugins: [], problem: "/Users/me/.comet/plugins.json is not valid JSON, so no plugin is on." },
   { type: "agent.patch", id: "claude", usage: { windows: [{ id: "five_hour", label: "Session", percent: 25, resetsAt: "2026-11-09T20:00:00Z" }] }, usageProblem: null },
   { type: "session.event", tabId: "tab-1", event: { kind: "thought.delta", id: "th1", delta: " more", label: "Plan" } },
   {

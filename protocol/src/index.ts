@@ -1061,7 +1061,8 @@ export type CoreMessage =
   | { readonly type: "error"; readonly message: string; readonly detail?: string; readonly reqId?: string }
   | { readonly type: "done"; readonly reqId: string }
   | { readonly type: "notice"; readonly message: string }
-  | { readonly type: "plugins"; readonly plugins: readonly PluginListing[] }
+  /** `problem` says why Comet could not list them, as when `~/.comet/plugins.json` is broken. */
+  | { readonly type: "plugins"; readonly plugins: readonly PluginListing[]; readonly problem?: string }
   /** `problem` says why Comet could not list them. */
   | { readonly type: "skills"; readonly skills: readonly SkillListing[]; readonly problem?: string }
   /** `problem` says why Comet could not read `~/.comet/mcp.json`. */

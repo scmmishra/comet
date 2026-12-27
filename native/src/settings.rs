@@ -66,6 +66,7 @@ pub struct SettingsUi {
     drafts: HashMap<String, Draft>,
     pub(crate) fields: HashMap<String, TextEdit>,
     plugins: Option<Vec<PluginListing>>,
+    plugin_problem: Option<String>,
     /// The id of the request, and what it does.
     plugin_job: Option<(String, String)>,
     install_link: Option<String>,
@@ -123,8 +124,9 @@ impl Comet {
         self.run_skill_job(ClientMessage::SkillAdd { source });
     }
 
-    pub fn take_plugins(&mut self, plugins: Vec<PluginListing>) {
+    pub fn take_plugins(&mut self, plugins: Vec<PluginListing>, problem: Option<String>) {
         self.settings.plugins = Some(plugins);
+        self.settings.plugin_problem = problem;
         let answers = self.core_has(REQUEST_DONE);
         self.settings.plugin_job.take_if(|_| !answers);
     }
@@ -685,9 +687,7 @@ fn skills(s: &Comet, k: &Kit) -> El {
         .build(k);
     let update_row = setting(k, title(k, "Update skills"), Some("Takes the newest version of each installed skill from its repo.".into()), Some(update_all));
     let mut sections = vec![list(k, vec![install_row, update_row])];
-    if let Some(problem) = &s.settings.skill_problem {
-        sections.push(text(problem.clone()).font(crate::theme::text(13.0)).color(k.c.text_muted).wrap());
-    }
+    sections.extend(problem_note(&s.settings.skill_problem, k));
     match &s.settings.skills {
         None => sections.push(row().gap(8.0).items_center().child(Spinner::new().size(SPINNER).color(k.c.icon_muted).build(k)).child(text("Reading the skills…").font(crate::theme::text(13.0)).color(k.c.text_faint))),
         Some(listed) if listed.is_empty() && s.settings.skill_problem.is_none() => sections.push(text("No skills yet.").font(crate::theme::text(13.0)).color(k.c.text_faint)),
@@ -846,6 +846,10 @@ fn agent_slot(s: &Comet, skill: &SkillListing, agent: &str, agent_name: &str, k:
         .child(mark(agent, AGENT_MARK, k).group_opacity(UNLOADED, 1.0))
 }
 
+pub(crate) fn problem_note(problem: &Option<String>, k: &Kit) -> Option<El> {
+    problem.as_ref().map(|problem| text(problem.clone()).font(crate::theme::text(13.0)).color(k.c.text_muted).wrap())
+}
+
 fn plugins(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
     let busy = s.settings.plugin_job.is_some();
     let install = crate::theme::small_button("Install").variant(ButtonVariant::Contrast).disabled(busy).on_press(|s: &mut Comet| s.install_plugin()).build(k);
@@ -863,9 +867,10 @@ fn plugins(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
     if let Some((_, doing)) = &s.settings.plugin_job {
         sections.push(text(doing.clone()).font(crate::theme::text(13.0)).color(k.c.text_muted));
     }
+    sections.extend(problem_note(&s.settings.plugin_problem, k));
     match &s.settings.plugins {
         None => sections.push(text("Reading the plugins…").font(crate::theme::text(13.0)).color(k.c.text_faint)),
-        Some(listed) if listed.is_empty() => sections.push(text("No plugins yet.").font(crate::theme::text(13.0)).color(k.c.text_faint)),
+        Some(listed) if listed.is_empty() && s.settings.plugin_problem.is_none() => sections.push(text("No plugins yet.").font(crate::theme::text(13.0)).color(k.c.text_faint)),
         Some(listed) => sections.extend(listed.iter().map(|plugin| plugin_section(s, plugin, busy, k, layer))),
     }
     col()
@@ -1575,6 +1580,20 @@ mod tests {
         press_on(&mut rt, "Show drafts");
         let keys: Vec<_> = saves(&rt).into_iter().map(|m| m["key"].clone()).collect();
         assert_eq!(keys, ["repo", "drafts"]);
+    }
+
+    #[test]
+    fn a_broken_plugins_file_shows_what_is_wrong_in_place_of_the_list() {
+        let mut rt = window();
+        rt.update(|s, _| s.open_settings("plugins"));
+        settle(&mut rt);
+        assert!(shows(&rt, "Reading the plugins…"));
+        let problem = "/Users/me/.comet/plugins.json is not valid JSON, so no plugin is on.";
+        get(&mut rt, message(json!({ "type": "plugins", "plugins": [], "problem": problem })));
+        assert!(shows(&rt, problem));
+        assert!(!shows(&rt, "Reading the plugins…") && !shows(&rt, "No plugins yet."));
+        get(&mut rt, message(json!({ "type": "plugins", "plugins": [] })));
+        assert!(!shows(&rt, problem) && shows(&rt, "No plugins yet."));
     }
 
     #[test]
