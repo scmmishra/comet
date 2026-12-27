@@ -1,13 +1,13 @@
 import { existsSync, lstatSync, mkdirSync, symlinkSync, unlinkSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { CORE_ROOT } from "./core-files"
+import { appFolder } from "./core-files"
 
 export const commandFolder = () => join(homedir(), ".local", "bin")
 
-export function bundledCommand(coreRoot = CORE_ROOT): string | undefined {
-  const resources = coreRoot.match(/^(.*\.app\/Contents\/Resources)\/core$/)?.[1]
-  return resources ? join(resources, "bin", "comet") : undefined
+export function bundledCommand(coreRoot?: string): string | undefined {
+  const app = appFolder(coreRoot)
+  return app ? join(app, "Contents", "Resources", "bin", "comet") : undefined
 }
 
 export function linkCommand(command: string, folder = commandFolder()): boolean {

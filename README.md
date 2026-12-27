@@ -12,7 +12,7 @@ Comet needs at least one agent, installed and logged in. It finds [Claude Code](
 
 Download `Comet-arm64.zip` from the [latest release](https://github.com/scmmishra/comet/releases), unzip it and move `Comet.app` to `/Applications`. Comet is not notarized. If macOS refuses to open it, allow it in System Settings › Privacy & Security.
 
-Comet puts the `comet` command in `~/.local/bin` when it starts. Run `comet` in a folder to open it, `comet "<prompt>"` to start a thread there, or `comet plugin` to manage plugins. If your shell does not find it, add `~/.local/bin` to your `PATH`. Comet leaves a `comet` that is already there alone.
+Comet puts the `comet` command in `~/.local/bin` when it starts. Run `comet` in a folder to open it, `comet "<prompt>"` to start a thread there, or `comet plugin` to manage plugins. `comet --help` shows the rest. If your shell does not find it, add `~/.local/bin` to your `PATH`. Comet leaves a `comet` that is already there alone.
 
 ## Build from source
 

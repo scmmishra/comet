@@ -19,7 +19,7 @@ fn plain_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-// bin/comet writes the prompt on this Mac. A core under another user or HOME cannot read it.
+// The `comet` command writes the prompt on this Mac. A core under another user or HOME cannot read it.
 pub fn take_prompt(id: &str) -> Option<String> {
     take_prompt_in(&crate::instance::comet_home().join("launch"), id)
 }

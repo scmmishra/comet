@@ -1,8 +1,8 @@
 import { beforeEach, expect, test } from "bun:test"
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { join, resolve } from "node:path"
 import { captureRestoreBackup, restoreCheckpoint } from "./engine/git/checkpoints"
-import { startCore } from "./server"
+import { CORE_VERSION, startCore } from "./server"
 import { gitRepo, tempFolder, useTempHome } from "./test-support"
 
 beforeEach(() => useTempHome())
@@ -156,4 +156,60 @@ test("starts a standalone core that outlives the command, and restarts an idle o
     await cometAsync(env, "core", "stop")
   }
   expect(existsSync(socket)).toBe(false)
+}, 60_000)
+
+// A copy of bin/comet in an app whose Bun runs the CLI from source, with an `open` that only writes down what it was asked.
+function launcher() {
+  const root = tempFolder("launcher"), resources = join(root, "Comet.app", "Contents", "Resources"), bin = join(root, "bin"), home = join(root, "home")
+  const project = join(root, "my project"), opened = join(root, "opened"), prompts = join(home, ".comet", "launch")
+  for (const dir of [join(resources, "bin"), bin, home, project]) mkdirSync(dir, { recursive: true })
+  const script = (path: string, text: string) => { writeFileSync(path, text); chmodSync(path, 0o755) }
+  script(join(resources, "bun"), `#!/bin/sh\nshift 2\nexec "${process.execPath}" "${join(import.meta.dir, "cli.ts")}" "$@"\n`)
+  script(join(bin, "open"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${opened}"\n`)
+  const command = join(resources, "bin", "comet")
+  copyFileSync(resolve(import.meta.dir, "../../bin/comet"), command)
+  return {
+    root, project,
+    run(...args: string[]) {
+      rmSync(opened, { force: true })
+      rmSync(prompts, { recursive: true, force: true })
+      const run = Bun.spawnSync(["/bin/bash", command, ...args], { cwd: root, env: { HOME: home, COMET_HOME: join(root, "other"), COMET_SOCKET: join(root, "none.sock"), PWD: root, PATH: `${bin}:/usr/bin:/bin` }, stdout: "pipe", stderr: "pipe" })
+      const link = existsSync(opened) ? new URL(readFileSync(opened, "utf8").trim().split("\n").at(-1)!) : undefined
+      const id = link?.searchParams.get("prompt")
+      if (!id) expect(existsSync(prompts) ? readdirSync(prompts) : []).toEqual([])
+      return { code: run.exitCode, out: `${run.stdout}${run.stderr}`.trim(), folder: link?.searchParams.get("dir") ?? undefined, message: id ? readFileSync(join(prompts, `${id}.txt`), "utf8") : undefined }
+    },
+  }
+}
+
+test("the launcher opens a folder with a message, and opens nothing for help or a mistake", () => {
+  const { root, project, run } = launcher()
+  expect(run()).toEqual({ code: 0, out: "", folder: root, message: undefined })
+  expect(run(project)).toEqual({ code: 0, out: "", folder: project, message: undefined })
+  expect(run("./my project", "Fix the tests")).toEqual({ code: 0, out: "", folder: project, message: "Fix the tests" })
+  expect(run("fix", "the", "tests")).toEqual({ code: 0, out: "", folder: root, message: "fix the tests" })
+  expect(run("/review")).toEqual({ code: 0, out: "", folder: root, message: "/review" })
+
+  const nothing = { folder: undefined, message: undefined }
+  for (const option of ["-h", "--help"]) expect(run(option)).toEqual({ code: 0, out: expect.stringContaining("Usage: comet"), ...nothing })
+  for (const option of ["-v", "--version"]) expect(run(option)).toEqual({ code: 0, out: `Comet ${CORE_VERSION}`, ...nothing })
+  expect(run("--bogus")).toEqual({ code: 1, out: expect.stringContaining("--bogus"), ...nothing })
+  expect(run("./my projcet")).toEqual({ code: 1, out: expect.stringContaining("no folder"), ...nothing })
+}, 60_000)
+
+test("help never runs a command, and a command or an option that does not exist fails", async () => {
+  const socket = socketPath(), env = { COMET_SOCKET: socket }, project = tempFolder("project")
+  const core = startCore({ unix: socket })
+  try {
+    for (const option of ["-h", "--help", "-v", "--version"]) expect((await cometAsync(env, "core", "stop", option)).code).toBe(0)
+    for (const mistake of [["-x"], ["--force"], ["now"]]) expect((await cometAsync(env, "core", "stop", ...mistake)).code).toBe(1)
+    expect((await cometAsync(env, "core", "status")).code).toBe(0)
+  } finally {
+    core.stop()
+  }
+  for (const group of ["plugin", "restore", "core"]) {
+    expect(comet(project, group, "bogus")).toEqual({ out: expect.stringContaining(`comet ${group} has no command bogus.`), code: 1 })
+    expect(comet(project, group)).toEqual({ out: expect.stringContaining(`Usage: comet ${group}`), code: 0 })
+  }
+  expect(comet(project, "plugin", "on", "demo", "--project").out).toStartWith("Name the folder after --project.")
 }, 60_000)

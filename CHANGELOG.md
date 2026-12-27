@@ -132,6 +132,8 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On the Mac, a file that is opened again while it is in front shows its newest text at once. Before, it could show its old text until the turn ended.
 - When a thread is about to move into a worktree, a file its agent opens comes from that worktree. Before, it came from the old folder.
 - On iPhone and iPad, an `@` file search that got no answer is sent again after a reconnect. Before, it could say “Searching…” until you changed the text. A search that failed now says so, not “No files match”.
+- `comet --help` and `comet --version` work, also after a command, as in `comet core stop --help`. Before, they started an agent, or ran the command. `comet ~/code/repo "Fix the tests"` now opens that folder and sends the message there.
+- `comet` says so when a folder, a command or an option does not exist, and exits with an error. Before, it sent a mistyped folder to an agent as a message. One plain word, such as `comet continue`, now counts as a mistake too. `comet . continue` sends it.
 
 ## 0.7.1
 
