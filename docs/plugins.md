@@ -89,7 +89,7 @@ A web page can link to `comet://plugin/install?source=github%3Asomeone%2Fcomet-p
 }
 ```
 
-- A project is a folder. A worktree is the same project as the repo's main checkout, so a plugin that is on in one is on in both. A second clone is another project.
+- A project is a folder. A worktree is the same project as the repo's main checkout, so a plugin that is on in one is on in both. A plugin that an earlier Comet turned on only in a worktree stays on only there, until you turn it off in that worktree's folder. A second clone is another project.
 - A plugin that is on offers all its contributions there. A plugin that is on nowhere never starts.
 - If the file is broken, no plugin is on, and Comet shows the error.
 - Comet reads plugins only from `~/.comet/plugins`, so opening a repo runs no plugin code from it.
