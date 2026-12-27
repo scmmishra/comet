@@ -82,12 +82,23 @@ pub fn elapsed(subagent: &SubagentMeta, now: f64) -> Option<String> {
     Some(format::duration((end - subagent.started_at).max(0.0)))
 }
 
-/// `title`, then how many need the user and how many run.
+/// How many need the user and how many run. None if none does either.
+pub fn counts<'a>(list: impl IntoIterator<Item = &'a SubagentMeta>) -> Option<String> {
+    let (mut asking, mut running) = (0, 0);
+    for subagent in list {
+        match Status::of(subagent) {
+            Status::NeedsYou => asking += 1,
+            Status::Running => running += 1,
+            _ => {}
+        }
+    }
+    let part = |n: usize, words: &str| (n > 0).then(|| format!("{} {words}", format::grouped(n as f64)));
+    let parts: Vec<_> = [part(asking, if asking == 1 { "needs you" } else { "need you" }), part(running, "running")].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 pub fn heading(title: &str, nodes: &[Node]) -> String {
-    let count = |status| nodes.iter().filter(|x| Status::of(x.subagent) == status).count();
-    let part = |n: usize, words: &str| if n > 0 { format!(" · {} {words}", format::grouped(n as f64)) } else { String::new() };
-    let asking = count(Status::NeedsYou);
-    format!("{title}{}{}", part(asking, if asking == 1 { "needs you" } else { "need you" }), part(count(Status::Running), "running"))
+    counts(nodes.iter().map(|x| x.subagent)).map_or_else(|| title.to_owned(), |counts| format!("{title} · {counts}"))
 }
 
 /// The agent's mark, with a dot in the status's colour in a hole at its corner.

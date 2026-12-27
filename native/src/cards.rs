@@ -50,24 +50,26 @@ impl Cards {
     }
 }
 
-pub fn rail(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
-    let space = s.projects.get(&tab.project).and_then(|p| p.space.as_ref()).map(|space| space_card(s, space, &tab.id, k));
+fn cards(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
+    let space = s.projects.get(&tab.project).and_then(|p| p.space.as_ref());
     col()
-        .key("rail")
         .w(RAIL_WIDTH)
         .gap(8.0)
-        .pb(8.0)
-        .pin(None, Some(0.0), Some(RAIL_EDGE), Some(0.0))
         .scroll(ScrollSpec { stick_bottom: false })
         .children(subagents_card(s, tab, k))
         .children(background_card(s, &tab.id, k))
-        .children(space)
+        .children(space.map(|space| space_card(s, space, &tab.id, k)))
         .children(crate::commands_card::card(s, &tab.project, k, layer))
         .children(plugin_cards(s, tab, k))
 }
 
+pub fn rail(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
+    cards(s, tab, k, layer).key("rail").pb(8.0).pin(None, Some(0.0), Some(RAIL_EDGE), Some(0.0))
+}
+
 pub fn space_chip(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
     let space = s.projects.get(&tab.project).and_then(|p| p.space.as_ref());
+    let subagents = s.threads.get(&tab.id).and_then(|thread| subagents::counts(subagents::this_turn(thread)));
     let words = |w: String, color| text(w).font(crate::theme::text(12.0)).color(color);
     let chip = row()
         .key("space-chip")
@@ -78,23 +80,16 @@ pub fn space_chip(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El 
         .fill(k.c.layer_02)
         .px(10.0)
         .role("button")
-        .label("Project cards")
+        .label(subagents.as_ref().map_or_else(|| "Project cards".to_owned(), |counts| format!("Project cards, Subagents · {counts}")))
         .expanded(s.cards.chip_open)
         .on_press(|s: &mut Comet| s.cards.chip_open = !s.cards.chip_open);
     let chip = match space {
         Some(space) => chip.child(icon(&ic::BRANCH, icons::SIZE).color(k.c.text_muted)).child(words(space.branch.clone(), k.c.text_base).truncate().max_w(160.0)).child(changes(space, k)),
         None => chip.child(words("Commands".into(), k.c.text_base)),
     };
+    let chip = chip.children(subagents.map(|counts| row().gap(4.0).items_center().child(icon(&icons::LINEAGE, icons::SIZE).color(k.c.text_muted)).child(words(counts, k.c.text_base))));
     if s.cards.chip_open {
-        let cards = col()
-            .key("space-chip-cards")
-            .w(RAIL_WIDTH)
-            .gap(8.0)
-            .children(background_card(s, &tab.id, k))
-            .children(space.map(|space| space_card(s, space, &tab.id, k)))
-            .children(crate::commands_card::card(s, &tab.project, k, layer))
-            .children(plugin_cards(s, tab, k))
-            .modal(true, |s: &mut Comet| s.cards.chip_open = false);
+        let cards = cards(s, tab, k, layer).key("space-chip-cards").modal(true, |s: &mut Comet| s.cards.chip_open = false);
         layer.push(popover::anchored(k, cards, "space-chip", Placement::BottomEnd, 4.0));
     }
     chip
@@ -348,6 +343,37 @@ mod tests {
         assert_eq!(rect("subagents-list")[3], 301.5);
         let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
         assert!(texts.iter().any(|t| t == "Subagents · 1 needs you · 11 running") && texts.iter().any(|t| t == "Needs you"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_narrow_window_keeps_the_subagents_in_the_chip_which_counts_them_and_makes_way_for_one() {
+        use crate::keyboard::tests::click;
+        let mut s = Comet::default();
+        s.status = crate::shell::CoreState::Ready;
+        let mut rt = rune::Runtime::new(s, crate::shell::view, (800.0, 480.0), rune::Env { system_dark: true, scale: 2.0 });
+        let hear = |rt: &mut rune::Runtime<Comet>, message: serde_json::Value| {
+            let message: crate::protocol::CoreMessage = serde_json::from_value(message).unwrap();
+            rt.update(move |s, tx| s.receive_in(crate::core::Event::Message(message), tx));
+            rt.frame(1.0);
+        };
+        let label = |rt: &rune::Runtime<Comet>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("space-chip")).unwrap().label.unwrap();
+        let shows = |rt: &rune::Runtime<Comet>, words: &str| rt.elements().into_iter().any(|e| e.text.as_deref() == Some(words));
+        hear(&mut rt, serde_json::json!({ "type": "tabs", "active": "t", "tabs": [{ "id": "t", "title": "New", "project": "/code/web", "terminals": [], "agent": "claude", "model": "default", "permissionMode": "auto" }] }));
+        hear(&mut rt, serde_json::json!({ "type": "project", "project": "/code/web", "part": "space", "value": { "root": "/code/web", "branch": "main", "changes": { "files": 0 } } }));
+        assert_eq!(label(&rt), "Project cards");
+        for n in 0..12 {
+            let subagent = serde_json::json!({ "id": n.to_string(), "description": format!("Task {n}"), "status": if n < 2 { "running" } else { "completed" }, "asks": (n == 1).then_some("Which one?"), "startedAt": n, "items": [] });
+            hear(&mut rt, serde_json::json!({ "type": "session.event", "tabId": "t", "event": { "kind": "subagent", "subagent": subagent } }));
+        }
+        assert!(shows(&rt, "1 needs you · 1 running"));
+        assert_eq!(label(&rt), "Project cards, Subagents · 1 needs you · 1 running");
+        click(&mut rt, "space-chip");
+        assert!(rt.find("subagents-card").is_some());
+        let ends = |rt: &rune::Runtime<Comet>, key: &str| { let [_, y, _, height] = rt.presented(key).unwrap().0; y + height };
+        assert!(ends(&rt, "space-card") > 480.0 && ends(&rt, "space-chip-cards") <= 480.0, "the cards scroll in the window");
+        click(&mut rt, "subagent-0");
+        assert!(rt.find("subagent-detail").is_some());
+        assert!(rt.find("space-chip-cards").is_none(), "the cards make way for the subagent");
     }
 
     #[test]

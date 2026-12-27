@@ -2,6 +2,12 @@
 
 All notable changes to Comet are listed here. Changes go under `## Unreleased` until they ship. The release workflow publishes the section for the version in `native/Cargo.toml` as that release's notes.
 
+## Unreleased
+
+### Fixed
+
+- With Review, a file or a terminal open beside a thread, the button at the top now lists the subagents too. It says how many run or wait for you, and a click on one opens it. A long list scrolls inside the window.
+
 ## 0.8.0
 
 ### New
