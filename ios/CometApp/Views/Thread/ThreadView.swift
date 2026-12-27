@@ -155,7 +155,7 @@ struct ThreadView: View {
     }
 
     private var thread: some View {
-        let latestChanges = session.items.last { if case .changes = $0 { true } else { false } }?.id
+        let reviewable = session.reviewableChanges
         let lines = store.sessions.lines(tabId)
         keeper.see(lines.map(\.id))
         return ScrollView {
@@ -171,11 +171,10 @@ struct ThreadView: View {
                         .id(Self.olderId)
                 }
                 ForEach(lines) { line in
-                    // Only the latest turn's changes can be reviewed: the core keeps the bounds of that turn alone.
                     ThreadLineView(
                         line: line,
                         changesExpanded: openBinding(line.id),
-                        onReview: line.id == latestChanges ? { openTarget?(.review(.turn)) } : nil,
+                        onReview: line.id == reviewable ? { openTarget?(.review(.turn)) } : nil,
                         onToggle: { toggle(line.id) },
                         onAction: { store.sendMessage(tabId: tabId, text: $0) }
                     ) { images, start in

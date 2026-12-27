@@ -21,23 +21,23 @@ struct ToolStep: View {
     let result: ToolResult?
     let kind: String
     let label: String
+    let hasDetail: Bool
 
     var body: some View {
         let diff = edits.isEmpty ? LineDiff(edits: []) : lineDiffs.diff(id: id, edits: edits, path: file ?? summary)
         let failed = result.map { $0.isError && $0.stopped != true } ?? false
-        let showsOutput = kind == "command" || !(result?.output.isEmpty ?? true)
         StepLine(
             icon: failed ? "exclamationmark.triangle" : StepIcon.name(kind: kind),
             label: label.isEmpty ? summary : label,
             running: result == nil && !stepsEnded,
             failed: failed,
-            hasDetail: !diff.lines.isEmpty || showsOutput,
+            hasDetail: hasDetail,
             trailing: diff.lines.isEmpty ? nil : AnyView(DiffCounts(additions: diff.additions, deletions: diff.deletions, size: 13)),
             initiallyOpen: !diff.lines.isEmpty
         ) {
             if !diff.lines.isEmpty {
                 EditDiff(path: file ?? summary, diff: diff)
-            } else if showsOutput {
+            } else {
                 OutputBox(command: kind == "command" ? summary : nil, output: result?.output, failed: failed)
             }
         }

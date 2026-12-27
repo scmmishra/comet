@@ -44,7 +44,7 @@ struct ComposerDock: View {
     private var glass: some View {
         GlassEffectContainer(spacing: 8) {
             VStack(spacing: 8) {
-                if session.pendingPermission == nil, let question = session.pendingQuestion {
+                if let question = session.askedQuestion {
                     let questionDraft = Binding(
                         get: { store.questionDraft(for: question.requestId) },
                         set: { store.setQuestionDraft($0, for: question.requestId) }

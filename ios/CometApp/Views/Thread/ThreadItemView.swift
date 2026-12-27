@@ -19,12 +19,12 @@ struct ThreadItemView: View {
         case .text(let id, let text, _, _, let interrupted):
             AssistantText(id: id, text: text, interrupted: interrupted)
         case .thinking(_, let text, _, let label):
-            StepLine(icon: StepIcon.name(kind: "thought"), label: label, running: false, failed: false, hasDetail: text?.isEmpty == false) {
+            StepLine(icon: StepIcon.name(kind: "thought"), label: label, running: false, failed: false, hasDetail: item.hasDetail) {
                 if let text, !text.isEmpty { ThoughtText(text: text) }
             }
         case .tool(let id, _, let summary, let file, let edits, let result, let kind, let label, _):
             VStack(alignment: .leading, spacing: 0) {
-                ToolStep(id: id, summary: summary, file: file, edits: edits ?? [], result: result, kind: kind, label: label)
+                ToolStep(id: id, summary: summary, file: file, edits: edits ?? [], result: result, kind: kind, label: label, hasDetail: item.hasDetail)
                 if let opened = item.opened { OpenTargetButtons(targets: [opened]) }
             }
         case .permission(_, _, let tool, _, let detail, _, _, let answered):
