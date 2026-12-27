@@ -71,7 +71,7 @@ comet plugin remove reviews                             # keeps its settings, --
 - In a terminal, `add` asks for the plugin's settings. `--no-input` skips the questions.
 - `add` does not turn the plugin on, and runs no package scripts.
 - `link` keeps the plugin in your folder. Use it, not `add`, for a plugin you edit.
-- `update` takes the newest version the source allows: within the saved range for npm, the newest commit for git, and the folder as it is now for a folder. If one updated plugin cannot run, Comet restores all the packages.
+- `update` takes the newest version the source allows: within the saved range for npm, the newest commit for git, and the folder as it is now for a folder. If the update fails, or an updated plugin needs a plugin API that this Comet does not have, Comet restores all the packages. It does not restore them when a plugin fails as it starts.
 - `remove` turns the plugin off everywhere. It does not delete a linked folder. Comet never changes or removes a plugin folder you made by hand in `~/.comet/plugins`.
 
 Settings → Plugins does the same, except for `link`. It shows Update only if there is something newer.
