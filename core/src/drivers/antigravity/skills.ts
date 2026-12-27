@@ -1,5 +1,5 @@
 import type { Skill } from "@comet/protocol"
-import { readdir, readFile, stat } from "node:fs/promises"
+import { readdir, readFile, realpath, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import { skillFrontmatter } from "../../platform/frontmatter"
@@ -8,7 +8,9 @@ import { stringField } from "../../platform/text"
 import { APP_DATA, geminiHome } from "./home"
 import type { AvailableCommand } from "./protocol"
 
-const BUILT_IN = "Antigravity", GROUPS = [BUILT_IN, "Project", "User"], MAX_BYTES = 1_000_000
+const BUILT_IN = "Antigravity", GROUPS = [BUILT_IN, "Project", "User"], MAX_BYTES = 1_000_000, MAX_TEXT = 10_000
+// Of one `skills.json`, the lists and the folders it names. Of one folder, its entries. All far above any real project.
+const MAX_NAMED = 50, MAX_ENTRIES = 5_000, READS_AT_ONCE = 32
 type Found = Required<Pick<Skill, "name" | "description" | "ownProject" | "path">>
 type Folder = readonly [path: string, ownProject: boolean]
 
@@ -20,7 +22,7 @@ async function readSmall(path: string): Promise<string | undefined> {
 
 // A `skills.json` names more folders, and other files like itself. agy takes nothing outside the project from a project's own.
 async function configured(file: string, project?: string, base = project ?? dirname(file), seen = new Set<string>()): Promise<string[]> {
-  if (seen.has(file)) return []
+  if (seen.has(file) || seen.size === MAX_NAMED) return []
   seen.add(file)
   const config = parseJson<{ inherits?: unknown; entries?: unknown }>(await readSmall(file))
   const paths = (list: unknown) => (Array.isArray(list) ? list : []).flatMap((entry) => {
@@ -29,7 +31,7 @@ async function configured(file: string, project?: string, base = project ?? dirn
   })
   const inherited: string[] = []
   for (const path of paths(config?.inherits)) inherited.push(...(await configured(path, project, dirname(path), seen)))
-  return [...inherited, ...paths(config?.entries)]
+  return [...new Set([...inherited, ...paths(config?.entries)])].slice(0, MAX_NAMED)
 }
 
 // Where agy looks, in its order: the first skill of a name counts. Its bundled skills are its own commands, so their folder is not here.
@@ -43,18 +45,25 @@ async function folders(dir: string): Promise<Folder[]> {
   ]
 }
 
+async function skillAt(at: string, ownProject: boolean): Promise<Found | undefined> {
+  const path = join(at, "SKILL.md"), raw = await readSmall(path)
+  if (raw === undefined) return undefined
+  const { name = basename(at), description = "" } = skillFrontmatter(raw)
+  return name.length + description.length > MAX_TEXT ? undefined : { name, description, ownProject, path }
+}
+
 async function findSkills(dir: string): Promise<Map<string, Found>> {
-  const skills = await Promise.all((await folders(dir)).map(async ([folder, ownProject]) => {
-    const names = await readdir(folder).catch(() => [])
-    return Promise.all([folder, ...names.sort().map((name) => join(folder, name))].map(async (at): Promise<Found[]> => {
-      const path = join(at, "SKILL.md"), raw = await readSmall(path)
-      if (raw === undefined) return []
-      const { name = basename(at), description = "" } = skillFrontmatter(raw)
-      return [{ name, description, ownProject, path }]
-    }))
-  }))
-  const found = new Map<string, Found>()
-  for (const skill of skills.flat(2)) if (!found.has(skill.name)) found.set(skill.name, skill)
+  const found = new Map<string, Found>(), read = new Set<string>()
+  for (const [folder, ownProject] of await folders(dir)) {
+    const real = await realpath(folder).catch(() => undefined)
+    if (!real || read.has(real)) continue
+    read.add(real)
+    const names = (await readdir(folder).catch(() => [])).sort().slice(0, MAX_ENTRIES), places = [folder, ...names.map((name) => join(folder, name))]
+    for (let i = 0; i < places.length; i += READS_AT_ONCE) {
+      const skills = await Promise.all(places.slice(i, i + READS_AT_ONCE).map((at) => skillAt(at, ownProject)))
+      for (const skill of skills) if (skill && !found.has(skill.name)) found.set(skill.name, skill)
+    }
+  }
   return found
 }
 
