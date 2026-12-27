@@ -213,6 +213,23 @@ struct PluginStoreTests {
         #expect(store.activePanel["t1"] == nil)
     }
 
+    @Test func `a tab stays a workspace, on its panel, while the plugin that draws them is late`() throws {
+        let store = PluginStore()
+        let late = try JSONDecoder().decode(TabLayout.self, from: Data(#"{"panels": [], "cards": [], "late": ["side", "b"]}"#.utf8))
+        store.setLayout(tabId: "t1", layout: late)
+        #expect(!store.isWorkspace("t1"), "not known to be one")
+        store.setLayout(tabId: "t1", layout: TabLayout(sidebar: view("side"), panels: [view("a"), view("b")]))
+        store.showPanel(tabId: "t1", id: "b")
+        for layout in [late, late] {
+            store.setLayout(tabId: "t1", layout: layout)
+            #expect(store.isWorkspace("t1"))
+            #expect(store.activePanel["t1"] == "b")
+        }
+        store.setLayout(tabId: "t1", layout: TabLayout(panels: [view("a")]))
+        #expect(!store.isWorkspace("t1"))
+        #expect(store.activePanel["t1"] == "a")
+    }
+
     @Test func `text content joins a node's text in order`() {
         let store = PluginStore()
         store.applyOps(plugin: "p", ops: [

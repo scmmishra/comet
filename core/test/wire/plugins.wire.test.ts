@@ -8,7 +8,7 @@ import { startWireWorld, type WireTestWorld } from "./harness"
 let world: WireTestWorld | undefined
 afterEach(async () => { await world?.stop(); world = undefined })
 
-const COUNTER_PLUGIN = join(import.meta.dir, "fakes", "counter-plugin"), WHERE_PLUGIN = join(import.meta.dir, "fakes", "where-plugin")
+const COUNTER_PLUGIN = join(import.meta.dir, "fakes", "counter-plugin"), WHERE_PLUGIN = join(import.meta.dir, "fakes", "where-plugin"), SLOW_PLUGIN = join(import.meta.dir, "fakes", "slow-plugin")
 
 /** What the plugin has drawn for a client, over all of its tabs. */
 function drawn(c: ReferenceWireClient, plugin: string) {
@@ -69,6 +69,29 @@ test("an open view keeps what it holds while another plugin is installed, change
   await c.waitFor(() => cards() === "", 10_000, "the card gone")
   expect([resets("counter"), counts().includes("Count 1")]).toEqual([0, true])
 }, 60_000)
+
+test("the panel of a quick plugin shows while a slow one still starts, and the slow one's card comes later", async () => {
+  world = await startWireWorld()
+  for (const [name, folder] of [["counter", COUNTER_PLUGIN], ["slow", SLOW_PLUGIN]] as const) cpSync(folder, join(world.cometHome, "plugins", name), { recursive: true })
+  writeFileSync(join(world.cometHome, "plugins.json"), JSON.stringify({ everywhere: ["slow", "counter"] }))
+  await world.restart()
+  const c = await world.connect(), late = await world.connect(), project = world.repoDir
+  c.send({ type: "tabs.save", tabs: [newTab(project)], active: "t1" })
+  c.send({ type: "panel.open", tabId: "t1", panel: "counter.main" })
+  c.send({ type: "project.get", project, part: "plugins" })
+  c.send({ type: "setups.get", project, reqId: "s-1" })
+  const layouts = (of: typeof c) => of.received.flatMap((m) => (m.type === "layout" ? [[...m.layout.panels, ...m.layout.cards].map((view) => view.id)] : []))
+  const offered = () => c.received.flatMap((m) => (m.type === "project" && m.part === "plugins" ? [[...m.value.panels, ...m.value.setups].map((entry) => entry.id)] : []))
+  const setups = () => c.received.flatMap((m) => (m.type === "setups" ? [[m.reqId, ...m.setups.map((setup) => setup.id)]] : []))
+  await c.waitFor(() => c.received.some((m) => m.type === "panel.show") && offered().at(-1)?.length === 1 && setups().length === 1, 10_000, "the quick plugin")
+  expect([layouts(c).at(-1), offered().at(-1), setups()]).toEqual([["counter.main"], ["counter.main"], [["s-1"]]])
+  await c.waitFor(() => drawn(c, "counter").some((node) => node.text === "Count 0"), 5000, "the drawn panel")
+
+  writeFileSync(join(world.cometHome, "start-slow"), "")
+  await c.waitFor(() => offered().length > 1 && setups().length > 1 && layouts(late).at(-1)?.length === 2, 10_000, "the slow plugin")
+  expect([layouts(c).at(-1), offered().at(-1), setups().at(-1)]).toEqual([["counter.main", "slow.main"], ["counter.main", "slow.slow"], ["s-1", "slow.slow"]])
+  expect(c.errors).toEqual([])
+}, 40_000)
 
 test("a setting the core refuses is answered to the client that asked, with its request", async () => {
   world = await startWireWorld()
@@ -147,7 +170,7 @@ test("a plugin on in a project is on in its worktree too, and its views follow t
   const c = await world.connect()
   c.send({ type: "tabs.save", tabs: [{ id: "t1", title: "New session", project: world.repoDir, terminals: [], agent: "codex", model: "default", permissionMode: "default" }], active: "t1" })
   c.send({ type: "layout.get", tabId: "t1" })
-  const layouts = () => c.received.flatMap((m) => (m.type === "layout" ? [m.layout.cards.map((card) => card.id)] : []))
+  const layouts = () => c.received.flatMap((m) => (m.type === "layout" && m.layout.cards.length ? [m.layout.cards.map((card) => card.id)] : []))
   await c.waitFor(() => layouts().length === 1, 10_000, "the card")
   c.send({ type: "tab.move", tabId: "t1", project: side })
   await c.waitFor(() => layouts().length === 2, 10_000, "the card in the worktree")

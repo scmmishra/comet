@@ -1449,6 +1449,20 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_panel_whose_plugin_is_late_comes_back_to_the_front() {
+        use crate::keyboard::tests::{get, message, window};
+        let layout = |panels: serde_json::Value, late: serde_json::Value| message(serde_json::json!({ "type": "layout", "tabId": "t", "layout": { "panels": panels, "cards": [], "late": late } }));
+        let guide = || layout(serde_json::json!([{ "id": "guide.p", "title": "Guide", "plugin": "guide", "root": 1 }]), serde_json::Value::Null);
+        let mut rt = window();
+        get(&mut rt, guide());
+        get(&mut rt, message(serde_json::json!({ "type": "panel.show", "tabId": "t", "id": "guide.p" })));
+        get(&mut rt, layout(serde_json::json!([]), serde_json::json!(["guide.p"])));
+        assert!(shows_key(&rt, "review-scope-trigger"));
+        get(&mut rt, guide());
+        assert!(!shows_key(&rt, "review-scope-trigger"));
+    }
+
+    #[test]
     fn a_terminal_in_front_of_the_pane_reads_no_changes() {
         use crate::keyboard::tests::{run, sent, window};
         let mut rt = window();

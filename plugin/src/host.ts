@@ -83,6 +83,11 @@ export type RunChoice = Omit<RunOptions, "signal"> & { readonly schema?: Readonl
 
 declare const self: Worker
 
+// The plugin's module loads after this one and may wait for something, and a worker drops a message that comes while it has no handler.
+const init = new Promise<Readonly<Record<string, PluginSettingValue>>>((resolve) => {
+  self.onmessage = (event: MessageEvent<ToPlugin>) => { if (event.data.type === "init") resolve(event.data.settings) }
+})
+
 type View = (ctx: ViewContext) => JSX.Element
 
 /** One tab as the plugin sees it: its folder, the panel instances open there, its thread, and the views drawn for it. */
@@ -102,9 +107,7 @@ interface Tab {
  * the app can draw it again at any time.
  */
 export function startHost(plugin: PluginDefinition) {
-  self.onmessage = (event: MessageEvent<ToPlugin>) => {
-    if (event.data.type === "init") run(plugin, event.data.settings)
-  }
+  void init.then((initial) => run(plugin, initial))
 }
 
 /** Runs setup with the plugin's settings, reports what it registered, then answers the core. */

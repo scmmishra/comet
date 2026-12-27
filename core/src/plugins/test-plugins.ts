@@ -69,8 +69,15 @@ export function harness(options: { readonly startTimeoutMs?: number; readonly sh
     const node = Object.values(nodes[plugin] ?? {}).find((found) => found.type === type && (title === undefined || found.props.title === title))
     return (node?.props[prop] as { handler: number } | undefined)?.handler
   }
+  const offers = async (dir: string) => {
+    for (;;) {
+      const { offered, late } = plugins.offers(dir)
+      if (!late.size) return offered
+      await Promise.all(late.values())
+    }
+  }
   const errors = () => sent.flatMap((message) => (message.type === "error" ? [[message.message, message.detail].filter(Boolean).join(": ")] : []))
   const ids = (found: TabLayout | undefined) => ({ sidebar: found?.sidebar?.id, panels: found?.panels.map((panel) => panel.id), cards: found?.cards.map((card) => card.id) })
 
-  return { project, folders, plugins, layouts, reload: ui.reload, configChanged: ui.configChanged, installChanged: ui.installChanged, settingsChanged: ui.settingsChanged, saved, sent, threads, runs, nodes, screen, showThread, layout, textOf, handler, errors, ids }
+  return { project, folders, plugins, offers, layouts, reload: ui.reload, configChanged: ui.configChanged, installChanged: ui.installChanged, settingsChanged: ui.settingsChanged, saved, sent, threads, runs, nodes, screen, showThread, layout, textOf, handler, errors, ids }
 }

@@ -621,6 +621,8 @@ export interface TabLayout {
   readonly sidebar?: DrawnView
   readonly panels: readonly DrawnView[]
   readonly cards: readonly DrawnView[]
+  /** The tab's sidebar and panels whose plugin is not ready yet, by id. A later layout has them. Absent when none is. */
+  readonly late?: readonly string[]
 }
 
 export interface TerminalInfo {

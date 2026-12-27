@@ -230,7 +230,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     worktrees: (dir, reply) => listWorktrees(dir).then(reply),
     icons: (dir, reply) => findIconFiles(dir).then(reply),
     skills: (dir, reply) => agents.commands(dir).then(reply),
-    plugins: (dir, reply) => plugins.contributions(dir).then(reply),
+    plugins: (dir, reply) => plugins.contributions(dir, reply),
   }
   const read = <K extends ProjectPart>(dir: string, part: K, reply: Send, signal?: AbortSignal) => readers[part](dir, (value) => reply(project(dir, part, value)), signal)
 
@@ -270,7 +270,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     "agent.cancel": (m) => agents.cancel(m.agent),
     "window.focus": (m, reply) => layouts.setClientFocus(replyToSocket.get(reply) ?? reply, m.focused),
     "files.search": async (m, reply, signal) => reply({ type: "files.found", project: m.project, query: m.query, paths: await searchFiles(m.project, m.query, signal) }),
-    "setups.get": async (m, reply) => reply({ type: "setups", setups: await plugins.setups(m.project) }),
+    "setups.get": (m, reply) => plugins.setups(m.project, (setups) => reply({ type: "setups", setups })),
     "layout.get": (m, reply) => layouts.send(m.tabId, reply),
     "layout.visible": (m, reply) => layouts.setClientVisible(replyToSocket.get(reply) ?? reply, m.tabId, m.views),
     "panel.open": (m) => layouts.openPanel(m.tabId, m.panel, m.params),

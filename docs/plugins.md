@@ -247,4 +247,6 @@ import logo from "./logo.svg"
 <Diff sections={[{ label: "Login", title: "Check attempts first", note: "Login asks the limiter first.", patch }]} />
 ```
 
-If a view cannot be drawn, Comet shows the error and closes the sidebar or panel, or leaves out the card. If a plugin fails to start or stops, Comet shows the error, and the plugin stays off until its files change or the plugins reload.
+Each plugin's views show as soon as they are ready. A plugin that takes longer to start or draw does not hold up the others, and its views come later. A plugin has 15 seconds to start, and 10 seconds to draw its views for a tab.
+
+If a view cannot be drawn or takes too long, Comet shows the error and closes the sidebar or panel, or leaves out the card. If a plugin fails to start or stops, Comet shows the error, and the plugin stays off until its files change or the plugins reload.

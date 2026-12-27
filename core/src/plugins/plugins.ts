@@ -15,6 +15,8 @@ import type { PluginRun, RunOptions } from "./runs"
 import { missingSettings, pluginSettingValues } from "./settings"
 
 export const WORKER_START_TIMEOUT_MS = 15_000, WORKER_SHOW_TIMEOUT_MS = 10_000
+/** Plugins that are ready within this time come in one answer, so a tab does not draw in steps. */
+export const SOON_MS = 100
 const pluginsFolder = () => join(cometHome(), "plugins")
 const RELOADED = new Error("The plugin was reloaded before it started.")
 const entryOf = (plugin: string) => ["index.tsx", "index.ts"].map((f) => join(pluginsFolder(), plugin, f)).find(existsSync)
@@ -35,14 +37,15 @@ interface Running {
   readonly runs: Map<number, { readonly tabId: string; readonly run: PluginRun }>
 }
 type ProjectOffers = { readonly [K in keyof Offers]: readonly (Omit<Offers[K][number], "name"> & { readonly id: string })[] }
+const named = <K extends keyof Offers>(kind: K, plugins: readonly { readonly plugin: string; readonly offers: Offers }[]) =>
+  plugins.flatMap(({ plugin, offers }) => (offers[kind] as readonly { name: string }[]).map(({ name, ...rest }) => ({ ...rest, id: contributionId(plugin, name) }))) as unknown as ProjectOffers[K]
 
 export class Plugins {
   private running = new Map<string, Launch>()
   private failed = new Map<string, Error>()
   private visibleSent = new Map<string, string>()
   private seq = 0
-  // The last `show` of each tab. An earlier one would undraw the views a tab that moved has in its new folder.
-  private readonly shows = new Map<string, number>()
+  private closed = false
   constructor(private readonly hooks: PluginHooks) {}
 
   activeRunCount(): number {
@@ -51,42 +54,63 @@ export class Plugins {
     return count
   }
 
-  async offers(project: string): Promise<ProjectOffers> {
-    const all = (await Promise.all(pluginsOn(project).map((p) => this.started(p).then((r) => ({ plugin: p, offers: r.offers }), () => undefined)))).filter((f) => f !== undefined)
-    const named = <K extends keyof Offers>(kind: K) => all.flatMap(({ plugin, offers }) => (offers[kind] as readonly { name: string }[]).map(({ name, ...rest }) => ({ ...rest, id: contributionId(plugin, name) }))) as unknown as ProjectOffers[K]
-    return { sidebars: named("sidebars"), panels: named("panels"), cards: named("cards"), setups: named("setups"), commands: named("commands") }
+  /** What the plugins on in a project offer that have started. It starts the others, and `late` says when each of those is done. */
+  offers(project: string): { readonly offered: ProjectOffers; readonly late: ReadonlyMap<string, Promise<void>> } {
+    const on = pluginsOn(project).filter((p) => !this.failed.has(p) && !this.closed).map((plugin) => ({ plugin, launch: this.start(plugin) }))
+    const all = on.flatMap(({ plugin, launch }) => (launch.running ? [{ plugin, offers: launch.running.offers }] : [])), done = () => undefined
+    return {
+      offered: { sidebars: named("sidebars", all), panels: named("panels", all), cards: named("cards", all), setups: named("setups", all), commands: named("commands", all) },
+      late: new Map(on.flatMap(({ plugin, launch }) => (launch.running ? [] : [[plugin, launch.ready.then(done, done)] as const]))),
+    }
   }
+  /** Waits only for the plugin that has it. */
   async find<K extends keyof Offers>(project: string, kind: K, id: string): Promise<ProjectOffers[K][number]> {
-    const found = (await this.offers(project))[kind].find((o) => o.id === id)
-    if (found) return found
-    const failure = this.failed.get(splitContributionId(id).plugin)
-    throw new Error(failure ? `${id} is not available: ${failure.message}` : `No plugin on in this project offers ${id}.`)
-  }
-  async show(tabId: string, project: string, views: readonly ViewRequest[], open: readonly string[], threadKey?: string): Promise<Map<string, ViewResult>> {
-    const byPlugin = new Map<string, ViewRequest[]>(), show = ++this.seq
-    this.shows.set(tabId, show)
-    for (const v of views) { const p = splitContributionId(v.key).plugin; byPlugin.set(p, [...(byPlugin.get(p) ?? []), v]) }
-    const answers = await Promise.all([...this.running.entries()].map(async ([plugin, launch]) => {
-      const running = await launch.ready.catch(() => undefined)
-      if (!running || this.shows.get(tabId) !== show) return []
-      const seq = ++this.seq, { promise, resolve, reject } = Promise.withResolvers<readonly ViewResult[]>()
-      const timer = setTimeout(() => { if (running.showing.delete(seq)) reject(new Error(`The ${plugin} plugin took too long to draw its views.`)) }, this.hooks.showTimeoutMs ?? WORKER_SHOW_TIMEOUT_MS)
-      running.showing.set(seq, { resolve, reject, timer })
-      const thread = ownKey(plugin, threadKey)
-      running.worker.postMessage({ type: "show", seq, tabId, project, views: byPlugin.get(plugin) ?? [], open, ...(thread ? { thread } : {}) } satisfies ToPlugin)
-      return promise.catch((e: Error) => (byPlugin.get(plugin) ?? []).map((v) => ({ key: v.key, error: e.message })))
-    }))
-    return new Map(answers.flat().map((r) => [r.key, r]))
-  }
-  async contributions(project: string): Promise<PluginContributions> {
-    const o = await this.offers(project)
-    return { panels: o.panels.flatMap(({ id, title, params }) => (params.length === 0 ? [{ id, title: title! }] : [])), setups: o.setups.map(({ id, title }) => ({ id, title })), commands: o.commands }
-  }
-  async setups(active: string): Promise<ProjectSetup[]> {
-    const projects = [active, ...pluginProjects().filter((p) => p !== active && isProjectFolder(p))], offers = await Promise.all(projects.map((p) => this.offers(p)))
-    const seen = new Set<string>(), found: ProjectSetup[] = []
-    projects.forEach((project, i) => { for (const { id, title } of offers[i]!.setups) if (!seen.has(id)) { seen.add(id); found.push({ project, id, title }) } })
+    const { plugin } = splitContributionId(id)
+    const running = pluginsOn(project).includes(plugin) ? await this.started(plugin).catch((e: Error) => { throw new Error(`${id} is not available: ${e.message}`) }) : undefined
+    const found = running && named(kind, [{ plugin, offers: running.offers }]).find((o) => o.id === id)
+    if (!found) throw new Error(`No plugin on in this project offers ${id}.`)
     return found
+  }
+  /**
+   * Asks for the views of a tab. The answer has each plugin with a view there, on its own, since one may be slow.
+   * The others hear of it too, with no wait: a plugin drops a view only once a `show` comes without it.
+   */
+  show(tabId: string, project: string, views: readonly ViewRequest[], open: readonly string[], threadKey?: string): Map<string, Promise<readonly ViewResult[]>> {
+    const asked = new Map<string, Promise<readonly ViewResult[]>>()
+    for (const [plugin, { running }] of this.running) {
+      if (!running) continue
+      const mine = views.filter((v) => splitContributionId(v.key).plugin === plugin), seq = ++this.seq, thread = ownKey(plugin, threadKey)
+      if (mine.length) {
+        const { promise, resolve, reject } = Promise.withResolvers<readonly ViewResult[]>()
+        const timer = setTimeout(() => { if (running.showing.delete(seq)) reject(new Error(`The ${plugin} plugin took too long to draw its views.`)) }, this.hooks.showTimeoutMs ?? WORKER_SHOW_TIMEOUT_MS)
+        running.showing.set(seq, { resolve, reject, timer })
+        asked.set(plugin, promise.catch((e: Error) => mine.map((v) => ({ key: v.key, error: e.message }))))
+      }
+      running.worker.postMessage({ type: "show", seq, tabId, project, views: mine, open, ...(thread ? { thread } : {}) } satisfies ToPlugin)
+    }
+    return asked
+  }
+  contributions(project: string, tell: (value: PluginContributions) => void): Promise<void> {
+    return this.follow([project], ([o]) => ({ panels: o!.panels.flatMap(({ id, title, params }) => (params.length === 0 ? [{ id, title: title! }] : [])), setups: o!.setups.map(({ id, title }) => ({ id, title })), commands: o!.commands }), tell)
+  }
+  setups(active: string, tell: (value: ProjectSetup[]) => void): Promise<void> {
+    const projects = [active, ...pluginProjects().filter((p) => p !== active && isProjectFolder(p))]
+    return this.follow(projects, (offers) => {
+      const seen = new Set<string>()
+      return projects.flatMap((project, i) => offers[i]!.setups.flatMap(({ id, title }) => (seen.has(id) ? [] : (seen.add(id), [{ project, id, title }]))))
+    }, tell)
+  }
+  /** Tells what the plugins that have started offer, then again each time a late one changes it. */
+  private async follow<T>(projects: readonly string[], make: (offers: readonly ProjectOffers[]) => T, tell: (value: T) => void) {
+    const read = () => { const all = projects.map((p) => this.offers(p)); return { late: all.flatMap((o) => [...o.late.values()]), value: make(all.map((o) => o.offered)) } }
+    await Promise.race([Promise.all(read().late), Bun.sleep(SOON_MS)])
+    for (let told: string | undefined; ; ) {
+      const { late, value } = read(), json = JSON.stringify(value)
+      if (json !== told) tell(value)
+      told = json
+      if (!late.length) return
+      await Promise.race(late)
+    }
   }
   async command(tabId: string, project: string, id: string, input?: string) {
     await this.find(project, "commands", id)
@@ -107,17 +131,17 @@ export class Plugins {
   }
   turnEnded(tabId: string, threadKey: string, outcome: TurnOutcome) { const { plugin, name } = splitContributionId(threadKey), p = this.running.get(plugin); if (p) this.post(p, { type: "turnEnd", tabId, key: name, outcome }) }
   threadShown(tabId: string, threadKey?: string) { for (const [p, launch] of this.running) { const key = ownKey(p, threadKey); this.post(launch, { type: "threadShown", tabId, ...(key ? { key } : {}) }) } }
-  dropTab(tabId: string) { this.shows.delete(tabId); this.each((r) => { r.worker.postMessage({ type: "drop", tabId } satisfies ToPlugin); for (const { tabId: t, run } of r.runs.values()) if (t === tabId) run.stop() }) }
+  dropTab(tabId: string) { this.each((r) => { r.worker.postMessage({ type: "drop", tabId } satisfies ToPlugin); for (const { tabId: t, run } of r.runs.values()) if (t === tabId) run.stop() }) }
   closeRunsIn(folder: string) { this.each((r) => { for (const { run } of r.runs.values()) if (isInside(folder, run.dir)) run.close() }) }
   resend(target: Send = this.hooks.broadcast) { this.each((r) => { r.snapshotReplies.push(target); r.worker.postMessage({ type: "snapshot" } satisfies ToPlugin) }) }
-  stop() { for (const launch of this.running.values()) this.end(launch, new Error("Comet is closing.")); this.running.clear() }
+  stop() { this.closed = true; for (const launch of this.running.values()) this.end(launch, new Error("Comet is closing.")); this.running.clear() }
   reload() { return this.restart(this.names()) }
   configChanged() { const active = enabledPlugins(); return this.restart(this.names().filter((p) => !active.has(p) || this.failed.has(p))) }
-  /** Installs may change the config too, as a removal does. */
-  async installChanged() {
+  /** The plugins an install changed. An install may change the config too, as a removal does. */
+  async changed(): Promise<string[]> {
     const active = enabledPlugins(), names = this.names()
     const built = await Promise.all(names.map((p) => { const entry = entryOf(p); return entry !== undefined && isBuilt(p, entry) }))
-    return this.restart(names.filter((p, i) => !active.has(p) || !built[i]))
+    return names.filter((p, i) => !active.has(p) || !built[i])
   }
   /** Answers whether a plugin that failed may start again, since it now has every setting it needs. */
   async settingsChanged(plugin: string): Promise<boolean> {
@@ -130,7 +154,7 @@ export class Plugins {
 
   private names() { return [...this.running.keys(), ...this.failed.keys()] }
   /** Ends these plugins, and forgets that one failed. Each starts again once something asks for it. */
-  private restart(plugins: readonly string[]): readonly string[] {
+  restart(plugins: readonly string[]): readonly string[] {
     for (const plugin of plugins) {
       this.failed.delete(plugin)
       const launch = this.running.get(plugin)
@@ -144,13 +168,16 @@ export class Plugins {
   private post(launch: Launch, message: ToPlugin) { void launch.ready.then((r) => r.worker.postMessage(message), () => undefined) }
   private each(act: (running: Running) => void) { for (const { ready } of this.running.values()) void ready.then(act, () => undefined) }
   /** Waits for a plugin, also over a reload while it starts, unless it is off by then. */
-  private started(plugin: string): Promise<Running> { return this.start(plugin).ready.catch((e) => { if (e === RELOADED && enabledPlugins().has(plugin)) return this.started(plugin); throw e }) }
+  private async started(plugin: string): Promise<Running> {
+    const failure = this.failed.get(plugin)
+    if (failure) throw failure
+    return this.start(plugin).ready.catch((e) => { if (e === RELOADED && enabledPlugins().has(plugin)) return this.started(plugin); throw e })
+  }
   private start(plugin: string): Launch {
-    const known = this.running.get(plugin), failure = this.failed.get(plugin)
+    const known = this.running.get(plugin)
     if (known) return known
     const { promise: ready, resolve, reject } = Promise.withResolvers<Running>(), launch: Launch = { ready, cancel: reject }
     ready.catch((e: Error) => this.running.get(plugin) === launch && this.fail(plugin, e, "could not start"))
-    if (failure) { reject(failure); return launch }
     this.running.set(plugin, launch)
     this.launch(plugin, launch).then(resolve, reject)
     return launch

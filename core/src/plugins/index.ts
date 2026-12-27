@@ -21,7 +21,7 @@ export function startPlugins(host: {
   return {
     plugins, layouts,
     configChanged: () => layouts.redrawAll(plugins.configChanged()),
-    installChanged: async () => layouts.redrawAll(await plugins.installChanged()),
+    installChanged: async () => { const changed = await plugins.changed(); return layouts.redrawAll(plugins.restart(changed)) },
     settingsChanged: async (plugin: string) => { if (await plugins.settingsChanged(plugin)) await layouts.redrawAll([plugin]) },
     reload: () => layouts.redrawAll(plugins.reload()),
     dropTab: (tabId: string) => { plugins.dropTab(tabId); layouts.dropTab(tabId) },

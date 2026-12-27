@@ -15,6 +15,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - The model picker now lists Antigravity's models before your first thread, also if you signed in from a terminal.
 - The Background card now lists the dev servers and other commands that Antigravity leaves running. It has no Stop button for them, since `agy` cannot stop one command.
 - When you install, update or remove a plugin, only that plugin starts again. The views of the others stay as they are, and the agent work they started goes on.
+- A plugin that is slow to start or draw no longer holds up the others. Their views, commands and setups show at once, and the slow plugin's come when it is ready.
 
 ## 0.8.0
 
