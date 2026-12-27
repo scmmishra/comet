@@ -1119,12 +1119,11 @@ public final class CometStore {
         }
     }
 
-    // A prompt sent twice in a row is one step.
     public func recallPrompt(tabId: String, back: Bool) -> Bool {
-        let sent = session(for: tabId).items.reduce(into: [String]()) { sent, item in
-            guard case .user(_, let text, _, _, _, _, _) = item else { return }
+        let sent = session(for: tabId).items.compactMap { item -> ComposerDraft.SentPrompt? in
+            guard case .user(let id, let text, _, _, _, _, _) = item else { return nil }
             let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !prompt.isEmpty, prompt != sent.last { sent.append(prompt) }
+            return prompt.isEmpty ? nil : ComposerDraft.SentPrompt(id: id, text: prompt)
         }
         var taken = false
         editDraft(.thread(tabId)) { taken = $0.recall(back: back, from: sent, skills: skillNames(for: tabId)) }

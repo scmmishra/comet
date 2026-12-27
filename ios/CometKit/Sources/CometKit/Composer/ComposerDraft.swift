@@ -44,8 +44,8 @@ public struct ComposerDraft: Sendable, Equatable {
         let start: Int
     }
 
-    private struct Recalled: Sendable, Equatable {
-        let entry: Int
+    struct SentPrompt: Sendable, Equatable {
+        let id: String
         let text: String
     }
 
@@ -62,7 +62,7 @@ public struct ComposerDraft: Sendable, Equatable {
     // The trigger whose list Escape closed. It stays closed until the caret leaves it, as on the Mac.
     private var closed: Closed?
     // The earlier prompt the message holds. Any change to its text ends the walk through them.
-    private var recalled: Recalled?
+    private var recalled: SentPrompt?
 
     public init(text: String = "", caret: Int? = nil, picked: Set<String> = [], images: [DraftImage] = []) {
         self.text = text
@@ -207,20 +207,21 @@ public struct ComposerDraft: Sendable, Equatable {
     }
 
     // Up and Down bring back the prompts sent before, as the Mac's `recall_prompt` does. False leaves the key to the field:
-    // the arrow still has a line to move to, or the message holds words or images of the user's own.
-    mutating func recall(back: Bool, from sent: [String], skills: Set<String>) -> Bool {
+    // the arrow still has a line to move to, or the message holds words or images of the user's own. A prompt sent twice in
+    // a row is one step.
+    mutating func recall(back: Bool, from sent: [SentPrompt], skills: Set<String>) -> Bool {
         let ns = text as NSString
         guard images.isEmpty, caret <= ns.length, !(back ? ns.substring(to: caret) : ns.substring(from: caret)).contains(where: \.isNewline) else { return false }
-        let current = recalled.flatMap { $0.text == text ? $0.entry : nil }
+        let current = recalled.flatMap { recalled in recalled.text == text ? sent.firstIndex { $0.id == recalled.id } : nil }
         guard current != nil || (back && text.isEmpty) else { return false }
-        let entry = (current ?? sent.count) + (back ? -1 : 1)
-        if entry < 0 { return current != nil }
-        let prompt = sent.indices.contains(entry) ? sent[entry] : ""
-        text = prompt
-        caret = prompt.utf16.count
-        pickTokens(in: prompt, skills: skills)
+        let at = current ?? sent.count
+        let next = back ? sent[..<at].last { $0.text != text } : sent[at...].first { $0.text != text }
+        if back && next == nil { return current != nil }
+        text = next?.text ?? ""
+        caret = text.utf16.count
+        pickTokens(in: text, skills: skills)
         closeList()
-        recalled = prompt.isEmpty ? nil : Recalled(entry: entry, text: prompt)
+        recalled = next
         return true
     }
 
