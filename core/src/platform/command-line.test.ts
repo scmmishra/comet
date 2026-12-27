@@ -44,16 +44,27 @@ test("opens the folder it is given, and takes the rest as a message", () => {
     [["~"], homedir()],
     [["~/", "Fix the tests"], homedir(), "Fix the tests"],
     [["src/app.ts", "is broken here"], cwd, "src/app.ts is broken here"],
+    [["repo", ""], at("repo")],
+    [["", "repo", " "], at("repo")],
+    [["", "Fix the tests"], cwd, "Fix the tests"],
+    [["test", "", "the", "login"], cwd, "test the login"],
+    [["repo", "Fix the tests", "now"], at("repo"), "Fix the tests now"],
   ]
   for (const [args, folder, message] of cases) expect({ args, ...parse(...args) }).toEqual({ args, do: "open", folder, ...(message ? { message } : {}) })
 })
 
 test("takes a likely mistake for one", () => {
   for (const args of [["/no/such/repo"], ["~/code/rpeo"], ["~/code/rpeo", "Fix the tests"], ["./rpeo"], ["code/rpeo", "Fix the tests"], [at("my cdoe/repo")], ["src/app.ts"], ["./rpeo", "--help"]]) expect(() => parse(...args)).toThrow(`There is no folder at ${args[0]}.`)
-  for (const args of [["plugins"], ["rpeo"], ["plugins", "--help"], ["rpeo", "Fix the tests"]]) expect(() => parse(...args)).toThrow(`Comet has no command ${args[0]}`)
-  for (const args of [["-x"], ["--bogus"], ["-"], ["- fix this"], ["repo", "--bogus"], ["./repo", "--bogus", "Fix the tests"]]) expect(() => parse(...args)).toThrow("Comet has no option")
+  for (const args of [["plugins"], ["rpeo"], ["plugins", "--help"], ["rpeo", "Fix the tests"], ["fix", ""], ["rpeo", "--bogus", "Fix the tests"], ["fix", "--help", "me"]]) expect(() => parse(...args)).toThrow(`Comet has no command ${args[0]}`)
+  for (const args of [["-x"], ["--bogus"], ["-"], ["- fix this"], ["repo", "--bogus"], ["./repo", "--bogus", "Fix the tests"], ["repo", "--bogus", "Fix the tests"], ["repo", "--bogus", "fix", "it"], [" --bogus"]]) expect(() => parse(...args)).toThrow("Comet has no option")
   for (const args of [["core", "bogus"], ["plugin", "toString"], ["restore", "-x"]]) expect(() => parse(...args)).toThrow(`comet ${args[0]} has no command ${args[1]}.`)
-  for (const args of [["core", "stop", "-x"], ["core", "stop", "now"], ["plugin", "list", "--bogus"], ["restore", "undo", "--force"]]) expect(() => parse(...args)).toThrow(`${args[1]} takes no ${args[2]}.`)
+  for (const args of [["core", "stop", "-x"], ["core", "stop", "now"], ["plugin", "list", "--bogus"], ["restore", "undo", "--force"], ["plugin", "list", "demo"], ["restore", "list", "~/repo"]]) expect(() => parse(...args)).toThrow(`${args[1]} takes no ${args[2]}.`)
+  expect(() => parse("plugin", "on", "demo", "~/repo")).toThrow("on takes no ~/repo.")
+  expect(() => parse("restore", "undo", "abc", "~/repo", "now")).toThrow("undo takes no ~/repo now.")
+  for (const [command, what] of [["add", "what to install"], ["remove", "the plugin to remove"], ["on", "the plugin to turn on"], ["off", "the plugin to turn off"], ["set", "the plugin whose settings to show or set"]] as const) {
+    expect(() => parse("plugin", command)).toThrow(`Name ${what}.`)
+    expect(() => parse("plugin", command, "")).toThrow(`Name ${what}.`)
+  }
   for (const args of [["--project"], ["--project", ""], ["--project", "--everywhere"]]) expect(() => parse("plugin", "on", "demo", ...args)).toThrow("Name the folder after --project.")
 })
 
@@ -62,4 +73,7 @@ test("reads a command's words, options and project, and takes a setting's value 
   expect(parse("plugin", "on", "--project", "/x", "demo")).toMatchObject({ do: "plugin", command: "on", words: ["demo"], project: "/x" })
   expect(parse("plugin", "set", "demo", "offset", "-5", "--help")).toMatchObject({ command: "set", words: ["demo", "offset", "-5", "--help"], options: [] })
   expect(parse("plugin", "set", "demo", "--help").do).toBe("help")
+  expect(parse("plugin", "update", "a", "b", "c")).toMatchObject({ command: "update", words: ["a", "b", "c"] })
+  for (const args of [["plugin", "update"], ["plugin", "link"], ["restore", "undo"]]) expect(parse(...args)).toMatchObject({ command: args[1], words: [] })
+  for (const args of [["repo", "--help", "Fix the tests"], ["repo", "--help"]]) expect(parse(...args).do).toBe("help")
 })

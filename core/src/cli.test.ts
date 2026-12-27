@@ -212,4 +212,5 @@ test("help never runs a command, and a command or an option that does not exist 
     expect(comet(project, group)).toEqual({ out: expect.stringContaining(`Usage: comet ${group}`), code: 0 })
   }
   expect(comet(project, "plugin", "on", "demo", "--project").out).toStartWith("Name the folder after --project.")
+  expect(comet(project, "restore", "list", "elsewhere")).toEqual({ out: expect.stringMatching(/^list takes no elsewhere\./), code: 1 })
 }, 60_000)

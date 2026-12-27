@@ -18,8 +18,8 @@ const USAGE = `Usage: comet [folder] [message]
   -v, --version                      Show Comet's version.
 
   A message needs no quotes: comet fix the tests. Comet sends no message that starts with an option,
-  or with a path where nothing is. It also takes one plain word, alone or before a quoted message,
-  for a folder or a command. Each is likely a mistake.
+  or with a path where nothing is. It also takes a first word for a folder or a command, unless
+  another plain word follows it. Each is likely a mistake.
   To send a word or a path anyway, name the folder first: comet . continue`
 
 const USAGE_PLUGIN = `Usage: comet plugin <command>
@@ -56,12 +56,37 @@ const USAGE_CORE = `Usage: comet core <command>
   install-service                    Have launchd start the core at login and restart it after a crash.
   uninstall-service [--force]        Remove that. It stops a core launchd runs, and with running turns it needs --force.`
 
-/** Each command's options. */
+interface Takes {
+  readonly options?: readonly string[]
+  /** What its first word names, if it needs one. */
+  readonly needs?: string
+  /** The most words it takes, none by default. */
+  readonly words?: number
+}
+
 const GROUPS = {
-  plugin: { usage: USAGE_PLUGIN, commands: { add: ["--no-input"], remove: ["--purge"], update: [], list: [], on: ["--everywhere", "--project"], off: ["--everywhere", "--project"], link: [], set: [] } },
-  restore: { usage: USAGE_RESTORE, commands: { list: ["--project"], undo: ["--project"] } },
-  core: { usage: USAGE_CORE, commands: { status: ["--json"], start: [], stop: ["--when-idle", "--restart"], restart: ["--when-idle", "--force"], "install-service": [], "uninstall-service": ["--force"] } },
-} as const satisfies Record<string, { readonly usage: string; readonly commands: Record<string, readonly string[]> }>
+  plugin: {
+    usage: USAGE_PLUGIN,
+    commands: {
+      add: { needs: "what to install", words: 1, options: ["--no-input"] },
+      remove: { needs: "the plugin to remove", words: 1, options: ["--purge"] },
+      update: { words: Infinity },
+      list: {},
+      on: { needs: "the plugin to turn on", words: 1, options: ["--everywhere", "--project"] },
+      off: { needs: "the plugin to turn off", words: 1, options: ["--everywhere", "--project"] },
+      link: { words: 1 },
+      set: { needs: "the plugin whose settings to show or set", words: Infinity },
+    },
+  },
+  restore: { usage: USAGE_RESTORE, commands: { list: { options: ["--project"] }, undo: { words: 1, options: ["--project"] } } },
+  core: {
+    usage: USAGE_CORE,
+    commands: {
+      status: { options: ["--json"] }, start: {}, stop: { options: ["--when-idle", "--restart"] }, restart: { options: ["--when-idle", "--force"] },
+      "install-service": {}, "uninstall-service": { options: ["--force"] },
+    },
+  },
+} as const satisfies Record<string, { readonly usage: string; readonly commands: Record<string, Takes> }>
 
 type Group = keyof typeof GROUPS
 
@@ -71,7 +96,6 @@ export interface GroupCommand<G extends Group> {
   readonly words: readonly string[]
   readonly options: readonly string[]
   readonly project?: string
-  readonly usage: string
 }
 
 export type CommandLine =
@@ -80,7 +104,7 @@ export type CommandLine =
   | { readonly do: "open"; readonly folder: string; readonly message?: string }
   | { [G in Group]: GroupCommand<G> }[Group]
 
-const isOption = (arg: string) => arg.startsWith("-")
+const isOption = (arg: string) => arg.trimStart().startsWith("-")
 // A long message is no valid path, and stat throws on one.
 const isFolder = (path: string) => { try { return statSync(path).isDirectory() } catch { return false } }
 
@@ -91,7 +115,7 @@ function answered(options: readonly string[], usage: string): CommandLine | unde
 }
 
 function parseCommand(group: Group, [command, ...args]: readonly string[]): CommandLine {
-  const { usage } = GROUPS[group], commands: Record<string, readonly string[]> = GROUPS[group].commands
+  const { usage } = GROUPS[group], commands: Record<string, Takes> = GROUPS[group].commands
   const fail = (why: string) => new Error(`${why}\n\n${usage}`)
   if (command === undefined) return { do: "help", usage }
   // A setting's value may start with a dash.
@@ -99,13 +123,14 @@ function parseCommand(group: Group, [command, ...args]: readonly string[]): Comm
   const options = parsed.filter(isOption), answer = answered([command, ...options], usage)
   if (answer) return answer
   if (!Object.hasOwn(commands, command)) throw fail(`comet ${group} has no command ${command}.`)
-  const unknown = options.filter((o) => !commands[command]!.includes(o))
+  const { options: known = [], needs, words: most = 0 } = commands[command]!, unknown = options.filter((o) => !known.includes(o))
   if (unknown.length) throw fail(`${command} takes no ${unknown.join(" or ")}.`)
   const at = parsed.indexOf("--project"), project = at < 0 ? undefined : parsed[at + 1]
   if (at >= 0 && (!project || isOption(project))) throw fail("Name the folder after --project.")
   const words = [...parsed.filter((a, i) => !isOption(a) && parsed[i - 1] !== "--project"), ...value]
-  if (group === "core" && words.length) throw fail(`${command} takes no ${words.join(" ")}.`)
-  return { do: group, command, words, options, ...(project ? { project } : {}), usage } as CommandLine
+  if (needs && !words.length) throw fail(`Name ${needs}.`)
+  if (words.length > most) throw fail(`${command} takes no ${words.slice(most).join(" ")}.`)
+  return { do: group, command, words, options, ...(project ? { project } : {}) } as CommandLine
 }
 
 const WORD = /^(?!\.\.?$)[\w.-]+$/
@@ -114,24 +139,23 @@ const PATH = /^(?:~[^\s/]*|\.\.?|\/[^\s/]+)\/|^[^\s/:@]+\/[^\s:]*$/
 
 /** Reads what the user typed after `comet`, and throws on a mistake, so none of them reaches an agent. */
 export function parseCommandLine(args: readonly string[], cwd: string): CommandLine {
-  const [first = "", ...rest] = args
+  // An empty argument comes from a script's empty variable.
+  const typed = args.filter((arg) => arg.trim()), [first = "", ...rest] = typed, next = rest[0]
   if (Object.hasOwn(GROUPS, first)) return parseCommand(first as Group, rest)
-  // The first word of `comet test the login` is also a folder in many projects. It names one only if nothing but a quoted message follows.
-  const alone = rest.every(isOption), wordNames = alone || (rest.length === 1 && /\s/.test(rest[0]!))
+  // The first word of `comet test the login` is also a folder in many projects, so a plain word after it makes it part of a message.
+  const last = next === undefined || isOption(next), word = WORD.test(first), names = !word || last || /\s/.test(next)
   // The shell leaves a quoted ~ alone.
-  const place = (typed: string) => resolve(cwd, typed.replace(/^~(?=\/|$)/, homedir()))
-  const named = !isOption(first) && (wordNames || !WORD.test(first)) && isFolder(place(first))
-  const said = named ? rest : args
+  const place = (path: string) => resolve(cwd, path.replace(/^~(?=\/|$)/, homedir()))
+  const named = names && !isOption(first) && isFolder(place(first)), said = named ? rest : typed
   if (said[0] !== undefined && isOption(said[0])) {
     const answer = answered(said.filter(isOption), USAGE)
     if (answer) return answer
     throw new Error(`Comet has no option ${said[0]}, and a message cannot start with a dash. Run \`comet --help\` to see what it takes.`)
   }
-  const message = said.join(" ").trim()
   if (!named) {
     const start = first.split(/\s/, 1)[0]!, sendAnyway = "To send it as a message, name the folder first: comet . "
-    if (PATH.test(first) && ((alone && start === first) || !existsSync(place(start)))) throw new Error(`There is no folder at ${first}. ${sendAnyway}…`)
-    if (wordNames && WORD.test(first)) throw new Error(`Comet has no command ${first}, and there is no folder with that name here. ${sendAnyway}${first}`)
+    if (PATH.test(first) && ((last && start === first) || !existsSync(place(start)))) throw new Error(`There is no folder at ${first}. ${sendAnyway}…`)
+    if (word && names) throw new Error(`Comet has no command ${first}, and there is no folder with that name here. ${sendAnyway}${first}`)
   }
-  return { do: "open", folder: named ? place(first) : cwd, ...(message ? { message } : {}) }
+  return { do: "open", folder: named ? place(first) : cwd, ...(said.length ? { message: said.join(" ").trim() } : {}) }
 }

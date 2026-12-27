@@ -61,34 +61,34 @@ function askSettings(name: string, settings: readonly PluginSetting[]) {
   }
 }
 
-async function plugin({ command, words: names, options, project, usage }: GroupCommand<"plugin">): Promise<string> {
-  const one = (what: string) => { if (!names[0]) throw new Error(`Name ${what}.\n\n${usage}`); return names[0] }
+async function plugin({ command, words, options, project }: GroupCommand<"plugin">): Promise<string> {
+  const [named = "", key, ...value] = words
   switch (command) {
     case "add": {
-      const added = await addPlugin(one("what to install")), settings = added.manifest?.settings ?? []
+      const added = await addPlugin(named), settings = added.manifest?.settings ?? []
       console.log(`Installed ${added.name}${added.manifest?.version ? ` ${added.manifest.version}` : ""}.`)
       if (process.stdin.isTTY && !options.includes("--no-input")) askSettings(added.name, settings)
       else if (settings.length) console.log(`Set its settings with \`comet plugin set ${added.name}\`.`)
       return `Turn it on with \`comet plugin on ${added.name}\`.`
     }
     case "set": {
-      const found = findPlugin(one("the plugin whose settings to show or set")), settings = found.manifest?.settings ?? [], [, key, ...words] = names
+      const found = findPlugin(named), settings = found.manifest?.settings ?? []
       if (!key) {
         if (!settings.length) return `${found.name} has no settings.`
         const values = pluginSettingValues(found.name, settings)
         return settings.map((s) => `${s.key}  ${s.title}${s.required ? " (required)" : ""}: ${shownValue(values[s.key])}${s.description ? `\n  ${s.description}` : ""}`).join("\n")
       }
       const setting = settings.find((f) => f.key === key)
-      savePluginSetting(found.name, settings, key, setting ? typedValue(setting, words.join(" ")) : words.join(" "))
+      savePluginSetting(found.name, settings, key, setting ? typedValue(setting, value.join(" ")) : value.join(" "))
       return `Saved ${setting?.title ?? key} for ${found.name}.`
     }
     case "remove": {
-      const { name } = findPlugin(one("the plugin to remove")), purge = options.includes("--purge")
+      const { name } = findPlugin(named), purge = options.includes("--purge")
       await removePlugin(name, { purge })
       return purge || !hasPluginSettings(name) ? `Removed ${name}.` : `Removed ${name}. Its settings stay in ${pluginSettingsFile(name)}, for a reinstall. Remove them too with \`comet plugin remove ${name} --purge\`.`
     }
     case "update": {
-      const updated = await updatePlugins(names.length ? names : undefined)
+      const updated = await updatePlugins(words.length ? words : undefined)
       return updated.length ? updated.map(({ name, from, to }) => (from === to ? `${name} is up to date${to ? ` at ${to}` : ""}.` : `${name}: ${from ?? "?"} → ${to ?? "?"}`)).join("\n") : "No plugin was installed by Comet, so none was updated."
     }
     case "list": {
@@ -97,12 +97,12 @@ async function plugin({ command, words: names, options, project, usage }: GroupC
     }
     case "on":
     case "off": {
-      const { name } = findPlugin(one(`the plugin to turn ${command}`)), dir = options.includes("--everywhere") ? undefined : resolve(project ?? here())
+      const { name } = findPlugin(named), dir = options.includes("--everywhere") ? undefined : resolve(project ?? here())
       setPluginOn(name, command === "on", dir)
       return `${name} is ${command} ${dir ? `in ${dir}` : "everywhere"}.`
     }
     case "link": {
-      const linked = linkPlugin(names[0] ?? here())
+      const linked = linkPlugin(words[0] ?? here())
       return `Linked ${linked.name} to ${linked.source}. Turn it on with \`comet plugin on ${linked.name}\`.`
     }
   }
