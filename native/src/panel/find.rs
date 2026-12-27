@@ -141,8 +141,8 @@ impl Comet {
     }
 
     fn shown_review(&mut self) -> Option<&mut DiffState> {
-        let tab = &self.panel.shown.as_ref()?.tab;
-        self.panel.reviews.get_mut(tab).map(|r| &mut r.diff)
+        let Shown { tab, view: View::Review { scope, .. }, .. } = self.panel.shown.as_ref()? else { return None };
+        self.panel.reviews.get_mut(tab).filter(|r| r.scope == *scope).map(|r| &mut r.diff)
     }
 
     fn show_pane_match(&mut self, tx: &mut Tx) {
@@ -464,16 +464,48 @@ mod tests {
     }
 
     #[test]
-    fn a_file_an_agent_opens_waits_behind_the_search_only_while_the_user_types_in_it() {
-        for (typing, waits) in [(true, true), (false, false)] {
+    fn another_scope_closes_the_search_and_folds_nothing_in_its_review() {
+        let files: Vec<Value> = (0..12).map(|i| patch(&format!("{i}.ts"), &numbered(5, &[(3, "needle")]))).collect();
+        let mut rt = review(&files);
+        command(&mut rt, 'f', false);
+        type_words(&mut rt, "needle");
+        rt.update(|s, _| s.edit(|w| w.set_review_scope("t", "git")));
+        settle(&mut rt);
+        assert!(rt.find(BAR).is_none());
+        answer(&mut rt, "review.get", json!({ "type": "review", "tabId": "t", "scope": "git", "files": files[..2] }));
+        click_in(&mut rt, "review-t");
+        command(&mut rt, 'f', false);
+        type_words(&mut rt, "needle");
+        assert_eq!(found(&rt), "1 of 2");
+        assert!((0..2).all(|f| !rt.state.panel.reviews["t"].diff.collapsed(f)));
+    }
+
+    #[test]
+    fn a_review_an_agent_shows_leaves_the_search_in_a_file_open_and_comes_in_its_scope_later() {
+        let mut rt = file("/code/x/a.rs", "needle");
+        click_in(&mut rt, "file-t-/code/x/a.rs");
+        command(&mut rt, 'f', false);
+        type_words(&mut rt, "needle");
+        get(&mut rt, message(json!({ "type": "review.show", "tabId": "t", "scope": "git" })));
+        assert_eq!(found(&rt), "1 of 1");
+        assert_eq!(rt.state.workspace.tabs[0].review_scope.as_deref(), Some("git"));
+    }
+
+    #[test]
+    fn what_an_agent_opens_waits_behind_the_search_only_while_the_user_types_in_it() {
+        let shows = [json!({ "type": "file.show", "tabId": "t", "path": "/code/x/a.rs" }), json!({ "type": "review.show", "tabId": "t", "scope": "git", "path": "a.ts" })];
+        for (show, (typing, waits)) in shows.iter().flat_map(|show| [(show, (true, true)), (show, (false, false))]) {
             let mut rt = review(&[patch("a.ts", &numbered(5, &[]))]);
             command(&mut rt, 'f', false);
             type_words(&mut rt, "line");
             if !typing {
                 click(&mut rt, "composer-input");
             }
-            get(&mut rt, message(json!({ "type": "file.show", "tabId": "t", "path": "/code/x/a.rs" })));
-            assert_eq!(rt.find(BAR).is_some(), waits, "typing: {typing}");
+            get(&mut rt, message(show.clone()));
+            assert_eq!(rt.find(BAR).is_some(), waits, "{show}, typing: {typing}");
+            if waits {
+                assert_eq!(found(&rt), "1 of 5", "{show}");
+            }
         }
     }
 }

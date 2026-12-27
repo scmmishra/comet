@@ -57,11 +57,14 @@ impl Comet {
 
     pub fn edit_unasked(&mut self, tab: &str, change: impl FnOnce(&mut Workspace)) {
         let typing = self.keyboard.typed.is_some_and(|at| at.elapsed() < TYPING_HOLD);
-        let front = self.workspace.tab(tab).filter(|t| typing && self.keyboard.types_in.as_ref() == Some(&t.id)).map(|t| t.panel_active.clone());
+        let front = self.workspace.tab(tab).filter(|t| typing && self.keyboard.types_in.as_ref() == Some(&t.id)).map(|t| (t.panel_active.clone(), self.panel.reviewing().map(str::to_owned)));
         self.edit(|w| {
             change(w);
-            if let Some(front) = front {
-                w.show_panel_tab(tab, front);
+            if let Some((panel, scope)) = front {
+                w.change_tab(tab, |t| {
+                    t.panel_active = panel;
+                    t.review_scope = scope.or(t.review_scope.take());
+                });
             }
         });
     }

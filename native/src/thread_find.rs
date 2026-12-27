@@ -23,7 +23,15 @@ pub enum Part {
 }
 
 type Match = (Part, Vec<Range<usize>>);
-type ItemMatchCache = HashMap<String, (u64, Vec<Match>)>;
+type ItemCache = HashMap<String, CachedItem>;
+
+/// What the search worked out of an item. A new query drops the matches, and a new revision drops it all.
+#[derive(Default)]
+struct CachedItem {
+    rev: u64,
+    matches: Option<Vec<Match>>,
+    edit_rows: Option<Vec<String>>,
+}
 
 pub struct ThreadFind {
     tab: String,
@@ -31,7 +39,7 @@ pub struct ThreadFind {
     places: Vec<Place>,
     matches: Vec<Found>,
     by_item: HashMap<String, Range<usize>>,
-    item_cache: ItemMatchCache,
+    item_cache: ItemCache,
     cached_query: String,
     current: Option<usize>,
     /// The folds, groups and steps this search opened. A new search folds them again, since each letter is one.
@@ -66,7 +74,7 @@ impl<'a> Marks<'a> {
     }
 }
 
-fn item_matches(item: &ThreadItem, query: &str) -> Vec<Match> {
+fn item_matches(item: &ThreadItem, query: &str, edit_rows: &mut Option<Vec<String>>) -> Vec<Match> {
     let plain = |part: Part, text: &str| -> Vec<Match> { Fold::default().find(text, query).into_iter().map(|r| (part, vec![r])).collect() };
     let prose = |part: Part, text: &str, done: bool| -> Vec<Match> { crate::reply::find(text, done, query).into_iter().map(|ranges| (part, ranges)).collect() };
     match item {
@@ -79,7 +87,8 @@ fn item_matches(item: &ThreadItem, query: &str) -> Vec<Match> {
             let mut found = plain(Part::Words, file.as_deref().unwrap_or(""));
             // The lines take long to work out, and most edits hold no match.
             if edits.iter().any(|e| crate::search::contains(&e.before, query) || crate::search::contains(&e.after, query)) {
-                found.extend(edit_lines(edits).iter().enumerate().flat_map(|(i, (_, line))| plain(Part::Row(i), line)));
+                let rows = edit_rows.get_or_insert_with(|| edit_lines(edits).into_iter().map(|(_, line)| line.to_owned()).collect());
+                found.extend(rows.iter().enumerate().flat_map(|(i, line)| plain(Part::Row(i), line)));
             }
             found
         }
@@ -141,20 +150,18 @@ struct Results {
     by_item: HashMap<String, Range<usize>>,
 }
 
-fn search(s: &Comet, tab: &str, query: &str, cache: &mut ItemMatchCache) -> Results {
+fn search(s: &Comet, tab: &str, query: &str, cache: &mut ItemCache) -> Results {
     let mut all = Results::default();
-    let Some(thread) = s.threads.get(tab).filter(|_| !query.is_empty()) else {
-        cache.clear();
-        return all;
-    };
+    let Some(thread) = s.threads.get(tab).filter(|_| !query.is_empty()) else { return all };
     for row in &thread.rows {
         each_item(row, &mut Around::default(), &mut |id, Around { opens, path }| {
             let Some(item) = thread.item(id) else { return };
             let rev = thread.revision(id);
-            if cache.get(id).is_none_or(|(cached, _)| *cached != rev) {
-                cache.insert(id.to_owned(), (rev, item_matches(item, query)));
+            if cache.get(id).is_none_or(|cached| cached.rev != rev) {
+                cache.insert(id.to_owned(), CachedItem { rev, ..CachedItem::default() });
             }
-            let found = &cache[id].1;
+            let CachedItem { matches, edit_rows, .. } = cache.get_mut(id).expect("it was just put there");
+            let found = matches.get_or_insert_with(|| item_matches(item, query, edit_rows));
             if found.is_empty() {
                 return;
             }
@@ -216,7 +223,10 @@ impl Comet {
     fn refind(&mut self) {
         let Some(find) = &mut self.threads.find else { return };
         let (tab, query) = (find.tab.clone(), find.edit.text.clone());
-        let mut cache = if find.cached_query == query { std::mem::take(&mut find.item_cache) } else { HashMap::new() };
+        let mut cache = std::mem::take(&mut find.item_cache);
+        if find.cached_query != query {
+            cache.values_mut().for_each(|cached| cached.matches = None);
+        }
         let of = self.threads.get(&tab).map_or(0, |t| t.version());
         let Results { places, matches, by_item } = search(self, &tab, &query, &mut cache);
         let Some(find) = &mut self.threads.find else { return };
@@ -527,6 +537,20 @@ mod tests {
             }
             assert_eq!(found(&rt), format!("{count} of {count}"));
         }
+    }
+
+    #[test]
+    fn an_edit_that_changes_while_the_search_is_open_is_read_again() {
+        let edit = |after: &str| json!({ "type": "tool", "id": "e", "name": "Edit", "summary": "a.ts", "label": "Edited a.ts", "kind": "edit", "file": "a.ts", "edits": [{ "before": "one", "after": after }] });
+        let mut rt = window();
+        get(&mut rt, message(json!({ "type": "session.history", "tabId": "t", "items": [edit("a fig")] })));
+        get(&mut rt, message(json!({ "type": "session.rows", "tabId": "t", "rows": [{ "type": "item", "id": "e" }] })));
+        search(&mut rt, "fi");
+        assert_eq!(found(&rt), "1 of 1");
+        get(&mut rt, message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "item", "item": edit("a fig\na figure") } })));
+        assert_eq!(found(&rt), "1 of 2");
+        type_words(&mut rt, "gu");
+        assert_eq!(found(&rt), "1 of 1");
     }
 
     #[test]

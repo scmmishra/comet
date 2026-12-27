@@ -137,7 +137,8 @@ pub struct Panel {
     stage_size: [f32; 2],
     split: bool,
     scope_open: bool,
-    followed: Option<(String, String)>,
+    /// What the open pane last had in front: the tab, the panel and Review's scope.
+    followed: Option<(String, String, Option<String>)>,
     find: Option<find::PaneFind>,
     /// Goes up when what a search reads may have changed.
     content: u64,
@@ -148,9 +149,9 @@ pub struct Panel {
 
 pub fn follow_active(s: &mut Comet, tx: &mut Tx) {
     let open = s.workspace.active_tab().filter(|tab| tab.panel_open == Some(true));
-    let front = open.map(|tab| (tab.id.clone(), tab.panel_active.clone().unwrap_or_else(|| REVIEW_TAB.to_owned())));
+    let front = open.map(|tab| (tab.id.clone(), tab.panel_active.clone().unwrap_or_else(|| REVIEW_TAB.to_owned()), s.panel.reviewing().map(str::to_owned)));
     if front != s.panel.followed {
-        if let Some((_, id)) = &front {
+        if let Some((_, id, _)) = &front {
             tx.scroll_into_view_in("panel-tabs", format!("panel-{id}"));
         }
         s.panel.followed = front;
@@ -448,6 +449,14 @@ fn review_in_pane(w: &mut Workspace, tab: &str, scope: &str) {
 }
 
 impl Panel {
+    /// The scope of the review in front in the pane.
+    pub fn reviewing(&self) -> Option<&str> {
+        match &self.shown.as_ref()?.view {
+            View::Review { scope, .. } => Some(scope),
+            _ => None,
+        }
+    }
+
     pub fn mark_stale(&mut self) {
         self.stale = true;
     }
