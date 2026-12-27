@@ -15,6 +15,7 @@ export type PromptDirective =
   | { readonly kind: "fail" }
   | { readonly kind: "call-mcp"; readonly tool: string; readonly args: Record<string, unknown>; readonly abortMs?: number }
   | { readonly kind: "delay"; readonly ms: number; readonly text: string }
+  | { readonly kind: "read-prompt" }
   | { readonly kind: "echo" }
 
 export function parsePromptInput(raw: string): {
@@ -48,6 +49,9 @@ export function parsePromptInput(raw: string): {
   const elicitMatch = /^\[elicit-comet(?:\s+(\S+))?\]$/u.exec(userText)
   if (elicitMatch) {
     return { userText, hasContext, hasHandoff, directive: { kind: "elicit-comet", ...(elicitMatch[1] ? { tool: elicitMatch[1] } : {}) } }
+  }
+  if (userText === "[read-prompt]") {
+    return { userText, hasContext, hasHandoff, directive: { kind: "read-prompt" } }
   }
   if (userText === "[fail]") {
     return { userText, hasContext, hasHandoff, directive: { kind: "fail" } }

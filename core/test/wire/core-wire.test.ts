@@ -282,6 +282,22 @@ describe("Wire Protocol v2 black-box suite", () => {
     client.assertConsistent("t1")
   }, 15_000)
 
+  test("Journey 7b: hands the visuals of a thread to the next agent as text", async () => {
+    world = await startWireWorld({ "README.md": "# Hello\n" })
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir, agent: "antigravity" })], active: "t1" })
+    const shown = { title: "Late replies", parts: [{ type: "table", columns: ["Inbox", "Late"], rows: [["Sales", 41]] }, { type: "actions", options: ["Fix the sales inbox"] }] }
+    client.send({ type: "session.send", tabId: "t1", text: `[call-mcp show ${JSON.stringify(shown)}]` })
+    await client.waitFor(() => !client.tab("t1").busy && client.tab("t1").items.some((i) => i.type === "visual"), 8000, "a visual on Antigravity")
+
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir, agent: "codex" })], active: "t1" })
+    client.send({ type: "session.send", tabId: "t1", text: "[read-prompt]" })
+    const heard = await client.waitFor(() => (client.tab("t1").busy ? undefined : textMessages(client.tab("t1").items).find((t) => t.done && t.text.includes("<comet-handoff>"))), 8000, "the prompt Codex got")
+    expect(heard.text).toContain("[Visual]\nLate replies\n| Inbox | Late |\n| :-- | --: |\n| Sales | 41 |\nButtons:\n- Fix the sales inbox\n")
+  }, 15_000)
+
   test("Journey 8: exchanges binary PTY frames with a live terminal session", async () => {
     world = await startWireWorld()
     const client = await world.connect()

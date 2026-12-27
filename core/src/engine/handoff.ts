@@ -1,8 +1,11 @@
-import type { ThreadItem } from "@comet/protocol"
+import type { ThreadItem, VisualPart } from "@comet/protocol"
+import { textStart } from "../platform/text"
 import { WRAPPERS, type PromptWrapper } from "./prompt-wrappers"
 
 export const HANDOFF_CHARS = 64_000
 const OUTPUT_CHARS = 2_000
+// Room for the 400 labels and values a chart may hold.
+const VISUAL_CHARS = 8_000
 
 export type ContinuationReason = "fork" | "rewind"
 
@@ -23,10 +26,18 @@ export function transcriptEntry(item: ThreadItem): Entry | undefined {
       return { text: `[Tool${failed}]\n${item.label} ${item.summary}${output}`, conversation: false, kind: "other" }
     }
     case "changes": return { text: `[Changed files]\n${item.files.map((file) => file.path).join(", ")}`, conversation: false, kind: "other" }
+    case "visual": return { text: ["[Visual]", ...(item.title ? [item.title] : []), ...item.parts.map(visualPart)].join("\n"), conversation: true, kind: "other" }
     default: return undefined
   }
 }
 
+const visualPart = (part: VisualPart) => (part.type === "actions" ? ["Buttons:", ...part.options.map((option) => `- ${option}`)].join("\n") : head(part.text))
+// A table's columns and a chart's labels come first. The cut keeps whole words, since half a number reads as another one, and closes a Mermaid block it opened.
+function head(text: string) {
+  if (text.length <= VISUAL_CHARS) return text
+  const fence = /^`{3,}/.exec(text)?.[0]
+  return `${textStart(text, VISUAL_CHARS).replace(/\s\S*$/, "")}${fence ? `\n${fence}` : ""}\n[cut]`
+}
 const tail = (output: string) => (output.length <= OUTPUT_CHARS ? output : `[cut]\n${output.slice(-OUTPUT_CHARS).replace(/^[\uDC00-\uDFFF]/u, "")}`)
 
 const handoffHeading = (from: string, chosen: number, total: number) =>

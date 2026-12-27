@@ -360,6 +360,12 @@ async function runTurn(thread: FakeThreadRecord, params: Record<string, unknown>
       return
     }
 
+    if (directive.kind === "read-prompt") {
+      emitReply(rawText)
+      emitCompletedTurn(thread, turnId, items, startedAt, "completed")
+      return
+    }
+
     if (directive.kind === "delay") {
       await Bun.sleep(directive.ms)
       emitReply(`Reply: ${directive.text}`)
