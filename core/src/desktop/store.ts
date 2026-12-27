@@ -5,7 +5,7 @@ import { checkoutRoot, mainCheckout, samePath } from "../platform/checkouts"
 import { isProjectFolder, requireProjectFolder } from "../engine/project/project-path"
 import type { Send } from "../platform/handlers"
 import { loadAndMigrateWindowState } from "./migrate"
-import { refSession, saveWindowState, saveWindowStateAsync, windowStatePath, type TabThread, type WaitingMessage, type WindowState } from "./state"
+import { refAgent, refSession, saveWindowState, saveWindowStateAsync, windowStatePath, type TabThread, type WaitingMessage, type WindowState } from "./state"
 
 export const SAVE_DEBOUNCE_MS = 100
 const NO_QUEUE = { messages: [], held: false }
@@ -143,10 +143,13 @@ export class Store {
     this.update({ tabThreads: { ...this.state.tabThreads, [tabId]: id } })
     return id
   }
-  resolvePublicId(ref: string): string {
-    if (ref.includes("\n")) return refSession(ref)
-    const p = this.loopStore.getThreadById(ref)
-    return p ? (publicSessionId(p) ?? p.id) : ref
+  /** The thread a row is a fork of, as a client finds it. A fork of a task may run on another agent than that thread. */
+  forkSource(row: Pick<MirroredThreadMeta, "forkedFrom"> | undefined): { readonly forkedFrom?: string; readonly forkedFromAgent?: AgentId } {
+    const ref = row?.forkedFrom
+    if (!ref) return {}
+    if (ref.includes("\n")) return { forkedFrom: refSession(ref), forkedFromAgent: refAgent(ref) }
+    const source = this.loopStore.getThreadById(ref)
+    return source ? { forkedFrom: publicSessionId(source) ?? source.id, ...(source.agent ? { forkedFromAgent: source.agent } : {}) } : { forkedFrom: ref }
   }
   watch(tabId: string): () => boolean {
     const shown = this.shown.get(tabId) ?? Symbol(); this.shown.set(tabId, shown)

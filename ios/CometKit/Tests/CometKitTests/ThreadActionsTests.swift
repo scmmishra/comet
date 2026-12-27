@@ -40,7 +40,7 @@ struct ThreadActionsTests {
 
     private func result(_ id: String) -> ThreadItem { .result(id: id, durationMs: 1, isError: false, stopped: nil) }
 
-    private func history(_ store: CometStore, _ items: [ThreadItem], older: String? = nil, forkedFrom: String? = nil) {
+    private func history(_ store: CometStore, _ items: [ThreadItem], older: String? = nil, forkedFrom: ForkSource? = nil) {
         store.handleIncoming(.sessionHistory(tabId: "t1", items: items, context: nil, rows: nil, older: older, forkedFrom: forkedFrom))
     }
 
@@ -106,8 +106,8 @@ struct ThreadActionsTests {
 
     @Test func `a fork finds its source in the project's threads, and asks for them only while it does not know it`() throws {
         let store = try store()
-        history(store, [user("u1")], forkedFrom: "s0")
-        #expect(store.session(for: "t1").forkedFrom == "s0")
+        history(store, [user("u1")], forkedFrom: ForkSource(id: "s0", agent: nil))
+        #expect(store.session(for: "t1").forkedFrom?.id == "s0")
         #expect(store.forkSource(of: try tab(store)) == nil)
         store.loadForkSource(of: try tab(store))
         store.loadForkSource(of: try tab(store))
@@ -127,9 +127,23 @@ struct ThreadActionsTests {
         #expect(store.session(for: "t1").forkedFrom == nil, "a thread that started over has no source")
     }
 
+    @Test func `a fork of a subagent on another agent finds the thread on that agent, and a list without it is not asked for again`() throws {
+        let store = try store()
+        store.handleIncoming(try decode(#"{"type": "session.history", "tabId": "t1", "items": [], "forkedFrom": "s0", "forkedFromAgent": "claude"}"#))
+        let source = ThreadSummary(id: "s0", agent: .claude, title: "Fix it", updatedAt: 1, project: desk)
+        store.handleIncoming(.projectThreads(project: desk, threads: [ThreadSummary(id: "s0", agent: .codex, title: "Another agent's", updatedAt: 1, project: desk), source]))
+        #expect(store.forkSource(of: try tab(store)) == source)
+        store.handleIncoming(.projectThreads(project: desk, threads: []))
+        store.sentForTesting = []
+        store.loadForkSource(of: try tab(store))
+        #expect(try sent(store).isEmpty)
+        store.handleIncoming(try decode(#"{"type": "session.history", "tabId": "t1", "items": [], "forkedFrom": "s0", "forkedFromAgent": "newer"}"#))
+        #expect(store.session(for: "t1").forkedFrom != nil, "an agent the app does not know does not lose the thread")
+    }
+
     @Test func `the history says which thread a fork came from`() throws {
         guard case .sessionHistory(_, _, _, _, _, let forkedFrom) = try decode(#"{"type": "session.history", "tabId": "t1", "items": [], "forkedFrom": "s0"}"#) else { Issue.record("not a history"); return }
-        #expect(forkedFrom == "s0")
+        #expect(forkedFrom == ForkSource(id: "s0", agent: nil), "an older core does not name its agent")
     }
 
     @Test func `a rewound message goes back into the draft after what was typed meanwhile, and only once the core rewound to it`() throws {

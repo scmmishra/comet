@@ -73,7 +73,8 @@ pub struct Thread {
     pub earlier_subagents: Vec<SubagentMeta>,
     pub background: Vec<crate::protocol::BackgroundTask>,
     pub session_id: Option<String>,
-    pub forked_from: Option<String>,
+    /// The thread this one is a fork of, and its agent. An older core leaves the agent out.
+    pub forked_from: Option<(String, Option<String>)>,
     pub branch: Option<String>,
     pub stopping: Option<Stopping>,
     pub retry: Option<Retry>,

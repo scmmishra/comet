@@ -610,6 +610,7 @@ pub struct ThreadSummary {
     pub updated_at: f64,
     pub project: String,
     pub forked_from: Option<String>,
+    pub forked_from_agent: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -1194,6 +1195,8 @@ pub enum CoreMessage {
         context: Option<ContextReading>,
         #[serde(rename = "forkedFrom")]
         forked_from: Option<String>,
+        #[serde(rename = "forkedFromAgent")]
+        forked_from_agent: Option<String>,
         #[serde(default)]
         rows: Option<Vec<ThreadRow>>,
     },
@@ -1886,8 +1889,8 @@ mod tests {
     #[test]
     fn reads_the_thread_a_fork_came_from() {
         let messages = core_messages();
-        let history = messages.iter().find_map(|m| if let CoreMessage::SessionHistory { forked_from, .. } = m { Some(forked_from) } else { None }).expect("a history fixture");
-        assert_eq!(history.as_deref(), Some("s0"));
+        let history = messages.iter().find_map(|m| if let CoreMessage::SessionHistory { forked_from, forked_from_agent, .. } = m { Some((forked_from.as_deref(), forked_from_agent.as_deref())) } else { None });
+        assert_eq!(history, Some((Some("s0"), Some("codex"))));
         let threads = messages
             .iter()
             .find_map(|m| match m {
@@ -1895,7 +1898,7 @@ mod tests {
                 _ => None,
             })
             .expect("a threads fixture");
-        assert_eq!(threads.iter().map(|t| t.forked_from.as_deref()).collect::<Vec<_>>(), [None, Some("s0")]);
+        assert_eq!(threads.iter().map(|t| (t.forked_from.as_deref(), t.forked_from_agent.as_deref())).collect::<Vec<_>>(), [(None, None), (Some("s0"), Some("claude"))]);
     }
 
     #[test]

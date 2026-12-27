@@ -603,7 +603,7 @@ test("the thread list looks up the threads its agents list in one read, and show
   const listed = await window.threads.list(project)
   expect(listed.filter(({ agent }) => agent === "claude")).toEqual([
     { ...native("moved"), agent: "claude", project: elsewhere },
-    { ...native("forked"), agent: "claude", project, forkedFrom: "source" },
+    { ...native("forked"), agent: "claude", project, forkedFrom: "source", forkedFromAgent: "claude" },
     { ...native("plain"), agent: "claude", project },
   ])
   expect([one, many, tasks].map((spy) => spy.mock.calls.length)).toEqual([0, 1, 1])
@@ -795,7 +795,10 @@ test("a task goes on in a thread of its own, on its agent, in its folder and und
   expect([copy.parentThreadId, copy.task]).toEqual([undefined, undefined])
   expect(ls.getItemsById(copy.id)).toMatchObject([{ id: "u1", text: "Look" }])
   expect(ls.getThreadById(task)).toEqual(before!)
-  expect((await window.threads.list(other)).find((t) => t.id === "k1-fork")).toMatchObject({ project: other, forkedFrom: "x1" })
+  expect((await window.threads.list(other)).find((t) => t.id === "k1-fork")).toMatchObject({ agent: "claude", project: other, forkedFrom: "x1", forkedFromAgent: "codex" })
+  await ask(window, { type: "thread.resume", tabId: "b", agent: "claude", threadId: "k1-fork" })
+  expect((await shown(window, "b"))[0]).toMatchObject({ forkedFrom: "x1", forkedFromAgent: "codex" })
+  await ask(window, { type: "thread.resume", tabId: "b", agent: "codex", threadId: "x2" })
   expect(await fork("a", deep)).toMatchObject([{ threadId: "k2-fork", title: "Deeper" }])
   expect(ls.findByNative("claude", "k2-fork")).toMatchObject({ forkedFrom: parent })
 
@@ -811,7 +814,7 @@ test("a task goes on in a thread of its own, on its agent, in its folder and und
   expect(claude.calls).toEqual(["fork k1", "fork k2"])
   removal.finish()
   await removed
-  await expect(fork("a", made(parent, { nativeSessionId: undefined }))).rejects.toThrow("has not started yet")
+  await expect(fork("a", made(parent, { nativeSessionId: undefined }))).rejects.toThrow("never started")
   await expect(fork("a", made(parent, { nativeSessionId: "x9", agent: "codex" }))).rejects.toThrow("Fake codex cannot fork a thread")
 })
 

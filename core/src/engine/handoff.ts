@@ -1,6 +1,6 @@
 import type { ThreadItem, VisualPart } from "@comet/protocol"
 import { textStart } from "../platform/text"
-import { OUTPUT_WRAPPER, WRAPPERS, type PromptWrapper } from "./prompt-wrappers"
+import { OUTPUT_WRAPPER, UNTAGGED_OUTPUT_ASK, WRAPPERS, type PromptWrapper } from "./prompt-wrappers"
 
 export const HANDOFF_CHARS = 64_000
 const OUTPUT_CHARS = 2_000
@@ -115,10 +115,13 @@ function stripAll(text: string, wrappers: readonly PromptWrapper[]): string {
 
 const CONTEXT_WRAPPERS = [WRAPPERS.handoff, WRAPPERS.context, WRAPPERS.skill]
 
-// The ask holds a schema as JSON, which has no line break, so the last open tag is Comet's.
+// The ask holds a schema as JSON, which has no line break, so the last opening is Comet's.
 function stripOutputAsk(text: string): string {
-  const { open, close } = OUTPUT_WRAPPER, start = text.endsWith(close) ? text.lastIndexOf(open) : -1
-  return start < 0 ? text : text.slice(0, start)
+  for (const { open, close } of [OUTPUT_WRAPPER, UNTAGGED_OUTPUT_ASK]) {
+    const start = text.endsWith(close) ? text.lastIndexOf(open) : -1
+    if (start >= 0) return text.slice(0, start)
+  }
+  return text
 }
 
 export const stripPromptWrappers = (text: string) => stripAll(stripOutputAsk(text), Object.values(WRAPPERS))

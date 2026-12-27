@@ -122,10 +122,10 @@ export class Threads {
   // The copy is a thread of its own. The task stays under the thread that delegated it, and only its agents write to it.
   private async forkTask(tabId: string, subagentId: string, reply: Send) {
     const { threadId, task: row } = this.sessions.taskOf(tabId, subagentId), { project, title } = row
-    if (!publicSessionId(row)) throw new Error("This subagent has not started yet.")
     const agent = this.hooks.agents.get(row.agent!)
     requireFeature(agent, "fork", "fork a thread")
     if (this.hooks.delegations.running(row.id)) throw new Error("This subagent is still working. Continue it in a new tab once it has ended.")
+    if (!publicSessionId(row)) throw new Error("This subagent never started, so it has nothing to continue.")
     if (!isProjectFolder(project)) throw new Error(`This subagent cannot continue, since its folder ${project} is gone.`)
     // Its own row shows in no list, so the copy names the thread at the top.
     reply({ type: "thread.forked", tabId, agent: agent.id, threadId: await this.copy({ agent, project, row, title, forkedFrom: threadId }), title, project })
@@ -236,17 +236,17 @@ export class Threads {
     for (const { agent, folder, thread: { dir, ...thread }, ref } of native) {
       if (found.has(ref)) continue
       const m = mirroredByRef.get(ref) ?? elsewhere.get(ref)
-      const moved = m?.project && isFolder(m.project) ? m.project : undefined, forkedFrom = m?.forkedFrom ? this.store.resolvePublicId(m.forkedFrom) : undefined
-      found.set(ref, { ...thread, agent: agent.id, project: moved ?? ours(dir) ?? folder, ...(forkedFrom ? { forkedFrom } : {}) })
+      const moved = m?.project && isFolder(m.project) ? m.project : undefined
+      found.set(ref, { ...thread, agent: agent.id, project: moved ?? ours(dir) ?? folder, ...this.store.forkSource(m) })
     }
     const available = new Set(agents.map((a) => a.id))
     for (const row of mirroredRows) {
       const pid = row.agent && available.has(row.agent) ? publicSessionId(row) : undefined
       if (!pid || this.deleting.has(threadRef(row.agent!, pid))) continue
-      const ref = threadRef(row.agent!, pid), forkedFrom = row.forkedFrom ? this.store.resolvePublicId(row.forkedFrom) : undefined, existing = found.get(ref)
+      const ref = threadRef(row.agent!, pid), source = this.store.forkSource(row), existing = found.get(ref)
       found.set(ref, existing
-        ? { ...existing, updatedAt: Math.max(existing.updatedAt, row.updatedAt), ...(existing.title || !row.title ? {} : { title: row.title }), ...(existing.forkedFrom || !forkedFrom ? {} : { forkedFrom }) }
-        : { id: pid, title: row.title, updatedAt: row.updatedAt, agent: row.agent!, project: ours(row.project) ?? (isFolder(row.project) ? row.project : undefined) ?? ours(row.originProject) ?? folders[0]!, ...(row.branch ? { branch: row.branch } : {}), ...(forkedFrom ? { forkedFrom } : {}) })
+        ? { ...existing, updatedAt: Math.max(existing.updatedAt, row.updatedAt), ...(existing.title || !row.title ? {} : { title: row.title }), ...(existing.forkedFrom ? {} : source) }
+        : { id: pid, title: row.title, updatedAt: row.updatedAt, agent: row.agent!, project: ours(row.project) ?? (isFolder(row.project) ? row.project : undefined) ?? ours(row.originProject) ?? folders[0]!, ...(row.branch ? { branch: row.branch } : {}), ...source })
     }
     return [...found.values()].sort((a, b) => b.updatedAt - a.updatedAt)
   }

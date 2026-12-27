@@ -22,17 +22,18 @@ impl Lineage {
 
 impl Comet {
     pub fn fork_source(&self, tab: &TabInfo) -> Option<(&str, Option<&ThreadSummary>)> {
-        let id = self.threads.get(&tab.id)?.forked_from.as_deref()?;
-        Some((id, self.listed(tab).into_iter().find(|thread| thread.id == id)))
+        let (id, agent) = self.threads.get(&tab.id)?.forked_from.as_ref()?;
+        let agent = agent.as_ref().unwrap_or(&tab.agent);
+        Some((id, self.listed(tab).iter().find(|thread| thread.id == *id && thread.agent == *agent)))
     }
 
     fn forks_of(&self, tab: &TabInfo) -> Vec<&ThreadSummary> {
         let Some(id) = self.threads.get(&tab.id).and_then(|thread| thread.session_id.as_deref()) else { return Vec::new() };
-        self.listed(tab).into_iter().filter(|thread| thread.forked_from.as_deref() == Some(id)).collect()
+        self.listed(tab).iter().filter(|thread| thread.forked_from.as_deref() == Some(id) && *thread.forked_from_agent.as_ref().unwrap_or(&thread.agent) == tab.agent).collect()
     }
 
-    fn listed(&self, tab: &TabInfo) -> Vec<&ThreadSummary> {
-        self.projects.get(&tab.project).and_then(|p| p.threads.as_deref()).unwrap_or_default().iter().filter(|thread| thread.agent == tab.agent).collect()
+    fn listed(&self, tab: &TabInfo) -> &[ThreadSummary] {
+        self.projects.get(&tab.project).and_then(|p| p.threads.as_deref()).unwrap_or_default()
     }
 }
 
@@ -196,6 +197,26 @@ mod tests {
         press(&mut rt, "forked-from-link");
         assert_eq!(rt.state.workspace.active.as_deref(), Some(source.as_str()));
         assert_eq!(rt.state.workspace.tabs.len(), 2);
+    }
+
+    #[test]
+    fn a_fork_of_a_task_on_another_agent_links_to_its_thread_and_that_thread_lists_it() {
+        let listed = serde_json::json!([
+            { "id": "s1", "agent": "claude", "title": "Look", "updatedAt": 2.0, "project": "/code/web", "forkedFrom": "s0", "forkedFromAgent": "codex" },
+            { "id": "s0", "agent": "claude", "title": "Not this one", "updatedAt": 2.0, "project": "/code/web" },
+            { "id": "s0", "agent": "codex", "title": "Fix the login form", "updatedAt": 1.0, "project": "/code/web" },
+        ]);
+        let mut rt = forked(listed);
+        hear(&mut rt, serde_json::json!({ "type": "session.history", "tabId": "a", "items": [{ "type": "user", "id": "u1", "text": "Look" }], "forkedFrom": "s0", "forkedFromAgent": "codex" }));
+        rt.frame(1.0);
+        press(&mut rt, "forked-from-link");
+        assert!(rt.state.sent().iter().any(|m| m["type"] == "thread.resume" && m["threadId"] == "s0" && m["agent"] == "codex"));
+        let source = rt.state.workspace.tabs[1].id.clone();
+        hear(&mut rt, serde_json::json!({ "type": "thread.session", "tabId": source, "sessionId": "s0", "agent": "codex" }));
+        hear(&mut rt, serde_json::json!({ "type": "session.history", "tabId": source, "items": [{ "type": "user", "id": "u1", "text": "Fix it" }] }));
+        rt.frame(1.0);
+        press(&mut rt, "lineage");
+        assert!(texts(&rt).iter().any(|t| t == "Forks") && texts(&rt).iter().filter(|t| *t == "Look").count() == 1);
     }
 
     #[test]

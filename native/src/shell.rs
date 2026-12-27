@@ -479,7 +479,7 @@ impl Comet {
                 changed = self.workspace.active.as_deref() == Some(tab_id.as_str());
                 self.tab_moving(&tab_id, project);
             }
-            CoreMessage::SessionHistory { tab_id, items, context, forked_from, rows } => {
+            CoreMessage::SessionHistory { tab_id, items, context, forked_from, forked_from_agent, rows } => {
                 let active = self.workspace.active.as_deref() == Some(tab_id.as_str());
                 let before_state = self.threads.get(&tab_id).and_then(crate::threads::Thread::state);
                 self.changing_field(&tab_id, |s| {
@@ -488,7 +488,7 @@ impl Comet {
                         s.threads.rows(&tab_id, rows);
                     }
                 });
-                self.threads.get_mut(&tab_id).forked_from = forked_from;
+                self.threads.get_mut(&tab_id).forked_from = forked_from.map(|id| (id, forked_from_agent));
                 let after_state = self.threads.get(&tab_id).and_then(crate::threads::Thread::state);
                 changed = active || before_state != after_state;
             }
@@ -1182,7 +1182,7 @@ mod tests {
         let mut rt = runtime(vec![tab("a", "/mcp")], "a");
         assert!(rt.find("project-switcher").is_some(), "a new tab can change its project");
         rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::ThreadSession { tab_id: "a".into(), session_id: Some("s1".into()), agent: Some("claude".into()) }), tx));
-        rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::SessionHistory { tab_id: "a".into(), items: vec![], context: None, forked_from: None, rows: None }), tx));
+        rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::SessionHistory { tab_id: "a".into(), items: vec![], context: None, forked_from: None, forked_from_agent: None, rows: None }), tx));
         rt.frame(1.0);
         assert!(rt.find("project-switcher").is_none(), "a started thread keeps its project");
     }

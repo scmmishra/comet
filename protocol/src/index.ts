@@ -418,6 +418,8 @@ export interface ThreadSummary {
   readonly updatedAt: number
   readonly project: string
   readonly forkedFrom?: string
+  /** The agent the source runs on. An older core leaves it out. */
+  readonly forkedFromAgent?: AgentId
 }
 
 export interface Worktree {
@@ -1058,7 +1060,7 @@ export type CoreMessage =
   | { readonly type: "session.rows"; readonly tabId: string; readonly rows: readonly ThreadRow[] }
   | { readonly type: "session.rows.patch"; readonly tabId: string; readonly from: number; readonly rows: readonly ThreadRow[] }
   // `older` is set when the core holds items above these. A client sends it back in `thread.older`.
-  | { readonly type: "session.history"; readonly tabId: string; readonly items: readonly ThreadItem[]; readonly context?: ContextReading; readonly forkedFrom?: string; readonly rows?: readonly ThreadRow[]; readonly older?: string }
+  | { readonly type: "session.history"; readonly tabId: string; readonly items: readonly ThreadItem[]; readonly context?: ContextReading; readonly forkedFrom?: string; readonly forkedFromAgent?: AgentId; readonly rows?: readonly ThreadRow[]; readonly older?: string }
   // The items just above `before`, oldest first. Every field comes before `items`, so a client that cannot read the
   // frame still finds them in its head.
   | { readonly type: "session.older"; readonly tabId: string; readonly before: string; readonly older?: string; readonly items: readonly ThreadItem[] }

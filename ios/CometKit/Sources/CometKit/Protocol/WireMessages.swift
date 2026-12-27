@@ -610,6 +610,12 @@ public struct ThreadPullRequest: Decodable, Sendable, Equatable {
     public let url: String
 }
 
+// The thread a fork came from. An older core leaves the agent out, and so does an agent the app does not know.
+public struct ForkSource: Sendable, Equatable {
+    public let id: String
+    public let agent: AgentId?
+}
+
 // A saved thread of a project, as the core lists them. `updatedAt` is in milliseconds, and 0 when no agent said when.
 public struct ThreadSummary: Decodable, Sendable, Equatable, Identifiable {
     public let id: String
@@ -1009,7 +1015,7 @@ public enum IncomingMessage: Sendable, Decodable {
     case review(tabId: String, scope: String, files: [ReviewFile], rev: String?, unchanged: Bool, reqId: String?)
     case filesFound(project: String, query: String, paths: [String], reqId: String?)
     // `older` is set when the core holds items above these, and is what the phone sends back for them.
-    case sessionHistory(tabId: String, items: [ThreadItem], context: ContextReading?, rows: [ThreadRow]?, older: String? = nil, forkedFrom: String? = nil)
+    case sessionHistory(tabId: String, items: [ThreadItem], context: ContextReading?, rows: [ThreadRow]?, older: String? = nil, forkedFrom: ForkSource? = nil)
     case sessionOlder(tabId: String, before: String, older: String?, items: [ThreadItem])
     case sessionRows(tabId: String, rows: [ThreadRow])
     case sessionRowsPatch(tabId: String, from: Int, rows: [ThreadRow])
@@ -1048,7 +1054,7 @@ public enum IncomingMessage: Sendable, Decodable {
         case setups, layout, plugin, ops, reset
         case key, mediaType, data, missing
         case tab, index
-        case threadId, messageId, forkedFrom, file
+        case threadId, messageId, forkedFrom, forkedFromAgent, file
     }
 
     public init(from decoder: Decoder) throws {
@@ -1149,7 +1155,7 @@ public enum IncomingMessage: Sendable, Decodable {
                 context: try c.decodeIfPresent(ContextReading.self, forKey: .context),
                 rows: try c.decodeIfPresent([ThreadRow].self, forKey: .rows),
                 older: try c.decodeIfPresent(String.self, forKey: .older),
-                forkedFrom: try c.decodeIfPresent(String.self, forKey: .forkedFrom)
+                forkedFrom: try c.decodeIfPresent(String.self, forKey: .forkedFrom).map { ForkSource(id: $0, agent: try? c.decode(AgentId.self, forKey: .forkedFromAgent)) }
             )
         case "session.older":
             self = .sessionOlder(

@@ -1260,6 +1260,14 @@ test("a task's steps hold every message after the first, live and saved, without
   expect(shown()).toEqual([...all, ["Go on.", false]])
 })
 
+test("a follow-up saved before its output ask had a tag shows as it was written", async () => {
+  const { store, threadId, codex, detached } = await delegations()
+  const { id } = await detached({ agent: "codex", task: "Count them." })
+  codex.sessions[0]!.finish()
+  store.upsertItemById(id, { type: "user", id: "old", text: askedText("And again.", { type: "object" }).replace("<comet-output>\n", "").replace("\n</comet-output>", "") })
+  expect(savedInFull(store, threadId, [id])[0]!.items.flatMap((item) => (item.type === "user" ? [item.text] : []))).toEqual(["And again."])
+})
+
 test("a task's first message that its agent handed back leaves the next one as the first, live and saved", async () => {
   const { store, threadId, codex, use, detached, last } = await delegations()
   const { id } = await detached({ agent: "codex", task: "Count them." }), session = codex.sessions[0]!

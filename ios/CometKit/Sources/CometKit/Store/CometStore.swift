@@ -169,7 +169,7 @@ public struct TabSessionState: Sendable, Equatable {
     public var history: History = .notLoaded
     public var historyError: String?
     // The thread this one is a fork of.
-    public var forkedFrom: String?
+    public var forkedFrom: ForkSource?
     // What the phone sends back for the items the Mac holds above these. Nil once the thread is whole.
     public var older: String?
     // The page asked for and not yet answered. A page that answers anything else is stale.
@@ -1365,7 +1365,7 @@ public final class CometStore {
         guard let fork = lastOpened?.tabId else { return }
         var copy = session(for: tabId)
         if let messageId, let next = copy.userMessage(after: messageId) { copy.cut(from: next) }
-        copy.forkedFrom = running.sessionId
+        copy.forkedFrom = ForkSource(id: running.sessionId, agent: source.agent)
         sessions[fork] = copy
         demoPastThreads[source.project, default: []].append(ThreadSummary(id: running.sessionId, agent: source.agent, title: source.title, updatedAt: 0, project: source.project))
         loadPastThreads(project: source.project)
@@ -1373,8 +1373,8 @@ public final class CometStore {
 
     // The list of the thread's project, which the core also sends after a thread changes. Nil while no list holds it.
     public func forkSource(of tab: TabInfo) -> ThreadSummary? {
-        guard let id = session(for: tab.id).forkedFrom else { return nil }
-        return pastThreadLists[tab.project]?.threads.first { $0.id == id && $0.agent == tab.agent }
+        guard let source = session(for: tab.id).forkedFrom else { return nil }
+        return pastThreadLists[tab.project]?.threads.first { $0.id == source.id && $0.agent == source.agent ?? tab.agent }
     }
 
     public func openForkSource(of tab: TabInfo) {
@@ -1382,7 +1382,8 @@ public final class CometStore {
     }
 
     public func loadForkSource(of tab: TabInfo) {
-        guard session(for: tab.id).forkedFrom != nil, forkSource(of: tab) == nil, pastThreadLists[tab.project]?.phase != .loading else { return }
+        let phase = pastThreadLists[tab.project]?.phase
+        guard session(for: tab.id).forkedFrom != nil, forkSource(of: tab) == nil, phase != .loading, phase != .loaded else { return }
         loadPastThreads(project: tab.project)
     }
 
