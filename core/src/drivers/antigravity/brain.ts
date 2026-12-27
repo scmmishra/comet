@@ -1,13 +1,14 @@
 import type { ContextTokenBreakdown } from "@comet/protocol"
 import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, type BigIntStats } from "node:fs"
-import { lstat, readdir, readFile } from "node:fs/promises"
-import { join } from "node:path"
+import { lstat, readdir, readFile, realpath, rm } from "node:fs/promises"
+import { basename, dirname, join } from "node:path"
 import { makeTokenBreakdown, nonNegative } from "../../engine/usage"
 import { parseJson, readNewJsonlLinesAsync, type JsonlCursor } from "../../platform/data-files"
 import { isRecord, trimString } from "../../platform/text"
-import { brainFolder } from "./home"
+import { APP_DATA, brainFolder, geminiHome } from "./home"
 
 const SESSION_ID = /^[A-Za-z0-9-]{1,64}$/, HIGH = "MESSAGE_PRIORITY_HIGH"
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, LOG_SUFFIXES = [".db", ".db-wal", ".db-shm", ".db-journal", ".meta"]
 const recordCache = new Map<string, { readonly stamp: string; readonly value: object | undefined }>()
 
 export const PLANNER_RESPONSE = "PLANNER_RESPONSE"
@@ -78,6 +79,56 @@ export async function recordAsync(path: string): Promise<object | undefined> {
   const rawText = await readFile(path, "utf8").catch(() => undefined)
   return rawText === undefined ? undefined : storeRecord(path, looked.stamp, rawText)
 }
+
+export interface SwarmWorker { readonly name: string; readonly member: Readonly<Record<string, unknown>> }
+/** The conversations agy started for a session, by id. No `workers` means that agy's record of its swarm is one Comet cannot read. */
+interface Children { readonly subagents: readonly string[]; readonly workers: ReadonlyMap<string, SwarmWorker> | undefined }
+const NO_SWARM = { members: {} }
+
+function childrenIn(sessionId: string, files: readonly string[], roster: object | undefined): Children {
+  const members = (roster as { members?: unknown } | undefined)?.members
+  const listed = isRecord(members) ? Object.entries(members).flatMap(([name, m]) => (isRecord(m) && typeof m.conversation_id === "string" && isSessionId(m.conversation_id) ? [{ id: m.conversation_id, name, member: m }] : [])) : undefined
+  // The workers are the coordinator's. A session that only takes part in the swarm started none of them.
+  const leads = listed?.some(({ id, member }) => id === sessionId && member.role === "coordinator")
+  const workers = listed && new Map(leads ? listed.flatMap(({ id, ...worker }) => (worker.member.role === "coordinator" ? [] : [[id, worker] as const])) : [])
+  return { subagents: files.flatMap((n) => (n.endsWith(".json") && isSessionId(n.slice(0, -5)) && !workers?.has(n.slice(0, -5)) ? [n.slice(0, -5)] : [])).sort(), workers }
+}
+export function childrenOf(sessionId: string): Children | undefined {
+  const records = recordsOf(sessionId)
+  if (!records) return undefined
+  const isFolder = (path: string) => !!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()
+  const started = join(records, "subagents"), swarm = join(records, "swarm"), roster = join(swarm, "members.json")
+  return childrenIn(sessionId, isFolder(started) ? readdirSync(started) : [], isFolder(swarm) && present(roster) ? record(roster) : NO_SWARM)
+}
+export async function childrenOfAsync(sessionId: string): Promise<Children | undefined> {
+  const records = recordsOf(sessionId)
+  if (!records) return undefined
+  const isFolder = (path: string) => lstat(path).then((info) => info.isDirectory(), () => false)
+  const started = join(records, "subagents"), swarm = join(records, "swarm"), roster = join(swarm, "members.json")
+  const files = (await isFolder(started)) ? await readdir(started).catch(() => []) : [], hasRoster = (await isFolder(swarm)) && (await lstat(roster).then(() => true, () => false))
+  return childrenIn(sessionId, files, hasRoster ? await recordAsync(roster) : NO_SWARM)
+}
+
+export async function removeSessionFiles(sessionId: string) {
+  if (!UUID.test(sessionId)) return
+  const app = await realpath(join(geminiHome(), APP_DATA)).catch(() => undefined)
+  if (!app) return
+  // agy keeps each subagent as a conversation of its own, and only its parent's folder names it. The loop also goes over the ones it adds.
+  const ids = new Set([sessionId])
+  for (const id of ids) {
+    // Records behind a link are not agy's, so they name nothing to remove.
+    const records = join("brain", id, ".system_generated"), own = (await realpath(join(app, records)).catch(() => undefined)) === join(app, records)
+    const children = own ? await childrenOfAsync(id) : undefined
+    for (const child of [...(children?.subagents ?? []), ...(children?.workers?.keys() ?? [])]) if (UUID.test(child)) ids.add(child)
+  }
+  const names = [...ids].flatMap((id) => [...LOG_SUFFIXES.map((s) => `conversations/${id}${s}`), `brain/${id}`, `annotations/${id}.pbtxt`])
+  await Promise.all(names.map(async (name) => {
+    // A folder in here may be a link to one of the user's own.
+    const folder = await realpath(join(app, dirname(name))).catch(() => undefined)
+    if (folder?.startsWith(`${app}/`)) await rm(join(folder, basename(name)), { recursive: true, force: true })
+  }))
+}
+
 export function lastLine(path: string): string | undefined {
   if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) return undefined
   const fd = openSync(path, "r")

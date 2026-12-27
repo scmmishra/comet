@@ -1,5 +1,4 @@
-import { lstatSync, readdirSync } from "node:fs"
-import { lstat, readdir } from "node:fs/promises"
+import { lstatSync } from "node:fs"
 import { join } from "node:path"
 import type { StepKind, ThreadItem } from "@comet/protocol"
 import type { Emit } from "../../engine/driver"
@@ -8,7 +7,7 @@ import { SubagentTracker } from "../../engine/subagents"
 import { parseJson, readNewJsonlLines, readNewJsonlLinesAsync, type JsonlCursor } from "../../platform/data-files"
 import { firstLine, isRecord, stringField, trimString } from "../../platform/text"
 import type { ToolCall } from "./protocol"
-import { inbox, inboxAsync, isSessionId, PLANNER_RESPONSE, present, record, recordAsync, recordsOf, type InboxMessage } from "./brain"
+import { childrenOf, childrenOfAsync, inbox, inboxAsync, isSessionId, PLANNER_RESPONSE, record, recordAsync, recordsOf, type InboxMessage, type SwarmWorker } from "./brain"
 
 const SUBAGENT_TITLES = new Set(["Running start_subagent", "Run start_subagent?", "Running invoke_subagent", "Run invoke_subagent?", "Run invoke_subagent"])
 const SWARM_TITLES = new Set(["Running swarm", "Run swarm?", "Run swarm"]), STOPPED_STATES = new Set(["KILLED", "STOPPED"])
@@ -127,7 +126,7 @@ function takeResult(state: ChildTranscriptState, entry: Record<string, unknown>)
 }
 // agy never rewrites the line of a command it put in the background. The task itself tells the subagent that it finished.
 function takeFinishedTask(state: ChildTranscriptState, message: string): ThreadItem[] {
-  const [, task, output = ""] = /\bsender=(\S+) [^\n]*?\bcontent=Task id "\1" finished with result:([\s\S]*?)(?:<\/SYSTEM_MESSAGE>|$)/.exec(message) ?? []
+  const [, task, output = ""] = /\bsender=(\S+) [^\n]*?\bcontent=Task id "\1" finished with result:([\s\S]*?)(?:\nLog: file:\S+\s*)?(?:<\/SYSTEM_MESSAGE>|$)/.exec(message) ?? []
   return endTask(state, task, (call) => resultOf(call, output.trim()))
 }
 function endTask(state: ChildTranscriptState, task: string | undefined, result: (call: OpenCall) => StepResult): ThreadItem[] {
@@ -179,18 +178,9 @@ const timeOf = (m: InboxMessage, missing: number) => { const t = typeof m.timest
 type ReportedOutcome = { readonly time: number; readonly status: "completed" | "stopped"; readonly summary?: string }
 type ChildStateRecord = { conversationId?: unknown; state?: unknown; subagentDescriptor?: { typeName?: unknown; role?: unknown } }
 
-const childNames = (entries: readonly string[]) => entries.flatMap((n) => (n.endsWith(".json") && isSessionId(n.slice(0, -5)) ? [n.slice(0, -5)] : []))
-
-function parseSwarmRoster(raw: object | undefined): Map<string, Omit<ChildSnapshot, "type">> | undefined {
-  const members = (raw as { members?: unknown } | undefined)?.members
-  if (!isRecord(members)) return undefined
-  const roster = new Map<string, Omit<ChildSnapshot, "type">>()
-  for (const [key, m] of Object.entries(members)) {
-    if (!isRecord(m) || typeof m.conversation_id !== "string" || !isSessionId(m.conversation_id) || m.role === "coordinator") continue
-    const stopped = m.killed === true || STOPPED_STATES.has(String(m.desired_state)) || STOPPED_STATES.has(String(m.phase))
-    roster.set(m.conversation_id, { id: m.conversation_id, description: `@${key.replace(/^@/, "")}`, status: stopped ? "stopped" : m.wake_mode === "mentions" || m.wake_mode === "anything" ? "completed" : "running" })
-  }
-  return roster
+function workerSnapshot([id, { name, member: m }]: readonly [string, SwarmWorker]): ChildSnapshot {
+  const stopped = m.killed === true || STOPPED_STATES.has(String(m.desired_state)) || STOPPED_STATES.has(String(m.phase))
+  return { id, description: `@${name.replace(/^@/, "")}`, type: "swarm", status: stopped ? "stopped" : m.wake_mode === "mentions" || m.wake_mode === "anything" ? "completed" : "running" }
 }
 
 function summarizeInbox(messages: readonly InboxMessage[]) {
@@ -219,18 +209,15 @@ function resolveChildSnapshot(child: string, state: ChildStateRecord | undefined
 }
 
 export function readChildren(sessionId: string): ChildSnapshot[] | undefined {
-  const records = recordsOf(sessionId)
-  if (!records) return undefined
   try {
-    const rosterPath = join(records, "swarm", "members.json"), roster = present(rosterPath) ? parseSwarmRoster(record(rosterPath)) : new Map()
-    const subDir = join(records, "subagents"), names = present(subDir) ? childNames(readdirSync(subDir)) : []
-    if (!roster) return undefined
-    const children = names.filter((c) => !roster.has(c)).sort(), snapshots: ChildSnapshot[] = [...roster.values()].map((m) => ({ ...m, type: "swarm" }))
-    if (!children.length) return snapshots
-    const messages = inbox(records)
+    const children = childrenOf(sessionId)
+    if (!children?.workers) return undefined
+    const snapshots = [...children.workers].map(workerSnapshot)
+    if (!children.subagents.length) return snapshots
+    const records = recordsOf(sessionId)!, messages = inbox(records)
     if (!messages) return undefined
     const reported = summarizeInbox(messages)
-    for (const child of children) {
+    for (const child of children.subagents) {
       const state = record(join(records, "subagents", `${child}.json`)) as ChildStateRecord | undefined
       const latest = latestOutcome(child, reported), childRecords = latest ? recordsOf(child) : undefined
       snapshots.push(resolveChildSnapshot(child, state, latest, sessionId, childRecords ? inbox(childRecords) : undefined))
@@ -240,22 +227,15 @@ export function readChildren(sessionId: string): ChildSnapshot[] | undefined {
 }
 
 export async function readChildrenAsync(sessionId: string): Promise<ChildSnapshot[] | undefined> {
-  const records = recordsOf(sessionId)
-  if (!records) return undefined
   try {
-    const rosterPath = join(records, "swarm", "members.json")
-    const hasRoster = await lstat(rosterPath).then(() => true, () => false)
-    const roster = hasRoster ? parseSwarmRoster(await recordAsync(rosterPath)) : new Map()
-    if (!roster) return undefined
-    const subDir = join(records, "subagents")
-    const entries = await readdir(subDir).catch(() => undefined)
-    const children = (entries ? childNames(entries) : []).filter((c) => !roster.has(c)).sort()
-    const snapshots: ChildSnapshot[] = [...roster.values()].map((m) => ({ ...m, type: "swarm" }))
-    if (!children.length) return snapshots
-    const messages = await inboxAsync(records)
+    const children = await childrenOfAsync(sessionId)
+    if (!children?.workers) return undefined
+    const snapshots = [...children.workers].map(workerSnapshot)
+    if (!children.subagents.length) return snapshots
+    const records = recordsOf(sessionId)!, messages = await inboxAsync(records)
     if (!messages) return undefined
     const reported = summarizeInbox(messages)
-    for (const child of children) {
+    for (const child of children.subagents) {
       const state = (await recordAsync(join(records, "subagents", `${child}.json`))) as ChildStateRecord | undefined
       const latest = latestOutcome(child, reported), childRecords = latest ? recordsOf(child) : undefined
       snapshots.push(resolveChildSnapshot(child, state, latest, sessionId, childRecords ? await inboxAsync(childRecords) : undefined))
