@@ -97,8 +97,7 @@ export const followUpFor = (text: string, chosen: FollowUp): FollowUp => (isSlas
 
 export const isSlashCommand = (text: string): boolean => /^\s*\/[^\s/]*(\s|$)/.test(text)
 
-export const isCompactCommand = (text: string, exact = false): boolean =>
-  exact ? /^\s*\/compact\s*$/i.test(text) : /^\s*\/compact(?:\s|$)/i.test(text)
+export const isCompactCommand = (text: string): boolean => /^\s*\/compact(?:\s|$)/i.test(text)
 
 export interface QueuedMessage {
   readonly id: string

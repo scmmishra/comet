@@ -2148,6 +2148,23 @@ test("compacts the thread on /compact, and does not go on with it when the model
   expect(s.last("result")).toBeDefined()
 })
 
+test("compacts the thread on /compact with more text, and says the text was not used", async () => {
+  for (const [text, noted] of [["/compact keep the plan", true], ["/compact\nkeep the plan", true], ["/compact \n", false]] as const) {
+    const s = setup()
+    s.codex.answer("thread/compact/start", {})
+    s.session.send(text)
+    await until(() => s.codex.sent("thread/compact/start").length > 0 || s.codex.sent("turn/start").length > 0)
+    expect(s.codex.sent("thread/compact/start")).toEqual([{ threadId: THREAD }])
+    s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress") })
+    s.codex.notify(...item("item/completed", { type: "contextCompaction", id: "c1" }))
+    s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+    await until(() => !s.session.busy)
+    expect(s.codex.sent("turn/start")).toEqual([])
+    expect(s.last("compaction")).toMatchObject({ status: "done" })
+    expect(s.items().flatMap((i) => (i.type === "notice" ? [i.text] : []))).toEqual(noted ? ["Codex takes no text with /compact, so it did not use the text after the command."] : [])
+  }
+})
+
 test("rewinds the thread it has loaded in place, so its agents and terminals run on, and leaves a rewind to the first message to the window", async () => {
   const s = setup()
   await started(s)

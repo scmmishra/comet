@@ -298,6 +298,21 @@ describe("Wire Protocol v2 black-box suite", () => {
     expect(heard.text).toContain("[Visual]\nLate replies\n| Inbox | Late |\n| :-- | --: |\n| Sales | 41 |\nButtons:\n- Fix the sales inbox\n")
   }, 15_000)
 
+  test("Journey 7c: compacts a Codex thread on /compact with more text, and shows a note beside the compaction", async () => {
+    world = await startWireWorld({ "README.md": "# Hello\n" })
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir })], active: "t1" })
+    client.send({ type: "session.send", tabId: "t1", text: "Hello" })
+    await client.waitFor(() => !client.tab("t1").busy && textMessages(client.tab("t1").items).some((t) => t.done), 8000, "first turn")
+
+    client.send({ type: "session.send", tabId: "t1", text: "/compact keep the plan" })
+    await client.waitFor(() => !client.tab("t1").busy && userMessages(client.tab("t1").items).length === 2 && client.tab("t1").items.filter((i) => i.type === "result").length === 2, 8000, "compact turn")
+    const { items, rows } = client.tab("t1"), shown = rows.slice(-2).map((row) => items.find((i) => i.id === row.id))
+    expect(shown).toMatchObject([{ type: "notice", warning: true }, { type: "compaction", status: "done" }])
+    client.assertConsistent("t1")
+  }, 15_000)
+
   test("Journey 8: exchanges binary PTY frames with a live terminal session", async () => {
     world = await startWireWorld()
     const client = await world.connect()

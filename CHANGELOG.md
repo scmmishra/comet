@@ -110,6 +110,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - A skill installs from an address with an `@` in it, such as `ssh://git@github.com/owner/repo.git`. Before, Comet took the part after the `@` for a skill's name. A local folder whose own name has an `@` needs a `/` at its end.
 - Signing in to an MCP server goes on when some other request reaches Comet's sign-in address first, such as an old sign-in page. Before, Comet stopped waiting, and the real answer from your browser failed.
 - When a thread moves to another agent, or you fork or rewind it, the agent also gets the tables, charts, diagrams and buttons shown so far, as text. Before, they were missing, so “as the table shows” pointed to nothing.
+- In a Codex thread, `/compact` with more text after it, such as `/compact keep the plan`, now compacts the thread. Codex cannot use the text, so a note says so. Before, Codex got it as a normal message.
 
 ## 0.7.1
 
