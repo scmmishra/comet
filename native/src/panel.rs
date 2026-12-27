@@ -7,7 +7,7 @@ use rune::{El, ScrollSpec, Tx, col, el, icon, memo, row, text};
 use crate::diff_view::{DiffMode, DiffState, DiffView, FileDiff, FileStatus, parse};
 use rune_kit::{ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, SegmentedControl, Select};
 use rune_theme_opencode::icons as ic;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 mod comments;
@@ -115,6 +115,8 @@ pub struct Panel {
     files: HashMap<(String, String), ShownFile>,
     finding: Option<Finding>,
     revealing: HashMap<String, Revealing>,
+    /// The files, by tab and path, that scroll to their line once the read their opening asked for is over.
+    to_line: HashSet<(String, String)>,
     markdown_source: HashMap<String, bool>,
     stage: rune_kit::StageZoom,
     stage_size: [f32; 2],
@@ -135,6 +137,7 @@ pub fn follow_active(s: &mut Comet, tx: &mut Tx) {
         }
         s.panel.followed = front;
     }
+    s.reveal_file_line(tx);
 }
 
 impl Comet {
@@ -193,12 +196,14 @@ impl Comet {
     }
 
     pub fn take_file_req(&mut self, project: String, path: String, file: FileView, req_id: Option<String>) -> bool {
+        let key = (project, path);
         if let Some(id) = req_id.as_deref()
-            && self.panel.file_reqs.get(&(project.clone(), path.clone())).map(String::as_str) != Some(id)
+            && self.panel.file_reqs.get(&key).map(String::as_str) != Some(id)
         {
             return false;
         }
-        self.take_file(project, path, file)
+        self.panel.file_reqs.remove(&key);
+        self.take_file(key.0, key.1, file) | !self.panel.to_line.is_empty()
     }
 
     pub fn take_file(&mut self, project: String, path: String, file: FileView) -> bool {
@@ -307,12 +312,42 @@ impl Comet {
 
     pub fn open_file(&mut self, tab: &str, path: &str, line: Option<u32>) {
         let Some(path) = self.absolute(tab, path) else { return };
+        self.file_opens(tab, &path, line);
         self.edit(|w| w.open_file_tab(tab, &path, line));
     }
 
     pub fn show_file(&mut self, tab: &str, path: &str, line: Option<u32>) {
         let Some(path) = self.absolute(tab, path) else { return };
+        self.file_opens(tab, &path, line);
         self.edit_unasked(tab, |w| w.open_file_tab(tab, &path, line));
+    }
+
+    fn file_opens(&mut self, tab: &str, path: &str, line: Option<u32>) {
+        self.pane_stale(tab);
+        let key = (tab.to_owned(), path.to_owned());
+        if line.is_none() {
+            self.panel.to_line.remove(&key);
+            return;
+        }
+        self.panel.to_line.insert(key);
+        // A preview has no lines. The source the user chose stays, for when the file opens at no line.
+        if let Some(file) = self.workspace.tab(tab).and_then(|t| t.files.iter().find(|f| f.path == path)) {
+            self.panel.markdown_source.retain(|id, source| *id != file.id || *source);
+        }
+    }
+
+    fn reveal_file_line(&mut self, tx: &mut Tx) {
+        if self.panel.to_line.is_empty() || self.workspace.settings_page.is_some() {
+            return;
+        }
+        let Some(Shown { tab, project, view: View::File(id) }) = &self.panel.shown else { return };
+        let Some(file) = self.workspace.active_tab().filter(|t| t.id == *tab).and_then(|t| t.files.iter().find(|f| f.id == *id)) else { return };
+        if self.panel.file_reqs.contains_key(&(project.clone(), file.path.clone())) || !self.panel.to_line.remove(&(tab.clone(), file.path.clone())) {
+            return;
+        }
+        if let Some(row) = file.line.and_then(|line| line.checked_sub(1)) {
+            tx.scroll_center_in_instant(code_key(tab, &file.path), row.to_string());
+        }
     }
 
     pub fn absolute(&self, tab: &str, path: &str) -> Option<String> {
@@ -342,7 +377,6 @@ impl Comet {
     pub fn file_found(&mut self, project: &str, path: &str, file: &str) {
         let pressed = self.panel.finding.as_ref().is_some_and(|f| f.project == project && f.path == path);
         let Some(finding) = self.panel.finding.take_if(|_| pressed) else { return };
-        self.panel.stale = true;
         self.open_file(&finding.tab, file, finding.line);
     }
 
@@ -410,6 +444,7 @@ impl Panel {
 
     pub fn keep(&mut self, tabs: &[TabInfo]) {
         self.files.retain(|(project, path), _| tabs.iter().any(|t| t.project == *project && t.files.iter().any(|f| f.path == *path)));
+        self.to_line.retain(|(tab, path)| tabs.iter().any(|t| t.id == *tab && t.files.iter().any(|f| f.path == *path)));
         self.markdown_source.retain(|id, _| tabs.iter().any(|t| t.files.iter().any(|f| f.id == *id)));
     }
 
@@ -791,6 +826,10 @@ fn preview(s: &Comet, tab: &TabInfo, path: &str, shown: &ShownFile, k: &Kit) -> 
     col().key(id).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(col().w_full().px(12.0).pb(16.0).child(document))
 }
 
+fn code_key(tab: &str, path: &str) -> String {
+    format!("file-{tab}-{path}")
+}
+
 fn code(tab: &TabInfo, path: &str, shown: &ShownFile, line: Option<u32>, k: &Kit) -> El {
     let count = shown.lines.len();
     const CH: f32 = 7.2;
@@ -821,7 +860,7 @@ fn code(tab: &TabInfo, path: &str, shown: &ShownFile, line: Option<u32>, k: &Kit
                 .child(text(words).spans(spans).font(mono).color(ink).selectable(true).pl(CH))
         },
     );
-    col().key(format!("file-{}-{path}", tab.id)).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(rows)
+    col().key(code_key(&tab.id, path)).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(rows)
 }
 
 #[cfg(test)]
@@ -1448,6 +1487,125 @@ mod tests {
         rt.update(|s, _| s.open_file("t", "/code/x/notes.MD", Some(2)));
         get(&mut rt, file_read("/code/x/notes.MD", words()));
         assert!(shows_key(&rt, "file-t-/code/x/notes.MD"), "the line shows marked");
+    }
+
+    fn numbered(n: usize) -> serde_json::Value {
+        serde_json::json!({ "text": (1..=n).map(|i| format!("line {i}\n")).collect::<String>() })
+    }
+
+    fn file_show(path: &str, line: Option<u32>) -> Event {
+        crate::keyboard::tests::message(serde_json::json!({ "type": "file.show", "tabId": "t", "path": path, "line": line }))
+    }
+
+    /// The core's answer to the last read of `path`, by its request.
+    fn answer_read(rt: &mut rune::Runtime<Comet>, path: &str, file: serde_json::Value) {
+        let asked = crate::keyboard::tests::sent(rt, "file.read").into_iter().rfind(|m| m["path"] == path).unwrap_or_else(|| panic!("{path} is read"));
+        let Event::Message(CoreMessage::File { project, path, file, .. }) = file_read(path, file) else { unreachable!() };
+        let req_id = asked["reqId"].as_str().map(str::to_owned);
+        crate::keyboard::tests::get(rt, Event::Message(CoreMessage::File { project, path, file, req_id }));
+    }
+
+    /// How far a line's middle is down the pane, from 0 at its top to 1 at its bottom.
+    fn line_at(rt: &rune::Runtime<Comet>, path: &str, line: usize) -> Option<f32> {
+        let view = rt.presented(&format!("file-t-{path}")).expect("the file's source shows").0;
+        let row = rt.elements().into_iter().find(|e| e.text.as_deref() == Some(&format!("line {line}")))?.rect;
+        let at = (row[1] + row[3] / 2.0 - view[1]) / view[3];
+        (0.0..=1.0).contains(&at).then_some(at)
+    }
+
+    #[test]
+    fn a_file_opened_at_a_line_scrolls_to_it_with_lines_above_it() {
+        use crate::keyboard::tests::{get, settle, window};
+        let at = "/code/x/a.rs";
+        let mut rt = window();
+        get(&mut rt, file_show(at, Some(400)));
+        answer_read(&mut rt, at, numbered(900));
+        let shown = |rt: &rune::Runtime<Comet>, line: usize| line_at(rt, at, line).is_some_and(|y| (0.2..0.8).contains(&y));
+        assert!(shown(&rt, 400), "a file whose text comes later: {:?}", line_at(&rt, at, 400));
+
+        get(&mut rt, file_show(at, Some(700)));
+        answer_read(&mut rt, at, numbered(900));
+        assert!(shown(&rt, 700), "a second line of a file in front");
+
+        let (x, y) = rt.find("file-t-/code/x/a.rs").unwrap();
+        rt.wheel(x, y, 5000.0);
+        settle(&mut rt);
+        assert!(!shown(&rt, 700));
+        rt.update(|s, _| s.open_named_file("t", "a.rs", Some(700)));
+        get(&mut rt, crate::keyboard::tests::message(serde_json::json!({ "type": "file.found", "project": "/code/x", "path": "a.rs", "file": at })));
+        answer_read(&mut rt, at, numbered(900));
+        assert!(shown(&rt, 700), "a link to the same line again");
+
+        rt.wheel(x, y, 5000.0);
+        settle(&mut rt);
+        rt.update(|s, _| s.pane_stale("t"));
+        rt.update(|s, _| s.sync_panel());
+        answer_read(&mut rt, at, numbered(901));
+        assert!(!shown(&rt, 700), "a later read leaves the place the user scrolled to");
+    }
+
+    #[test]
+    fn a_file_opened_at_a_line_behind_something_scrolls_to_it_once_it_shows() {
+        use crate::keyboard::tests::{get, run, settle, type_words, window};
+        let at = "/code/x/a.rs";
+        let mut rt = window();
+        rt.update(|s, _| s.open_settings("providers"));
+        get(&mut rt, file_show(at, Some(400)));
+        answer_read(&mut rt, at, numbered(900));
+        rt.update(|s, _| s.edit(|w| w.settings_page = None));
+        settle(&mut rt);
+        assert!(line_at(&rt, at, 400).is_some(), "behind Settings");
+
+        rt.update(|s, _| s.edit(|w| w.show_tab("u")));
+        settle(&mut rt);
+        get(&mut rt, file_show(at, Some(600)));
+        rt.update(|s, _| s.edit(|w| w.show_tab("t")));
+        settle(&mut rt);
+        answer_read(&mut rt, at, numbered(900));
+        assert!(line_at(&rt, at, 600).is_some(), "in another tab");
+
+        run(&mut rt, crate::shell::commands::new_terminal);
+        type_words(&mut rt, "ls");
+        get(&mut rt, file_show(at, Some(200)));
+        let file = rt.state.workspace.tabs[0].files[0].id.clone();
+        crate::keyboard::tests::click(&mut rt, &format!("panel-{file}"));
+        answer_read(&mut rt, at, numbered(900));
+        assert!(line_at(&rt, at, 200).is_some(), "behind a terminal the user types in");
+    }
+
+    #[test]
+    fn a_file_opened_again_while_in_front_is_read_again() {
+        use crate::keyboard::tests::{get, sent, window};
+        let at = "/code/x/a.rs";
+        let mut rt = window();
+        get(&mut rt, file_show(at, None));
+        answer_read(&mut rt, at, serde_json::json!({ "text": "old\n" }));
+        get(&mut rt, file_show(at, None));
+        answer_read(&mut rt, at, serde_json::json!({ "text": "new\n" }));
+        assert!(shows_text(&rt, "new") && !shows_text(&rt, "old"));
+        rt.update(|s, _| s.open_file("t", at, None));
+        assert_eq!(sent(&rt, "file.read").len(), 1, "the user opened it again");
+    }
+
+    #[test]
+    fn a_markdown_file_in_preview_opened_at_a_line_shows_its_source_and_then_its_preview_again() {
+        use crate::keyboard::tests::{get, window};
+        let at = "/code/x/README.md";
+        let (preview, source) = (format!("preview-t-{at}"), format!("file-t-{at}"));
+        let mut rt = window();
+        get(&mut rt, file_show(at, Some(3)));
+        answer_read(&mut rt, at, numbered(900));
+        press_labelled(&mut rt, "Preview");
+        assert!(shows_key(&rt, &preview));
+        get(&mut rt, file_show(at, Some(400)));
+        answer_read(&mut rt, at, numbered(900));
+        assert!(shows_key(&rt, &source) && line_at(&rt, at, 400).is_some());
+        get(&mut rt, file_show(at, None));
+        assert!(shows_key(&rt, &preview), "opened at no line, it shows its preview");
+        press_labelled(&mut rt, "Source");
+        get(&mut rt, file_show(at, Some(5)));
+        get(&mut rt, file_show(at, None));
+        assert!(shows_key(&rt, &source), "the source the user chose stays");
     }
 
     #[test]

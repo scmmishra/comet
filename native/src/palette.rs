@@ -401,7 +401,7 @@ impl Comet {
             Action::File(project, path) => {
                 if let Some(tab) = self.workspace.active.clone() {
                     let absolute = format!("{}/{path}", project.trim_end_matches('/'));
-                    self.edit(|w| w.open_file_tab(&tab, &absolute, None));
+                    self.open_file(&tab, &absolute, None);
                 }
             }
             Action::NewSessionIn(project) => {
