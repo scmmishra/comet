@@ -34,6 +34,6 @@ export const modelOptions = (models: readonly ModelInfo[], efforts: ReadonlyMap<
   })
 
 export const modelLabel = (id: string) => {
-  const m = /^claude-([a-z]+)-(\d+)(?:-(\d))?(?:-|$)/.exec(id)
+  const m = /^claude-([a-z]+)-(\d+)(?:-(\d))?(?=$|[-@[])/.exec(id)
   return m ? `${m[1]![0]!.toUpperCase()}${m[1]!.slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ""}` : id
 }

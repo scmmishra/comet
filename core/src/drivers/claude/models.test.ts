@@ -15,7 +15,11 @@ test("keeps each model's effort levels and default, and none for a model without
 test("names a model that runs, and leaves an id of another shape as it is", () => {
   expect(modelLabel("claude-opus-5-5")).toBe("Opus 5.5")
   expect(modelLabel("claude-haiku-5-20260101")).toBe("Haiku 5")
-  expect(modelLabel("opus")).toBe("opus")
+  expect(modelLabel("claude-haiku-4-5-20251001")).toBe("Haiku 4.5")
+  expect(modelLabel("claude-opus-4-6[1m]")).toBe("Opus 4.6")
+  expect(modelLabel("claude-sonnet-4-5@20250929")).toBe("Sonnet 4.5")
+  expect(modelLabel("claude-sonnet-4@20250514")).toBe("Sonnet 4")
+  for (const id of ["opus", "claude-3-7-sonnet", "us.anthropic.claude-opus-4-6-v1"]) expect(modelLabel(id)).toBe(id)
 })
 
 test("reads the signed-in account, and none when Claude Code is not signed in", () => {
