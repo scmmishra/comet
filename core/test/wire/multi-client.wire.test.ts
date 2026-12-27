@@ -169,6 +169,55 @@ describe("wire: several clients on one core", () => {
     expect(clientB.errors).toEqual([])
   }, 30_000)
 
+  test("a rewind sends the first page to a client that reads in pages, nothing to one that never loaded the thread, and the whole thread to the rest", async () => {
+    world = await startWireWorld()
+    const mac = await world.connect()
+    await mac.waitFor(() => mac.agents.size > 0 && tabsCount(mac) > 0, 8000, "agents and tabs")
+    mac.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir })], active: "t1" })
+    for (let n = 1; n <= 4; n++) {
+      mac.send({ type: "session.send", tabId: "t1", text: `Message ${n}` })
+      await mac.waitFor(() => !mac.tab("t1").busy && mac.tab("t1").items.some((i) => i.type === "text" && i.done && i.text.includes(`Reply: Message ${n}`)), 8000, `turn ${n}`)
+    }
+    const features = [...PROTOCOL_FEATURES, HISTORY_ON_REQUEST]
+    const [phone, idle] = [await world.connect({ features }), await world.connect({ features })]
+    for (const client of [phone, idle]) await client.waitFor(() => tabsCount(client) > 0, 8000, "the phone's tabs")
+    const histories = (client: { received: readonly CoreMessage[] }) => client.received.filter((m): m is Extract<CoreMessage, { type: "session.history" }> => m.type === "session.history")
+    const sent = (items: readonly ThreadItem[]) => items.flatMap((i) => (i.type === "user" ? [i.text] : []))
+    phone.send({ type: "thread.load", tabId: "t1", turns: 2 })
+    await phone.waitFor(() => histories(phone).length === 1, 8000, "the first page")
+
+    const last = mac.tab("t1").items.findLast((i) => i.type === "user")!
+    phone.send({ type: "thread.rewind", tabId: "t1", messageId: last.id, restoreFiles: false })
+    await Promise.all([phone, mac].map((client) => client.waitFor(() => { const h = histories(client).at(-1); return h && !sent(h.items).includes("Message 4") }, 8000, "the rewound thread")))
+    expect(sent(histories(phone)[1]!.items)).toEqual(["Message 2", "Message 3"])
+    expect(histories(phone)[1]!.older).toBeDefined()
+    expect(phone.rewound).toMatchObject([{ tabId: "t1", messageId: last.id }])
+    expect(sent(histories(mac).at(-1)!.items)).toEqual(["Message 1", "Message 2", "Message 3"])
+    expect(histories(mac).at(-1)!.older).toBeUndefined()
+    idle.send({ type: "agents.get" })
+    const seen = idle.received.filter((m) => m.type === "agents").length
+    await idle.waitFor(() => idle.received.filter((m) => m.type === "agents").length > seen, 8000, "a reply after the rewind")
+    expect(histories(idle)).toEqual([])
+    mac.assertConsistent("t1")
+    expect([...phone.errors, ...mac.errors, ...idle.errors]).toEqual([])
+  }, 60_000)
+
+  test("a deleted thread leaves its tab open, empty and with the title of a new one, on every client", async () => {
+    world = await startWireWorld()
+    const [mac, phone] = [await world.connect(), await world.connect()]
+    for (const client of [mac, phone]) await client.waitFor(() => client.agents.size > 0 && tabsCount(client) > 0, 8000, "agents and tabs")
+    mac.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir, title: "Fix the login form" })], active: "t1" })
+    mac.send({ type: "session.send", tabId: "t1", text: "Hello" })
+    await phone.waitFor(() => !phone.tab("t1").busy && phone.tab("t1").items.some((i) => i.type === "text" && i.done), 8000, "the turn")
+    phone.send({ type: "thread.delete", tabId: "t1" })
+    for (const client of [mac, phone]) {
+      await client.waitFor(() => client.tab("t1").title === "New thread", 8000, "the title of a new thread")
+      await client.waitFor(() => client.tab("t1").items.length === 0, 8000, "the empty thread")
+    }
+    const later = await world.connect()
+    await later.waitFor(() => later.tabs.some((t) => t.id === "t1" && t.title === "New thread"), 8000, "the saved title")
+  }, 30_000)
+
   describe("a resume by a client that asks for each history", () => {
     type History = Extract<CoreMessage, { type: "session.history" }>
     const histories = (client: { received: readonly CoreMessage[] }, tabId: string) => client.received.filter((m): m is History => m.type === "session.history" && m.tabId === tabId)

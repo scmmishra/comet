@@ -46,6 +46,7 @@ struct ThreadView: View {
     @State private var parsedMarkdown = ParsedMarkdown()
     @State private var keeper = LineKeeper()
     @State private var choosingModel = false
+    @State private var asking: ThreadDialog?
     @Environment(\.wideLayout) private var wide
 
     init(
@@ -112,9 +113,12 @@ struct ThreadView: View {
                 needYou: session.subagents.needYou,
                 attention: store.otherAttention(excluding: tabId),
                 canStop: session.canStop,
+                actions: tab.flatMap(store.threadActions),
                 leading: leading,
                 spaceShown: spaceShown,
                 onDetails: { onOpenSheet(.space(tabId: tabId)) },
+                onAsk: { asking = $0 },
+                onFork: { store.forkThread(tabId: tabId) },
                 onStop: { store.interrupt(tabId: tabId) },
                 onClear: { store.clearThread(tabId: tabId) }
             )
@@ -135,6 +139,7 @@ struct ThreadView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .background { EdgeSwipeBack().frame(width: 0, height: 0) }
+        .modifier(ThreadDialogs(store: store, tab: tab, asking: $asking))
         .fullScreenCover(item: $gallery) { gallery in
             ImageViewer(gallery: gallery) {
                 // The viewer has already slid away with the finger, so the cover goes without its own animation.
@@ -156,6 +161,9 @@ struct ThreadView: View {
         keeper.see(lines.map(\.id))
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: Self.lineSpacing) {
+                if session.forkedFrom != nil, let tab {
+                    ForkedFromLine(store: store, tab: tab).threadLine()
+                }
                 // Older items are still coming from the Mac.
                 if session.older != nil {
                     Spinner()
@@ -204,6 +212,7 @@ struct ThreadView: View {
         .environment(\.parsedMarkdown, parsedMarkdown)
         .environment(\.agents, store.agents)
         .environment(\.assetContext, AssetContext(store: store, project: tab?.project))
+        .environment(\.messageMenu, MessageMenuContext(store: store, tabId: tabId) { onOpenSheet(.rewind(tabId: tabId, messageId: $0)) })
         .environment(\.skillNames, Set(tab.map { store.skills(project: $0.project, agent: $0.agent).map(\.name) } ?? []))
         .scrollPosition($position)
         // A debug scene's stand-in for a tap on the scroll-to-end button.

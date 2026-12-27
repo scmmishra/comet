@@ -10,8 +10,12 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On Mac, ⌘G goes to the next match while you search a thread, and ⇧⌘G to the one before, as in a terminal.
 - On Mac, ⌘F now searches everything in a thread: commands and their output, thoughts, edits, errors, notices, subagent reports, changed files and visuals. If a match is in a folded turn or step, it opens.
 - On Mac, ⌘F after a click in Review or in an open file now searches there, and a match in a folded file opens it. A Markdown file is searched as it shows, as a preview or as its source.
+- On iPhone and iPad, a thread's ••• menu now has Rename, Fork, Copy Session ID and Delete. Hold one of your messages for Fork from Here and Rewind to Here. Comet asks before a rewind or a delete, and a rewind can restore your files too. A fork opens as its own thread, with a link back to the one it came from.
 
 ### Fixed
+
+- After a rewind, a phone gets the end of the thread first, not the whole thread at once. A long thread no longer fails to load there.
+- A thread you delete leaves its tab named “New thread” on every device, not only on the one that deleted it.
 
 - With Review, a file or a terminal open beside a thread, the button at the top now lists the subagents too. It says how many run or wait for you, and a click on one opens it. A long list scrolls inside the window.
 - A worktree now uses the plugin and MCP choices of its main project. A plugin that is on for the project is on in its worktrees. A plugin you had turned on only in a worktree stays on only there, until you turn it off in that worktree's folder. A server you approved does not ask again, and a server you turned off is off there too. A server from your own list that you had turned off in one worktree stays off there. A worktree whose own MCP config differs still asks for approval. A change you make in a worktree counts for the whole project.

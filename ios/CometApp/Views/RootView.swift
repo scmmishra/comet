@@ -7,6 +7,7 @@ enum ActiveSheet: Hashable, Identifiable {
     case space(tabId: String)
     case model(tabId: String, agent: AgentId? = nil)
     case newThreadModel(agent: AgentId? = nil)
+    case rewind(tabId: String, messageId: String)
     case folders
     case settings(page: SettingsPage? = nil)
     case customizeDock
@@ -120,6 +121,9 @@ struct RootView: View {
                     ModelSheet(newThread: draft, store: store, viewing: agent)
                         .presentationSizing(.form.fitted(horizontal: false, vertical: true))
                 }
+            case .rewind(let tabId, let messageId):
+                RewindSheet(store: store, tabId: tabId, messageId: messageId)
+                    .presentationSizing(.form.fitted(horizontal: false, vertical: true))
             case .folders:
                 FolderBrowser(store: store)
                     .presentationSizing(.form)
@@ -197,8 +201,8 @@ struct RootView: View {
             }
         }
         .background { WindowActionsPublisher { phoneActions } }
-        .onChange(of: store.lastReopened?.id) {
-            if let id = store.lastReopened?.tabId { nav.open(id) }
+        .onChange(of: store.lastOpened?.id) {
+            if let id = store.lastOpened?.tabId { nav.open(id) }
         }
     }
 

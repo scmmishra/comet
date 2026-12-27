@@ -8,6 +8,7 @@ extension EnvironmentValues {
 
 struct UserMessage: View {
     @Environment(\.skillNames) private var skillNames
+    @Environment(\.messageMenu) private var menu
     @Environment(\.wideLayout) private var wide
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let id: String
@@ -26,6 +27,8 @@ struct UserMessage: View {
             }
             if !images.isEmpty {
                 MessageImages(id: id, images: images, onOpen: onOpenImage)
+                    // A message with words has the menu on its bubble.
+                    .contextMenu { if text.isEmpty { MessageMenu(id: id, text: text, context: menu) } }
             }
             if !text.isEmpty {
                 bubble
@@ -57,9 +60,7 @@ struct UserMessage: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .background(CometTheme.bubble, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .contextMenu {
-                Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
-            }
+            .contextMenu { MessageMenu(id: id, text: text, context: menu) }
     }
 
     private var marked: AttributedString {

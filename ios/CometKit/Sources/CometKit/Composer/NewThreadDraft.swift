@@ -7,6 +7,8 @@ public struct NewThreadDraft: Sendable, Equatable {
     // with no text.
     static let titleLength = 40
     static let untitled = "New thread"
+    // The title an older Comet saved.
+    private static let oldUntitled = "New session"
 
     public var project: String?
     public var choice: ModelChoice
@@ -32,6 +34,8 @@ public struct NewThreadDraft: Sendable, Equatable {
             permissionMode: choice.permissionMode
         )
     }
+
+    static func isUntitled(_ title: String) -> Bool { [untitled, oldUntitled].contains(title) }
 
     static func title(for text: String) -> String {
         let line = text.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: \.isNewline).first.map(String.init) ?? ""

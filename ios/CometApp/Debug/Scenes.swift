@@ -76,6 +76,8 @@ enum DebugScene: String, CaseIterable {
     case threadRunning = "thread-running"
     case threadSelfStarted = "thread-self-started"
     case threadVisual = "thread-visual"
+    case threadRewind = "thread-rewind"
+    case threadForked = "thread-forked"
     case spaceRunning = "space-running"
     case subagent
     case subagentDone = "subagent-done"
@@ -146,7 +148,7 @@ enum DebugScene: String, CaseIterable {
         switch self {
         case .thread, .threadError, .threadMention, .threadMentionEmpty, .threadSkills, .threadSkillPicked, .threadSkillPick, .modelSheet, .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts,
              .spaceSheet, .review, .reviewLoading, .reviewEmpty, .reviewError, .threadImages, .composerImages, .imageViewer, .threadScrollEnd, .threadScrollEndNew, .threadRefreshError,
-             .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys, .threadVisual:
+             .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys, .threadVisual, .threadRewind, .threadForked:
             .conversation
         case .threadRich: .rich
         case .threadWorking, .threadSendSwipe, .threadSendArmed, .ipadThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSpace, .ipadSpaceSwipe,
@@ -211,6 +213,7 @@ enum DebugScene: String, CaseIterable {
         case .modelSheetCodex: .model(tabId: tabId, agent: .codex)
         case .modelSheetNotReady: .model(tabId: tabId, agent: .antigravity)
         case .newThreadModel: .newThreadModel(agent: .codex)
+        case .threadRewind: .rewind(tabId: tabId, messageId: "u1")
         case .folders, .foldersError: .folders
         case .macSheet, .macSheetDemo: .mac
         case .spaceSheet, .spaceRunning: .space(tabId: tabId)
@@ -259,6 +262,7 @@ enum DebugScene: String, CaseIterable {
     @MainActor
     func play(on store: CometStore) async {
         if self == .threadSkillPick, let tabId { await pickCompact(on: store, tabId: tabId) }
+        if self == .threadForked, let tabId { store.forkThread(tabId: tabId) }
         if self == .threadLarge || self == .threadScrollEndJump, let tabId { await LargeThread.play(on: store, tabId: tabId) }
         if self == .threadPages || self == .threadPagesTop, let tabId { await LargeThread.firstPage(on: store, tabId: tabId) }
         if self == .threadPagesArrive, let tabId {
@@ -276,7 +280,7 @@ enum DebugScene: String, CaseIterable {
     var scrolledTo: ScrollPosition? {
         switch self {
         case .threadScrolled: ScrollPosition(y: 420)
-        case .threadScrollEnd, .threadScrollEndNew, .threadScrollEndJump: ScrollPosition(y: 0)
+        case .threadScrollEnd, .threadScrollEndNew, .threadScrollEndJump, .threadForked: ScrollPosition(y: 0)
         // The top of the first page, where the older pages are still coming.
         case .threadPagesTop: ScrollPosition(edge: .top)
         // The older pages come while the user reads a line of the first page, so they land above it.
@@ -529,6 +533,8 @@ enum DebugScene: String, CaseIterable {
             ]
             store.sessions[tabId]?.items.append(contentsOf: visuals)
             store.sessions[tabId]?.rows?.append(contentsOf: visuals.map { .item(id: $0.id) })
+        case .threadRewind:
+            store.sessions[tabId]?.background = [BackgroundCommand(id: "b1", label: pick("bun run dev", "bun run dev --filter @comet/website --port 4321 --host 0.0.0.0"), startedAt: 0)]
         case .subagentLoading:
             store.sessions.mutate(tabId) { s in
                 for index in s.earlierSubagents.indices { (s.earlierSubagents[index].prompt, s.earlierSubagents[index].items) = (nil, nil) }
@@ -539,7 +545,7 @@ enum DebugScene: String, CaseIterable {
             store.sessions[tabId]?.history = .stale
             store.sessions[tabId]?.historyError = "Comet could not read this thread from your Mac."
         case .home, .homeWorkspace, .homeWorkspaceSearch, .homeWorkspaceSearchEmpty, .ipadWorkspace, .ipadWorkspaceSearch, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .usage, .thread, .threadRich, .threadWorking, .threadPermission, .threadApproveSlide, .threadApproveArmed, .threadQuestion,
-             .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadRunning, .threadSelfStarted, .spaceRunning, .subagent, .subagentDone, .subagentWaiting, .subagentWorktree, .subagentDeep, .subagentEarlier, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
+             .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadRunning, .threadSelfStarted, .threadForked, .spaceRunning, .subagent, .subagentDone, .subagentWaiting, .subagentWorktree, .subagentDeep, .subagentEarlier, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
              .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts, .spaceSheet, .spaceSheetEmpty,
              .review, .reviewLoading, .reviewEmpty, .reviewError, .ipadThread, .ipadNoThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSplit, .ipadResize, .ipadResizeSheet,
              .ipadSpace, .ipadSubagent, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadSpaceSwipe, .ipadNoThreadKeys,

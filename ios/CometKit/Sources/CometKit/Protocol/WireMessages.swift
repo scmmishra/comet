@@ -995,7 +995,7 @@ public enum IncomingMessage: Sendable, Decodable {
     case review(tabId: String, scope: String, files: [ReviewFile], rev: String?, unchanged: Bool, reqId: String?)
     case filesFound(project: String, query: String, paths: [String], reqId: String?)
     // `older` is set when the core holds items above these, and is what the phone sends back for them.
-    case sessionHistory(tabId: String, items: [ThreadItem], context: ContextReading?, rows: [ThreadRow]?, older: String? = nil)
+    case sessionHistory(tabId: String, items: [ThreadItem], context: ContextReading?, rows: [ThreadRow]?, older: String? = nil, forkedFrom: String? = nil)
     case sessionOlder(tabId: String, before: String, older: String?, items: [ThreadItem])
     case sessionRows(tabId: String, rows: [ThreadRow])
     case sessionRowsPatch(tabId: String, from: Int, rows: [ThreadRow])
@@ -1010,6 +1010,9 @@ public enum IncomingMessage: Sendable, Decodable {
     case threadBranch(tabId: String, branch: String?)
     // The saved thread a tab runs. Nil while the tab has none.
     case threadSession(tabId: String, sessionId: String?, agent: AgentId?)
+    // A core that forks into another folder than the source's names it.
+    case threadForked(tabId: String, agent: AgentId, threadId: String, title: String, project: String?)
+    case threadRewound(tabId: String, messageId: String)
     case fsEntries(path: String, parent: String?, home: String, entries: [FsEntry], error: String?, reqId: String?)
     case asset(key: String, mediaType: String?, data: String?, missing: Bool, reqId: String?)
     case error(message: String, detail: String?, reqId: String?)
@@ -1029,6 +1032,7 @@ public enum IncomingMessage: Sendable, Decodable {
         case setups, layout, plugin, ops, reset
         case key, mediaType, data, missing
         case tab, index
+        case threadId, messageId, forkedFrom
     }
 
     public init(from decoder: Decoder) throws {
@@ -1131,7 +1135,8 @@ public enum IncomingMessage: Sendable, Decodable {
                 items: try c.decode([ThreadItem].self, forKey: .items),
                 context: try c.decodeIfPresent(ContextReading.self, forKey: .context),
                 rows: try c.decodeIfPresent([ThreadRow].self, forKey: .rows),
-                older: try c.decodeIfPresent(String.self, forKey: .older)
+                older: try c.decodeIfPresent(String.self, forKey: .older),
+                forkedFrom: try c.decodeIfPresent(String.self, forKey: .forkedFrom)
             )
         case "session.older":
             self = .sessionOlder(
@@ -1197,6 +1202,19 @@ public enum IncomingMessage: Sendable, Decodable {
                 tabId: try c.decode(String.self, forKey: .tabId),
                 sessionId: try c.decodeIfPresent(String.self, forKey: .sessionId),
                 agent: try? c.decodeIfPresent(AgentId.self, forKey: .agent)
+            )
+        case "thread.forked":
+            self = .threadForked(
+                tabId: try c.decode(String.self, forKey: .tabId),
+                agent: try c.decode(AgentId.self, forKey: .agent),
+                threadId: try c.decode(String.self, forKey: .threadId),
+                title: try c.decode(String.self, forKey: .title),
+                project: try c.decodeIfPresent(String.self, forKey: .project)
+            )
+        case "thread.rewound":
+            self = .threadRewound(
+                tabId: try c.decode(String.self, forKey: .tabId),
+                messageId: try c.decode(String.self, forKey: .messageId)
             )
         case "fs.entries":
             self = .fsEntries(
@@ -1397,6 +1415,29 @@ public enum OutboundMessage {
 
     public static func threadRename(tabId: String, title: String) throws -> String {
         try encodeJSON(["type": "thread.rename", "tabId": tabId, "title": title])
+    }
+
+    public static func threadFork(tabId: String, messageId: String?) throws -> String {
+        struct Payload: Encodable {
+            let type = "thread.fork"
+            let tabId: String
+            let messageId: String?
+        }
+        return try encodeEncodable(Payload(tabId: tabId, messageId: messageId))
+    }
+
+    public static func threadRewind(tabId: String, messageId: String, restoreFiles: Bool) throws -> String {
+        struct Payload: Encodable {
+            let type = "thread.rewind"
+            let tabId: String
+            let messageId: String
+            let restoreFiles: Bool
+        }
+        return try encodeEncodable(Payload(tabId: tabId, messageId: messageId, restoreFiles: restoreFiles))
+    }
+
+    public static func threadDelete(tabId: String) throws -> String {
+        try encodeJSON(["type": "thread.delete", "tabId": tabId])
     }
 
     public static func threadResume(tabId: String, agent: AgentId, threadId: String, reqId: String) throws -> String {

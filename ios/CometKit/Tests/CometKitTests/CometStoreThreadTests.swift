@@ -429,15 +429,15 @@ struct CometStoreThreadTests {
         let reopened = TabInfo(id: "t9", title: "Restored", project: desk, agent: .claude)
         store.handleIncoming(.tabReopened(tab: reopened, index: 99))
         #expect(store.tabs.map(\.id) == ["t1", "t2", "t3", "t9"])
-        #expect(store.lastReopened?.tabId == "t9")
+        #expect(store.lastOpened?.tabId == "t9")
         let saved = try #require(store.sentForTesting?.first.flatMap { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] })
         #expect(saved["type"] as? String == "tabs.save")
 
-        let previousId = store.lastReopened?.id
+        let previousId = store.lastOpened?.id
         store.sentForTesting = []
         store.handleIncoming(.tabReopened(tab: reopened, index: 0))
         #expect(store.tabs.map(\.id) == ["t1", "t2", "t3", "t9"])
-        #expect(store.lastReopened?.id != previousId)
+        #expect(store.lastOpened?.id != previousId)
         #expect(store.sentForTesting?.isEmpty == true)
     }
 

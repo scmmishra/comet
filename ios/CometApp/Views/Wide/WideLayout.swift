@@ -120,8 +120,8 @@ struct WideLayout: View {
         }
         .background(CometTheme.ground.ignoresSafeArea())
         .background { WindowActionsPublisher { actions } }
-        .onChange(of: store.lastReopened?.id) {
-            if let id = store.lastReopened?.tabId { open(id) }
+        .onChange(of: store.lastOpened?.id) {
+            if let id = store.lastOpened?.tabId { open(id) }
         }
         // A docked sidebar shows a workspace beside its own canvas. One that slides over leaves the open thread alone
         // until the user picks an item.

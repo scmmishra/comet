@@ -106,8 +106,7 @@ impl Comet {
 
     fn delete_session(&mut self) {
         let Some(tab) = self.session_menu.deleting.take() else { return };
-        self.tell(ClientMessage::ThreadDelete { tab_id: tab.clone() });
-        self.edit(|w| w.change_tab(&tab, |t| t.title = crate::workspace::NEW_TAB_TITLE.into()));
+        self.tell(ClientMessage::ThreadDelete { tab_id: tab });
     }
 }
 
@@ -159,11 +158,14 @@ mod tests {
     }
 
     #[test]
-    fn a_confirmed_delete_starts_the_tab_as_a_new_one() {
+    fn a_confirmed_delete_asks_the_core_which_names_the_tab_anew() {
         let mut s = comet();
         s.session_menu.deleting = Some("t".into());
         s.delete_session();
         assert!(s.sent().iter().any(|m| m["type"] == "thread.delete" && m["tabId"] == "t"));
+        assert_eq!(s.workspace.tabs[0].title, "Fix the login form", "the core may refuse");
+        let title = serde_json::json!({ "type": "tab.title", "tabId": "t", "title": crate::workspace::NEW_TAB_TITLE });
+        s.receive(Event::Message(serde_json::from_value(title).unwrap())).unwrap();
         assert_eq!(s.workspace.tabs[0].title, crate::workspace::NEW_TAB_TITLE);
     }
 }

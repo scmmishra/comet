@@ -519,6 +519,7 @@ test("a handed-off thread rewinds and forks only from a message sent since the h
   await ask(window, { type: "thread.fork", tabId: "a", messageId: "c-u1" })
   const x1Id = window.loopStore.findByNative("codex", "x1")!.id
   expect(window.loopStore.findByNative("claude", "claude-session-fork")?.handoff).toEqual({ from: x1Id, fromModel: "default", toModel: "opus" })
+  await window.tabs.greet((message) => sent.push(message))
   claude.rewound = { empty: true }
   await ask(window, { type: "thread.rewind", tabId: "a", messageId: "c-u1", restoreFiles: false })
   expect(window.store.thread("a")).toMatchObject({ handoff: { from: x1Id, fromModel: "default" } })
@@ -799,6 +800,7 @@ test("a fork remembers the thread it came from, and keeps it through a stop and 
 test("a fork rewound to its first message starts a thread of its own, and the fork it was keeps its source", async () => {
   const project = tempFolder("agents")
   const { window, sent, claude } = openWithAgents({ tabs: [tab("b", project)], threads: { b: { sessionId: "c1-fork", agent: "claude" } }, forks: { "claude\nc1-fork": "claude\nc1" }, recent: [] })
+  await window.tabs.greet((message) => sent.push(message))
   claude.rewound = { empty: true }
   await ask(window, { type: "thread.rewind", tabId: "b", messageId: "c1-fork-u1", restoreFiles: false })
   expect(sent.findLast((message) => message.type === "session.history")).toEqual({ type: "session.history", tabId: "b", items: [] })
@@ -872,6 +874,7 @@ test("a tab that follows its thread back to another agent keeps the turn that ru
 test("a rewind the agent resumes before hides the rewound messages, and the next session resumes there until its agent goes on from it", async () => {
   const project = tempFolder("agents")
   const { window, sent, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
+  await window.tabs.greet((message) => sent.push(message))
   claude.rewound = { empty: false, resumeAt: "a0" }
   await ask(window, { type: "thread.rewind", tabId: "a", messageId: "c1-u1", restoreFiles: false })
   expect(window.store.thread("a").rewind).toEqual({ at: "a0", from: "c1-u1" })
@@ -886,6 +889,7 @@ test("a rewind the agent resumes before hides the rewound messages, and the next
 test("a rewind to the first message leaves the tab to start a new session", async () => {
   const project = tempFolder("agents")
   const { window, sent, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
+  await window.tabs.greet((message) => sent.push(message))
   claude.rewound = { empty: true }
   await ask(window, { type: "thread.rewind", tabId: "a", messageId: "c1-u1", restoreFiles: false })
   expect(window.store.thread("a").sessionId).toBeUndefined()
@@ -924,6 +928,7 @@ test("an agent that rewinds live keeps the tab's session, and its work, through 
 test("a live rewind sends the work that goes on again, right after the history", async () => {
   const project = tempFolder("live")
   const { window, sent, fake } = openWithLiveRewind({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
+  await window.tabs.greet((message) => sent.push(message))
   await send(window, "a", "Start a server")
   const tasks = [{ id: "b1", label: "npm run dev", startedAt: 5 }]
   fake.sessions[0]!.emit({ kind: "background", tasks })
@@ -4185,6 +4190,7 @@ test("mirror-backed rename updates tab title, LoopStore, and threads.list withou
 test("mirror-backed rewind truncates LoopStore, replays context cleanly across restart without handoff divider, and clears on turn 1 rewind", async () => {
   const project = tempFolder("agy-rewind")
   const firstRun = openWithMirrorAgents({ tabs: [agyTab("a", project)], threads: {}, recent: [] })
+  await firstRun.window.tabs.greet((message) => firstRun.sent.push(message))
 
   await send(firstRun.window, "a", "Turn one ask")
   firstRun.antigravity.sessions[0]!.emit({ kind: "item", item: { type: "text", id: "a1", text: "Turn one answer", done: true } })
@@ -4917,6 +4923,7 @@ test("a rewind of a shared thread ends its one session, and shows in both tabs",
     process.env.COMET_HOME = tempFolder("home")
     const project = tempFolder("shared-rewind")
     const { window, sent, claude } = openWithAgents({ tabs: [tab("a", project), tab("b", project)], threads: {}, recent: [] })
+    await window.tabs.greet((message) => sent.push(message))
     await send(window, "a", "Go")
     claude.sessions[0]!.finish()
     await settled(window, "a")

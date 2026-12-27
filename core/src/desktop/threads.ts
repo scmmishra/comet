@@ -15,6 +15,8 @@ import type { Tabs } from "./tabs"
 import type { Transcripts } from "./transcripts"
 import type { Turns } from "./turns"
 
+// The Mac names a tab after its first message only while the tab has this title (`NEW_TAB_TITLE` in `native/src/workspace.rs`).
+const NEW_THREAD_TITLE = "New thread"
 const memo = <K, V>(fn: (k: K) => V) => { const c = new Map<K, V>(); return (k: K) => (c.has(k) ? c.get(k)! : (c.set(k, fn(k)), c.get(k)!)) }
 const listed = (files: readonly string[]) => {
   const named = files.slice(0, 3), rest = files.length - named.length
@@ -39,7 +41,7 @@ export class Threads {
   }
   constructor(
     private readonly store: Store, private readonly sessions: Sessions, private readonly turns: Turns,
-    private readonly transcripts: Transcripts, private readonly tabs: Pick<Tabs, "resumed">, private readonly hooks: Pick<SessionHooks, "broadcast" | "agents" | "delegations" | "stale">,
+    private readonly transcripts: Transcripts, private readonly tabs: Pick<Tabs, "resumed" | "reload">, private readonly hooks: Pick<SessionHooks, "broadcast" | "agents" | "delegations" | "stale">,
   ) {}
 
   /** Takes the tabs off the thread they show. A plugin's thread passes its key and the user's queued messages on to the next. */
@@ -57,13 +59,17 @@ export class Threads {
     requireFeature(agent, "rename", "rename a thread")
     if (agent.threads.rename && row.nativeSessionId) await agent.threads.rename(project, row.nativeSessionId, name)
     this.store.loopStore.updateThreadById(row.id, { title: name })
-    for (const { id } of this.store.tabsShowing(row.id)) { this.store.patchTab(id, { title: name }); this.hooks.broadcast({ type: "tab.title", tabId: id, title: name }) }
+    this.retitle(this.store.tabsShowing(row.id).map((t) => t.id), name)
     this.listsStale(project)
+  }
+  private retitle(tabIds: readonly string[], title: string) {
+    for (const tabId of tabIds) { this.store.patchTab(tabId, { title }); this.hooks.broadcast({ type: "tab.title", tabId, title }) }
   }
   private async delete(tabId: string) {
     const { agent, project, row } = this.started(tabId)
     requireFeature(agent, "delete", "delete a thread")
-    this.startOver([tabId, ...this.store.tabsShowing(row.id).flatMap((t) => (t.id === tabId ? [] : [t.id]))])
+    const tabIds = [tabId, ...this.store.tabsShowing(row.id).flatMap((t) => (t.id === tabId ? [] : [t.id]))] as const
+    this.startOver(tabIds); this.retitle(tabIds, NEW_THREAD_TITLE)
     await this.deleteWithTasks({ ...row, agent: agent.id, project })
   }
   // An agent refuses to delete a session it no longer has, and a slow one may never answer. Neither must keep the thread, so the rows go first.
@@ -194,11 +200,7 @@ export class Threads {
       for (const { id } of tabs) this.store.bindThread(id, next)
     } else this.store.updateThread(tabId, { threadStart, turnFrom: undefined, turnTo, rewind: rewound.resumeAt ? { at: rewound.resumeAt, from: messageId } : undefined, context: undefined })
     reply({ type: "thread.rewound", tabId, messageId })
-    for (const { id } of tabs) {
-      if (!this.store.findTab(id)) continue
-      this.hooks.broadcast(this.transcripts.message(id, await this.transcripts.read(id)))
-      this.sessions.catchUp(id, this.hooks.broadcast)
-    }
+    for (const { id } of tabs) if (this.store.findTab(id)) await this.tabs.reload(id, this.hooks.broadcast)
     return mirrorRewind ? { row, emptied: rewound.empty } : undefined
   }
 

@@ -60,7 +60,8 @@ public enum Attention: Sendable, Equatable {
     case unread
 }
 
-public struct ReopenedTab: Sendable, Equatable {
+// A tab the store opened for the user, such as a fork. The app goes to it.
+public struct OpenedTab: Sendable, Equatable {
     public let id: UUID
     public let tabId: String
 
@@ -167,6 +168,8 @@ public struct TabSessionState: Sendable, Equatable {
     public var unread: Bool = false
     public var history: History = .notLoaded
     public var historyError: String?
+    // The thread this one is a fork of.
+    public var forkedFrom: String?
     // What the phone sends back for the items the Mac holds above these. Nil once the thread is whole.
     public var older: String?
     // The page asked for and not yet answered. A page that answers anything else is stale.
@@ -292,6 +295,16 @@ public struct TabSessionState: Sendable, Equatable {
         "Background · \(background.count) running"
     }
 
+    // Demo mode's own rewind and fork.
+    mutating func cut(from id: String) {
+        items = Array(items.prefix { $0.id != id })
+        rows = rows.map { Array($0.prefix { $0.id != id }) }
+    }
+
+    func userMessage(after id: String) -> String? {
+        items.drop { $0.id != id }.dropFirst().first { if case .user = $0 { true } else { false } }?.id
+    }
+
     mutating func apply(subagentEvent event: ThreadEvent) {
         switch event {
         case .subagent(let subagent):
@@ -399,7 +412,7 @@ public final class CometStore {
 
     public let credentials: CredentialStoring
     public let assets = AssetStore()
-    public private(set) var lastReopened: ReopenedTab?
+    public private(set) var lastOpened: OpenedTab?
     private var transport: RemoteConnection?
     // The thread on the phone's screen.
     private var viewedTabId: String?
@@ -432,6 +445,8 @@ public final class CometStore {
     // A past thread opened in a tab, until its history comes. A nil `reqId` is not sent on this connection yet.
     // `bound` says the core's `thread.session` named the thread, so the resume reached the core.
     private var resumes: [String: (agent: AgentId, threadId: String, reqId: String?, bound: Bool)] = [:]
+    // The messages rewinds were asked to, until the core says it rewound. It can refuse.
+    private var askedRewinds: [(tabId: String, messageId: String, text: String, images: [ImageAttachment])] = []
     private var demoPastThreads: [String: [ThreadSummary]] = [:]
     private var demoPastThreadsAnswer: DemoPastThreads = .listed
     // Tests read the messages the store sends here, in order, instead of over a connection.
@@ -744,7 +759,7 @@ public final class CometStore {
 
     public func leaveTab() {
         viewedTabId = nil
-        lastReopened = nil
+        lastOpened = nil
     }
 
     // MARK: - New Thread
@@ -930,6 +945,7 @@ public final class CometStore {
             resumes.removeValue(forKey: id)
             reviewScopes.removeValue(forKey: id)
         }
+        askedRewinds.removeAll { ids.contains($0.tabId) }
         outboundSends.removeTabs(ids)
         watchedReviews = watchedReviews.filter { !ids.contains($0.value.tabId) }
         pruneQuestionDrafts()
@@ -955,6 +971,10 @@ public final class CometStore {
         let images = draft.images.map(\.attachment)
         guard checkImageBudget(images) else { return }
         drafts[tabId] = nil
+        if !draft.isBlank, let index = tabs.firstIndex(where: { $0.id == tabId }), NewThreadDraft.isUntitled(tabs[index].title) {
+            tabs[index].title = NewThreadDraft.title(for: draft.text)
+            if !demoMode { saveTabs() }
+        }
         sendMessage(tabId: tabId, text: draft.text, images: images, followUp: followUp)
     }
 
@@ -1237,6 +1257,96 @@ public final class CometStore {
             return
         }
         sendOutbound { try OutboundMessage.threadClear(tabId: tabId) }
+    }
+
+    // MARK: - Thread Actions
+
+    // Nil until the thread has a session.
+    public func threadActions(for tab: TabInfo) -> ThreadActions? {
+        tabSessions[tab.id].map { ThreadActions(sessionId: $0.sessionId, agent: agent(tab.agent)) }
+    }
+
+    public func messageActions(tabId: String, messageId: String) -> MessageActions? {
+        guard tabSessions[tabId] != nil, let tab = tabs.first(where: { $0.id == tabId }) else { return nil }
+        return session(for: tabId).messageActions(messageId, agent: agent(tab.agent))
+    }
+
+    public func rewindQuestion(tabId: String, messageId: String) -> RewindQuestion? {
+        guard let tab = tabs.first(where: { $0.id == tabId }) else { return nil }
+        return session(for: tabId).rewindQuestion(messageId, agent: agent(tab.agent), name: agentName(tab.agent), inGitRepo: spaces[tab.project] != nil)
+    }
+
+    public func renameThread(tabId: String, title: String) {
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        if demoMode { return handleIncoming(.tabTitle(tabId: tabId, title: name)) }
+        ask { try OutboundMessage.threadRename(tabId: tabId, title: name) }
+    }
+
+    public func forkThread(tabId: String, from messageId: String? = nil) {
+        if demoMode { return forkDemoThread(tabId: tabId, from: messageId) }
+        ask { try OutboundMessage.threadFork(tabId: tabId, messageId: messageId) }
+    }
+
+    public func rewindThread(tabId: String, to messageId: String, restoreFiles: Bool) {
+        let message = session(for: tabId).items.first { $0.id == messageId }
+        guard case .user(_, let text, let images, _, _, _, _) = message else { return }
+        if !demoMode {
+            guard ask({ try OutboundMessage.threadRewind(tabId: tabId, messageId: messageId, restoreFiles: restoreFiles) }) else { return }
+        }
+        askedRewinds.removeAll { $0.tabId == tabId && $0.messageId == messageId }
+        askedRewinds.append((tabId, messageId, text, images))
+        if demoMode {
+            handleIncoming(.threadRewound(tabId: tabId, messageId: messageId))
+            sessions.mutate(tabId) { $0.cut(from: messageId) }
+        }
+    }
+
+    // The tab stays, as on the Mac. The core empties it and gives it the name of a new one.
+    public func deleteThread(tabId: String) {
+        if demoMode {
+            tabSessions[tabId] = nil
+            handleIncoming(.sessionHistory(tabId: tabId, items: [], context: nil, rows: nil))
+            return handleIncoming(.tabTitle(tabId: tabId, title: NewThreadDraft.untitled))
+        }
+        ask { try OutboundMessage.threadDelete(tabId: tabId) }
+    }
+
+    @discardableResult
+    private func ask(_ message: @escaping () throws -> String) -> Bool {
+        guard connectionState.isConnected else {
+            report(Self.unreachable)
+            return false
+        }
+        return sendOutbound(message)
+    }
+
+    private func forkDemoThread(tabId: String, from messageId: String?) {
+        guard let source = tabs.first(where: { $0.id == tabId }), let running = tabSessions[tabId] else { return }
+        let id = "demo-fork-\(UUID().uuidString.prefix(8))"
+        handleIncoming(.threadForked(tabId: tabId, agent: source.agent, threadId: id, title: "\(source.title) (fork)", project: nil))
+        guard let fork = lastOpened?.tabId else { return }
+        var copy = session(for: tabId)
+        if let messageId, let next = copy.userMessage(after: messageId) { copy.cut(from: next) }
+        copy.forkedFrom = running.sessionId
+        sessions[fork] = copy
+        demoPastThreads[source.project, default: []].append(ThreadSummary(id: running.sessionId, agent: source.agent, title: source.title, updatedAt: 0, project: source.project))
+        loadPastThreads(project: source.project)
+    }
+
+    // The list of the thread's project, which the core also sends after a thread changes. Nil while no list holds it.
+    public func forkSource(of tab: TabInfo) -> ThreadSummary? {
+        guard let id = session(for: tab.id).forkedFrom else { return nil }
+        return pastThreadLists[tab.project]?.threads.first { $0.id == id && $0.agent == tab.agent }
+    }
+
+    public func openForkSource(of tab: TabInfo) {
+        if let source = forkSource(of: tab), let opened = openPastThread(source) { lastOpened = OpenedTab(tabId: opened) }
+    }
+
+    public func loadForkSource(of tab: TabInfo) {
+        guard session(for: tab.id).forkedFrom != nil, forkSource(of: tab) == nil, pastThreadLists[tab.project]?.phase != .loading else { return }
+        loadPastThreads(project: tab.project)
     }
 
     public func answerPermission(tabId: String, requestId: String, answer: PermissionAnswer) {
@@ -1712,6 +1822,10 @@ public final class CometStore {
     // Returns the tab at once. Its history comes in pages, as an open thread's does, and a failed resume shows the
     // thread's error with Retry. The Mac's front tab stays as it is. With no connection it opens nothing and says so.
     public func openPastThread(_ thread: ThreadSummary) -> String? {
+        open(thread, at: tabs.endIndex)
+    }
+
+    private func open(_ thread: ThreadSummary, at index: Int) -> String? {
         if let open = tab(running: thread) { return open.id }
         guard connectionState.isConnected else {
             report(Self.unreachable)
@@ -1728,7 +1842,7 @@ public final class CometStore {
             fast: choice.fast,
             permissionMode: choice.permissionMode
         )
-        tabs.append(tab)
+        tabs.insert(tab, at: index)
         tabSessions[tab.id] = (thread.id, thread.agent)
         if demoMode {
             sessions[tab.id] = DemoFixture.pastSession(thread)
@@ -1871,6 +1985,7 @@ public final class CometStore {
         demoPastThreads = demo.pastThreads
         demoPastThreadsAnswer = pastThreads
         macHome = demo.home
+        for tab in tabs where !NewThreadDraft.isUntitled(tab.title) { tabSessions[tab.id] = ("demo-\(tab.id)", nil) }
         if plugins {
             PluginDemoFixture.populate(into: self, project: demo.recentProjects.dropFirst().first ?? demo.recentProjects.first ?? "", now: Date())
         }
@@ -1904,6 +2019,7 @@ public final class CometStore {
             let ids = Set(nextTabs.map(\.id))
             tabSessions = tabSessions.filter { ids.contains($0.key) }
             resumes = resumes.filter { ids.contains($0.key) }
+            askedRewinds.removeAll { !ids.contains($0.tabId) }
             plugins.prune(keepingTabIds: ids)
             fetchedLayouts.formIntersection(ids)
             if drafts.keys.contains(where: { !ids.contains($0) }) {
@@ -1980,6 +2096,16 @@ public final class CometStore {
             tabSessions[tabId] = sessionId.map { ($0, agent) }
             if let resume = resumes[tabId], resume.threadId == sessionId { resumes[tabId]?.bound = true }
 
+        case .threadForked(let tabId, let agent, let threadId, let title, let project):
+            guard let source = tabs.firstIndex(where: { $0.id == tabId }) else { break }
+            let fork = ThreadSummary(id: threadId, agent: agent, title: title, updatedAt: 0, project: project ?? tabs[source].project)
+            if let opened = open(fork, at: source + 1) { lastOpened = OpenedTab(tabId: opened) }
+
+        case .threadRewound(let tabId, let messageId):
+            guard let asked = askedRewinds.first(where: { $0.tabId == tabId && $0.messageId == messageId }) else { break }
+            askedRewinds.removeAll { $0.tabId == tabId }
+            editDraft(.thread(tabId)) { $0.append(text: asked.text, images: asked.images, skills: skillNames(for: tabId)) }
+
         case .review(let tabId, let scope, let files, let rev, let unchanged, let reqId):
             guard var review = reviews[tabId], review.scope.rawValue == scope, reqId == nil || reqId == review.reqId else { break }
             if !unchanged { review.files = files }
@@ -1994,12 +2120,13 @@ public final class CometStore {
         case .filesFound(let project, let query, let paths, let reqId):
             fileSearch.take(project: project, query: query, paths: paths, reqId: reqId)
 
-        case .sessionHistory(let tabId, let items, let context, let rows, let older):
+        case .sessionHistory(let tabId, let items, let context, let rows, let older, let forkedFrom):
             sessions.mutate(tabId) { s in
                 s.forgetWork()
                 s.take(history: items, older: older)
                 s.rows = rows
                 s.context = context
+                s.forkedFrom = forkedFrom
                 s.history = .loaded
                 s.historyError = nil
                 s.olderRequest = nil
@@ -2070,7 +2197,7 @@ public final class CometStore {
                 requestLayoutIfNeeded(tab.id)
                 requestProjectPluginsIfNeeded(tab.project)
             }
-            lastReopened = ReopenedTab(tabId: tab.id)
+            lastOpened = OpenedTab(tabId: tab.id)
 
         case .tabMode(let tabId, let mode):
             if let idx = tabs.firstIndex(where: { $0.id == tabId }) {
@@ -2453,6 +2580,7 @@ public final class CometStore {
         pastThreadLists = [:]
         pastThreadRequests = [:]
         tabSessions = [:]
+        askedRewinds = []
         resumes = [:]
         fetchedSpaces = []
         plugins.clear()
@@ -2461,6 +2589,6 @@ public final class CometStore {
         fetchedProjectPlugins = []
         lastPluginVisible = nil
         viewedTabId = nil
-        lastReopened = nil
+        lastOpened = nil
     }
 }

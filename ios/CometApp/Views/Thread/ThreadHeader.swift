@@ -22,10 +22,14 @@ struct ThreadHeader: View {
     let needYou: String?
     let attention: Attention?
     let canStop: Bool
+    // Nil until the thread has a session to act on.
+    let actions: ThreadActions?
     let leading: Leading
     // The wide layout's header has the Space button beside ⋯, lit while Space details show. Nil keeps the phone's.
     var spaceShown: Bool? = nil
     let onDetails: () -> Void
+    let onAsk: (ThreadDialog) -> Void
+    let onFork: () -> Void
     let onStop: () -> Void
     let onClear: () -> Void
 
@@ -113,8 +117,8 @@ struct ThreadHeader: View {
 
     private func menu(width: CGFloat, height: CGFloat) -> some View {
         ThreadActionsMenu(
-            detailsTitle: spaceShown == nil ? "Project Details" : "Space Details", canStop: canStop, width: width, height: height,
-            onDetails: onDetails, onStop: onStop, onClear: onClear
+            detailsTitle: spaceShown == nil ? "Project Details" : "Space Details", canStop: canStop, actions: actions, width: width, height: height,
+            onDetails: onDetails, onAsk: onAsk, onFork: onFork, onStop: onStop, onClear: onClear
         )
         .equatable()
     }
@@ -142,24 +146,40 @@ struct ThreadHeader: View {
 private struct ThreadActionsMenu: View, Equatable {
     let detailsTitle: String
     let canStop: Bool
+    let actions: ThreadActions?
     let width: CGFloat
     let height: CGFloat
     let onDetails: () -> Void
+    let onAsk: (ThreadDialog) -> Void
+    let onFork: () -> Void
     let onStop: () -> Void
     let onClear: () -> Void
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
-        a.detailsTitle == b.detailsTitle && a.canStop == b.canStop && a.width == b.width && a.height == b.height
+        a.detailsTitle == b.detailsTitle && a.canStop == b.canStop && a.actions == b.actions && a.width == b.width && a.height == b.height
     }
 
     var body: some View {
         Menu {
             Button(detailsTitle, systemImage: "info.circle", action: onDetails)
+            if let actions {
+                Divider()
+                if actions.rename {
+                    Button("Rename", systemImage: "pencil") { onAsk(.rename) }
+                }
+                if actions.fork {
+                    Button("Fork", systemImage: "arrow.triangle.branch", action: onFork)
+                }
+                Button("Copy Session ID", systemImage: "doc.on.doc") { UIPasteboard.general.string = actions.sessionId }
+            }
             Divider()
             if canStop {
                 Button("Stop Agent", systemImage: "stop.circle", role: .destructive, action: onStop)
             }
-            Button("Clear Thread", systemImage: "trash", role: .destructive, action: onClear)
+            Button("Clear Thread", systemImage: "eraser", role: .destructive, action: onClear)
+            if actions?.delete == true {
+                Button("Delete", systemImage: "trash", role: .destructive) { onAsk(.delete) }
+            }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 19, weight: .medium))

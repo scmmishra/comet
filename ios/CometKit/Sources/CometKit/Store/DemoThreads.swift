@@ -485,8 +485,8 @@ extension DemoFixture {
             }
         }
         return [
-            AgentInfo(id: .claude, name: "Claude Code", state: "ready", models: claude, features: ["steer", "slash-commands", "background-wake"]),
-            AgentInfo(id: .codex, name: "Codex", state: "ready", models: codex, features: ["steer", "slash-commands"]),
+            AgentInfo(id: .claude, name: "Claude Code", state: "ready", models: claude, features: ["steer", "rewind", "restore-files", "native-restore-files", "fork", "rename", "delete", "slash-commands", "background-wake"]),
+            AgentInfo(id: .codex, name: "Codex", state: "ready", models: codex, features: ["steer", "rewind", "live-rewind", "restore-files", "fork", "rename", "delete", "slash-commands"]),
             AgentInfo(id: .antigravity, name: "Antigravity", state: "signed-out", problem: "Sign in to Antigravity in Comet on your Mac to use it here.", models: [], features: []),
         ]
     }
