@@ -393,6 +393,7 @@ public final class CometStore {
     // The server the form shows. Nil while no form is open.
     public var mcpDraft: McpServerDraft?
     public internal(set) var mcpSignIn: McpSignIn?
+    public internal(set) var skillLibrary = ManagedList<SkillListing>()
     public private(set) var reviews: [String: ReviewState] = [:]
     public private(set) var reviewScopes: [String: ReviewScope] = [:]
     // Comments on lines of a review, by tab, until the next message takes them.
@@ -2107,6 +2108,7 @@ public final class CometStore {
         agents = demo.agents
         settings = demo.settings
         mcpServers.take(DemoSettings.mcpServers)
+        skillLibrary.take(DemoSettings.skills)
         projectSkills = demo.skills
         projectCommands = demo.commands
         demoReviews = demo.reviews
@@ -2417,6 +2419,9 @@ public final class CometStore {
 
         case .mcpServers(let servers, let problem):
             takeMcpServers(servers, problem: problem)
+
+        case .skills(let skills, let problem):
+            take(\.skillLibrary, skills, problem: problem)
 
         case .mcpServerSaved(let error, let reqId):
             mcpServerSaved(error: error, reqId: reqId)

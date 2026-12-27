@@ -21,6 +21,15 @@ enum DemoSettings {
     ]
     """)
 
+    static let skills: [SkillListing] = decode("""
+    [
+      {"name": "animate", "description": "Build an animation from scratch", "source": "emilkowalski/skills", "path": "/skills/animate", "agents": ["claude", "codex", "antigravity"]},
+      {"name": "apple-design", "description": "Apple’s approach to interface design and fluid motion, for the web and for native apps", "source": "emilkowalski/skills", "path": "/skills/apple-design", "agents": ["claude"]},
+      {"name": "humanizer", "description": "Rewrite text so it reads like the writer", "source": "blader/humanizer", "path": "/skills/humanizer", "agents": ["claude", "codex"]},
+      {"name": "ship", "description": "Commit, push and open a pull request", "path": "/skills/ship", "agents": ["claude"]}
+    ]
+    """)
+
     private static func decode<T: Decodable>(_ json: String) -> [T] {
         do { return try JSONDecoder().decode([T].self, from: Data(json.utf8)) } catch { preconditionFailure("The demo settings do not decode: \(error)") }
     }

@@ -8,6 +8,7 @@ enum SettingsPage: Hashable {
     case project(String)
     case mcpServers
     case mcpServer(String)
+    case skills
     case appearance
     case dock
     case usage
@@ -57,6 +58,9 @@ struct SettingsSheet: View {
                             }
                             NavigationLink(value: SettingsPage.mcpServers) {
                                 IconRowLabel(systemImage: "server.rack", tint: Color(hex: 0x2E9E6A), title: "MCP Servers")
+                            }
+                            NavigationLink(value: SettingsPage.skills) {
+                                IconRowLabel(systemImage: "graduationcap", tint: Color(hex: 0x7C3AED), title: "Skills")
                             }
                         }
                     }
@@ -114,6 +118,8 @@ struct SettingsSheet: View {
                     McpServersView(store: store)
                 case .mcpServer(let name):
                     McpServerView(store: store, name: name)
+                case .skills:
+                    SkillsView(store: store)
                 case .appearance:
                     AppearanceView(appearance: $appearance)
                 case .dock:
