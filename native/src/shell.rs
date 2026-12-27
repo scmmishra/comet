@@ -637,6 +637,17 @@ impl Comet {
 pub mod commands {
     use super::*;
 
+    /// The shortcuts both the menu bar and ⌘K name.
+    pub mod keys {
+        pub const NEW_SESSION: &str = "cmd+t";
+        pub const OPEN_FOLDER: &str = "cmd+o";
+        pub const REOPEN_TAB: &str = "cmd+shift+t";
+        pub const TERMINAL: &str = "ctrl+`";
+        pub const TOGGLE_PANEL: &str = "cmd+\\";
+        pub const SEARCH_THREADS: &str = "cmd+shift+o";
+        pub const SEARCH_FILES: &str = "cmd+p";
+    }
+
     pub fn new_session(s: &mut Comet, tx: &mut Tx) {
         s.new_session(Place::End, tx);
     }

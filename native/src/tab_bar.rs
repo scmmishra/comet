@@ -99,6 +99,7 @@ pub fn tab_bar(s: &Comet, k: &Kit) -> El {
             .font(crate::theme::text(12.0))
             .color(if active { k.c.text_base } else { k.c.text_faint })
             .truncate_fade_width(TITLE_FADE / 12.0)
+            .help_when_truncated(tab.title.clone())
             .grow(1.0)
             .min_w(0.0);
         let body = row()
@@ -355,5 +356,19 @@ mod tests {
         rt.pointer_up(x, y);
         settle(&mut rt);
         assert!(!rt.state.tab_bar.pressed);
+    }
+
+    #[test]
+    fn only_a_title_that_is_cut_off_has_a_tooltip_with_all_of_it() {
+        let long = "Keep the login error after a retry on a slow connection";
+        let mut rt = window();
+        rt.update(|s, _| s.edit(|w| {
+            w.change_tab("t", |t| t.title = long.into());
+            w.change_tab("u", |t| t.title = "Short".into());
+        }));
+        settle(&mut rt);
+        let help = |title: &str| rt.elements().into_iter().find(|e| e.path.contains("/tabs/") && e.text.as_deref() == Some(title)).unwrap_or_else(|| panic!("{title} shows")).help;
+        assert_eq!(help(long).as_deref(), Some(long));
+        assert_eq!(help("Short"), None);
     }
 }

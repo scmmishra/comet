@@ -588,6 +588,7 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, win
         .variant(IconButtonVariant::Ghost)
         .control_size(ControlSize::Large)
         .label("Add images")
+        .help("Add images")
         .on_press(|s: &mut Comet, tx: &mut rune::Tx| {
             if s.refuses_images() {
                 return;
@@ -1116,7 +1117,7 @@ fn send_button(s: &Comet, tab: &str, empty: bool, k: &Kit) -> El {
     };
     if empty && s.can_stop(tab) {
         let tab = tab.to_owned();
-        return round(IconButton::new(&ic::STOP).variant(IconButtonVariant::Contrast).label("Stop").on_press(move |s: &mut Comet, tx: &mut rune::Tx| {
+        return round(IconButton::new(&ic::STOP).variant(IconButtonVariant::Contrast).label("Stop").help("Stop. Pressing Esc twice does it too.").on_press(move |s: &mut Comet, tx: &mut rune::Tx| {
             if !s.drafts.send_clicked_at.is_some_and(|at| tx.clock() - at < STOP_AFTER_SEND) {
                 s.interrupt(&tab);
             }
@@ -1124,7 +1125,7 @@ fn send_button(s: &Comet, tab: &str, empty: bool, k: &Kit) -> El {
         })).key("stop");
     }
     if !s.busy(tab) {
-        return round(IconButton::new(&ic::ARROW_UP).variant(IconButtonVariant::Submit).label("Send").disabled(empty).on_press(send)).key("send");
+        return round(IconButton::new(&ic::ARROW_UP).variant(IconButtonVariant::Submit).label("Send").help("Send ↵").disabled(empty).on_press(send)).key("send");
     }
     let follow = s.follow_up(false);
     round(
@@ -2055,5 +2056,17 @@ mod tests {
         let sends = sent(&rt, "session.send");
         assert_eq!(sends.len(), 1);
         assert_eq!(sends[0]["text"], "hello にほん");
+    }
+
+    #[test]
+    fn add_images_send_and_stop_have_tooltips() {
+        use crate::keyboard::tests::{get, message, settle, window};
+        let mut rt = window();
+        let help = |rt: &rune::Runtime<Comet>, label: &str| rt.elements().into_iter().find(|e| e.role == "button" && e.label.as_deref() == Some(label)).unwrap_or_else(|| panic!("{label} shows")).help;
+        assert_eq!(help(&rt, "Add images").as_deref(), Some("Add images"));
+        assert_eq!(help(&rt, "Send").as_deref(), Some("Send ↵"));
+        get(&mut rt, message(serde_json::json!({ "type": "session.event", "tabId": "t", "event": { "kind": "status", "busy": true } })));
+        settle(&mut rt);
+        assert_eq!(help(&rt, "Stop").as_deref(), Some("Stop. Pressing Esc twice does it too."));
     }
 }

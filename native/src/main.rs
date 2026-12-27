@@ -76,7 +76,7 @@ mod workspace;
 mod worktrees;
 
 use rune::{AppSpec, MenuItem, Titlebar, Tx};
-use shell::{Comet, commands};
+use shell::{Comet, commands, commands::keys};
 
 type Command = (&'static str, &'static str, &'static str, fn(&mut Comet, &mut Tx));
 
@@ -85,18 +85,18 @@ const APP_MENU: &str = "";
 const NO_KEYS: &str = "";
 
 const COMMANDS: &[Command] = &[
-    ("New Session", "cmd+t", "File", commands::new_session),
+    ("New Session", keys::NEW_SESSION, "File", commands::new_session),
     ("New Terminal", NO_KEYS, "File", commands::new_terminal),
-    ("Open Folder…", "cmd+o", "File", commands::open_folder),
+    ("Open Folder…", keys::OPEN_FOLDER, "File", commands::open_folder),
     ("Close Tab", "cmd+w", "File", commands::close_tab),
-    ("Reopen Closed Tab", "cmd+shift+t", "File", commands::reopen_tab),
+    ("Reopen Closed Tab", keys::REOPEN_TAB, "File", commands::reopen_tab),
     ("Settings…", "cmd+,", APP_MENU, commands::settings),
     ("Stop Core", NO_KEYS, APP_MENU, commands::stop_core),
-    ("Terminal", "ctrl+`", "View", commands::terminal),
-    ("Toggle Panel", "cmd+\\", "View", commands::toggle_panel),
+    ("Terminal", keys::TERMINAL, "View", commands::terminal),
+    ("Toggle Panel", keys::TOGGLE_PANEL, "View", commands::toggle_panel),
     ("Command Palette…", "cmd+k", "View", commands::palette),
-    ("Search Threads…", "cmd+shift+o", "View", commands::search_threads),
-    ("Search Files…", "cmd+p", "View", commands::search_files),
+    ("Search Threads…", keys::SEARCH_THREADS, "View", commands::search_threads),
+    ("Search Files…", keys::SEARCH_FILES, "View", commands::search_files),
 ];
 
 fn main() {
@@ -161,10 +161,10 @@ fn main() {
     if let Some(placement) = placement {
         app = app.window_placement(placement);
     }
-    for &(title, keys, menu, action) in COMMANDS {
+    for &(title, shortcut, menu, action) in COMMANDS {
         let mut item = MenuItem::new(title, action);
-        if keys != NO_KEYS {
-            item = item.key_equivalent(keys.parse().expect("a shortcut"));
+        if shortcut != NO_KEYS {
+            item = item.key_equivalent(shortcut.parse().expect("a shortcut"));
         }
         app = app.menu_item(if menu == APP_MENU { item } else { item.menu(menu) });
     }
