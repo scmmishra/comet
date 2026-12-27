@@ -106,6 +106,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - A Claude thread you rewound keeps the turns you send after the rewind. Before, if no tab showed the thread as the next turn ended, or Claude Code exited in that turn, your following message went back to the rewind and the agent forgot what came after it.
 - On the Mac, the tooltip of the panel button shows its shortcut, ⌘\\, with one backslash.
 - On the Mac, a long answer to a question wraps onto more lines. Before, it ran under its number and was cut off.
+- On the Mac, the number beside an answer to a question now picks it. While you type in a text box, hold Control and press the number, so a plain number still types. The label beside each answer shows the keys that work.
 
 ## 0.7.1
 

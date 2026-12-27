@@ -271,6 +271,21 @@ impl Comet {
         }
     }
 
+    /// The number that picks the option at `index`. The panel shows it, and the keyboard asks for it.
+    fn option_number(&self, request: &str, index: usize) -> Option<String> {
+        let open = !self.drafts.folded.contains(request) && !self.drafts.answers.sent(request);
+        (open && index < NUMBERED_OPTIONS).then(|| (index + 1).to_string())
+    }
+
+    pub fn pick_number(&mut self, number: &str) -> bool {
+        let Some(tab) = self.workspace.active.clone() else { return false };
+        let Some((request, questions)) = self.question(&tab) else { return false };
+        let Some(current) = questions.get(self.drafts.questions.get(&request).map_or(0, |draft| draft.index)) else { return false };
+        let Some(at) = (0..current.options.len()).find(|&i| self.option_number(&request, i).as_deref() == Some(number)) else { return false };
+        self.pick(&tab, &request, &current.options[at].label);
+        true
+    }
+
     fn submit(&mut self, alternate: bool) {
         let Some(tab) = self.workspace.active.clone() else { return };
         if let Some((request, questions)) = self.question(&tab).filter(|(request, _)| self.drafts.answers.in_field(request)) {
@@ -870,6 +885,7 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
     let body = (!folded).then(|| {
         let options = current.options.iter().enumerate().map(|(i, option)| {
             let picked = questions::is_picked(current, &draft, &option.label);
+            let keys = s.option_number(request, i).and_then(|number| s.answer_keys(number));
             let (tab, request, label) = (tab.to_owned(), request.to_owned(), option.label.clone());
             row()
                 .key(format!("option-{i}"))
@@ -891,7 +907,7 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
                         .child(text(option.label.clone()).font(crate::theme::medium(13.0)).color(if picked { k.c.text_base } else { k.c.text_muted }).wrap_anywhere())
                         .children(option.description.clone().map(|d| small(d, k.c.text_faint).wrap_anywhere())),
                 )
-                .children((i < NUMBERED_OPTIONS).then(|| Keybind::new(&[(i + 1).to_string()]).build(k).mt(3.0)))
+                .children(keys.map(|keys| Keybind::new(&keys).build(k).mt(3.0)))
         });
         let own = (!s.drafts.answers.in_field(request) && !s.drafts.answers.sent(request)).then(|| {
             let (tab, request) = (tab.to_owned(), request.to_owned());
