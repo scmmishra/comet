@@ -3,14 +3,10 @@ import SwiftUI
 
 // A subagent's steps on their own screen, as the Mac app's subagent popover shows them. It has no composer.
 struct SubagentView: View {
-    private static let button: CGFloat = 44
-    private static let gap: CGFloat = 10
-
     let store: CometStore
     let tabId: String
     let subagentId: String
     let onBack: () -> Void
-    @Environment(\.wideLayout) private var wide
 
     private var tab: TabInfo? { store.tabs.first { $0.id == tabId } }
     private var subagent: Subagent? { store.session(for: tabId).subagent(subagentId) }
@@ -32,44 +28,16 @@ struct SubagentView: View {
     }
 
     private var header: some View {
-        let title = subagent?.description.oneLine ?? "Subagent"
-        let subtitle = subagent.map { "Subagent · \($0.state.label)" } ?? "Subagent"
-        return Group {
-            if wide {
-                CentredHeader(sides: Self.button + Self.gap) {
-                    GlassCircleButton(systemImage: "chevron.left", label: "Thread", action: onBack)
-                } title: {
-                    HeaderTitle(title: title, subtitle: subtitle, fills: false)
-                        .cometGlass(in: .capsule)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityAddTraits(.isHeader)
-                } trailing: {
-                    if canStop {
-                        GlassCircleButton(systemImage: "stop.fill", label: "Stop Subagent") {
-                            store.stopSubagent(tabId: tabId, id: subagentId)
-                        }
-                    }
-                }
-            } else {
-                HStack(spacing: Self.gap) {
-                    GlassCircleButton(systemImage: "chevron.left", label: "Thread", action: onBack)
-                    HeaderTitle(title: title, subtitle: subtitle, fills: true)
-                        .cometGlass(in: .capsule)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityAddTraits(.isHeader)
-                    if canStop {
-                        GlassCircleButton(systemImage: "stop.fill", label: "Stop Subagent") {
-                            store.stopSubagent(tabId: tabId, id: subagentId)
-                        }
-                    } else {
-                        Color.clear.frame(width: Self.button, height: Self.button)
-                    }
-                }
+        PushedHeader(backLabel: "Thread", onBack: onBack) { fills in
+            HeaderTitle(title: subagent?.description.oneLine ?? "Subagent", subtitle: subagent.map { "Subagent · \($0.state.label)" } ?? "Subagent", fills: fills)
+                .cometGlass(in: .capsule)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
+        } trailing: {
+            if canStop {
+                GlassCircleButton(systemImage: "stop.fill", label: "Stop Subagent") { store.stopSubagent(tabId: tabId, id: subagentId) }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 4)
-        .padding(.bottom, 8)
     }
 }
 

@@ -1,15 +1,16 @@
 import SwiftUI
 
-// The header of a screen pushed over a thread, such as its review or a subagent: back, and a title pill with no menu.
-struct PushedHeader: View {
-    private static let button: CGFloat = 44
-    private static let gap: CGFloat = 10
+// The header of a screen pushed over a thread, such as its review or a subagent: back, a title pill, and at most one
+// button. The title is told whether it fills the phone's width.
+struct PushedHeader<Title: View, Trailing: View>: View {
+    private static var button: CGFloat { 44 }
+    private static var gap: CGFloat { 10 }
 
     @Environment(\.wideLayout) private var wide
-    let title: String
-    let subtitle: String
     let backLabel: String
     let onBack: () -> Void
+    @ViewBuilder let title: (_ fills: Bool) -> Title
+    @ViewBuilder let trailing: Trailing
 
     var body: some View {
         Group {
@@ -17,16 +18,16 @@ struct PushedHeader: View {
                 CentredHeader(sides: Self.button + Self.gap) {
                     back
                 } title: {
-                    heading(fills: false)
+                    title(false)
                 } trailing: {
-                    EmptyView()
+                    trailing
                 }
             } else {
                 HStack(spacing: Self.gap) {
                     back
-                    heading(fills: true)
-                    // Keeps the title centred, where the thread has its menu.
-                    Color.clear.frame(width: Self.button, height: Self.button)
+                    title(true)
+                    // Keeps the title centred with no button.
+                    ZStack { trailing }.frame(width: Self.button, height: Self.button)
                 }
             }
         }
@@ -37,12 +38,5 @@ struct PushedHeader: View {
 
     private var back: some View {
         GlassCircleButton(systemImage: "chevron.left", label: backLabel, action: onBack)
-    }
-
-    private func heading(fills: Bool) -> some View {
-        HeaderTitle(title: title, subtitle: subtitle, fills: fills)
-            .cometGlass(in: .capsule)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
     }
 }

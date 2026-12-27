@@ -7,8 +7,6 @@ struct ReviewView: View {
     private static let railWidth: CGFloat = 280
     private static let wideInset: CGFloat = 28
     private static let wideBottom: CGFloat = 24
-    private static let headerButton: CGFloat = 44
-    private static let headerGap: CGFloat = 10
 
     @Bindable var store: CometStore
     let tabId: String
@@ -62,7 +60,7 @@ struct ReviewView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(CometTheme.ground.ignoresSafeArea())
         .safeAreaBar(edge: .top, spacing: 0) {
-            header
+            PushedHeader(backLabel: "Thread", onBack: onBack, title: scopeMenu) {}
                 .background { GroundFade(edge: .top) }
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -196,29 +194,6 @@ struct ReviewView: View {
             }
             list(files)
         }
-    }
-
-    private var header: some View {
-        Group {
-            if wide {
-                CentredHeader(sides: Self.headerButton + Self.headerGap) {
-                    GlassCircleButton(systemImage: "chevron.left", label: "Thread", action: onBack)
-                } title: {
-                    scopeMenu(fills: false)
-                } trailing: {
-                    EmptyView()
-                }
-            } else {
-                HStack(spacing: Self.headerGap) {
-                    GlassCircleButton(systemImage: "chevron.left", label: "Thread", action: onBack)
-                    scopeMenu(fills: true)
-                    Color.clear.frame(width: Self.headerButton, height: Self.headerButton)
-                }
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.top, 4)
-        .padding(.bottom, 8)
     }
 
     private func scopeMenu(fills: Bool) -> some View {
