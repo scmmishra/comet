@@ -145,6 +145,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - An Antigravity tab closes its process after 20 minutes without work, as a Claude Code tab does, and frees its memory. Your next message starts it again and goes on in the same conversation. Comet keeps the process while a turn, a subagent or a command in the background still runs.
 - The Mac and the iPhone and iPad apps now use the same names. Settings → Providers is now Settings → Agents. What you start, rename and delete is a thread, not a session. The project's commands are Commands, not Scripts, on iPhone and iPad too.
 - On the Mac, a Review or a file that could not load says why in its pane, with a Retry button. Before, the pane said “Loading changes…” or “Reading the file…” forever.
+- On the Mac, Settings works again after the connection to Comet's core drops while it installs or saves something. What you typed stays, so you can send it again. Before, its buttons could stay off.
 
 ## 0.7.1
 

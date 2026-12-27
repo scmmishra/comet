@@ -48,6 +48,15 @@ struct Form {
     error: Option<String>,
 }
 
+impl McpPage {
+    pub fn forget_asked(&mut self) {
+        self.job = None;
+        if let Some(form) = &mut self.form {
+            form.saving = false;
+        }
+    }
+}
+
 impl Comet {
     pub fn take_mcp_servers(&mut self, servers: Vec<McpServerListing>, problem: Option<String>, tx: Option<&mut Tx>) {
         let page = &mut self.settings.mcp;

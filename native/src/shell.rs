@@ -213,15 +213,11 @@ impl Comet {
         self.worktrees.forget_moves();
         self.plugins.forget_asked();
         self.forget_subagent_load();
-        self.resync_settings();
         self.start.forget_read();
         self.resync_folder_picker();
         self.sync_panel();
         self.sync_start();
-        self.settings.devices.state = None;
-        if self.workspace.settings_page.as_deref() == Some("devices") {
-            self.tell(ClientMessage::DevicesGet);
-        }
+        self.resync_settings();
         self.tell(ClientMessage::AgentsGet);
     }
 
