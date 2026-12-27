@@ -12,6 +12,7 @@ import { questionKey } from "../engine/requests"
 import { notReady, resolveRunAgent } from "../engine/run"
 import type { MirroredThreadMeta } from "../engine/store"
 import { SubagentTracker } from "../engine/subagents"
+import { isInside } from "../platform/checkouts"
 import { errorMessage } from "../platform/errors"
 import { readAnswer, readBackgroundWait, readCancel, readDelegate, readRead, readSend, readStatus, readSubmit, readWait, type DelegateInput, type ReadInput } from "./input"
 import { newsAbout, pointerNews, questionNews, reportNews, stopNews, type TaskNews } from "./news"
@@ -98,6 +99,14 @@ export class Delegations {
 
   /** Closes every live task under a thread, at any depth. A thread that is deleted takes them with it. */
   closeUnder(threadId: string) { for (const { id } of this.agents.store.tasksUnder(threadId)) this.live.get(id)?.close() }
+
+  /** The tasks that work in a folder now, each with the thread at the top of its tree. One whose run has ended stays live for a while, or while a command it left runs, and does not count. */
+  workingIn(folder: string): { readonly title: string; readonly threadId: string }[] {
+    const { store } = this.agents, topOf = (id: string): string => { const above = store.getThreadById(id)?.parentThreadId; return above ? topOf(above) : id }
+    return this.liveIn(folder).filter((t) => t.running).map(({ id }) => ({ title: store.getThreadById(id)?.title ?? id, threadId: topOf(id) }))
+  }
+  closeIn(folder: string) { for (const t of this.liveIn(folder)) t.close() }
+  private liveIn(folder: string) { return [...this.live.values()].filter((t) => isInside(folder, t.project)) }
 
   private answer(thread: ThreadTasks, name: string, input: Record<string, unknown>, signal: AbortSignal): unknown {
     switch (name) {

@@ -1,7 +1,7 @@
 import { basename, relative, resolve } from "node:path"
 import { REVIEW_SCOPES, type FileChange, type ReviewScope } from "@comet/protocol"
 import { openableFile } from "../engine/project/files"
-import { checkoutRoot } from "../engine/git/worktrees"
+import { checkoutRoot } from "../platform/checkouts"
 import type { CometTool, ToolGroup } from "../engine/mcp/tool"
 
 const DEFAULT_SCOPE: ReviewScope = "git"

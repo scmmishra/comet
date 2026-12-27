@@ -1,14 +1,16 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, mock, test } from "bun:test"
 import type { AgentInfo, ModelOption, TabInfo } from "@comet/protocol"
 import type { DriverHost } from "../engine/driver"
 import { Agents } from "../engine/registry"
 import { LoopStore } from "../engine/store"
-import { fakeAgent } from "../test-support"
+import { removeWorktree, requireRemovable } from "../engine/git/worktrees"
+import { fakeAgent, holdRemoval, repoWithWorktree } from "../test-support"
 import { runForPlugin } from "./runs"
 
 const stores: LoopStore[] = []
 
 afterEach(() => {
+  mock.restore()
   for (const store of stores.splice(0)) store.close()
 })
 
@@ -52,6 +54,15 @@ test("takes the tab's speed on the tab's agent, Standard as well as Fast", async
     runForPlugin(found, { ...TAB, ...picked }, "Write a guide.")
     expect(codex.sessions.at(-1)!.options.settings).toEqual({ agent: "codex", model: "gpt", effort: "high", ...picked, permissionMode: "default" })
   }
+})
+
+test("starts nothing in a worktree that is being removed", async () => {
+  const { agents: found, codex } = await agents(), { worktree: project } = repoWithWorktree(), removal = holdRemoval(), removed = removeWorktree(await requireRemovable(project))
+  await removal.started
+  expect(() => runForPlugin(found, { ...TAB, project }, "Write a guide.")).toThrow("its worktree is being removed")
+  expect(codex.sessions).toEqual([])
+  removal.finish()
+  await removed
 })
 
 test("closes its session at once when the plugin stops", async () => {

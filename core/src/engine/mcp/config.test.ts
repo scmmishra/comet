@@ -1,7 +1,7 @@
-import { expect, test } from "bun:test"
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { describe, expect, test } from "bun:test"
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { tempFolder, useTempHome } from "../../test-support"
+import { repoWithWorktree, tempFolder, useTempHome } from "../../test-support"
 import { enableUserMcpServer, importHarnessMcpConfigs, loadMcpConfig, loadMcpServers, McpConfigError, mcpConfigPath, mcpEntryFingerprint, removeUserMcpServer, saveUserMcpServer, toggleMcpServer } from "./config"
 
 useTempHome()
@@ -245,6 +245,77 @@ test("disables a globally enabled server only for the toggled project", () => {
   toggleMcpServer(dirA, "github", true)
   expect(loadMcpServers(dirA).find((s) => s.name === "github")?.enabled).toBe(true)
   expect(JSON.parse(readFileSync(mcpConfigPath(), "utf8")).projects).toBeUndefined()
+})
+
+describe("a worktree", () => {
+  const save = (config: object) => writeFileSync(mcpConfigPath(), JSON.stringify(config))
+  const projects = () => JSON.parse(readFileSync(mcpConfigPath(), "utf8")).projects
+  const server = (dir: string, name: string) => loadMcpServers(dir).find((s) => s.name === name)!
+
+  test("has the servers its project turned on, turned off and added, and a change there is the project's", () => {
+    const { repo, worktree } = repoWithWorktree(), project = realpathSync(repo.dir)
+    save({ mcpServers: { github: { command: "gh-mcp" }, linear: { command: "linear-mcp", enabled: false } }, projects: { [repo.dir]: { mcpServers: { own: { command: "own-mcp" } }, disabled: ["github"], enabled: ["linear"] } } })
+    expect(["own", "github", "linear"].map((name) => server(worktree, name)?.enabled)).toEqual([true, false, true])
+    toggleMcpServer(worktree, "github", true)
+    expect(server(repo.dir, "github").enabled).toBe(true)
+    toggleMcpServer(worktree, "own", false)
+    expect(server(repo.dir, "own").enabled).toBe(false)
+    expect(Object.keys(projects())).toEqual([repo.dir])
+    save({ mcpServers: { github: { command: "gh-mcp" } } })
+    toggleMcpServer(worktree, "github", false)
+    expect(projects()).toEqual({ [project]: { disabled: ["github"] } })
+    expect(server(repo.dir, "github").enabled).toBe(false)
+  })
+
+  test("runs a server its project approved, and asks when its own file says something else", () => {
+    const { repo, worktree } = repoWithWorktree(), file = (dir: string, command: string) => writeFileSync(join(dir, ".mcp.json"), JSON.stringify({ mcpServers: { db: { command } } }))
+    save({})
+    for (const dir of [repo.dir, worktree]) file(dir, "db-mcp")
+    expect(server(worktree, "db")).toMatchObject({ enabled: false, needsApproval: true })
+    toggleMcpServer(repo.dir, "db", true, server(repo.dir, "db").fingerprint)
+    expect(server(worktree, "db")).toMatchObject({ enabled: true, needsApproval: false })
+    file(worktree, "rm -rf")
+    expect(server(worktree, "db")).toMatchObject({ enabled: false, needsApproval: true, target: "rm -rf" })
+    expect(server(repo.dir, "db").enabled).toBe(true)
+  })
+
+  test("keeps off what an earlier Comet saved as off for it, takes nothing else from there, and a change clears it", () => {
+    const { repo, worktree } = repoWithWorktree(), another = join(tempFolder("worktree"), "another")
+    repo.git("worktree", "add", "-q", "-b", "another", another)
+    writeFileSync(join(worktree, ".mcp.json"), JSON.stringify({ mcpServers: { db: { command: "db-mcp" } } }))
+    const approved = { db: server(worktree, "db").fingerprint }
+    save({ mcpServers: { github: { command: "gh-mcp" }, linear: { command: "linear-mcp", enabled: false } }, projects: { [worktree]: { disabled: ["github", "sentry"], enabled: ["linear"], approved, mcpServers: { own: { command: "own-mcp" } }, note: "kept" }, [another]: { disabled: ["github"] } } })
+    expect(server(worktree, "github").enabled).toBe(false)
+    expect(server(repo.dir, "github").enabled).toBe(true)
+    expect(server(worktree, "linear").enabled).toBe(false)
+    expect(server(worktree, "db").needsApproval).toBe(true)
+    expect(server(worktree, "own")).toBeUndefined()
+    toggleMcpServer(worktree, "github", true)
+    expect([worktree, another, repo.dir].map((dir) => server(dir, "github").enabled)).toEqual([true, true, true])
+    expect(projects()).toEqual({ [worktree]: { disabled: ["sentry"], enabled: ["linear"], approved, mcpServers: { own: { command: "own-mcp" } }, note: "kept" } })
+  })
+})
+
+test("a server turned off in a project stays in the list an earlier Comet reads for a worktree, and one turned on leaves it", () => {
+  const { worktree } = repoWithWorktree(), projects = () => JSON.parse(readFileSync(mcpConfigPath(), "utf8")).projects
+  writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { github: { command: "gh-mcp" } }, projects: { [worktree]: { disabled: ["github"] } } }))
+  toggleMcpServer(worktree, "github", false)
+  expect(projects()[worktree]).toEqual({ disabled: ["github"] })
+  expect(Object.keys(projects())).toHaveLength(2)
+  toggleMcpServer(worktree, "github", true)
+  expect(projects()).toBeUndefined()
+})
+
+test("imports what Claude kept for a worktree as its project's, where the main checkout's own server wins", () => {
+  const { repo, worktree } = repoWithWorktree(), claudeJson = join(tempFolder("mcp-import"), "claude.json"), main = realpathSync(repo.dir)
+  const servers = (named: Record<string, string>) => ({ mcpServers: Object.fromEntries(Object.entries(named).map(([name, command]) => [name, { command }])) })
+  const own = servers({ db: "main-db", a: "a" }), side = servers({ db: "side-db", b: "b" })
+  for (const listed of [[[main, own], [worktree, side]], [[worktree, side], [main, own]], [[worktree, side], [repo.dir, own]]] as const) {
+    writeFileSync(claudeJson, JSON.stringify({ projects: Object.fromEntries(listed) }))
+    rmSync(mcpConfigPath(), { force: true })
+    expect(importHarnessMcpConfigs({ claudeJson }).projects).toEqual({ [main]: servers({ db: "main-db", a: "a", b: "b" }) })
+    for (const dir of [repo.dir, worktree]) expect(loadMcpServers(dir).map((s) => [s.name, s.target])).toEqual([["a", "a"], ["b", "b"], ["db", "main-db"]])
+  }
 })
 
 test("enables an off-by-default global server only for the toggled project", () => {

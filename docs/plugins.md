@@ -89,7 +89,7 @@ A web page can link to `comet://plugin/install?source=github%3Asomeone%2Fcomet-p
 }
 ```
 
-- A project is a folder. A second clone or a worktree is another project.
+- A project is a folder. A worktree is the same project as the repo's main checkout, so a plugin that is on in one is on in both. A second clone is another project.
 - A plugin that is on offers all its contributions there. A plugin that is on nowhere never starts.
 - If the file is broken, no plugin is on, and Comet shows the error.
 - Comet reads plugins only from `~/.comet/plugins`, so opening a repo runs no plugin code from it.
@@ -166,7 +166,7 @@ Each view and command gets a `ctx` for its tab.
 
 | Field | What it is |
 |---|---|
-| `ctx.project` | The `path` and `name` of the tab's folder. |
+| `ctx.project` | The `path` and `name` of the tab's folder. When the tab moves into a worktree, its views are drawn again for the new folder. |
 | `ctx.$` | Bun's shell, run in that folder. |
 | `ctx.open(panel, params?)` | Opens a panel by its full id, or brings the open one to the front. The view pane opens, unless the user closed it in that tab. |
 | `ctx.isOpen(panel, params?)` | Whether that panel instance is open in the tab. |

@@ -7,6 +7,9 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 ### Fixed
 
 - With Review, a file or a terminal open beside a thread, the button at the top now lists the subagents too. It says how many run or wait for you, and a click on one opens it. A long list scrolls inside the window.
+- A worktree now uses the plugin and MCP choices of its main project. A plugin that is on for the project is on in its worktrees, a server you approved does not ask again, and a server you turned off is off there too. A server from your own list that you had turned off in one worktree stays off there. A worktree whose own MCP config differs still asks for approval. A change you make in a worktree counts for the whole project.
+- When a thread moves into a worktree, its open plugin views now follow it there, so their buttons run commands in the new folder.
+- Comet no longer removes a worktree while a subagent or a thread from another tab works in it or is about to move there. It says which one. While Comet removes a worktree, no thread, subagent, command or terminal can start in it.
 
 ## 0.8.0
 

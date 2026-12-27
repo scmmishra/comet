@@ -27,14 +27,16 @@ export class Layouts {
     this.sends.set(tabId, send)
     const waiting = this.waiting.get(tabId) ?? new Set<Send>()
     this.waiting.set(tabId, waiting.add(target))
-    const saved = this.store.layout(tabId) ?? EMPTY, offered = await this.plugins.offers(project), broken = this.brokenCards.get(tabId) ?? new Set<string>()
+    const saved = this.store.layout(tabId) ?? EMPTY, offered = await this.plugins.offers(project), current = () => this.sends.get(tabId) === send
+    if (!current()) return
+    const broken = this.brokenCards.get(tabId) ?? new Set<string>()
     const on = (list: readonly { id: string }[], id: string) => list.some((f) => f.id === id)
     const view = (kind: ViewRequest["kind"], id: string, params?: PanelParams): ViewRequest => ({ key: kind === "panel" ? panelInstanceId(id, params) : id, kind, name: splitContributionId(id).name, ...(kind === "panel" ? { params: params ?? {} } : {}) })
     const sidebar = saved.sidebar && on(offered.sidebars, saved.sidebar) ? view("sidebar", saved.sidebar) : undefined
     const panels = saved.panels.filter((o) => on(offered.panels, o.panel)).map((o) => view("panel", o.panel, o.params))
     const cards = offered.cards.filter((c) => !saved.hiddenCards.includes(c.id) && !broken.has(c.id)).map((c) => view("card", c.id))
     const results = await this.plugins.show(tabId, project, [...(sidebar ? [sidebar] : []), ...panels, ...cards], panels.map((p) => p.key), this.store.threadKeyOf(tabId))
-    if (this.sends.get(tabId) !== send) return
+    if (!current()) return
     const failed = new Set<string>()
     const draw = (req: ViewRequest): DrawnView | undefined => {
       const res = results.get(req.key)
@@ -87,6 +89,8 @@ export class Layouts {
 
   closePanel(tabId: string, id: string) { const s = this.store.layout(tabId) ?? EMPTY; return this.apply(tabId, { ...s, panels: s.panels.filter((o) => panelId(o) !== id) }) }
   async openSetup(tabId: string, setup: string) { const { sidebar, panels, hiddenCards } = await this.plugins.find(this.store.projectOf(tabId), "setups", setup); await this.apply(tabId, { ...(sidebar ? { sidebar } : {}), panels, hiddenCards }) }
+  /** Sends a tab's layout again, if a client ever asked for it. */
+  async resend(tabId: string) { if (this.sends.has(tabId)) await this.send(tabId) }
   async resendAll() { await Promise.all([...this.sends.keys()].map((id) => this.send(id))) }
   async redrawAll() { this.brokenCards.clear(); await this.resendAll() }
   dropTab(tabId: string) { this.sends.delete(tabId); this.waiting.delete(tabId); this.brokenCards.delete(tabId); this.shown.delete(tabId) }

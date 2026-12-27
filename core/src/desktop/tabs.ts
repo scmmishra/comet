@@ -1,7 +1,8 @@
 import type { ProjectPart, TabInfo, ThreadItem, ThreadRow } from "@comet/protocol"
 import type { Handlers, Send } from "../platform/handlers"
-import { isProjectFolder, notAFolder } from "../engine/project/project-path"
-import { isInside, removeWorktree, requireRemovable, worktreeLosses } from "../engine/git/worktrees"
+import { cannotOpen, isProjectFolder } from "../engine/project/project-path"
+import { isInside } from "../platform/checkouts"
+import { removeWorktree, requireRemovable, worktreeLosses } from "../engine/git/worktrees"
 import type { Sessions } from "./sessions"
 import { paneWidths, sameRunSettings, type ClosedTab } from "./state"
 import type { Store } from "./store"
@@ -35,11 +36,17 @@ export class Tabs {
       reply({ type: "tab.reopened", tab: { ...tab, terminals: [], ...(tab.terminals.some((t) => t.id === tab.panelActive) ? { panelActive: undefined } : {}) }, index })
     },
     "widths.save": ({ widths }) => this.store.update({ widths: paneWidths(widths) }),
-    "worktree.check": async ({ tabId }, reply) => reply({ type: "worktree.losses", tabId, ...(await worktreeLosses((await this.requireRemovable(tabId)).project)) }),
+    "worktree.check": async ({ tabId }, reply) => {
+      const project = this.store.projectOf(tabId), { root } = await requireRemovable(project)
+      this.requireFree(tabId, root)
+      reply({ type: "worktree.losses", tabId, ...(await worktreeLosses(project)) })
+    },
     "worktree.remove": async ({ tabId }, reply) => {
-      const { project, root } = await this.requireRemovable(tabId)
-      this.sessions.closeWorktreeTab(tabId, root); this.sessions.closeUnshownFor(project); this.retainTerminals(tabId); this.hooks.worktreeGoing(root); this.hooks.projectClosed?.(project)
-      await removeWorktree(project); reply({ type: "worktree.removed", tabId })
+      const project = this.store.projectOf(tabId), worktree = await requireRemovable(project), { root } = worktree
+      // Checked once Git has answered, in the same step that closes the rest, so nothing can start in between. From then on nothing can start there.
+      this.requireFree(tabId, root)
+      this.sessions.closeWorktreeTab(tabId, root); this.sessions.closeIn(root); this.retainTerminals(tabId); this.hooks.worktreeGoing(root); this.hooks.projectClosed?.(project)
+      await removeWorktree(worktree); reply({ type: "worktree.removed", tabId })
     },
   }
   constructor(
@@ -176,7 +183,7 @@ export class Tabs {
     }
     if (active !== saved.active || !sameTabs(tabs, saved.tabs)) this.mirror(reply, [...tabs.filter((t) => !before.has(t.id)), ...back.map(({ tab }) => tab)])
     if (active) { this.sessions.flush(active); for (const [c, s] of this.clients) if (s.pending.has(active)) void this.hydrateOne(c, s, active) }
-    if (refused.length) { this.send(reply); throw notAFolder(refused[0]!.project) }
+    if (refused.length) { this.send(reply); throw cannotOpen(refused[0]!.project) }
   }
 
   // Every client shows the same tabs, so a save from one reaches the others. A tab new to a client waits to load until it is in front.
@@ -192,10 +199,9 @@ export class Tabs {
     }
   }
 
-  private async requireRemovable(tabId: string) {
-    const project = this.store.projectOf(tabId), { root } = await requireRemovable(project)
+  private requireFree(tabId: string, root: string) {
     const other = this.store.saved.tabs.find((t) => t.id !== tabId && isInside(root, t.project))
     if (other) throw new Error(`Close the other tabs in this worktree first. One works in ${other.project}.`)
-    return { project, root }
+    this.sessions.requireFree(tabId, root)
   }
 }

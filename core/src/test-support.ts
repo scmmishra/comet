@@ -1,4 +1,4 @@
-import { afterAll } from "bun:test"
+import { afterAll, spyOn } from "bun:test"
 import type { AgentFeature, AgentId, ContextReading, QueuedMessage, ThreadEvent, ThreadItem } from "@comet/protocol"
 import { DELEGATE_TOOLS } from "./delegate/tools"
 import { OPEN_DIFF, OPEN_FILE } from "./desktop/view-pane"
@@ -9,6 +9,7 @@ import type { Transport } from "./platform/json-rpc"
 import type { Process } from "./platform/process"
 import { SHOW } from "./visuals/show"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import * as files from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
@@ -51,6 +52,19 @@ export function gitRepo(files: Record<string, string>) {
   git("add", ".")
   git("commit", "-q", "-m", "init")
   return { dir, git, write }
+}
+
+export function repoWithWorktree() {
+  const repo = gitRepo({ "app/a.ts": "one\n" })
+  const worktree = join(tempFolder("worktree"), "side")
+  repo.git("worktree", "add", "-q", "-b", "side", worktree)
+  return { repo, worktree }
+}
+
+export function holdRemoval() {
+  const held = Promise.withResolvers<void>(), started = Promise.withResolvers<void>(), { rm } = files
+  spyOn(files, "rm").mockImplementation(async (...args) => { started.resolve(); await held.promise; return rm(...args) })
+  return { started: started.promise, finish: held.resolve, fail: () => held.reject(new Error("no permission")) }
 }
 
 export function memoryTransport(write: (line: string) => void) {

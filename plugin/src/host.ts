@@ -85,8 +85,9 @@ declare const self: Worker
 
 type View = (ctx: ViewContext) => JSX.Element
 
-/** One tab as the plugin sees it: the panel instances open there, its thread, and the views drawn for it. */
+/** One tab as the plugin sees it: its folder, the panel instances open there, its thread, and the views drawn for it. */
 interface Tab {
+  project?: string
   readonly open: Accessor<ReadonlySet<string>>
   readonly setOpen: Setter<ReadonlySet<string>>
   /** The key of the plugin's thread the tab shows. */
@@ -235,7 +236,9 @@ function run(plugin: PluginDefinition, initial: Readonly<Record<string, PluginSe
 
   const show = (message: Extract<ToPlugin, { type: "show" }>) => {
     const tab = tabOf(message.tabId)
-    const wanted = new Set(message.views.map((view) => view.key))
+    // A view keeps the folder it was drawn for, so a tab that moved draws all of its views again.
+    const wanted = new Set(tab.project === message.project ? message.views.map((view) => view.key) : [])
+    tab.project = message.project
     for (const key of [...tab.drawn.keys()]) if (!wanted.has(key)) undraw(tab, key)
     tab.setOpen(new Set(message.open))
     tab.setThread(message.thread)

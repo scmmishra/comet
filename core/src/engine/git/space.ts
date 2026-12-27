@@ -2,10 +2,10 @@ import type { Space } from "@comet/protocol"
 import QuickLRU from "quick-lru"
 import { basename } from "node:path"
 import { InFlight } from "../../platform/abort"
+import { mainCheckout } from "../../platform/checkouts"
 import { uncommittedCounts } from "./checkpoints"
 import { runGh } from "./gh"
 import { git } from "./git"
-import { mainCheckout } from "./worktrees"
 
 const PASSED = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]), FAILED = new Set(["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED"])
 // A slow `gh` PR lookup must never overwrite newer Space counts.

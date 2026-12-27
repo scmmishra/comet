@@ -4,6 +4,7 @@ import { contributionId, splitContributionId, type PanelParams, type PluginContr
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { isProjectFolder } from "../engine/project/project-path"
+import { isInside } from "../platform/checkouts"
 import { cometHome } from "../platform/data-files"
 import { errorMessage } from "../platform/errors"
 import type { Send } from "../platform/handlers"
@@ -36,6 +37,8 @@ export class Plugins {
   private failed = new Map<string, Error>()
   private visibleSent = new Map<string, string>()
   private seq = 0
+  // The last `show` of each tab. An earlier one would undraw the views a tab that moved has in its new folder.
+  private readonly shows = new Map<string, number>()
   private generation = 0
   private readonly pluginGeneration = new Map<string, number>()
   private readonly live = new Set<Running>()
@@ -59,11 +62,12 @@ export class Plugins {
     throw new Error(failure ? `${id} is not available: ${failure.message}` : `No plugin on in this project offers ${id}.`)
   }
   async show(tabId: string, project: string, views: readonly ViewRequest[], open: readonly string[], threadKey?: string): Promise<Map<string, ViewResult>> {
-    const byPlugin = new Map<string, ViewRequest[]>()
+    const byPlugin = new Map<string, ViewRequest[]>(), show = ++this.seq
+    this.shows.set(tabId, show)
     for (const v of views) { const p = splitContributionId(v.key).plugin; byPlugin.set(p, [...(byPlugin.get(p) ?? []), v]) }
     const answers = await Promise.all([...this.running.entries()].map(async ([plugin, pending]) => {
       const running = await pending.catch(() => undefined)
-      if (!running) return []
+      if (!running || this.shows.get(tabId) !== show) return []
       const seq = ++this.seq, { promise, resolve, reject } = Promise.withResolvers<readonly ViewResult[]>()
       const timer = setTimeout(() => { if (running.showing.delete(seq)) reject(new Error(`The ${plugin} plugin took too long to draw its views.`)) }, this.hooks.showTimeoutMs ?? WORKER_SHOW_TIMEOUT_MS)
       running.showing.set(seq, { resolve, reject, timer })
@@ -102,7 +106,8 @@ export class Plugins {
   }
   turnEnded(tabId: string, threadKey: string, outcome: TurnOutcome) { const { plugin, name } = splitContributionId(threadKey), p = this.running.get(plugin); if (p) this.post(p, { type: "turnEnd", tabId, key: name, outcome }) }
   threadShown(tabId: string, threadKey?: string) { for (const [p, pending] of this.running) { const key = ownKey(p, threadKey); this.post(pending, { type: "threadShown", tabId, ...(key ? { key } : {}) }) } }
-  dropTab(tabId: string) { this.each((r) => { r.worker.postMessage({ type: "drop", tabId } satisfies ToPlugin); for (const { tabId: t, run } of r.runs.values()) if (t === tabId) run.stop() }) }
+  dropTab(tabId: string) { this.shows.delete(tabId); this.each((r) => { r.worker.postMessage({ type: "drop", tabId } satisfies ToPlugin); for (const { tabId: t, run } of r.runs.values()) if (t === tabId) run.stop() }) }
+  stopRunsIn(folder: string) { this.each((r) => { for (const { run } of r.runs.values()) if (isInside(folder, run.dir)) run.stop() }) }
   resend(target: Send = this.hooks.broadcast) { this.each((r) => { r.snapshotReplies.push(target); r.worker.postMessage({ type: "snapshot" } satisfies ToPlugin) }) }
   stop() { this.each((r) => this.stopRunning(r, "resolve-empty")) }
   reload() { const stopping = [...this.running]; this.generation++; this.failed.clear(); for (const [p, r] of stopping) this.unload(p, r) }

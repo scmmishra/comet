@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test"
 import { decodePtyFrame, encodePtyOutput, type AgentFeature, type ClientMessage, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
-import { fakeAgent, gitRepo, tempFolder, until } from "../test-support"
+import { fakeAgent, gitRepo, holdRemoval, tempFolder, until } from "../test-support"
 import type { Driver, DriverHost } from "../engine/driver"
 import { ModelCatalog } from "../drivers/codex/models"
 import { AppServer } from "../drivers/codex/server"
@@ -20,7 +20,7 @@ import { openDesktop, type Desktop } from "."
 import { Transcripts } from "./transcripts"
 import * as checkpoints from "../engine/git/checkpoints"
 import * as space from "../engine/git/space"
-import { samePath } from "../engine/git/worktrees"
+import { samePath } from "../platform/checkouts"
 import { CommandsByFolder } from "../engine/project/commands"
 import { Terminals } from "../engine/terminal/terminals"
 
@@ -1820,9 +1820,8 @@ async function delegate({ window, claude, codex, tools }: Awaited<ReturnType<typ
   return { answer, task: codex.sessions[0]! }
 }
 
-async function openDelegating(threads: object = {}, features: AgentFeature[] = ["steer"], inert = false) {
+async function openDelegating(threads: object = {}, features: AgentFeature[] = ["steer"], inert = false, project = tempFolder("delegate")) {
   const [claude, codex] = [fakeAgent("claude", features, [], false, { escapesMidPromptSlashCommands: inert }), fakeAgent("codex")]
-  const project = tempFolder("delegate")
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a", project)], threads, recent: [] }))
   const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { claude: claude.make, codex: codex.make }, { store: openDb() })
   agents.send(() => {})
@@ -4661,6 +4660,98 @@ test("worktree.remove closes the plugin sessions no tab shows in that worktree b
   awayInWt.finish()
   await Bun.sleep(10)
   expect(closedProjects).toEqual([side])
+})
+
+test("a removed worktree takes the sessions no tab shows in its subfolders along", async () => {
+  const repo = gitRepo({ "app/a.txt": "one\n" }), side = join(tempFolder("wt-park"), "side")
+  repo.git("worktree", "add", "-q", "-b", "side", side)
+  const [root, app] = [tab("root", side), tab("app", join(side, "app"))]
+  const { window, claude } = openWithAgents({ tabs: [root, app], threads: {}, recent: [] })
+  await window.sessions.openKey("app", { key: "x.one", prompt: "Busy in a subfolder" })
+  await window.sessions.openKey("app", { key: "x.two" })
+  await saveTabs(window, [root], "root")
+  expect(claude.calls).toEqual(["send Busy in a subfolder"])
+  await ask(window, { type: "worktree.remove", tabId: "root" })
+  expect(claude.calls).toEqual(["send Busy in a subfolder", "close"])
+})
+
+test("a worktree stays while another thread is about to move there, also when it asks while Git checks the worktree", async () => {
+  const { repo, worktree, agent, window, tabIn } = openInRepo()
+  await saveTabs(window, [{ ...tabIn(repo.dir), title: "Fix the login" }, { ...tabIn(worktree), id: "b" }], "b")
+  await send(window, "a", "Work in a worktree")
+  const removing = ask(window, { type: "worktree.remove", tabId: "b" })
+  agent.sessions[0]!.options.onMoved!(worktree)
+  await expect(removing).rejects.toThrow("The thread “Fix the login” is about to move into this worktree.")
+  expect(existsSync(worktree)).toBe(true)
+  agent.sessions[0]!.options.onMoved!(repo.dir)
+  await ask(window, { type: "worktree.remove", tabId: "b" })
+  expect(existsSync(worktree)).toBe(false)
+  expect(agent.calls).toEqual(["send Work in a worktree"])
+})
+
+test("a worktree stays while a thread works there that only a tab in another folder still shows", async () => {
+  const repo = gitRepo({ "a.txt": "one\n" }), side = join(tempFolder("shared-busy"), "side")
+  repo.git("worktree", "add", "-q", "-b", "side", side)
+  const [shows, leaves] = [{ ...tab("shows", repo.dir), title: "Fix the login" }, tab("leaves", side)]
+  const { window, claude } = openWithAgents({ tabs: [shows, tab("a", side), leaves], threads: {}, recent: [] })
+  await send(window, "a", "Go")
+  await ask(window, { type: "thread.resume", tabId: "shows", agent: "claude", threadId: "claude-session" })
+  await saveTabs(window, [shows, leaves], "leaves")
+  await expect(ask(window, { type: "worktree.remove", tabId: "leaves" })).rejects.toThrow("The thread “Fix the login” still works in this worktree.")
+  claude.sessions[0]!.finish()
+  await settled(window, "shows")
+  await ask(window, { type: "worktree.remove", tabId: "leaves" })
+  expect(claude.calls).toEqual(["send Go", "close"])
+})
+
+test("a removed worktree takes the task of a thread no tab shows along, as that thread's session", async () => {
+  const repo = gitRepo({ "a.txt": "one\n" }), side = join(tempFolder("wt-task"), "side")
+  repo.git("worktree", "add", "-q", "-b", "side", side)
+  const delegating = await openDelegating({}, ["steer"], false, side), { window, claude, codex } = delegating
+  await window.sessions.openKey("a", { key: "x.one" })
+  await (await delegate(delegating)).answer
+  await window.sessions.openKey("a", { key: "x.two" })
+  await ask(window, { type: "worktree.check", tabId: "a" })
+  const closes = () => [claude, codex].map(({ calls }) => calls.filter((call) => call === "close").length)
+  expect(closes()).toEqual([0, 0])
+  await ask(window, { type: "worktree.remove", tabId: "a" })
+  expect(closes()).toEqual([1, 1])
+  expect(existsSync(side)).toBe(false)
+})
+
+test("a worktree that is being removed takes no new work, and its tab stays as it was if the removal fails", async () => {
+  const { repo, worktree, agent, window, sent, tabIn } = openInRepo(), app = join(worktree, "app")
+  mkdirSync(app)
+  const main = { ...tabIn(repo.dir), title: "Main" }, side = { ...tabIn(worktree), id: "b", title: "Side", terminals: [{ id: "x1", title: "Terminal" }] }
+  await saveTabs(window, [main, side], "b")
+  for (const id of ["a", "b"]) await send(window, id, "Go")
+  const threadId = window.store.threadIdOf("b"), removal = holdRemoval(), removed = failure(ask(window, { type: "worktree.remove", tabId: "b" }))
+  await removal.started
+
+  const refused = "its worktree is being removed", renamed = { ...side, title: "Renamed" }
+  await expect(ask(window, { type: "tabs.save", tabs: [main, side, { ...tabIn(app), id: "c" }], active: "c" })).rejects.toThrow(refused)
+  await saveTabs(window, [main, renamed], "b")
+  expect(await failure(send(window, "b", "Again"))).toContain("The message was not sent")
+  await expect(ask(window, { type: "terminal.open", id: "x1", cols: 80, rows: 24 })).rejects.toThrow(refused)
+  expect(() => agent.sessions[0]!.options.onMoved!(worktree)).toThrow("is not a checkout")
+  await expect(ask(window, { type: "worktree.remove", tabId: "b" })).rejects.toThrow("already removing")
+  const client: CoreMessage[] = [], reply = (message: CoreMessage) => client.push(message)
+  await window.tabs.greet(reply)
+  await window.tabs.hydrateAll(reply)
+  expect(client.find((message) => message.type === "tabs")).toEqual({ type: "tabs", tabs: [main, renamed], active: "b" })
+  expect(client.filter((message) => message.type === "session.history" && message.tabId === "b")).toMatchObject([{ items: [{ type: "user", text: "Go" }] }])
+  expect(agent.sessions).toHaveLength(2)
+
+  removal.fail()
+  expect(await removed).toContain("Git still knows the worktree")
+  mock.restore()
+  expect(saved().tabs).toEqual([main, renamed])
+  expect(window.store.threadIdOf("b")).toBe(threadId)
+  expect(sent.some((message) => message.type === "tab.moved")).toBe(false)
+  await send(window, "b", "Again")
+  expect(agent.sessions[2]!).toMatchObject({ dir: worktree, options: { resume: "claude-session" } })
+  await ask(window, { type: "worktree.remove", tabId: "b" })
+  expect(existsSync(worktree)).toBe(false)
 })
 
 test("defers synchronous callbacks fired during agent.open() until live session is registered", async () => {

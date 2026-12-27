@@ -49,7 +49,8 @@ export class McpGateway {
       if (error instanceof McpConfigError) try { publish(this.snapshot(dir, loadMcpServers(dir))) } catch {}
       throw error
     }
-    if (!enabled) this.dropServer(name, (user) => settingsOf(user) === dir)
+    // The choice is the whole project's, so another checkout may hold a server it no longer has on.
+    this.dropServer(name, (user, { fingerprint }) => !loadMcpServers(settingsOf(user)).some((s) => s.name === name && s.enabled && s.fingerprint === fingerprint))
     const servers = loadMcpServers(dir), target = enabled ? servers.find((s) => s.name === name && s.enabled) : undefined
     await this.connectAndPublish(dir, servers, target ? [target] : [], publish)
   }
@@ -203,8 +204,8 @@ export class McpGateway {
     return entry
   }
 
-  private dropServer(name: string, whose: (user: McpUser) => boolean) {
-    for (const entry of [...this.pool.values()]) if (entry.name === name) for (const user of [...entry.users]) if (whose(user)) this.drop(entry, user)
+  private dropServer(name: string, whose: (user: McpUser, entry: PoolEntry) => boolean) {
+    for (const entry of [...this.pool.values()]) if (entry.name === name) for (const user of [...entry.users]) if (whose(user, entry)) this.drop(entry, user)
   }
 
   // An entry closes only once nobody holds it, so another user's in-flight call is not aborted.

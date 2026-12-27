@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { panelInstanceId, type CoreMessage } from "@comet/protocol"
-import { writeFileSync } from "node:fs"
+import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, until, useTempHome } from "../test-support"
 import { harness, installPlugin, turnOn } from "./test-plugins"
@@ -400,6 +400,21 @@ test("stops a run when its plugin aborts it or its tab closes, and ends a stoppi
   await until(() => runs.length === 4)
   plugins.stop()
   await until(() => runs[3]!.closed)
+}, 20_000)
+
+test("stops the runs that work in a folder that goes, also of a tab that has left it", async () => {
+  installPlugin("runner", RUNNER)
+  turnOn({ everywhere: ["runner"] })
+  const { plugins, project, folders, runs } = harness()
+  Object.assign(folders, { "tab-1": join(project, "app"), "tab-2": tempFolder("other") })
+  mkdirSync(folders["tab-1"]!)
+  for (const tabId of ["tab-1", "tab-2"]) await plugins.command(tabId, project, "runner.ask", "Go.")
+  await until(() => runs.length === 2)
+  folders["tab-1"] = "/elsewhere"
+  plugins.stopRunsIn(project)
+  await until(() => runs.some((run) => run.stopped))
+  expect(runs.map((run) => [run.tabId, run.stopped]).sort()).toEqual([["tab-1", true], ["tab-2", false]])
+  plugins.stop()
 }, 20_000)
 
 const ENVIRONMENT = `
