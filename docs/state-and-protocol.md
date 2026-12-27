@@ -96,7 +96,8 @@ Each device keeps this state. It never goes through the core.
 ## Core lifecycle
 
 - A welcome with the `core-control` feature accepts `core.status` and `core.stop`. `comet core` uses them.
-- `core.status` answers with the core's pid, version, start time, active turns, connected clients and whether it drains.
+- `core.status` answers with the core's pid, version, start time, active turns, connected clients and whether it drains. If a newer Comet is out, `update` holds its version and the link to its release page.
+- The core reads the latest release from GitHub when it starts and then once a day. A check that fails says nothing, and runs again after an hour. A core run from the repo does not check. `COMET_RELEASE_URL` names another address to read, and an empty one turns the check off.
 - `core.stop` stops the core. Running turns end.
 - `core.stop` with `whenIdle: true` makes the core drain. It sends `core.status` with `draining: true`, lets the running turns finish, then exits.
 - A core that `core.stop` ended exits with code 0, and launchd leaves it stopped. launchd restarts a core that crashed.

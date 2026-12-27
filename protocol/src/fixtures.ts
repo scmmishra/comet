@@ -233,7 +233,7 @@ export const CORE_MESSAGES = [
   { type: "file.checked", project: "/Users/me/code/web", path: "src/login.ts", exists: true, reqId: "req-12" },
   { type: "file.checked", path: "/Users/me/gone.txt", exists: false, reqId: "req-13" },
   { type: "core.status", pid: 4242, version: "0.7.1", startedAt: 1765400000000, activeTurns: 0, clients: 1, draining: false },
-  { type: "core.status", pid: 4242, version: "0.7.1", startedAt: 1765400000000, activeTurns: 2, clients: 3, draining: true },
+  { type: "core.status", pid: 4242, version: "0.7.1", startedAt: 1765400000000, activeTurns: 2, clients: 3, draining: true, update: { version: "0.8.0", url: "https://github.com/scmmishra/comet/releases/tag/v0.8.0" } },
   { type: "launch.consumed", dir: "/Users/me/code/web", prompt: "Fix the login bug", reqId: "req-14" },
   { type: "launch.consumed", dir: "/Users/me/gone", error: "Comet cannot open /Users/me/gone: it is not a folder.", reqId: "req-15" },
   { type: "file.found", project: "/Users/me/code/web", path: "login.ts", file: "/Users/me/code/web/src/login.ts" },

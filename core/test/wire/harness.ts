@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { ReferenceWireClient } from "./client"
-import { CORE_COMMAND } from "./core-command"
+import { CORE_COMMAND, NO_RELEASES } from "./core-command"
 
 const FAKE_CODEX_SCRIPT = resolve(import.meta.dir, "fakes", "codex.ts")
 const FAKE_AGY_SCRIPT = resolve(import.meta.dir, "fakes", "antigravity.ts")
@@ -153,6 +153,7 @@ export async function startWireWorld(
     COMET_ANTIGRAVITY: agyShim,
     COMET_CLAUDE: join(binDir, "missing-claude"),
     COMET_SOCKET: socketPath,
+    COMET_RELEASE_URL: NO_RELEASES,
     SHELL: "/bin/sh",
     ...options.extraEnv,
   }

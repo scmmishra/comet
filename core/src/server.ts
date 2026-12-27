@@ -1,4 +1,4 @@
-import { decodePtyFrame, encodePtyOutput, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, HISTORY_ON_REQUEST, REQUEST_DONE, TERMINAL_ANSWERS, type AgentId, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
+import { decodePtyFrame, encodePtyOutput, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, HISTORY_ON_REQUEST, REQUEST_DONE, TERMINAL_ANSWERS, type AgentId, type ClientMessage, type CoreMessage, type CoreUpdate, type ProjectPart, type ProjectParts } from "@comet/protocol"
 import { join } from "node:path"
 import cargo from "../../native/Cargo.toml"
 import { Delegations } from "./delegate/delegations"
@@ -33,6 +33,7 @@ import { errorMessage } from "./platform/errors"
 import type { Socket } from "./platform/clients"
 import { dispatch, type Handlers, type Send } from "./platform/handlers"
 import { PowerAssertion, type PowerAssertionOptions } from "./platform/power"
+import { watchReleases, type ReleaseSource } from "./platform/releases"
 import { DeviceStore } from "./platform/remote/auth"
 import { RemoteBridge } from "./platform/remote/bridge"
 import type { TailscaleProvider } from "./platform/remote/tailscale"
@@ -110,10 +111,12 @@ export interface CoreOptions {
   readonly onShutdown?: (restart: boolean) => void
   readonly remote?: RemoteCoreOptions
   readonly power?: PowerAssertionOptions
+  /** Where to look for a newer Comet. Without it, the core never looks. */
+  readonly releases?: ReleaseSource
 }
 
 // Clients reach the core through the local Unix socket (`0o600`), or the edge Tailscale bridge when enabled.
-export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtocolVersion = MIN_PROTOCOL_VERSION, coreVersion = CORE_VERSION, onShutdown, remote, power: powerOptions }: CoreOptions): CoreServer {
+export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtocolVersion = MIN_PROTOCOL_VERSION, coreVersion = CORE_VERSION, onShutdown, remote, power: powerOptions, releases }: CoreOptions): CoreServer {
   const versions: CoreVersions = { min: minProtocolVersion, max: protocolVersion, coreVersion }
   const clients = new DesktopClients(), broadcast = clients.broadcast
   const project = <K extends ProjectPart>(dir: string, part: K, value: ProjectParts[K]) => ({ type: "project", project: dir, part, value }) as CoreMessage
@@ -143,10 +146,11 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   const snapshotReaders = new WeakSet<Send>(), doneReaders = new WeakSet<Send>()
   const startedAt = Date.now()
   let draining = false, stopped = false, shutdownRequested = false, drainWaiting = false, intentionalStop = false
+  let update: CoreUpdate | undefined
   const activeWorkCount = () => desktop.sessions.activeTurnCount() + (ui?.plugins.activeRunCount() ?? 0)
   let remoteEnabled = () => deviceStore.enabled
   const updatePower = () => power.update({ activeTurns: activeWorkCount() > 0, stayAwakePluggedIn: remoteEnabled() && deviceStore.stayAwakePluggedIn })
-  const statusMessage = (): CoreMessage => ({ type: "core.status", pid: process.pid, version: coreVersion, startedAt, activeTurns: activeWorkCount(), clients: clients.size, draining })
+  const statusMessage = (): CoreMessage => ({ type: "core.status", pid: process.pid, version: coreVersion, startedAt, activeTurns: activeWorkCount(), clients: clients.size, draining, ...(update ? { update } : {}) })
   const publishStatus = () => broadcast(statusMessage())
   const requestShutdown = () => {
     if (shutdownRequested) return
@@ -459,6 +463,8 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   })
   engine.setToolsUrl(`http://127.0.0.1:${mcpServer.port}${MCP_PATH}`)
 
+  const stopWatchingReleases = releases && watchReleases(coreVersion, (found) => { update = found; publishStatus() }, releases)
+
   const core: CoreServer = {
     socket: unix,
     mcpPort: mcpServer.port!,
@@ -472,7 +478,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
       if (intentionalStop) clients.closeAll(CLOSE_CORE_STOPPED, CORE_STOPPED)
       remoteBridge.stop(intentionalStop)
       power.stop()
-      desktop.stop(); mcpServers.close(); engine.close(); stopWatching(); stopWatchingSettings(); plugins.stop(); terminals.closeAll()
+      desktop.stop(); mcpServers.close(); engine.close(); stopWatching(); stopWatchingSettings(); stopWatchingReleases?.(); plugins.stop(); terminals.closeAll()
       server.stop(true); mcpServer.stop(true)
       cleanupSocketFiles(unix)
     },

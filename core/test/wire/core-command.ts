@@ -6,3 +6,6 @@ const staged = process.env.COMET_TEST_STAGE
 export const CORE_COMMAND: readonly string[] = staged
   ? [join(resolve(staged), "bun"), "--aot-program-file", join(resolve(staged), "core", "main.aot")]
   : [process.execPath, resolve(import.meta.dir, "..", "..", "src", "main.ts")]
+
+/** As COMET_RELEASE_URL, it keeps a compiled core from asking GitHub for the latest release. */
+export const NO_RELEASES = ""

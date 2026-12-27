@@ -91,7 +91,7 @@ mod tests {
 
     fn core(active_turns: u32, draining: bool) -> Runtime<Comet> {
         let mut rt = settings("core", vec![]);
-        let status = CoreStatus { pid: 1, version: "1".into(), started_at: 0.0, active_turns, clients: 1, draining };
+        let status = CoreStatus { pid: 1, version: "1".into(), started_at: 0.0, active_turns, clients: 1, draining, update: None };
         get(&mut rt, Event::Message(CoreMessage::CoreStatus(status)));
         rt
     }

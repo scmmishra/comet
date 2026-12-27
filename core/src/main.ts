@@ -1,7 +1,9 @@
 import type { CoreReady } from "@comet/protocol"
+import { COMPILED } from "./platform/core-files"
 import { bundledCommand, linkCommand } from "./platform/command-line-tool"
 import { errorMessage } from "./platform/errors"
 import { takeLoginEnvironment } from "./platform/login-environment"
+import { LATEST_RELEASE } from "./platform/releases"
 import { handOver } from "./platform/service"
 import { CoreAlreadyRunningError, defaultSocketPath, prepareSocketPath, socketPathFromArgs, writeCoreMeta } from "./platform/socket"
 import { CORE_VERSION, startCore, type CoreServer } from "./server"
@@ -37,8 +39,11 @@ function shutdown(restart = false) {
 const remoteBind = process.env.COMET_REMOTE_BIND?.split(",").map((s) => s.trim()).filter(Boolean)
 const remote = remoteBind?.length ? { bindAddresses: remoteBind } : undefined
 
+// A core run from the repo has the version of the checkout, so a release is no update for it.
+const releaseUrl = process.env.COMET_RELEASE_URL ?? (COMPILED ? LATEST_RELEASE : undefined)
+
 const startedAt = Date.now()
-core = startCore({ unix: socket, onShutdown: shutdown, ...(remote ? { remote } : {}) })
+core = startCore({ unix: socket, onShutdown: shutdown, ...(remote ? { remote } : {}), ...(releaseUrl ? { releases: { url: releaseUrl } } : {}) })
 writeCoreMeta(socket, { pid: process.pid, socket, version: CORE_VERSION, startedAt })
 process.on("SIGTERM", () => shutdown())
 process.on("SIGINT", () => shutdown())

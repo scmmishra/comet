@@ -81,7 +81,7 @@ fn devices(s: &mut Comet) {
 
 fn settings_core(s: &mut Comet) {
     settings(s);
-    s.core_status = Some(crate::protocol::CoreStatus { pid: 4242, version: "0.7.1".into(), started_at: 0.0, active_turns: 2, clients: 2, draining: false });
+    s.core_status = Some(crate::protocol::CoreStatus { pid: 4242, version: "0.7.1".into(), started_at: 0.0, active_turns: 2, clients: 2, draining: false, update: Some(crate::protocol::CoreUpdate { version: "0.8.0".into(), url: "https://github.com/scmmishra/comet/releases/tag/v0.8.0".into() }) });
     s.open_settings("core");
 }
 

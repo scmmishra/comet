@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto"
 import { homedir, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { ReferenceWireClient } from "./client"
-import { CORE_COMMAND } from "./core-command"
+import { CORE_COMMAND, NO_RELEASES } from "./core-command"
 
 const FAKE_CODEX_SCRIPT = resolve(import.meta.dir, "fakes", "codex.ts")
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex")
@@ -91,6 +91,7 @@ async function startIsolatedCore(): Promise<IsolatedCore> {
       HOME: home,
       COMET_HOME: cometHome,
       COMET_SOCKET: socket,
+      COMET_RELEASE_URL: NO_RELEASES,
       COMET_SOCKET_MODE: "0660",
       COMET_CODEX: codexShim,
       COMET_CLAUDE: join(binDir, "missing-claude"),

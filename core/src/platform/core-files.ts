@@ -1,6 +1,6 @@
 import { dirname, join, resolve } from "node:path"
 
-const COMPILED = Bun.isStandaloneExecutable
+export const COMPILED = Bun.isStandaloneExecutable
 // The modules of a compiled core have no folder on disk. `scripts/stage-core.sh` puts the files it reads in `core`, beside the Bun that runs it.
 export const CORE_ROOT = COMPILED ? join(dirname(process.execPath), "core") : resolve(import.meta.dir, "../../..")
 export const PLUGIN_PACKAGE = join(CORE_ROOT, "plugin")

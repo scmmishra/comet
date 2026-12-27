@@ -56,6 +56,14 @@ pub struct CoreStatus {
     pub active_turns: u32,
     pub clients: u32,
     pub draining: bool,
+    #[serde(default)]
+    pub update: Option<CoreUpdate>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct CoreUpdate {
+    pub version: String,
+    pub url: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

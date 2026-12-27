@@ -60,6 +60,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On iPhone and iPad, a subagent that waits for your answer or approval shows an amber dot and “Needs you”. The thread's title counts those apart from the ones that run.
 - On iPhone and iPad, a subagent's screen shows more of it: its full title, its agent, model and effort, its role, what started it, its own worktree and branch, the task it got, the subagents it started, and its steps. A question it waits on shows in full. A tap on what started it, or on a subagent it started, opens that one.
 - A time over an hour reads in hours, such as “2 h 4 min”, and a count groups its digits, such as “1,284 tool uses”.
+- On the Mac, Settings → Core says when a new version of Comet is out, and links to its release page. Comet asks GitHub for the latest release when its core starts and then once a day, and sends nothing about you. It does not install the new version.
 
 ### Fixed
 
