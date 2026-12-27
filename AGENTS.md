@@ -74,7 +74,7 @@ Build the UI from `rune-kit`. Its components match `@opencode/ui` by name, varia
 
 ## Release
 
-- The version in `native/Cargo.toml` is Comet's version. `scripts/package.sh` writes it into Comet.app's `Info.plist`.
+- The version in `native/Cargo.toml` is Comet's version. `scripts/package.sh` writes it into Comet.app's `Info.plist`. The core imports it from that file, and a compiled core carries it. So `core/package.json` has no version.
 - Changes go in `CHANGELOG.md` under `## Unreleased` until they ship. CI fails when the version has no section.
 - To release, rename `## Unreleased` to the new version, set the version in `native/Cargo.toml` to match, and push to `main`. Then start the Release workflow by hand. It publishes `Comet-arm64.zip` as the GitHub release `v<version>`, with the version's section as its notes.
 - Comet has no auto-update yet. `mise run install` updates the installed Comet from the checkout.

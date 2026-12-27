@@ -5,7 +5,7 @@ import { requireFeature, type Driver, type DriverHost } from "./driver"
 import { Agents, type AgentSettings } from "./registry"
 import { LoopStore } from "./store"
 
-const settings = { compactIdle: () => false }
+const settings = { coreVersion: "0.0.0", compactIdle: () => false }
 
 const stores: LoopStore[] = []
 
@@ -148,6 +148,12 @@ test("a cancel stops an install, and leaves an update running, so an update that
   expect(findRow("claude").state).toBe("updating")
   fail(new Error("npm failed"))
   await expect(updating).rejects.toThrow("npm failed")
+})
+
+test("gives every driver the core's version", () => {
+  const versions: string[] = [], seen = (id: AgentId) => (host: DriverHost) => { versions.push(host.coreVersion); return fakeAgent(id).make(host) }
+  new Agents(() => {}, { ...settings, coreVersion: "1.2.3" }, { claude: seen("claude"), codex: seen("codex") }, { store: openStore() }).close()
+  expect(versions).toEqual(["1.2.3", "1.2.3"])
 })
 
 test("closes every agent", () => {

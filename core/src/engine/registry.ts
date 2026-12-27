@@ -1,5 +1,4 @@
 import { AGENTS, type AgentId, type AgentInfo, type AgentPatch, type CoreMessage, type Skill } from "@comet/protocol"
-import { version as coreVersion } from "../../package.json"
 import { errorMessage } from "../platform/errors"
 import { NULL_PRESENTER, type CometToolPresenter, type Driver, type DriverHost, type DriverReading } from "./driver"
 import { SessionRunner } from "./session"
@@ -36,7 +35,7 @@ export class CommandLists {
   forget() { this.reads.clear() }
 }
 
-export type AgentSettings = Omit<DriverHost, "publish" | "coreVersion" | "presenter" | "mirror">
+export type AgentSettings = Omit<DriverHost, "publish" | "presenter" | "mirror">
 export interface AgentsOptions { readonly store: LoopStore; readonly presenter?: CometToolPresenter }
 
 export class Agents {
@@ -52,7 +51,7 @@ export class Agents {
     const made = AGENTS.flatMap((id): Driver[] => {
       const make = makers[id]
       if (!make) return []
-      const driver = make({ ...settings, coreVersion, presenter: options.presenter ?? NULL_PRESENTER, mirror: this.store, publish: (reading) => this.learn(id, reading) })
+      const driver = make({ ...settings, presenter: options.presenter ?? NULL_PRESENTER, mirror: this.store, publish: (reading) => this.learn(id, reading) })
       return [{ ...driver, open: (dir, emit, opts) => new SessionRunner((e, o) => driver.open(dir, e, o), emit, opts, this.store.recorder(id, dir, opts)) }]
     })
     this.agents = new Map(made.map((a) => [a.id, a]))

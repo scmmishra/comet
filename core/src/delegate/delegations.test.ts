@@ -54,7 +54,7 @@ async function delegations(mode: PermissionMode = "acceptEdits", codexReading: P
   const codex = agentThat("codex", codexReading, {}, features)
   const claude = agentThat("claude")
   const store = openStore(), threadId = store.createThread({ project, agent: "claude" })
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, codex: codex.make }, { store })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { claude: claude.make, codex: codex.make }, { store })
   agents.send(() => {})
   await Bun.sleep(0)
   const events: ThreadEvent[] = []
@@ -383,7 +383,7 @@ test("escapes mid-prompt slash commands only for drivers that execute them", asy
   const antigravity = agentThat("antigravity", {}, { escapesMidPromptSlashCommands: true })
   const claude = agentThat("claude")
   const store = openStore()
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, antigravity: antigravity.make }, { store })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { claude: claude.make, antigravity: antigravity.make }, { store })
   agents.send(() => {})
   await Bun.sleep(0)
   const events: ThreadEvent[] = []
@@ -1310,7 +1310,7 @@ test("a repeated client request id sends nothing to the task again", async () =>
 
 test("escapes a message's slash commands for an agent that runs them mid-prompt", async () => {
   const antigravity = agentThat("antigravity", {}, { escapesMidPromptSlashCommands: true }), store = openStore(), threadId = store.createThread({ project: APP })
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { antigravity: antigravity.make }, { store })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { antigravity: antigravity.make }, { store })
   agents.send(() => {})
   await Bun.sleep(0)
   const handoffs = new Delegations(agents).open({ threadId, project: APP, settings: () => ({ agent: "antigravity", model: "default", permissionMode: "default" }), emit: () => {}, wake: () => true, taskEnded: () => {} })

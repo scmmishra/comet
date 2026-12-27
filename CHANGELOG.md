@@ -111,6 +111,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Signing in to an MCP server goes on when some other request reaches Comet's sign-in address first, such as an old sign-in page. Before, Comet stopped waiting, and the real answer from your browser failed.
 - When a thread moves to another agent, or you fork or rewind it, the agent also gets the tables, charts, diagrams and buttons shown so far, as text. Before, they were missing, so “as the table shows” pointed to nothing.
 - In a Codex thread, `/compact` with more text after it, such as `/compact keep the plan`, now compacts the thread. Codex cannot use the text, so a note says so. Before, Codex got it as a normal message.
+- Settings, the iPhone and iPad app and `comet core status` show the version of Comet that the running core came with. Before, they always showed 0.0.1.
 
 ## 0.7.1
 

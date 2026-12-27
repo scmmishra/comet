@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { PROTOCOL_VERSION } from "@comet/protocol"
+import { join } from "node:path"
 import { ReferenceWireClient } from "./client"
 import { startWireWorld, type WireTestWorld } from "./harness"
 
+const cargo = Bun.TOML.parse(await Bun.file(join(import.meta.dir, "../../../native/Cargo.toml")).text()) as { package: { version: string } }
 let world: WireTestWorld | undefined
 const raw: ReferenceWireClient[] = []
 
@@ -30,7 +32,7 @@ describe("wire: handshake", () => {
     expect(client.welcome).toMatchObject({ type: "welcome", ok: true, protocol: PROTOCOL_VERSION, home: world.home })
     expect(client.welcome!.hostname).not.toBe("")
     expect(client.welcome!.instance).not.toBe("")
-    expect(client.welcome!.coreVersion).not.toBe("")
+    expect(client.welcome!.coreVersion).toBe(cargo.package.version)
     expect(client.welcome!.features.length).toBeGreaterThan(0)
     await client.waitFor(() => client.settings && client.received.some((m) => m.type === "tabs"), 8000, "settings and tabs")
     expect(client.received[0]?.type).toBe("welcome")

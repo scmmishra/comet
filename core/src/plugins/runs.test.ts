@@ -26,7 +26,7 @@ async function agents(reading: Partial<AgentInfo> = {}) {
   const makeClaude = (host: DriverHost) => ({ ...claude.make(host), inspect: async () => host.publish({ state: "ready", models: MODELS }) })
   const store = new LoopStore(":memory:")
   stores.push(store)
-  const found = new Agents(() => {}, { compactIdle: () => false }, { codex: makeCodex, claude: makeClaude }, { store })
+  const found = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { codex: makeCodex, claude: makeClaude }, { store })
   found.send(() => {})
   await Bun.sleep(0)
   return { agents: found, codex, claude }
