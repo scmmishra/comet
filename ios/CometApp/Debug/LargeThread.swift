@@ -141,16 +141,16 @@ enum LargeThread {
                 rows += [
                     ["type": "item", "id": id("u")],
                     ["type": "fold", "id": "fold:\(id("u"))", "durationMs": 72_000, "rows": [
-                        ["type": "group", "id": "group:\(id("th"))", "steps": [id("th"), id("r"), id("c"), id("e1")], "summary": "Read a file, ran a command and changed a file"],
+                        ["type": "group", "id": "group:\(id("th"))", "steps": [id("th"), id("r"), id("c"), id("e1")], "summary": "Read a file, ran a command and changed a file", "kind": "other"],
                         ["type": "item", "id": id("m")],
-                        ["type": "group", "id": "group:\(id("e2"))", "steps": [id("e2"), id("c2")], "summary": "Changed a file and ran a command"],
+                        ["type": "group", "id": "group:\(id("e2"))", "steps": [id("e2"), id("c2")], "summary": "Changed a file and ran a command", "kind": "other"],
                     ]],
                     ["type": "item", "id": id("a")],
                 ]
             } else {
                 rows += [
                     ["type": "item", "id": id("u")],
-                    ["type": "group", "id": "group:\(id("th"))", "steps": [id("th"), id("r"), id("c")], "summary": "Read a file and ran a command"],
+                    ["type": "group", "id": "group:\(id("th"))", "steps": [id("th"), id("r"), id("c")], "summary": "Read a file and ran a command", "kind": "other"],
                     ["type": "item", "id": id("e1")],
                     ["type": "item", "id": id("m")],
                     ["type": "item", "id": id("e2")],

@@ -102,7 +102,7 @@ export const CORE_MESSAGES = [
     tabId: "tab-1",
     rows: [
       { type: "item", id: "u1" },
-      { type: "fold", id: "fold:u1", rows: [{ type: "group", id: "group:th1", steps: ["th1", "t1", "t2"], live: false, summary: "Ran a command and changed a file" }], durationMs: 60_000, stopped: true },
+      { type: "fold", id: "fold:u1", rows: [{ type: "group", id: "group:th1", steps: ["th1", "t1", "t2"], live: false, summary: "Ran a command and changed a file", kind: "other" }], durationMs: 60_000, stopped: true },
       { type: "working", id: "working:u2", since: 1_700_000_100_000 },
     ],
   },

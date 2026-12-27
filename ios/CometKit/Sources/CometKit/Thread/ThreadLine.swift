@@ -67,7 +67,7 @@ extension TabSessionState {
         func arrived(_ row: ThreadRow) -> Bool {
             switch row {
             case .item(let id): index[id] != nil
-            case .group(_, let steps, _, _): steps.contains { index[$0] != nil }
+            case .group(_, let steps, _, _, _): steps.contains { index[$0] != nil }
             case .fold(_, let inner, _, _): inner.contains(where: arrived)
             case .working, .unknown: false
             }
@@ -75,7 +75,7 @@ extension TabSessionState {
         func ids(in row: ThreadRow) -> [String] {
             switch row {
             case .item(let id): [id]
-            case .group(_, let steps, _, _): steps
+            case .group(_, let steps, _, _, _): steps
             case .fold(_, let inner, _, _): inner.flatMap(ids)
             case .working, .unknown: []
             }
@@ -92,18 +92,14 @@ extension TabSessionState {
             switch row {
             case .item(let id):
                 if let i = index[id] { out.append(itemLine(i)) }
-            case .group(let id, let stepIds, let live, let summary):
+            case .group(let id, let stepIds, let live, let summary, let kind):
                 let steps = stepIds.compactMap { index[$0] }
                 guard let latest = steps.last.map({ items[$0] }) else { return }
-                if !live && steps.count == 1 {
-                    out.append(itemLine(steps[0]))
-                    return
-                }
                 let isOpen = open.contains(id)
                 let content: ThreadLine.Content = if live {
                     .group(label: latest.stepLabel, kind: latest.stepKind, running: latest.isRunningTool, thought: isOpen ? nil : Self.thought(behind: latest, in: steps.map { items[$0] }), open: isOpen)
                 } else {
-                    .group(label: summary, kind: Self.kind(of: steps.map { items[$0] }), running: false, thought: nil, open: isOpen)
+                    .group(label: summary, kind: kind ?? "other", running: false, thought: nil, open: isOpen)
                 }
                 out.append(ThreadLine(id: id, content: content, inGroup: false, summarized: summarized))
                 if isOpen {
@@ -130,12 +126,6 @@ extension TabSessionState {
         }
         for (top, row) in rows.enumerated() { add(row, at: top) }
         return out
-    }
-
-    private static func kind(of steps: [ThreadItem]) -> String {
-        let kinds = steps.compactMap { if case .tool(_, _, _, _, _, _, let kind, _, _) = $0 { kind } else { nil } }
-        guard let first = kinds.first else { return "thought" }
-        return kinds.allSatisfy { $0 == first } ? first : "other"
     }
 
     private static func thought(behind latest: ThreadItem, in steps: [ThreadItem]) -> String? {

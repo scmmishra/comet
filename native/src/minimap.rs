@@ -46,7 +46,7 @@ pub struct Minimap {
 impl Minimap {
     pub fn shows(&mut self, thread: &Thread, rows: std::ops::Range<usize>) -> bool {
         let mark = |id: &str| thread.place_of(id).and_then(|place| thread.messages().binary_search(&place).ok());
-        let on_screen: Vec<usize> = thread.rows.get(rows).into_iter().flatten().filter_map(|row| mark(row.id())).collect();
+        let on_screen: Vec<usize> = thread.rows.get(rows).into_iter().flatten().filter_map(|row| mark(row.key())).collect();
         let changed = self.on_screen != on_screen;
         self.on_screen = on_screen;
         changed

@@ -91,7 +91,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
             }
             s.rows = [
                 .item(id: "u1"), .working(id: "working:u1", since: at - 14_000),
-                .group(id: "group:th1", steps: ["th1", "e1"], live: false, summary: "Changed a file"), .item(id: "a1"),
+                .group(id: "group:th1", steps: ["th1", "e1"], live: false, summary: "Changed a file", kind: "edit"), .item(id: "a1"),
             ]
         case .question:
             s.busy = true
@@ -110,7 +110,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
                     ], multiSelect: true),
                 ], answered: false),
             ]
-            s.rows = [.item(id: "u1"), .working(id: "working:u1", since: at - 6_000), .group(id: "group:t1", steps: ["t1"], live: false, summary: "Ran a command"), .item(id: "a1")]
+            s.rows = [.item(id: "u1"), .working(id: "working:u1", since: at - 6_000), .item(id: "t1"), .item(id: "a1")]
         case .queued:
             s.busy = true
             s.stopping = true
@@ -119,7 +119,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
                 Self.command("t1", "git status", "Ran git status", output: "7 files changed"),
                 Self.command("t2", "cargo test -p native", "Ran cargo test -p native", output: "test result: ok. 120 passed"),
             ]
-            s.rows = [.item(id: "u1"), .working(id: "working:u1", since: at - 41_000), .group(id: "group:t1", steps: ["t1", "t2"], live: true, summary: "Ran 2 commands")]
+            s.rows = [.item(id: "u1"), .working(id: "working:u1", since: at - 41_000), .group(id: "group:t1", steps: ["t1", "t2"], live: true, summary: "Ran 2 commands", kind: "command")]
             s.queued = [
                 QueuedMessage(id: "q1", text: pick("Also update the CHANGELOG", "Also update the CHANGELOG, bump the version in native/Cargo.toml, and tag the release")),
                 QueuedMessage(id: "q2", text: "Then open a PR"),
@@ -140,7 +140,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
             ]
         case .changesLong:
             s.items = Self.changesLong(worstCase: worstCase, at: at)
-            s.rows = [.item(id: "u1"), .fold(id: "fold:u1", rows: [.group(id: "group:e1", steps: ["e1"], live: false, summary: "Changed a file")], durationMs: nil, stopped: false), .item(id: "ch1")]
+            s.rows = [.item(id: "u1"), .fold(id: "fold:u1", rows: [.item(id: "e1")], durationMs: nil, stopped: false), .item(id: "ch1")]
             s.open = ["fold:u1"]
         case .compacting:
             s.busy = true
@@ -159,7 +159,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
             ]
             s.rows = Self.olderRows + [
                 .item(id: "c1"), .item(id: "u3"),
-                .fold(id: "fold:u3", rows: [.group(id: "group:th2", steps: ["th2"], live: false, summary: "Thought")], durationMs: nil, stopped: false), .item(id: "a3"),
+                .fold(id: "fold:u3", rows: [.item(id: "th2")], durationMs: nil, stopped: false), .item(id: "a3"),
             ]
         case .loading:
             s.history = .notLoaded
@@ -173,7 +173,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
             ] + Self.fixTurn(at: at)
             s.rows = [
                 .item(id: "u1"),
-                .fold(id: "fold:u1", rows: [.group(id: "group:th1", steps: steps.map(\.id), live: false, summary: summary)], durationMs: worstCase ? 754_000 : 72_000, stopped: false),
+                .fold(id: "fold:u1", rows: [.group(id: "group:th1", steps: steps.map(\.id), live: false, summary: summary, kind: "other")], durationMs: worstCase ? 754_000 : 72_000, stopped: false),
                 .item(id: "a1"),
             ] + Self.fixTurnRows
         case .foldOpen:
@@ -189,11 +189,11 @@ public enum DemoThread: String, Sendable, CaseIterable {
             s.rows = [
                 .item(id: "u1"),
                 .fold(id: "fold:u1", rows: [
-                    .group(id: "group:th1", steps: steps.map(\.id), live: false, summary: summary),
+                    .group(id: "group:th1", steps: steps.map(\.id), live: false, summary: summary, kind: "other"),
                     .item(id: "a1"),
-                    .group(id: "group:e1", steps: ["e1"], live: false, summary: "Changed a file"),
+                    .item(id: "e1"),
                     .item(id: "a2"),
-                    .group(id: "group:t1", steps: ["t1"], live: false, summary: "Ran a command"),
+                    .item(id: "t1"),
                 ], durationMs: 154_000, stopped: false),
                 .item(id: "a3"),
             ]
@@ -209,7 +209,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
             ]
             s.rows = [
                 .item(id: "u1"),
-                .fold(id: "fold:u1", rows: [.group(id: "group:th1", steps: ["th1", "t1", "t2"], live: false, summary: "Ran 2 commands")], durationMs: 9_000, stopped: true),
+                .fold(id: "fold:u1", rows: [.group(id: "group:th1", steps: ["th1", "t1", "t2"], live: false, summary: "Ran 2 commands", kind: "command")], durationMs: 9_000, stopped: true),
                 .item(id: "a1"),
             ]
         case .running:
@@ -242,7 +242,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
             s.items = Self.older + [.user(id: "u1", text: "Fix the double Close on swipe", images: [], at: started, steered: nil, waiting: nil)] + steps + [running]
             s.rows = Self.olderRows + [
                 .item(id: "u1"), .working(id: "working:u1", since: started),
-                .group(id: "group:th1", steps: steps.map(\.id) + ["t9"], live: true, summary: summary),
+                .group(id: "group:th1", steps: steps.map(\.id) + ["t9"], live: true, summary: summary, kind: "other"),
             ]
         }
         return s
@@ -287,7 +287,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
 
     static let fixTurnRows: [ThreadRow] = [
         .item(id: "u2"),
-        .fold(id: "fold:u2", rows: [.group(id: "group:th2", steps: ["th2", "e1", "t1"], live: false, summary: "Changed a file and ran a command")], durationMs: 8_400, stopped: false),
+        .fold(id: "fold:u2", rows: [.group(id: "group:th2", steps: ["th2", "e1", "t1"], live: false, summary: "Changed a file and ran a command", kind: "other")], durationMs: 8_400, stopped: false),
         .item(id: "a2"),
     ]
 
@@ -310,9 +310,9 @@ public enum DemoThread: String, Sendable, CaseIterable {
     static let conversationRows: [ThreadRow] = [
         .item(id: "u1"),
         .fold(id: "fold:u1", rows: [
-            .group(id: "group:th1", steps: ["th1", "r1", "r2"], live: false, summary: "Read a file and searched code once"),
+            .group(id: "group:th1", steps: ["th1", "r1", "r2"], live: false, summary: "Read a file and searched code once", kind: "other"),
             .item(id: "a1"),
-            .group(id: "group:e1", steps: ["e1", "o1"], live: false, summary: "Changed a file and performed 1 other action"),
+            .group(id: "group:e1", steps: ["e1", "o1"], live: false, summary: "Changed a file and performed 1 other action", kind: "other"),
         ], durationMs: 72_000, stopped: false),
     ]
 
@@ -435,7 +435,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
     }
 
     static let olderRows: [ThreadRow] = [
-        .fold(id: "fold:e0", rows: [.group(id: "group:e0", steps: ["e0"], live: false, summary: "Changed a file")], durationMs: nil, stopped: false),
+        .fold(id: "fold:e0", rows: [.item(id: "e0")], durationMs: nil, stopped: false),
         .item(id: "a0"),
     ]
 

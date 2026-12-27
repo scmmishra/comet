@@ -118,10 +118,10 @@ struct Around<'a> {
 }
 
 fn each_item<'a>(row: &'a ThreadRow, around: &mut Around<'a>, see: &mut dyn FnMut(&str, &Around)) {
-    around.path.push(row.id());
+    around.path.push(row.key());
     match row {
         ThreadRow::Item { id } => see(id, around),
-        ThreadRow::Group { id, steps, live, .. } if *live || steps.len() > 1 => {
+        ThreadRow::Group { id, steps, .. } => {
             around.opens.push(id);
             around.path.push(STEPS);
             for step in steps {
@@ -132,7 +132,6 @@ fn each_item<'a>(row: &'a ThreadRow, around: &mut Around<'a>, see: &mut dyn FnMu
             around.path.pop();
             around.opens.pop();
         }
-        ThreadRow::Group { steps, .. } => steps.iter().for_each(|step| see(step, around)),
         ThreadRow::Fold { id, rows, .. } => {
             around.opens.push(id);
             rows.iter().for_each(|inner| each_item(inner, around, see));
@@ -463,7 +462,7 @@ mod tests {
             { "type": "item", "id": "u" },
             { "type": "fold", "id": "fold:u", "durationMs": 1000.0, "stopped": false, "rows": [{ "type": "group", "id": "group:run", "steps": ["thought", "run", "read", "edit"], "live": false, "summary": "Ran a check" }] },
             { "type": "item", "id": "reply" },
-            { "type": "group", "id": "group:alone", "steps": ["alone"], "live": false, "summary": "Ran it again" },
+            { "type": "item", "id": "alone" },
             { "type": "item", "id": "self" }, { "type": "item", "id": "report" }, { "type": "item", "id": "notice" }, { "type": "item", "id": "error" }, { "type": "item", "id": "changes" }, { "type": "item", "id": "visual" },
         ]);
         for (words, opens) in [

@@ -30,7 +30,7 @@ impl Place {
     }
 
     fn keep(&mut self, rows: &[ThreadRow]) {
-        let listed: HashSet<&str> = rows.iter().map(ThreadRow::id).chain(self.visible.iter().map(String::as_str)).collect();
+        let listed: HashSet<&str> = rows.iter().map(ThreadRow::key).chain(self.visible.iter().map(String::as_str)).collect();
         self.rows.get_mut().retain(|id, _| listed.contains(id.as_str()));
     }
 
@@ -138,8 +138,8 @@ impl Thread {
         }
         self.place.shown().into_iter().find_map(|(id, at)| {
             self.rows.iter().find_map(|row| match row {
-                _ if row.id() == id => Some((row.id(), at)),
-                ThreadRow::Fold { rows, .. } if rows.iter().any(|inner| inner.id() == id) => Some((row.id(), 0.0)),
+                _ if row.key() == id => Some((row.key(), at)),
+                ThreadRow::Fold { rows, .. } if rows.iter().any(|inner| inner.key() == id) => Some((row.key(), 0.0)),
                 _ => None,
             })
         })
@@ -275,7 +275,7 @@ impl Thread {
     }
 
     fn set_rows(&mut self, rows: Vec<ThreadRow>, revision: u64) {
-        let keeps = keeps_ids(&self.rows, &rows);
+        let keeps = keeps_keys(&self.rows, &rows);
         self.rows = rows;
         self.finish_rows_update(keeps, revision);
     }
@@ -285,7 +285,7 @@ impl Thread {
         let keep = from.min(old_len);
         let keeps = !self.rows.is_empty()
             && keep + tail.len() >= old_len
-            && self.rows[keep..].iter().zip(&tail).all(|(a, b)| a.id() == b.id());
+            && self.rows[keep..].iter().zip(&tail).all(|(a, b)| a.key() == b.key());
         self.rows.truncate(keep);
         self.rows.extend(tail);
         self.finish_rows_update(keeps, revision);
@@ -325,11 +325,11 @@ impl Thread {
     }
 }
 
-/// Whether `new` keeps every row of `old` by id, in place, and only adds rows after them. A row's
+/// Whether `new` keeps every row of `old` by key, in place, and only adds rows after them. A row's
 /// content may change. Rune's append-only list holds for these without reading every key again. An
 /// empty `old` never keeps, so a thread made again for a tab starts its list afresh.
-fn keeps_ids(old: &[ThreadRow], new: &[ThreadRow]) -> bool {
-    !old.is_empty() && new.len() >= old.len() && old.iter().zip(new).all(|(a, b)| a.id() == b.id())
+fn keeps_keys(old: &[ThreadRow], new: &[ThreadRow]) -> bool {
+    !old.is_empty() && new.len() >= old.len() && old.iter().zip(new).all(|(a, b)| a.key() == b.key())
 }
 
 #[derive(Default)]
@@ -613,7 +613,7 @@ mod tests {
     }
 
     fn group(id: &str, steps: &[&str], live: bool) -> ThreadRow {
-        ThreadRow::Group { id: id.into(), steps: steps.iter().map(|&s| s.into()).collect(), live, summary: format!("{} steps", steps.len()) }
+        ThreadRow::Group { id: id.into(), steps: steps.iter().map(|&s| s.into()).collect(), live, summary: format!("{} steps", steps.len()), kind: None }
     }
 
     fn bumps(before: Vec<ThreadRow>, after: Vec<ThreadRow>) -> bool {
@@ -625,16 +625,17 @@ mod tests {
     }
 
     #[test]
-    fn rows_that_keep_their_ids_keep_the_version() {
+    fn rows_that_keep_their_keys_keep_the_version() {
         let turn = || vec![item("u1"), item("working:u1"), group("group:t1", &["t1"], true)];
         assert!(!bumps(turn(), turn()), "the same rows");
         assert!(!bumps(turn(), vec![item("u1"), item("working:u1"), group("group:t1", &["t1", "t2"], true)]), "the last row grew");
         assert!(!bumps(turn(), [turn(), vec![item("x1")]].concat()), "a row added at the end");
         assert!(!bumps(turn(), vec![item("u1"), item("working:u1"), group("group:t1", &["t1"], false), item("x1"), group("group:t3", &["t3"], true)]), "rows added while an earlier row changed");
+        assert!(!bumps(turn(), vec![item("u1"), item("working:u1"), item("t1"), item("x1")]), "a live group that closed as its one step");
     }
 
     #[test]
-    fn rows_that_change_an_id_move_the_version() {
+    fn rows_that_change_a_key_move_the_version() {
         let rows = || vec![item("u1"), item("working:u1"), group("group:t1", &["t1"], true), item("c1")];
         assert!(bumps(rows(), vec![item("u1"), item("working:u1")]), "rows taken off the end");
         assert!(bumps(rows(), vec![item("u1"), item("fold:u1"), group("group:t1", &["t1"], true), item("c1")]), "a middle row replaced");

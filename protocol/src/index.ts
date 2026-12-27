@@ -222,12 +222,15 @@ export interface ItemRow {
   readonly id: string
 }
 
+/** Steps in a row. A group that is not live has two or more, since a single finished step is an `ItemRow`. */
 export interface StepGroup {
   readonly type: "group"
   readonly id: string
   readonly steps: readonly string[]
   readonly live: boolean
   readonly summary: string
+  /** What its tools do, or `other` if they differ. A group with no tool is a `thought`. An older core leaves it out. */
+  readonly kind?: StepKind
 }
 
 export type ThreadRow =

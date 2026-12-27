@@ -66,6 +66,9 @@ describe("Wire Protocol v2 black-box suite", () => {
     expect(view.sessionId).toBeTruthy()
     expect(view.rowPatches).toBeGreaterThan(0)
     client.assertConsistent("t1")
+    const thought = view.items.find((i) => i.type === "thinking")!
+    const fold = await client.waitFor(() => view.rows.find((row) => row.type === "fold"), 8000, "the finished turn's fold")
+    expect(fold).toMatchObject({ rows: [{ type: "item", id: thought.id }] })
     const sessionBeforeRestart = view.sessionId!
 
     await world.restart()

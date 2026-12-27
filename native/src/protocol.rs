@@ -938,15 +938,25 @@ impl ThreadItem {
 #[serde(tag = "type", rename_all = "lowercase", rename_all_fields = "camelCase")]
 pub enum ThreadRow {
     Item { id: String },
-    Group { id: String, steps: Vec<String>, live: bool, summary: String },
+    Group {
+        id: String,
+        steps: Vec<String>,
+        live: bool,
+        summary: String,
+        /// None from an older core.
+        kind: Option<StepKind>,
+    },
     Fold { id: String, rows: Vec<ThreadRow>, duration_ms: Option<f64>, stopped: bool },
     Working { id: String, since: Option<f64> },
 }
 
 impl ThreadRow {
-    pub fn id(&self) -> &str {
+    /// What the thread's list knows a row by. A group goes by its first step, not its id, so a live group that closes
+    /// as its one step stays the same row. A new key would fade the old row out and slide the new one in under it.
+    pub fn key(&self) -> &str {
         match self {
-            ThreadRow::Item { id } | ThreadRow::Group { id, .. } | ThreadRow::Fold { id, .. } | ThreadRow::Working { id, .. } => id,
+            ThreadRow::Group { id, steps, .. } => steps.first().unwrap_or(id),
+            ThreadRow::Item { id } | ThreadRow::Fold { id, .. } | ThreadRow::Working { id, .. } => id,
         }
     }
 }
@@ -2209,7 +2219,7 @@ mod tests {
             CoreMessage::SessionRows { rows, .. } => Some(rows),
             _ => None,
         });
-        assert!(matches!(&rows.expect("a rows fixture")[1], ThreadRow::Fold { rows, duration_ms: Some(_), .. } if matches!(&rows[0], ThreadRow::Group { .. })));
+        assert!(matches!(&rows.expect("a rows fixture")[1], ThreadRow::Fold { rows, duration_ms: Some(_), .. } if matches!(&rows[0], ThreadRow::Group { kind: Some(StepKind::Other), .. })));
         for m in &messages {
             if let CoreMessage::SessionEvent { event, .. } = m {
                 assert!(!matches!(event, ThreadEvent::Other), "an event the app reads: {event:?}");

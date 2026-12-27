@@ -26,7 +26,7 @@ struct ThreadRowsTests {
         {"type": "session.history", "tabId": "t", "items": [], "rows": [
           {"type": "item", "id": "u1"},
           {"type": "fold", "id": "fold:u1", "durationMs": 72000, "stopped": false, "rows": [
-            {"type": "group", "id": "group:t1", "steps": ["t1", "t2"], "live": false, "summary": "Read 2 files"},
+            {"type": "group", "id": "group:t1", "steps": ["t1", "t2"], "live": false, "summary": "Read 2 files", "kind": "read"},
             {"type": "item", "id": "a1"}
           ]},
           {"type": "working", "id": "working:u2", "since": 1000},
@@ -36,7 +36,7 @@ struct ThreadRowsTests {
         """) else { Issue.record("Expected history with rows"); return }
         #expect(rows == [
             .item(id: "u1"),
-            .fold(id: "fold:u1", rows: [.group(id: "group:t1", steps: ["t1", "t2"], live: false, summary: "Read 2 files"), .item(id: "a1")], durationMs: 72000, stopped: false),
+            .fold(id: "fold:u1", rows: [.group(id: "group:t1", steps: ["t1", "t2"], live: false, summary: "Read 2 files", kind: "read"), .item(id: "a1")], durationMs: 72000, stopped: false),
             .working(id: "working:u2", since: 1000),
             .working(id: "working:u3", since: nil),
             .unknown(id: "x"),
@@ -87,9 +87,9 @@ struct ThreadRowsTests {
         let rows: [ThreadRow] = [
             .item(id: "u1"),
             .fold(id: "fold:u1", rows: [
-                .group(id: "group:th1", steps: ["th1", "t1", "t2"], live: false, summary: "Read a file and searched code once"),
+                .group(id: "group:th1", steps: ["th1", "t1", "t2"], live: false, summary: "Read a file and searched code once", kind: "other"),
                 .item(id: "a1"),
-                .group(id: "group:e1", steps: ["e1"], live: false, summary: "Changed a file"),
+                .item(id: "e1"),
             ], durationMs: 72_000, stopped: false),
             .item(id: "a2"),
         ]
@@ -111,7 +111,7 @@ struct ThreadRowsTests {
     @Test func `a row that names a missing item draws nothing until the item comes`() {
         let rows: [ThreadRow] = [.item(id: "u1"), .item(id: "a1"), .group(id: "group:t1", steps: ["t1", "t2"], live: false, summary: "Read 2 files")]
         let store = store(rows: rows, items: [user("u1"), tool("t2", "read", "Read b.swift")])
-        #expect(store.session(for: "t").lines.map(\.id) == ["u1", "t2"])
+        #expect(store.session(for: "t").lines.map(\.id) == ["u1", "group:t1"])
         store.handleIncoming(.sessionEvent(tabId: "t", event: .item(text("a1"))))
         store.handleIncoming(.sessionEvent(tabId: "t", event: .item(tool("t1", "read", "Read a.swift"))))
         #expect(store.session(for: "t").lines.map(\.id) == ["u1", "a1", "group:t1"])
@@ -128,6 +128,33 @@ struct ThreadRowsTests {
         ])
         session.open = ["group:th1"]
         #expect(session.lines[2].content == .group(label: "Running cargo test", kind: "command", running: true, thought: nil, open: true))
+    }
+
+    @Test func `a live group that closes as its one step leaves the step open and holds the reader's place`() {
+        let live: [ThreadRow] = [.item(id: "u1"), .working(id: "working:u1", since: nil), .group(id: "group:t1", steps: ["t1"], live: true, summary: "Ran a command", kind: "command")]
+        let store = store(rows: live, items: [user("u1"), tool("t1", "command", "Ran make")])
+        store.setOpen(true, id: "group:t1", tabId: "t")
+        store.setOpen(true, id: "t1", tabId: "t")
+        let before = store.session(for: "t").lines.map(\.id)
+        #expect(before == ["u1", "working:u1", "group:t1", "t1"])
+
+        store.handleIncoming(.sessionEvent(tabId: "t", event: .item(text("a1"))))
+        store.handleIncoming(.sessionRowsPatch(tabId: "t", from: 2, rows: [.item(id: "t1"), .item(id: "a1")]))
+        let session = store.session(for: "t"), after = session.lines.map(\.id)
+        #expect(after == ["u1", "working:u1", "t1", "a1"])
+        #expect(session.open.contains("t1"))
+
+        func held(_ lines: [String: ScrollKeep.Line]) -> String? { ScrollKeep.hold(before: before, after: after, onScreen: lines, pinned: false, scrolling: false)?.id }
+        let step = ScrollKeep.Line(top: 80, height: 400)
+        #expect(held(["working:u1": .init(top: 10, height: 20), "group:t1": .init(top: 40, height: 30), "t1": step]) == "working:u1")
+        #expect(held(["group:t1": .init(top: 40, height: 30), "t1": step]) == "t1")
+    }
+
+    @Test func `a finished group of one step from an older core opens to its step, with the icon of mixed work`() {
+        let store = store(rows: [.item(id: "u1"), .group(id: "group:t1", steps: ["t1"], live: false, summary: "Ran a command")], items: [user("u1"), tool("t1", "command", "Ran make")])
+        #expect(store.session(for: "t").lines.last?.content == .group(label: "Ran a command", kind: "other", running: false, thought: nil, open: false))
+        store.setOpen(true, id: "group:t1", tabId: "t")
+        #expect(store.session(for: "t").lines.map(\.id) == ["u1", "group:t1", "t1"])
     }
 
     @Test(arguments: [

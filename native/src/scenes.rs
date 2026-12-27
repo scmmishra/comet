@@ -496,13 +496,13 @@ fn thread(s: &mut Comet) {
         { "type": "session.event", "tabId": "tab", "event": { "kind": "subagent", "subagent": { "id": "a1", "description": "Find the login tests", "type": "Explore", "status": "running", "background": false, "startedAt": at(12.0), "toolUses": 3, "items": [] } } },
         { "type": "session.rows", "tabId": "tab", "rows": [
             { "type": "item", "id": "u1" },
-            { "type": "fold", "id": "fold:u1", "rows": [{ "type": "group", "id": "group:th1", "steps": ["th1", "t1", "t2", "t2b", "t3"], "live": false, "summary": "Read a file, ran a command, and changed a file" }], "durationMs": 63_000.0, "stopped": false },
+            { "type": "fold", "id": "fold:u1", "rows": [{ "type": "group", "id": "group:th1", "steps": ["th1", "t1", "t2", "t2b", "t3"], "live": false, "summary": "Read a file, ran a command, and changed a file", "kind": "other" }], "durationMs": 63_000.0, "stopped": false },
             { "type": "item", "id": "x1" },
             { "type": "item", "id": "ch1" },
             { "type": "item", "id": "c1" },
             { "type": "item", "id": "u2" },
             { "type": "working", "id": "working:u2", "since": at(25.0) },
-            { "type": "group", "id": "group:t4", "steps": ["t4"], "live": true, "summary": "Ran a command" },
+            { "type": "group", "id": "group:t4", "steps": ["t4"], "live": true, "summary": "Ran a command", "kind": "command" },
             { "type": "item", "id": "u3" }
         ] }
     ]);
