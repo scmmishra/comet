@@ -238,6 +238,12 @@ pub mod tests {
         settle(rt);
     }
 
+    pub fn reconnect(rt: &mut Runtime<Comet>) {
+        let _ = rt.state.sent();
+        get(rt, Event::Reconnecting { reason: "The core stopped.".into(), attempt: 1 });
+        get(rt, Event::Ready(crate::shell::local_core()));
+    }
+
     pub fn press(rt: &mut Runtime<Comet>, key: Key) {
         rt.key(KeyEvent { key, mods: Mods::default() });
         settle(rt);

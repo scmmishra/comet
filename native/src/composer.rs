@@ -126,7 +126,16 @@ impl Drafts {
     }
 
     pub fn fail_file_search(&mut self, req_id: &str) -> bool {
-        self.files.fail(req_id)
+        let failed = self.files.fail(req_id);
+        if failed {
+            self.pick_waiting = None;
+        }
+        failed
+    }
+
+    pub fn forget_file_search(&mut self) {
+        self.files.forget_unanswered();
+        self.pick_waiting = None;
     }
 
     fn save(&self, open: &[String]) {
@@ -463,6 +472,11 @@ impl Comet {
         self.drafts.files.answers_in(&self.workspace.tab(tab)?.project, &trigger.query)
     }
 
+    fn file_search_failed(&self, tab: &str) -> bool {
+        let trigger = self.trigger(tab).filter(|t| t.kind == TriggerKind::File);
+        trigger.zip(self.workspace.tab(tab)).is_some_and(|(trigger, info)| self.drafts.files.failed(&info.project, &trigger.query))
+    }
+
     fn listing(&self, tab: &str) -> Option<(String, usize, String)> {
         self.trigger(tab).map(|t| (tab.to_owned(), t.start, t.query))
     }
@@ -480,7 +494,7 @@ impl Comet {
         let chosen = self.chosen_row(tab).is_some() && count > 0;
         match key {
             Key::Enter | Key::Tab if !chosen && self.files_in(tab).is_some() => self.drafts.pick_waiting = self.listing(tab),
-            Key::Escape if self.drafts.pick_waiting.take().is_some() => self.dismiss_list(tab),
+            Key::Escape if self.drafts.pick_waiting.take().is_some() || self.file_search_failed(tab) => self.dismiss_list(tab),
             _ if count == 0 => return false,
             Key::Down | Key::Up => {
                 let active = self.active_row(tab);
@@ -656,6 +670,11 @@ fn suggestion_row(row: &Suggestion) -> (&'static rune::Icon, String, String) {
 }
 
 fn suggestion_list(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
+    let list = |key: &str| col().key(key.to_owned()).w(COLUMN).radius(10.0).fill(k.c.layer_01).border(1.0, k.c.border_base).padding(1.0);
+    if s.file_search_failed(tab) {
+        let words = text(crate::file_search::FAILED).font(crate::theme::text(13.0)).color(k.c.text_faint);
+        return Some(list("suggestions-failed").role("status").child(row().h(44.0).w_full().items_center().px(16.0).child(words)));
+    }
     let rows = s.suggestions(tab);
     if rows.is_empty() {
         return None;
@@ -680,20 +699,13 @@ fn suggestion_list(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
             .child(text(label).font(crate::theme::text(13.0)).color(k.c.text_base))
             .child(text(detail).font(crate::theme::text(13.0)).color(k.c.text_faint).truncate().grow(1.0))
     });
-    let list = col().w_full().padding(6.0).children(items);
     Some(
-        col()
-            .key("suggestions")
-            .w(COLUMN)
+        list("suggestions")
             .max_h(LIST_MAX)
-            .radius(10.0)
-            .fill(k.c.layer_01)
-            .border(1.0, k.c.border_base)
-            .padding(1.0)
             .role("listbox")
             .active_descendant(format!("suggestion-{active}"))
             .scroll(rune::ScrollSpec { stick_bottom: false })
-            .child(list),
+            .child(col().w_full().padding(6.0).children(items)),
     )
 }
 
@@ -717,8 +729,10 @@ fn sync(s: &mut Comet) -> Option<std::time::Duration> {
     }
     let trigger = s.trigger(&tab_id);
     if let Some(trigger) = trigger.as_ref().filter(|t| t.kind == TriggerKind::File)
-        && let Some(search) = s.drafts.files.ask(&tab_project, &trigger.query)
+        && s.drafts.files.unasked(&tab_project, &trigger.query)
     {
+        let req_id = s.next_req_id();
+        let search = s.drafts.files.ask(&tab_project, &trigger.query, req_id);
         s.tell(search);
     }
     let commands_of = trigger.filter(|t| t.kind == TriggerKind::Command).map(|_| tab_project);
@@ -1669,6 +1683,84 @@ mod tests {
         rt.update(|s, _| s.drafts.files.run_out());
         assert!(polled(&mut rt), "the last answer's files leave the list");
         assert!(!polled(&mut rt), "and it is drawn once");
+    }
+
+    use crate::keyboard::tests::{get, press, reconnect, type_words, window};
+
+    fn searches(rt: &rune::Runtime<Comet>) -> Vec<(String, String)> {
+        let word = |m: &serde_json::Value, key: &str| m[key].as_str().unwrap().to_owned();
+        crate::keyboard::tests::sent(rt, "files.search").iter().map(|m| (word(m, "query"), word(m, "reqId"))).collect()
+    }
+
+    fn fails(rt: &mut rune::Runtime<Comet>, req_id: &str) {
+        get(rt, crate::keyboard::tests::message(serde_json::json!({ "type": "error", "message": "git did not run", "reqId": req_id })));
+    }
+
+    fn says_failed(rt: &rune::Runtime<Comet>) -> bool {
+        rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("The file search failed. Keep typing to try again."))
+    }
+
+    #[test]
+    fn a_file_search_the_lost_connection_took_is_asked_again_after_it() {
+        let mut rt = window();
+        type_words(&mut rt, "@log");
+        assert_eq!(searches(&rt).last().unwrap().0, "log");
+        reconnect(&mut rt);
+        let again = searches(&rt);
+        assert_eq!(again.iter().map(|(query, _)| query.as_str()).collect::<Vec<_>>(), ["log"]);
+        get(&mut rt, crate::keyboard::tests::message(serde_json::json!({ "type": "files.found", "project": "/code/x", "query": "log", "paths": ["src/login.ts"], "reqId": again[0].1 })));
+        reconnect(&mut rt);
+        assert!(searches(&rt).is_empty(), "an answered search is not asked again");
+        press(&mut rt, Key::Enter);
+        assert_eq!(rt.state.drafts.text("t"), "@src/login.ts ");
+    }
+
+    #[test]
+    fn a_failed_file_search_says_so_in_the_list_and_typing_asks_again() {
+        let mut rt = window();
+        type_words(&mut rt, "@log");
+        press(&mut rt, Key::Tab);
+        let asked = searches(&rt);
+        fails(&mut rt, &asked.last().unwrap().1);
+        assert!(says_failed(&rt));
+        assert!(rt.state.toasts.messages().is_empty(), "the list says it, so no toast does");
+        assert!(searches(&rt).is_empty(), "a failed search is not sent on every frame");
+        type_words(&mut rt, "i");
+        assert!(!says_failed(&rt));
+        assert_eq!(searches(&rt).iter().map(|(query, _)| query.as_str()).collect::<Vec<_>>(), ["logi"]);
+        press(&mut rt, Key::Backspace);
+        let asked = searches(&rt);
+        fails(&mut rt, &asked[0].1);
+        reconnect(&mut rt);
+        assert_eq!(searches(&rt).iter().map(|(query, _)| query.as_str()).collect::<Vec<_>>(), ["log"], "a new connection tries once more");
+    }
+
+    #[test]
+    fn a_failed_file_search_leaves_every_key_but_escape_to_the_message() {
+        let mut rt = window();
+        rt.update(|s, _| s.threads.get_mut("t").busy = true);
+        type_words(&mut rt, "@log");
+        let asked = searches(&rt);
+        fails(&mut rt, &asked.last().unwrap().1);
+        for key in [Key::Up, Key::Down] {
+            press(&mut rt, key);
+            assert_eq!(rt.state.drafts.text("t"), "@log");
+        }
+        assert!(says_failed(&rt));
+        press(&mut rt, Key::Escape);
+        assert!(!says_failed(&rt));
+        assert!(rt.state.toasts.messages().is_empty(), "the Escape that closes the list is not the first of two that stop the agent");
+        press(&mut rt, Key::Escape);
+        assert_eq!(rt.state.toasts.messages(), ["Press Esc again to stop Claude Code."]);
+
+        for (key, sent) in [(Key::Tab, 0), (Key::Enter, 1)] {
+            let mut rt = window();
+            type_words(&mut rt, "@log");
+            let asked = searches(&rt);
+            fails(&mut rt, &asked.last().unwrap().1);
+            press(&mut rt, key);
+            assert_eq!(crate::keyboard::tests::sent(&rt, "session.send").len(), sent);
+        }
     }
 
     #[test]

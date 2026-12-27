@@ -216,6 +216,8 @@ impl Comet {
         self.plugins.forget_asked();
         self.forget_subagent_load();
         self.start.forget_read();
+        self.drafts.forget_file_search();
+        self.forget_palette_files();
         self.resync_folder_picker();
         self.sync_panel();
         self.sync_start();
@@ -572,9 +574,9 @@ impl Comet {
             CoreMessage::ReviewShow { tab_id, scope, path } => self.show_review(&tab_id, &scope, path),
             CoreMessage::Setups { setups, req_id } => self.take_setups_req(setups, req_id),
             CoreMessage::Error { message, detail, req_id } => {
+                let mut listed = false;
                 if let Some(id) = req_id.as_deref() {
-                    self.drafts.fail_file_search(id);
-                    self.fail_palette_files(id);
+                    listed = self.drafts.fail_file_search(id) || self.fail_palette_files(id);
                     self.fail_panel_req(id, &message);
                     self.fail_worktree_check(id);
                     self.fail_setups_req(id);
@@ -582,7 +584,9 @@ impl Comet {
                     self.fail_subagent_load(id);
                     self.fail_folder_listing(id, &message);
                 }
-                self.toasts.error(message, detail);
+                if !listed {
+                    self.toasts.error(message, detail);
+                }
             }
             CoreMessage::Done { req_id } => self.settle_setting(&req_id, true),
             CoreMessage::Notice { message } => self.toasts.show(message, false),

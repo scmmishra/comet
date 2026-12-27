@@ -169,7 +169,16 @@ impl Comet {
     }
 
     pub fn fail_palette_files(&mut self, req_id: &str) -> bool {
-        self.palette.files.fail(req_id)
+        let failed = self.palette.files.fail(req_id);
+        if failed {
+            self.palette.pick_waiting = None;
+        }
+        failed
+    }
+
+    pub fn forget_palette_files(&mut self) {
+        self.palette.files.forget_unanswered();
+        self.palette.pick_waiting = None;
     }
 
     pub fn take_setups_req(&mut self, setups: Vec<crate::protocol::ProjectSetup>, req_id: Option<String>) {
@@ -190,6 +199,10 @@ impl Comet {
             Some(Page::Files(project)) => self.palette.files.answered(project, &self.palette.query.text),
             _ => true,
         }
+    }
+
+    fn palette_files_failed(&self) -> bool {
+        matches!(self.palette.pages.last(), Some(Page::Files(project)) if self.palette.files.failed(project, &self.palette.query.text))
     }
 
     pub fn pick_waiting_file(&mut self, tx: &mut Tx) {
@@ -261,6 +274,7 @@ impl Comet {
             Some(Page::Threads(project)) => threads(project),
             Some(Page::Modes) => modes(),
             Some(Page::Settings) => settings(),
+            Some(Page::Files(_)) if self.palette_files_failed() => Vec::new(),
             Some(Page::Files(project)) => {
                 let files = self.palette.files.last(project);
                 files
@@ -446,7 +460,7 @@ impl Comet {
                 self.palette.active = if event.key == Key::Down { (self.palette.active + 1) % count } else { (self.palette.active + count - 1) % count };
                 tx.scroll_into_view_in("palette", format!("palette-{}", self.palette.active));
             }
-            Key::Enter if !self.files_current() => self.palette.pick_waiting = Some(self.palette.query.text.clone()),
+            Key::Enter if !self.files_current() && !self.palette_files_failed() => self.palette.pick_waiting = Some(self.palette.query.text.clone()),
             Key::Enter => {
                 if let Some(entry) = self.matches().into_iter().nth(self.palette.active) {
                     self.select(entry, tx);
@@ -477,8 +491,10 @@ impl Comet {
             }
         }
         if let Some(Page::Files(project)) = self.palette.pages.last()
-            && let Some(search) = self.palette.files.ask(project, &self.palette.query.text)
+            && self.palette.files.unasked(project, &self.palette.query.text)
         {
+            let (project, req_id) = (project.clone(), self.next_req_id());
+            let search = self.palette.files.ask(&project, &self.palette.query.text, req_id);
             self.tell(search);
         }
     }
@@ -533,7 +549,11 @@ pub fn palette(s: &Comet, window_height: f32, k: &Kit, layer: &mut Vec<El>) {
         list = list.child(entry_row(s, entry, i, i == active, k));
     }
     let empty = matches.is_empty().then(|| {
-        let words = if s.palette.query.text.is_empty() { "Nothing to show yet." } else { "Nothing matches." };
+        let words = match () {
+            _ if s.palette_files_failed() => crate::file_search::FAILED,
+            _ if s.palette.query.text.is_empty() => "Nothing to show yet.",
+            _ => "Nothing matches.",
+        };
         col().w_full().py(24.0).center().child(text(words).font(crate::theme::text(13.0)).color(k.c.text_faint))
     });
     let back = s.palette.pages.len() > s.palette.start;
@@ -815,7 +835,7 @@ mod tests {
         assert!(!rt.state.palette.is_open());
     }
 
-    use crate::keyboard::tests::{click, get, message, press, run, sent, settle, type_words, window};
+    use crate::keyboard::tests::{click, get, message, press, reconnect, run, sent, settle, type_words, window};
 
     fn row(rt: &rune::Runtime<Comet>, title: &str) -> Option<Vec<String>> {
         let all = rt.elements();
@@ -826,6 +846,38 @@ mod tests {
     fn searching(rt: &mut rune::Runtime<Comet>, words: &str) {
         run(rt, shell::commands::palette);
         type_words(rt, words);
+    }
+
+    #[test]
+    fn the_files_list_says_its_search_failed_and_a_new_connection_asks_again() {
+        let mut rt = window();
+        run(&mut rt, shell::commands::search_files);
+        type_words(&mut rt, "log");
+        let failed = sent(&rt, "files.search").last().unwrap()["reqId"].clone();
+        press(&mut rt, Key::Enter);
+        get(&mut rt, message(serde_json::json!({ "type": "error", "message": "git did not run", "reqId": failed })));
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("The file search failed. Keep typing to try again.")));
+        assert!(rt.state.toasts.messages().is_empty());
+        press(&mut rt, Key::Enter);
+        assert!(sent(&rt, "files.search").is_empty(), "a failed search is not sent on every frame");
+        reconnect(&mut rt);
+        let again = sent(&rt, "files.search");
+        assert_eq!(again.iter().map(|m| m["query"].as_str().unwrap()).collect::<Vec<_>>(), ["log"]);
+        get(&mut rt, message(serde_json::json!({ "type": "files.found", "project": "/code/x", "query": "log", "paths": ["src/login.ts"], "reqId": again[0]["reqId"] })));
+        assert!(rt.state.palette.is_open() && open_files(&rt.state).is_empty(), "an Enter on a search that failed waits for no answer");
+        press(&mut rt, Key::Enter);
+        assert_eq!(open_files(&rt.state), ["/code/x/src/login.ts"]);
+    }
+
+    #[test]
+    fn the_composer_and_the_palette_never_take_each_other_s_files() {
+        let mut rt = window();
+        type_words(&mut rt, "@");
+        let asked = sent(&rt, "files.search");
+        run(&mut rt, shell::commands::search_files);
+        let mine = sent(&rt, "files.search");
+        assert_eq!((asked.len(), mine.len()), (1, 1));
+        assert_ne!(asked[0]["reqId"], mine[0]["reqId"]);
     }
 
     #[test]
