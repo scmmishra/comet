@@ -50,9 +50,14 @@ function turnsOutside(mirrored: readonly ThreadItem[], native: readonly ThreadIt
 
 export interface FirstPage { readonly turns: number; readonly live: () => ReadonlySet<string>; readonly rows?: (items: readonly ThreadItem[]) => readonly ThreadRow[] | undefined }
 
+// The last state known of an agent's own record of a thread. `missed` says that a check could not finish, so the mirror may lack a turn, and only a check that finishes
+// clears it. Then `stamp` is the state that check found, if the agent said, and `waited` says that a message waited for it.
+interface Seen { readonly stamp?: string; readonly missed?: true; readonly waited?: boolean }
+
 export class Transcripts {
-  // The last state seen of each agent's own record of a thread, by thread id. Null once a check could not finish: the mirror may lack a turn, so only a check that finishes sets a state again.
-  private readonly seen = new Map<string, string | null>()
+  // Both by thread id.
+  private readonly seen = new Map<string, Seen>()
+  private readonly noting = new Map<string, Promise<void>>()
   constructor(private readonly store: Store, private readonly agents: Pick<Agents, "get">, private readonly turns: Turns, private readonly broadcast: Send) {}
 
   async readThread(threadId: string | undefined, agentId: AgentId, project: string, nativeSessionId?: string): Promise<ThreadItem[]> {
@@ -68,35 +73,58 @@ export class Transcripts {
     return items
   }
   // The agent may write more within the time a stamp covers, so a stamp whose time is not over yet is not kept.
-  private keepSeen(threadId: string, { stamp, at }: { readonly stamp: string; readonly at: number }, begun: number) { if (at < begun) this.seen.set(threadId, stamp) }
+  private keepSeen(threadId: string, { stamp, at }: { readonly stamp: string; readonly at: number }, begun: number) { if (at < begun) this.seen.set(threadId, { stamp }) }
 
   /**
    * Adds the turns the agent's own CLI wrote to a thread since Comet last looked, and says whether there were any. The agent's history also holds the turns
    * Comet runs, so nothing is added unless `atRest` holds once it is read. The mirror is never replaced: it holds what the agent leaves out or drops.
+   * If a message has waited in vain for the state the record is in, `again` says whether to try once more.
    */
-  async catchUp({ id, agent, project, nativeSessionId, rewind, replayReason }: MirroredThreadMeta, atRest: () => boolean): Promise<boolean> {
+  async catchUp({ id, agent, project, nativeSessionId, rewind, replayReason }: MirroredThreadMeta, atRest: () => boolean, again: () => boolean = () => true): Promise<boolean> {
     const ls = this.store.loopStore
     if (!agent || !nativeSessionId || rewind || replayReason || !ls.hasItemsById(id) || !atRest()) return false
-    const version = ls.itemsVersion(id), end = ls.lastItemAt(id), missed = () => { this.seen.set(id, null); return false }
+    if (this.gaveUpOn(id) && !again()) return false
+    // Else the state Comet's own last turn left would read as a new one.
+    await this.noting.get(id)
+    const version = ls.itemsVersion(id), end = ls.lastItemAt(id), known = this.seen.get(id)
+    let stamp: string | undefined
+    const missed = () => {
+      // The end of Comet's own turn may have noted a newer state meanwhile.
+      const now = this.seen.get(id), waited = stamp === undefined ? now?.waited : this.gaveUpOn(id, stamp)
+      this.seen.set(id, now === known ? { stamp, missed: true, waited } : { ...now, missed: true })
+      return false
+    }
     try {
       const { threads } = this.agents.get(agent), begun = Date.now(), change = await threads.changedAt?.(project, nativeSessionId)
       if (!change) return false
-      const seen = this.seen.get(id)
-      if (seen === undefined ? change.at <= (end ?? 0) : change.stamp === seen) { this.seen.set(id, change.stamp); return false }
+      stamp = change.stamp
+      if (known ? !known.missed && stamp === known.stamp : change.at <= (end ?? 0)) { this.seen.set(id, { stamp }); return false }
+      if (this.gaveUpOn(id, stamp) && !again()) return false
       const native = await threads.history(project, nativeSessionId, CATCH_UP_MS), now = ls.getThreadById(id)
       if (!atRest() || ls.itemsVersion(id) !== version || now?.nativeSessionId !== nativeSessionId || now.rewind || now.replayReason) return missed()
       const added = turnsOutside(ls.getItemsById(id), native, end, (messageId) => ls.importedFrom(id, messageId))
       ls.appendItemsById(id, added, change.at)
+      if (known?.missed) this.seen.set(id, { stamp, missed: true })
       this.keepSeen(id, change, begun)
       return added.length > 0
     } catch { return missed() }
   }
+  // An agent that did not say its state gives no sign of a new one.
+  private gaveUpOn(threadId: string, stamp?: string) { const s = this.seen.get(threadId); return !!s?.waited && (s.stamp === undefined || s.stamp === stamp) }
+  /** A message has waited for the check. If that could not finish, no other waits until the agent's own CLI writes more. */
+  waited(threadId: string) { const s = this.seen.get(threadId); if (s?.missed) this.seen.set(threadId, { ...s, waited: true }) }
   /** Comet's own turn changed the agent's record too, and the mirror has it already. It may lack a turn that a check missed. */
-  async sawOwnTurn(threadId: string) {
+  sawOwnTurn(threadId: string): Promise<void> {
+    const noted = this.noteState(threadId).finally(() => { if (this.noting.get(threadId) === noted) this.noting.delete(threadId) })
+    this.noting.set(threadId, noted)
+    return noted
+  }
+  private async noteState(threadId: string) {
     const row = this.store.loopStore.getThreadById(threadId)
     if (!row?.agent || !row.nativeSessionId) return
     const change = await this.agents.get(row.agent).threads.changedAt?.(row.project, row.nativeSessionId).catch(() => undefined)
-    if (change && this.seen.get(threadId) !== null) this.seen.set(threadId, change.stamp)
+    const known = this.seen.get(threadId)
+    if (change) this.seen.set(threadId, { ...(known?.missed ? known : {}), stamp: change.stamp })
   }
   resolveHandoffSource(from: string): MirroredThreadMeta | undefined {
     const ls = this.store.loopStore

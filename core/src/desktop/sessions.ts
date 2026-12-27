@@ -67,8 +67,8 @@ export class Sessions {
   private readonly sessions = new Map<string, Live>()
   // By tab id.
   private readonly starting = new Map<string, Starting>()
-  // By the id of the thread checked.
-  private readonly catchingUp = new Map<string, Promise<void>>()
+  // By the id of the thread checked. `free` settles once a message need not wait for the rest.
+  private readonly catchingUp = new Map<string, { readonly done: Promise<void>; readonly free: Promise<void> }>()
   private readonly coalescer: DeltaCoalescer
   private lastActiveTurns = 0
 
@@ -142,14 +142,25 @@ export class Sessions {
   }
   /** Takes in the turns the agent's own CLI added to the tab's thread. An open session does not know of them, so it ends, and the next one reads them from disk. */
   catchUpWithAgent(tabId: string): Promise<void> { const row = this.nativeRow(tabId); return row ? this.catchUpThread(row) : Promise.resolve() }
-  catchUpThread(row: MirroredThreadMeta): Promise<void> {
+  catchUpThread(row: MirroredThreadMeta): Promise<void> { return this.checkThread(row, true).done }
+  /** The same before a message goes out. It waits once for each state of the agent's record, so a check that keeps running out of time cannot hold up every message. */
+  private async catchUpToSend(tabId: string) {
+    const row = this.nativeRow(tabId)
+    if (!row) return
+    const { done, free } = this.checkThread(row, false)
+    await Promise.race([done, free])
+    this.transcripts.waited(row.id)
+  }
+  private checkThread(row: MirroredThreadMeta, triesAgain: boolean) {
     const running = this.catchingUp.get(row.id)
     if (running) return running
-    const check = this.transcripts.catchUp(row, () => this.atRest(row.id)).then(async (added) => {
+    const { promise: free, resolve } = Promise.withResolvers<void>()
+    const done = this.transcripts.catchUp(row, () => this.atRest(row.id), () => { resolve(); return triesAgain }).then(async (added) => {
       if (!added) return
       if (this.atRest(row.id)) this.end(this.sessions.get(row.id))
       await Promise.all(this.store.saved.tabs.flatMap(({ id }) => (this.nativeRow(id)?.id === row.id ? [this.hooks.reload(id)] : [])))
     }).finally(() => this.catchingUp.delete(row.id))
+    const check = { done, free }
     this.catchingUp.set(row.id, check)
     return check
   }
@@ -295,7 +306,7 @@ export class Sessions {
         starting.newWorktree = false
       }
       if (current()) await this.turns.begin(tabId)
-      if (current()) { starting.catchingUp = true; await this.catchUpWithAgent(tabId); starting.catchingUp = false }
+      if (current()) { starting.catchingUp = true; await this.catchUpToSend(tabId); starting.catchingUp = false }
       const inContext = current() ? await this.withContext(tabId, starting.text) : starting.text
       if (!current()) throw THREAD_GONE
       const { id, text, images = [], clientId } = starting

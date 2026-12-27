@@ -568,3 +568,91 @@ test("only a check, which a message may wait for, limits how long the agent may 
   await look()
   expect(agent.limits).toEqual([undefined, 5_000])
 })
+
+const noAnswer = () => { const failed = Promise.reject<void>(new Error("Codex did not answer thread/read in 5 seconds.")); failed.catch(() => undefined); return failed }
+
+// A thread whose first message waited for a check that ran out of time, and whose turn has ended since.
+async function waitedOnce(hold: "holdHistory" | "holdChanged") {
+  const made = open({ tabs: [tab("a", tempFolder("waited"))], active: "a", threads: { a: { sessionId: "s1" } }, recent: [] }), { window, claude, client } = made
+  await writes(claude, ...turns(1))
+  await client(false)
+  await writes(claude, ...outside(1))
+  claude[hold] = noAnswer()
+  await sendText(window, "one")
+  const ends = async () => { claude.changed = { stamp: `${++stamps}`, at: Date.now() - 1 }; claude.sessions.at(-1)!.finish(); await Bun.sleep(5) }
+  return { ...made, ends }
+}
+
+test("a message waits once for a check that runs out of time, and again only after the agent's own CLI wrote more", async () => {
+  const { window, claude, ends } = await waitedOnce("holdHistory")
+  expect(claude.historyReads).toBe(2)
+  // The first of these goes out as the turn ends, before Comet has noted how that turn left the agent's record.
+  await dispatch(window.handlers, { type: "session.send", tabId: "a", text: "two", followUp: "queue" }, () => {})
+  await ends()
+  await until(() => claude.calls.includes("send two"))
+  await ends()
+  await sendText(window, "three")
+  expect(claude.calls).toEqual(["send one", "send two", "send three"])
+  expect(claude.historyReads).toBe(2)
+  await ends()
+
+  await writes(claude, ...outside(2))
+  await sendText(window, "four")
+  expect(claude.historyReads).toBe(3)
+  await ends()
+  await writes(claude, ...outside(3))
+  claude.holdHistory = undefined
+  await sendText(window, "five")
+  expect(claude.historyReads).toBe(4)
+  expect(mirrored(window).slice(-4)).toEqual(["n3", "n3:0", "result:n3", expect.any(String)])
+})
+
+test("a check that holds up nobody tries again for each visit, a message does not wait for it, and its turns still come in", async () => {
+  const { window, claude, client, ends } = await waitedOnce("holdHistory")
+  await ends()
+  const late = Promise.withResolvers<void>()
+  claude.holdHistory = late.promise
+  const visit = async () => { await (await client()).ask({ type: "thread.load", tabId: "a" }); await Bun.sleep(5) }
+  await visit(); await visit()
+  expect(claude.historyReads).toBe(3)
+  void sendText(window, "two")
+  await until(() => claude.calls.includes("send two"))
+  // The turn ends before the read does.
+  await ends()
+  late.resolve()
+  await Bun.sleep(5)
+  expect(mirrored(window)).not.toContain("n1")
+  claude.holdHistory = noAnswer()
+  await sendText(window, "three")
+  expect(claude.historyReads).toBe(3)
+  await ends()
+  claude.holdHistory = undefined
+
+  await visit()
+  expect(claude.historyReads).toBe(4)
+  await until(() => mirrored(window).includes("n1"))
+  await visit()
+  expect(claude.historyReads).toBe(4)
+})
+
+test("a message waits once for an agent that does not even say when its record changed", async () => {
+  const { window, claude, client, ends } = await waitedOnce("holdChanged")
+  await ends()
+  const reads = claude.changedReads
+  await (await client()).ask({ type: "thread.load", tabId: "a" })
+  await Bun.sleep(5)
+  await sendText(window, "two")
+  expect(claude.calls).toEqual(["send one", "send two"])
+  expect(claude.changedReads, "only the check as the thread showed").toBe(reads + 1)
+
+  // The end of a turn asks again, and holds up nobody.
+  claude.holdChanged = undefined
+  await ends()
+  await sendText(window, "three")
+  expect([claude.changedReads, claude.historyReads]).toEqual([reads + 3, 1])
+  await ends()
+  await writes(claude, ...outside(2))
+  await sendText(window, "four")
+  expect(claude.historyReads).toBe(2)
+  expect(mirrored(window)).toContain("n2")
+})
