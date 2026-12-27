@@ -6,6 +6,7 @@ import SwiftUI
 struct DiffLineRow: View {
     let line: DiffLine
     let numberWidth: CGFloat?
+    var commented = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -32,6 +33,7 @@ struct DiffLineRow: View {
         .overlay(alignment: .leading) {
             if let tint { Rectangle().fill(tint).frame(width: 3) }
         }
+        .overlay { if commented { CometTheme.accent.opacity(0.14).allowsHitTesting(false) } }
     }
 
     private var mark: String {

@@ -22,6 +22,7 @@ struct ReviewView: View {
     @State private var lastHeight: CGFloat = 0
     @State private var opening: String?
     @State private var openedAtPath = false
+    @State private var commenting: CommentTarget?
     @Environment(\.wideLayout) private var wide
 
     init(store: CometStore, tabId: String, scope: ReviewScope, path: String? = nil, onBack: @escaping () -> Void) {
@@ -68,6 +69,9 @@ struct ReviewView: View {
                 .background { GroundFade(edge: .top) }
         }
         .toolbar(.hidden, for: .navigationBar)
+        .sheet(item: $commenting) { target in
+            CommentSheet(target: target) { store.addComment($0, tabId: tabId) }
+        }
         .background { EdgeSwipeBack().frame(width: 0, height: 0) }
         .task(id: scope) {
             let token = UUID()
@@ -90,6 +94,10 @@ struct ReviewView: View {
             openedAtPath = true
         }
         #if DEBUG
+        .task(id: review?.files.first?.id) {
+            guard DebugScene.current?.commentsOnReview == true, let file = review?.files.first else { return }
+            commenting = CommentTarget(path: file.path, hunk: file.hunks[0], line: 4)
+        }
         // A debug scene's stand-in for a tap in the rail on the last file that starts folded. The worst case folds every
         // file, so that is the last file, with folded files above it.
         .task(id: review?.files.last?.id) {
@@ -142,14 +150,24 @@ struct ReviewView: View {
             }
             .padding(.horizontal, ThreadMetrics.inset)
             .padding(.top, 6)
-            .padding(.bottom, 14)
+            .padding(.bottom, 4)
         }
+        Text("Tap a line to comment on it in your next message.")
+            .cometFont(13)
+            .foregroundStyle(CometTheme.fg3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, ThreadMetrics.inset)
+            .padding(.bottom, 14)
         sections(files)
     }
 
     private func sections(_ files: [ReviewFile]) -> some View {
-        ForEach(files) { file in
-            ReviewFileSection(file: file, folded: folds.isFolded(file, among: files.count)) {
+        let comments = store.comments(tabId: tabId)
+        return ForEach(files) { file in
+            ReviewFileSection(
+                file: file, folded: folds.isFolded(file, among: files.count), comments: comments.filter { $0.path == file.path },
+                onComment: { commenting = $0 }
+            ) {
                 withAnimation(.snappy(duration: 0.2)) { folds.toggle(file) }
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in

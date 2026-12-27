@@ -8,6 +8,9 @@ struct ReviewFileSection: View {
 
     let file: ReviewFile
     let folded: Bool
+    var comments: [DiffComment] = []
+    // Nil where a diff takes no comments, as in a plugin's view.
+    var onComment: ((CommentTarget) -> Void)?
     let onToggle: () -> Void
     @State private var showingAll = false
 
@@ -69,8 +72,12 @@ struct ReviewFileSection: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                         switch row {
-                        case .line(let line):
-                            DiffLineRow(line: line, numberWidth: numberWidth)
+                        case .line(let line, let hunk, let index):
+                            DiffLineRow(line: line, numberWidth: numberWidth, commented: comments.contains { $0.covers(line, of: file.path) })
+                                .contentShape(Rectangle())
+                                .onTapGesture { onComment?(CommentTarget(path: file.path, hunk: hunk, line: index)) }
+                                .accessibilityAddTraits(onComment == nil ? [] : .isButton)
+                                .accessibilityHint(onComment == nil ? "" : "Comments on this line")
                         case .gap:
                             Text("⋯")
                                 .cometFont(12, design: .monospaced)
@@ -95,13 +102,14 @@ struct ReviewFileSection: View {
     }
 
     private enum Row {
-        case line(DiffLine)
+        // The line, its hunk, and its place there.
+        case line(DiffLine, DiffHunk, Int)
         case gap
     }
 
     // The lines of every hunk, with a gap where the file skips lines between two hunks.
     private var rows: [Row] {
-        let rows = file.hunks.enumerated().flatMap { index, hunk in (index > 0 ? [Row.gap] : []) + hunk.lines.map(Row.line) }
+        let rows = file.hunks.enumerated().flatMap { index, hunk in (index > 0 ? [Row.gap] : []) + hunk.lines.enumerated().map { Row.line($1, hunk, $0) } }
         return showingAll ? rows : Array(rows.prefix(Self.firstLines))
     }
 

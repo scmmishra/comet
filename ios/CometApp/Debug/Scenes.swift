@@ -80,6 +80,8 @@ enum DebugScene: String, CaseIterable {
     case threadForked = "thread-forked"
     case threadClosedFold = "thread-closed-fold"
     case reviewAtFile = "review-at-file"
+    case reviewComment = "review-comment"
+    case composerComments = "composer-comments"
     case file
     case spaceRunning = "space-running"
     case subagent
@@ -151,7 +153,7 @@ enum DebugScene: String, CaseIterable {
         switch self {
         case .thread, .threadError, .threadMention, .threadMentionEmpty, .threadSkills, .threadSkillPicked, .threadSkillPick, .modelSheet, .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts,
              .spaceSheet, .review, .reviewLoading, .reviewEmpty, .reviewError, .threadImages, .composerImages, .imageViewer, .threadScrollEnd, .threadScrollEndNew, .threadRefreshError,
-             .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys, .threadVisual, .threadRewind, .threadForked, .threadClosedFold, .reviewAtFile, .file:
+             .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys, .threadVisual, .threadRewind, .threadForked, .threadClosedFold, .reviewAtFile, .reviewComment, .composerComments, .file:
             .conversation
         case .threadRich: .rich
         case .threadWorking, .threadSendSwipe, .threadSendArmed, .ipadThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSpace, .ipadSpaceSwipe,
@@ -183,10 +185,13 @@ enum DebugScene: String, CaseIterable {
 
     var review: ReviewScope? {
         switch self {
-        case .review, .reviewLoading, .reviewEmpty, .reviewError, .reviewAtFile, .ipadResize, .ipadReviewPick: .git
+        case .review, .reviewLoading, .reviewEmpty, .reviewError, .reviewAtFile, .reviewComment, .ipadResize, .ipadReviewPick: .git
         default: nil
         }
     }
+
+    // The review opens the comment sheet on a line of its first file.
+    var commentsOnReview: Bool { self == .reviewComment }
 
     var reviewPath: String? { self == .reviewAtFile ? "native/src/scenes.rs" : nil }
 
@@ -542,6 +547,13 @@ enum DebugScene: String, CaseIterable {
             ]
             store.sessions[tabId]?.items.append(contentsOf: visuals)
             store.sessions[tabId]?.rows?.append(contentsOf: visuals.map { .item(id: $0.id) })
+        case .reviewComment, .composerComments:
+            store.requestReview(tabId: tabId, scope: .git)
+            for (line, text) in [(3, pick("Name it closeRow", "Name it closeRow, and close only the row that was swiped, not every row of the card")), (1, "Keep this")] {
+                if let file = store.reviews[tabId]?.files.first, let comment = DiffComment(on: DiffSelection(line: line), of: file.hunks[0], path: file.path, text: text) {
+                    store.addComment(comment, tabId: tabId)
+                }
+            }
         case .threadClosedFold:
             store.sessions[tabId]?.open = []
         case .threadRewind:

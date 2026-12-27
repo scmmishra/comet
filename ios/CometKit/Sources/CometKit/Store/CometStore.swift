@@ -385,6 +385,8 @@ public final class CometStore {
     public private(set) var projectCommands: [String: [CommandInfo]] = [:]
     public private(set) var reviews: [String: ReviewState] = [:]
     public private(set) var reviewScopes: [String: ReviewScope] = [:]
+    // Comments on lines of a review, by tab, until the next message takes them.
+    private var diffComments: [String: [DiffComment]] = [:]
     // The files read last, the newest at the end.
     private var files: [FileRead] = []
     // By request id, so a half-written answer outlives the view that shows it.
@@ -947,6 +949,7 @@ public final class CometStore {
             tabSessions.removeValue(forKey: id)
             resumes.removeValue(forKey: id)
             reviewScopes.removeValue(forKey: id)
+            diffComments.removeValue(forKey: id)
         }
         askedRewinds.removeAll { ids.contains($0.tabId) }
         outboundSends.removeTabs(ids)
@@ -970,15 +973,33 @@ public final class CometStore {
 
     // A follow-up left out takes the main choice.
     public func sendDraft(tabId: String, followUp: FollowUp? = nil) {
-        guard canSend, let draft = drafts[tabId], draft.hasContent else { return }
+        guard canSend, canSendDraft(tabId: tabId) else { return }
+        let draft = draft(.thread(tabId))
         let images = draft.images.map(\.attachment)
         guard checkImageBudget(images) else { return }
+        let text = (comments(tabId: tabId).map(\.message) + [draft.text.trimmingCharacters(in: .whitespacesAndNewlines)].filter { !$0.isEmpty }).joined(separator: "\n\n")
         drafts[tabId] = nil
-        if !draft.isBlank, let index = tabs.firstIndex(where: { $0.id == tabId }), NewThreadDraft.isUntitled(tabs[index].title) {
-            tabs[index].title = NewThreadDraft.title(for: draft.text)
+        diffComments[tabId] = nil
+        if !text.isEmpty, let index = tabs.firstIndex(where: { $0.id == tabId }), NewThreadDraft.isUntitled(tabs[index].title) {
+            tabs[index].title = NewThreadDraft.title(for: text)
             if !demoMode { saveTabs() }
         }
-        sendMessage(tabId: tabId, text: draft.text, images: images, followUp: followUp)
+        sendMessage(tabId: tabId, text: text, images: images, followUp: followUp)
+    }
+
+    // Comments on a review are enough to send, as on the Mac.
+    public func canSendDraft(tabId: String) -> Bool {
+        drafts[tabId]?.hasContent == true || !comments(tabId: tabId).isEmpty
+    }
+
+    public func comments(tabId: String) -> [DiffComment] { diffComments[tabId] ?? [] }
+
+    public func addComment(_ comment: DiffComment, tabId: String) {
+        diffComments[tabId, default: []].append(comment)
+    }
+
+    public func removeComment(_ id: DiffComment.ID, tabId: String) {
+        diffComments[tabId]?.removeAll { $0.id == id }
     }
 
     private func checkImageBudget(_ images: [ImageAttachment]) -> Bool {
@@ -2059,6 +2080,7 @@ public final class CometStore {
             }
             watchedReviews = watchedReviews.filter { ids.contains($0.value.tabId) }
             reviewScopes = reviewScopes.filter { ids.contains($0.key) }
+            diffComments = diffComments.filter { ids.contains($0.key) }
             pruneQuestionDrafts()
             // The thread on screen loads before the rest is asked for.
             if reloadViewedOnTabs {
@@ -2608,6 +2630,7 @@ public final class CometStore {
         projectSkills = [:]
         projectCommands = [:]
         reviews = [:]
+        diffComments = [:]
         files = []
         watchedReviews = [:]
         reviewScopes = [:]
