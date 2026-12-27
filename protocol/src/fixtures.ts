@@ -552,6 +552,8 @@ export const CLIENT_MESSAGES = [
   { type: "core.stop", whenIdle: true },
   { type: "core.stop", whenIdle: true, restart: true },
   { type: "settings.update", change: { appearance: { uiFont: "Avenir" } }, reqId: "req-16" },
+  { type: "settings.update", change: { project: { dir: "/Users/me/code/web", settings: { name: "Web", color: "blue" } } } },
+  { type: "settings.update", change: { project: { dir: "/Users/me/code/web", merge: { name: null } } }, reqId: "req-22" },
   { type: "plugin.setting", name: "reviews", key: "repo", value: "chatwoot/chatwoot", reqId: "req-17" },
   { type: "plugin.add", source: "github:someone/comet-plugin-reviews", reqId: "req-18" },
   { type: "plugin.remove", name: "reviews", reqId: "req-19" },

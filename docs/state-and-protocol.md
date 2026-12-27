@@ -66,6 +66,8 @@ Each device keeps this state. It never goes through the core.
 - A request with a `reqId` ends with one answer, sent only to the client that asked. The answer is the request's own reply, an `error` with that `reqId`, or `done` with that `reqId`. `done` means that the core did what was asked and the request has no reply of its own, as with `settings.update` and `plugin.add`. It comes after the messages that tell every client what changed.
 - The core sends `done` only to a client that lists `request-done` in its `hello`. If the core's `welcome` does not list it, the client must not wait for `done`.
 - A lost connection loses the answers. The Mac app then sends a text setting again once it has the core's settings.
+- `settings.update` changes only the fields it names, so two clients can each change another one. A project's change does this with `merge`, where `null` clears a field. With `settings` instead, the change replaces every setting of the project, as an older client expects.
+- A client sends `merge` only if the core's `welcome` lists `project-merge`. An older core would clear the project's settings.
 - After the welcome, the core sends `settings`, the plugin state, `widths`, `recent`, `tabs`, the thread facts of each tab and `agents`.
 - `widths` is a legacy copy of the pane widths. A client uses it once, only if it has no `panes.json` yet, and saves it there. It ignores every later `widths`.
 - If no protocol fits, the core sends `welcome` with `ok: false` and a reason that names the versions. It then closes with code 4000.

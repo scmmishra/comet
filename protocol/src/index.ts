@@ -26,9 +26,12 @@ export const HISTORY_ON_REQUEST = "history-on-request"
 // A client that lists this in its hello gets `done` for a request with a `reqId` that ended with no reply of its own. A
 // core that does not list it says nothing then.
 export const REQUEST_DONE = "request-done"
+// A core that lists this takes `merge` in a project's change. An older core reads such a change as an empty `settings`,
+// which clears the project's settings.
+export const PROJECT_MERGE = "project-merge"
 // A core that lists `thread-load` answers `thread.load`. A core that lists `thread-pages` sends a thread in pages.
 // A core that lists `send-client-id` echoes a client's `clientId` on `session.send` user items, queue entries, and `session.unsent`.
-export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE] as const
+export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE] as const
 
 export interface ProtocolRange {
   readonly min: number
@@ -525,7 +528,8 @@ export interface SettingsChange {
   readonly appearance?: Partial<AppearanceSettings>
   readonly threads?: Partial<ThreadSettings>
   readonly agent?: { readonly id: AgentId; readonly defaults: Partial<Omit<AgentDefaults, "effort">> & { readonly effort?: Effort | null } }
-  readonly project?: { readonly dir: string; readonly settings: ProjectSettings }
+  // `merge` changes only the fields it names, and null clears one. `settings` replaces them all.
+  readonly project?: { readonly dir: string } & ({ readonly settings: ProjectSettings } | { readonly merge: { readonly [K in keyof ProjectSettings]: ProjectSettings[K] | null } })
 }
 
 export interface SpaceCommand {
