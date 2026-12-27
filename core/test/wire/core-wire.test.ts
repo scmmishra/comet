@@ -332,6 +332,17 @@ describe("Wire Protocol v2 black-box suite", () => {
     expect(speeds()).toEqual(["Speed: priority", "Speed: standard", "Speed: priority"])
   }, 15_000)
 
+  test("Journey 7e: names the model Codex runs with the context numbers, through a change in the middle of a turn", async () => {
+    world = await startWireWorld()
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir })], active: "t1" })
+    client.send({ type: "session.send", tabId: "t1", text: "[reroute]" })
+    const named = () => client.received.flatMap((m) => (m.type === "session.event" && m.event.kind === "context" ? [m.event.reading?.model] : []))
+    await client.waitFor(() => named().length === 2, 8000, "both readings")
+    expect(named()).toEqual(["GPT-6.1-Sol", "GPT-6-Luna"])
+  }, 15_000)
+
   test("Journey 8: exchanges binary PTY frames with a live terminal session", async () => {
     world = await startWireWorld()
     const client = await world.connect()

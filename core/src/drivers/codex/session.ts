@@ -435,7 +435,8 @@ export class CodexSession implements DriverSession, ThreadOwner {
     const maxTokens = usage.modelContextWindow
     if (!maxTokens) return
     const tokens = usage.last.totalTokens, last = tokenBreakdown(usage.last), total = tokenBreakdown(usage.total)
-    this.emit({ kind: "context", reading: { percent: clampPercent((tokens / maxTokens) * 100), tokens, maxTokens, ...(last ? { last } : {}), ...(total ? { total } : {}) } })
+    const model = this.announced ?? (this.threadModel && modelName(this.models, this.threadModel))
+    this.emit({ kind: "context", reading: { percent: clampPercent((tokens / maxTokens) * 100), tokens, maxTokens, ...(model ? { model } : {}), ...(last ? { last } : {}), ...(total ? { total } : {}) } })
   }
   // A retry without "2/5" in its text has no limit: Codex drops the count while it waits for the network.
   private retry({ error, willRetry }: { error: TurnError; willRetry: boolean }) {

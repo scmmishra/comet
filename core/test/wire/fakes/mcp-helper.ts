@@ -17,6 +17,7 @@ export type PromptDirective =
   | { readonly kind: "delay"; readonly ms: number; readonly text: string }
   | { readonly kind: "read-prompt" }
   | { readonly kind: "speed" }
+  | { readonly kind: "reroute" }
   | { readonly kind: "echo" }
 
 export function parsePromptInput(raw: string): {
@@ -56,6 +57,9 @@ export function parsePromptInput(raw: string): {
   }
   if (userText === "[speed]") {
     return { userText, hasContext, hasHandoff, directive: { kind: "speed" } }
+  }
+  if (userText === "[reroute]") {
+    return { userText, hasContext, hasHandoff, directive: { kind: "reroute" } }
   }
   if (userText === "[fail]") {
     return { userText, hasContext, hasHandoff, directive: { kind: "fail" } }

@@ -123,7 +123,7 @@ test("runs a whole turn: the thread, the message with its settings, and every it
     { type: "tool", id: "exec-2:1", name: "Edit", summary: "b.txt", file: "b.txt", edits: [{ before: "", after: "new\n" }], result: { output: "", isError: false }, kind: "edit", label: "Wrote b.txt" },
     { type: "result", id: `result:${message.id}`, durationMs: 4289, isError: false },
   ])
-  expect(s.events.filter((event) => event.kind === "context")).toEqual([{ kind: "context", reading: { percent: 10, tokens: 25840, maxTokens: 258400 } }])
+  expect(s.events.filter((event) => event.kind === "context")).toEqual([{ kind: "context", reading: { percent: 10, tokens: 25840, maxTokens: 258400, model: "GPT-6-Luna" } }])
   expect(s.events.at(-1)).toEqual({ kind: "status", busy: false })
   await Bun.sleep(20)
   expect(s.codex.sent("thread/backgroundTerminals/list")).toEqual([])
@@ -2470,10 +2470,41 @@ test("forwards normalized last and total token breakdown when tokenUsage include
       percent: 20,
       tokens: 40_000,
       maxTokens: 200_000,
+      model: "GPT-6.1-Sol",
       last: { inputTokens: 36_000, cachedInputTokens: 28_000, outputTokens: 4_000, reasoningTokens: 1_200 },
       total: { inputTokens: 105_000, cachedInputTokens: 80_000, outputTokens: 15_000, reasoningTokens: 4_500 },
     },
   })
+})
+
+test("names the model that runs with the context numbers: the default, the one Codex moved the turn to, and the next turn's", async () => {
+  const s = setup()
+  const models = () => s.events.flatMap((event) => (event.kind === "context" ? [event.reading?.model] : []))
+  const report = async () => {
+    const before = models().length
+    s.codex.notify("thread/tokenUsage/updated", { threadId: THREAD, turnId: TURN, tokenUsage: { last: { totalTokens: 9 }, modelContextWindow: 200_000 } })
+    await until(() => models().length > before)
+  }
+  await started(s)
+  await report()
+  s.codex.notify("model/rerouted", { threadId: THREAD, turnId: TURN, fromModel: "gpt-6.1-sol", toModel: "gpt-6-luna", reason: "highRiskCyberActivity" })
+  await report()
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => !s.session.busy)
+  s.session.send("Again")
+  await until(() => s.codex.sent("turn/start").length === 2)
+  s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress") })
+  await report()
+  expect(models()).toEqual(["GPT-6.1-Sol", "GPT-6-Luna", "GPT-6.1-Sol"])
+})
+
+test("names the thread's model with the numbers Codex restores before the first turn starts", async () => {
+  const s = setup({ resume: THREAD })
+  s.session.send("Hello")
+  await until(() => s.codex.sent("turn/start").length > 0)
+  s.codex.notify("thread/tokenUsage/updated", { threadId: THREAD, turnId: "earlier", tokenUsage: { last: { totalTokens: 9 }, modelContextWindow: 200_000 } })
+  await until(() => s.events.some((event) => event.kind === "context"))
+  expect(s.events.findLast((event) => event.kind === "context")).toMatchObject({ reading: { model: "GPT-6.1-Sol" } })
 })
 
 const spin = async (ready: () => boolean) => {
