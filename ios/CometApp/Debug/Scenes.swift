@@ -137,6 +137,8 @@ enum DebugScene: String, CaseIterable {
     case spaceSheet = "space-sheet"
     case spaceSheetEmpty = "space-sheet-empty"
     case spaceWorktree = "space-worktree"
+    case spaceTerminals = "space-terminals"
+    case terminal
     case commandAdd = "command-add"
     case commandEdit = "command-edit"
     case review
@@ -180,7 +182,7 @@ enum DebugScene: String, CaseIterable {
         switch self {
         case .thread, .threadError, .threadMention, .threadMentionEmpty, .threadSkills, .threadSkillPicked, .threadSkillPick, .modelSheet, .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts,
              .spaceSheet, .review, .reviewLoading, .reviewEmpty, .reviewError, .threadImages, .composerImages, .imageViewer, .threadScrollEnd, .threadScrollEndNew, .threadRefreshError,
-             .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys, .threadVisual, .threadRewind, .threadForked, .threadClosedFold, .threadFind, .reviewAtFile, .reviewComment, .composerComments, .file, .fileFinder, .threadBranch, .spaceWorktree, .commandAdd, .commandEdit:
+             .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys, .threadVisual, .threadRewind, .threadForked, .threadClosedFold, .threadFind, .reviewAtFile, .reviewComment, .composerComments, .file, .fileFinder, .threadBranch, .spaceWorktree, .spaceTerminals, .terminal, .commandAdd, .commandEdit:
             .conversation
         case .threadRich: .rich
         case .threadWorking, .threadBranchStop, .threadSendSwipe, .threadSendArmed, .ipadThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSpace, .ipadSpaceSwipe,
@@ -225,6 +227,12 @@ enum DebugScene: String, CaseIterable {
     var file: FileReference? {
         self == .file ? FileReference(path: "ios/CometApp/Views/TabsHomeView.swift", line: 12) : nil
     }
+
+    var openTerminal: TerminalReference? {
+        self == .terminal ? DebugScene.shells.first : nil
+    }
+
+    private static let shells = [TerminalReference(id: "s1", title: "Terminal", isCommand: false), TerminalReference(id: "s2", title: "Terminal 2", isCommand: false)]
 
     var subagent: String? {
         switch self {
@@ -272,7 +280,7 @@ enum DebugScene: String, CaseIterable {
         case .folders, .foldersError: .folders
         case .fileFinder: .files(tabId: tabId)
         case .macSheet, .macSheetDemo: .mac
-        case .spaceSheet, .spaceRunning, .spaceWorktree, .commandAdd, .commandEdit: .space(tabId: tabId)
+        case .spaceSheet, .spaceRunning, .spaceWorktree, .spaceTerminals, .commandAdd, .commandEdit: .space(tabId: tabId)
         case .spaceSheetEmpty: .space(tabId: "labels")
         case .pairManual, .pairConnecting, .pairConfirm, .pairFailed: .pairing
         default: nil
@@ -556,6 +564,10 @@ enum DebugScene: String, CaseIterable {
             } else {
                 store.addCommand(project: project)
             }
+        case .spaceTerminals:
+            if let index = store.tabs.firstIndex(where: { $0.id == tabId }) {
+                store.tabs[index].terminals = Self.shells.map { .object(["id": .string($0.id), "title": .string($0.title)]) }
+            }
         case .newThreadSkills:
             store.startNewThread()
             store.editNewThread(ComposerDraft(text: "/"))
@@ -652,7 +664,7 @@ enum DebugScene: String, CaseIterable {
             store.sessions[tabId]?.history = .stale
             store.sessions[tabId]?.historyError = "Comet could not read this thread from your Mac."
         case .agents, .agentClaude, .agentCodex, .agentSignedOut, .projects, .project, .mcpServers, .mcpServer, .mcpServerFailed, .skills, .plugins, .plugin, .pluginSetup, .home, .homeWorkspace, .homeWorkspaceSearch, .homeWorkspaceSearchEmpty, .ipadWorkspace, .ipadWorkspaceSearch, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .usage, .thread, .threadRich, .threadWorking, .threadPermission, .threadApproveSlide, .threadApproveArmed, .threadQuestion,
-             .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadRunning, .threadSelfStarted, .threadForked, .reviewAtFile, .file, .fileFinder, .spaceRunning, .subagent, .subagentDone, .subagentWaiting, .subagentWorktree, .subagentDeep, .subagentEarlier, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
+             .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadRunning, .threadSelfStarted, .threadForked, .reviewAtFile, .file, .fileFinder, .terminal, .spaceRunning, .subagent, .subagentDone, .subagentWaiting, .subagentWorktree, .subagentDeep, .subagentEarlier, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
              .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts, .spaceSheet, .spaceSheetEmpty,
              .review, .reviewLoading, .reviewEmpty, .reviewError, .ipadThread, .ipadNoThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSplit, .ipadResize, .ipadResizeSheet,
              .ipadSpace, .ipadSubagent, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadSpaceSwipe, .ipadNoThreadKeys,

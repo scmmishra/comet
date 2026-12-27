@@ -6,10 +6,11 @@ public enum Route: Hashable, Sendable {
     case review(tabId: String, scope: ReviewScope, path: String? = nil)
     case subagent(tabId: String, id: String)
     case file(tabId: String, FileReference)
+    case terminal(tabId: String, TerminalReference)
 
     public var tabId: String {
         switch self {
-        case .workspaceSidebar(let id), .thread(let id), .review(let id, _, _), .subagent(let id, _), .file(let id, _): id
+        case .workspaceSidebar(let id), .thread(let id), .review(let id, _, _), .subagent(let id, _), .file(let id, _), .terminal(let id, _): id
         }
     }
 }
@@ -51,7 +52,7 @@ public struct Navigation<Sheet: Hashable>: Equatable {
         switch path.last {
         case .thread(let id): id
         case .workspaceSidebar(let id): layout == .phone ? nil : id
-        case .review, .subagent, .file, nil: nil
+        case .review, .subagent, .file, .terminal, nil: nil
         }
     }
 
@@ -59,7 +60,7 @@ public struct Navigation<Sheet: Hashable>: Equatable {
         Array(path.prefix {
             switch $0 {
             case .workspaceSidebar, .thread: true
-            case .review, .subagent, .file: false
+            case .review, .subagent, .file, .terminal: false
             }
         })
     }
@@ -131,6 +132,8 @@ public struct Navigation<Sheet: Hashable>: Equatable {
         switch target {
         case .file(let file):
             path.append(.file(tabId: tabId, file))
+        case .terminal(let terminal):
+            path.append(.terminal(tabId: tabId, terminal))
         case .review(let scope, let file):
             store.setReviewScope(scope, for: tabId)
             path.append(.review(tabId: tabId, scope: scope, path: file))

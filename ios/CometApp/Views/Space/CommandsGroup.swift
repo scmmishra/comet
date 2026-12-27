@@ -6,11 +6,12 @@ struct CommandsGroup: View {
     @Bindable var store: CometStore
     let project: String
     @State private var deleting: CommandEntry?
+    @Environment(\.openTarget) private var openTarget
 
     var body: some View {
         SheetGroup(label: "Commands") {
             ForEach(store.commandEntries(project: project)) { entry in
-                ScriptRow(entry: entry, canSend: store.canSend) {
+                ScriptRow(entry: entry, canSend: store.canSend, onOutput: store.readsTerminals ? { openTarget?(.terminal($0)) } : nil) {
                     store.runCommands(project: project, ids: entry.ids)
                 } onStop: {
                     store.stopCommands(project: project, ids: entry.ids)

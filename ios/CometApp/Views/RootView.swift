@@ -112,6 +112,10 @@ struct RootView: View {
                         nav.sheet = nil
                         nav.show(.review(.git), tabId: tabId, on: store)
                     }
+                    .environment(\.openTarget) { target in
+                        nav.sheet = nil
+                        nav.show(target, tabId: tabId, on: store)
+                    }
                 }
             case .model(let tabId, let agent):
                 if let tab = store.tabs.first(where: { $0.id == tabId }) {
@@ -169,6 +173,7 @@ struct RootView: View {
                     nav.path = [.thread(tabId)] + (scene.review.map { [.review(tabId: tabId, scope: $0, path: scene.reviewPath)] } ?? [])
                         + (scene.subagent.map { [.subagent(tabId: tabId, id: $0)] } ?? [])
                         + (scene.file.map { [.file(tabId: tabId, $0)] } ?? [])
+                        + (scene.openTerminal.map { [.terminal(tabId: tabId, $0)] } ?? [])
                 }
                 nav.composing = scene.composing
                 scanning = scene.scanning

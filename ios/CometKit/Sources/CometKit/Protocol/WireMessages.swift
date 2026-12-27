@@ -24,6 +24,8 @@ public enum CometProtocol {
     public static let deleteRetitles = "delete-retitles"
     // A core whose welcome lists this changes one field of a project's settings and keeps the rest.
     public static let projectMerge = "project-merge"
+    // A core whose welcome lists this answers `terminal.read`.
+    public static let terminalRead = "terminal-read"
     // Said in the hello, so the core sends a thread's history only when the phone asks for it.
     public static let historyOnRequest = "history-on-request"
     // Said in the hello, so the core sends a layout before every plugin is ready, and names what is still to come.
@@ -700,13 +702,16 @@ public struct CommandInfo: Decodable, Sendable, Equatable, Identifiable {
     public let command: String
     public let group: String?
     public var run: CommandRun
+    // The terminal that keeps its output.
+    public let terminal: String?
 
-    public init(id: String, name: String, command: String, group: String? = nil, run: CommandRun = .idle) {
+    public init(id: String, name: String, command: String, group: String? = nil, run: CommandRun = .idle, terminal: String? = nil) {
         self.id = id
         self.name = name
         self.command = command
         self.group = group
         self.run = run
+        self.terminal = terminal
     }
 }
 
@@ -1085,6 +1090,7 @@ public enum IncomingMessage: Sendable, Decodable {
     case worktreeWaitEnded(tabId: String, again: Bool)
     case worktreeLosses(tabId: String, WorktreeLosses, reqId: String?)
     case worktreeRemoved(tabId: String)
+    case terminalScreen(TerminalAnswer)
     case queue(tabId: String, messages: [QueuedMessage], held: Bool)
     case tabTitle(tabId: String, title: String)
     case tabMoved(tabId: String, project: String)
@@ -1264,6 +1270,8 @@ public enum IncomingMessage: Sendable, Decodable {
             self = .worktreeLosses(tabId: try c.decode(String.self, forKey: .tabId), try WorktreeLosses(from: decoder), reqId: try c.decodeIfPresent(String.self, forKey: .reqId))
         case "worktree.removed":
             self = .worktreeRemoved(tabId: try c.decode(String.self, forKey: .tabId))
+        case "terminal.screen":
+            self = .terminalScreen(try TerminalAnswer(from: decoder))
         case "queue":
             self = .queue(
                 tabId: try c.decode(String.self, forKey: .tabId),

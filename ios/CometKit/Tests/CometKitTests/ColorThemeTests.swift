@@ -52,6 +52,12 @@ struct ColorThemeTests {
         }
     }
 
+    @Test(arguments: ColorTheme.allCases, [true, false])
+    func `a terminal has the Mac's 16 colours in every theme`(theme: ColorTheme, dark: Bool) throws {
+        let mac = try mac(theme, dark: dark)
+        #expect(ThemeColors.of(theme, dark: dark).terminal == (0..<16).map { mac["terminal\($0)"] })
+    }
+
     @Test(arguments: [ColorTheme.verdigris, .dracula], [true, false])
     func `a theme of the Mac's is made of the Mac's colours`(theme: ColorTheme, dark: Bool) throws {
         let mac = try mac(theme, dark: dark), colors = ThemeColors.of(theme, dark: dark)

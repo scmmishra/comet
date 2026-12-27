@@ -1,16 +1,18 @@
 import Foundation
 
-// What the app can open over a thread: what a link in a reply names, or what an agent opened for the user, as the core's
-// `Opened` says it.
+// What the app can open over a thread: what a link in a reply names, what an agent opened for the user, as the core's
+// `Opened` says it, or a terminal picked in the thread's details.
 public enum OpenTarget: Hashable, Sendable {
     case file(FileReference)
     case review(ReviewScope, path: String? = nil)
+    case terminal(TerminalReference)
 
     // What the button that opens it says.
     public var label: String {
         switch self {
         case .file(let file): "Open \(file.label)"
         case .review(_, let path): path.map { "Review \(($0 as NSString).lastPathComponent)" } ?? "Review"
+        case .terminal(let terminal): "Open \(terminal.title)"
         }
     }
 

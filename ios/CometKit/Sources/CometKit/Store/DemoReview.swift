@@ -11,14 +11,14 @@ public enum DemoReview: Sendable {
 extension DemoFixture {
     static func commands(worstCase: Bool) -> [CommandInfo] {
         var commands = [
-            CommandInfo(id: "dev", name: "dev", command: worstCase ? "bun run --filter './packages/*' --parallel dev -- --port 4000 --host 0.0.0.0" : "mise run dev"),
-            CommandInfo(id: "test", name: "test", command: "mise run test", run: .running),
-            CommandInfo(id: "check", name: "check", command: "mise run check", run: worstCase ? .failed(code: 101) : .idle),
+            CommandInfo(id: "dev", name: "dev", command: worstCase ? "bun run --filter './packages/*' --parallel dev -- --port 4000 --host 0.0.0.0" : "mise run dev", terminal: "command-dev"),
+            CommandInfo(id: "test", name: "test", command: "mise run test", run: .running, terminal: "command-test"),
+            CommandInfo(id: "check", name: "check", command: "mise run check", run: worstCase ? .failed(code: 101) : .idle, terminal: "command-check"),
         ]
         if worstCase {
             commands += [
-                CommandInfo(id: "web", name: "web", command: "bun run dev", group: "servers-for-the-whole-monorepo-with-a-long-name", run: .running),
-                CommandInfo(id: "api", name: "api", command: "bun run api", group: "servers-for-the-whole-monorepo-with-a-long-name"),
+                CommandInfo(id: "web", name: "web", command: "bun run dev", group: "servers-for-the-whole-monorepo-with-a-long-name", run: .running, terminal: "command-web"),
+                CommandInfo(id: "api", name: "api", command: "bun run api", group: "servers-for-the-whole-monorepo-with-a-long-name", terminal: "command-api"),
             ]
         }
         return commands

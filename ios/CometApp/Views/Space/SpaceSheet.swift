@@ -139,6 +139,14 @@ struct SpaceSheet: View {
                     }
                 }
                 CommandsGroup(store: store, project: tab.project)
+                if store.readsTerminals, !tab.shells.isEmpty {
+                    SheetGroup(label: "Terminals") {
+                        ForEach(Array(tab.shells.enumerated()), id: \.element.id) { index, shell in
+                            if index > 0 { SheetDivider() }
+                            ShellRow(shell: shell) { openTarget?(.terminal(shell)) }
+                        }
+                    }
+                }
                 SheetGroup(label: "Thread") {
                     let model = store.modelLabel(for: tab)
                     SessionRows(agent: tab.agent, model: model.name, effort: model.effort, fast: store.isFast(for: tab), mode: tab.permissionMode, context: session.context)

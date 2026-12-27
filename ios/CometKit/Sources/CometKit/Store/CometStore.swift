@@ -381,6 +381,7 @@ public final class CometStore {
         didSet { draftsChanged() }
     }
     public internal(set) var worktreeRemoval: WorktreeRemoval?
+    var shownTerminal: TerminalScreen?
     public let sessions = Sessions()
     public let finder: ThreadFinder
     public let plugins = PluginStore()
@@ -446,7 +447,7 @@ public final class CometStore {
     // The turns at the end of a thread that come first. The rest follow in pages.
     static let firstPageTurns = 10
     static let keptFiles = 4
-    static let unreachable = "Can’t reach your Mac. Check that it is awake and on Tailscale."
+    public static let unreachable = "Can’t reach your Mac. Check that it is awake and on Tailscale."
     // The viewed thread asks for its history again once the new connection's tabs say it is still open.
     private var reloadViewedOnTabs = false
     // By the token of the view that shows the review, so a view that goes away late does not end its successor's watch.
@@ -2355,6 +2356,9 @@ public final class CometStore {
         case .worktreeRemoved(let tabId):
             worktreeRemoved(tabId: tabId)
 
+        case .terminalScreen(let answer):
+            takeTerminal(answer)
+
         case .queue(let tabId, let messages, let held):
             sessions.mutate(tabId) { s in
                 s.queued = messages
@@ -2432,6 +2436,7 @@ public final class CometStore {
             if let reqId, failIconSearch(reqId: reqId, message: message) { break }
             if let reqId, settleList(reqId: reqId, message: message, detail: detail) { break }
             if let reqId { endWorktreeRemoval(reqId: reqId) }
+            if let reqId, failTerminal(reqId: reqId, message: message) { break }
             // The core holds no such part of the thread any more, so the phone stops asking and keeps what it has.
             if let reqId, let tabId = sessions.id(where: { $0.olderRequest?.reqId == reqId }) {
                 sessions.mutate(tabId) { s in
@@ -2593,6 +2598,7 @@ public final class CometStore {
             clearSettingsLists()
             loseCommandChanges()
             worktreeRemoval = nil
+            shownTerminal?.reqId = nil
         case .pairingPending, .message, .unreadable: break
         }
         switch event {
@@ -2807,6 +2813,7 @@ public final class CometStore {
         tabBranches = [:]
         branchNotices = BranchNotices()
         worktreeRemoval = nil
+        shownTerminal = nil
         sessions.replace(with: [:])
         finder.close()
         restoreDrafts()

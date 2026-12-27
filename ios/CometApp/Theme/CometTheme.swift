@@ -41,6 +41,8 @@ enum CometTheme {
     static let foundCurrent = Color(theme: \.amber)
     static let onFoundCurrent = Color(theme: \.onAmber)
     static let claude = Color(hex: 0xD97757)
+    // The 16 colours a terminal's program names, first to last.
+    static let terminal = (0..<16).map { index in Color(theme: { $0.terminal[index] }) }
 }
 
 extension SyntaxRole {
