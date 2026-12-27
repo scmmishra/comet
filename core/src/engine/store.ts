@@ -371,6 +371,12 @@ export class LoopStore implements ThreadMirror {
   hasMessageById = (threadId: string, messageId: string) => !this.closed && this.q("SELECT 1 FROM items WHERE thread_id = ? AND id = ? AND kind = 'user' LIMIT 1").get(threadId, messageId) !== null
   getItemsById = (threadId: string): ThreadItem[] =>
     this.closed ? [] : this.q<{ payload_json: string }>("SELECT payload_json FROM items WHERE thread_id = ? ORDER BY seq ASC").all(threadId).map((r) => this.blobs.hydrateItem(JSON.parse(r.payload_json) as StoredThreadItem))
+  /** Tells one state of a thread's items from the next. An item that changes in place, as a running turn's do, is no new state. */
+  itemsVersion = (threadId: string) =>
+    this.closed ? undefined : this.q<{ version: string }>("SELECT COUNT(*) || ' ' || (SELECT id FROM items WHERE thread_id = ?1 ORDER BY seq DESC LIMIT 1) AS version FROM items WHERE thread_id = ?1").get(threadId)?.version
+  /** The time of the newest message or reply, the only items that carry one. */
+  lastItemAt = (threadId: string) =>
+    this.closed ? undefined : this.q<{ at: number }>("SELECT payload_json ->> 'at' AS at FROM items WHERE thread_id = ? AND kind IN ('user', 'text') AND payload_json ->> 'at' IS NOT NULL ORDER BY seq DESC LIMIT 1").get(threadId)?.at
   // The items above `beforeId`, newest first, so a reader stops once it has enough. Undefined if the thread has no such item.
   itemsBefore(threadId: string, beforeId: string): Iterable<ThreadItem> | undefined {
     const at = this.closed ? null : this.q<{ seq: number }>("SELECT seq FROM items WHERE thread_id = ? AND id = ?").get(threadId, beforeId)

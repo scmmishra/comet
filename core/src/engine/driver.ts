@@ -139,7 +139,8 @@ export type ListedThread = Omit<ThreadSummary, "agent" | "project"> & { readonly
 
 export interface DriverThreads {
   list(dir: string): Promise<ListedThread[]>
-  history(dir: string, threadId: string): Promise<ThreadItem[]>
+  /** With `withinMs`, fails once the agent has taken that long. */
+  history(dir: string, threadId: string, withinMs?: number): Promise<ThreadItem[]>
   context(dir: string, threadId: string): Promise<ContextReading | undefined>
   /** What tells one state of the agent's own record of a thread from the next, read without its turns, and the latest time that state can be from. An agent whose history is Comet's mirror has none. */
   changedAt?(dir: string, threadId: string): Promise<{ readonly stamp: string; readonly at: number } | undefined>

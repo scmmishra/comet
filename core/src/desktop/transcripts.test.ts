@@ -11,7 +11,8 @@ import { dispatch, type Send } from "../platform/handlers"
 import { Terminals } from "../engine/terminal/terminals"
 import { openDesktop, type Desktop } from "."
 import { ThreadRows, threadRows } from "./thread-rows"
-import { firstPageStart, itemBytes, PAGE_BYTES } from "./transcripts"
+import type { Store } from "./store"
+import { firstPageStart, itemBytes, PAGE_BYTES, Transcripts } from "./transcripts"
 
 type History = Extract<CoreMessage, { type: "session.history" }>
 type Older = Extract<CoreMessage, { type: "session.older" }>
@@ -231,6 +232,7 @@ test("a client that asks for each history gets none for the front tab, on connec
 const outside = (n: number): ThreadItem[] => [
   { type: "user", id: `n${n}`, text: `Outside ${n}` }, { type: "text", id: `n${n}:0`, text: `Outside reply ${n}`, done: true }, { type: "result", id: `result:n${n}`, durationMs: 1, isError: false },
 ]
+const dated = (items: readonly ThreadItem[], at = Date.now()) => items.map((i) => (i.type === "user" || i.type === "text" ? { ...i, at } : i))
 type Fake = ReturnType<typeof open>["claude"]
 let stamps = 0
 // The agent's record changes a moment after whatever Comet did last, and before Comet looks again.
@@ -474,7 +476,8 @@ test("a Mac that has not brought a tab to the front gets its new turns only then
 
 test("after a restart, Comet reads a thread's history again only if its agent wrote to it since", async () => {
   const first = open({ tabs: [tab("a", tempFolder("restart"))], active: "a", threads: { a: { sessionId: "s1" } }, recent: [] })
-  await writes(first.claude, ...turns(1))
+  // Comet notes a reply a moment after the agent wrote it.
+  await writes(first.claude, ...dated(turns(1), Date.now() + 15))
   await first.client(false)
   const restart = (history: ThreadItem[], changed: Fake["changed"]) => {
     first.window.store.flush()
@@ -482,13 +485,16 @@ test("after a restart, Comet reads a thread's history again only if its agent wr
     Object.assign(next.claude, { history, changed })
     return next
   }
-  const same = restart(turns(1), first.claude.changed)
+  const same = restart(first.claude.history!, first.claude.changed)
   await same.client(false)
   await Bun.sleep(10)
   expect(same.claude.historyReads).toBe(0)
 
-  await writes(first.claude, ...outside(1))
+  await Bun.sleep(20)
+  await writes(first.claude, ...dated(outside(1)))
   const changed = restart(first.claude.history!, first.claude.changed)
+  // A new name is no sign that Comet has the turns.
+  changed.window.loopStore.updateThreadById(changed.window.store.threadIdOf("a")!, { title: "Renamed" })
   const mac = await changed.client(false)
   await until(() => lastIds(mac.got, 1)[0] === "result:n1")
   expect(changed.claude.historyReads).toBe(1)
@@ -504,4 +510,61 @@ test("a check the agent cannot answer changes nothing, and a message still goes 
   await sendText(window, "two")
   expect(claude.calls).toEqual(["send two"])
   expect(mirrored(window)).toEqual([...turns(1).map((i) => i.id), "u1"])
+})
+
+function checked() {
+  const ls = new LoopStore(":memory:"), id = ls.createThread({ project: "/p", agent: "codex", nativeSessionId: "s" })
+  stores.push(ls)
+  const agent = { stamp: 1, native: dated(turns(1), 1_000), reads: 0, limits: [] as unknown[], reading: (): unknown => undefined }
+  const threads = {
+    changedAt: async () => ({ stamp: `${agent.stamp}`, at: agent.stamp * 1_000 }),
+    history: async (_dir: string, _id: string, withinMs?: number) => { agent.reads++; agent.limits.push(withinMs); await agent.reading(); return structuredClone(agent.native) },
+  }
+  const transcripts = new Transcripts({ loopStore: ls } as unknown as Store, { get: () => ({ threads }) } as never, {} as never, () => {})
+  const rest = { now: true }
+  return { ls, id, agent, rest, transcripts, look: () => transcripts.catchUp(ls.getThreadById(id)!, () => rest.now), ids: () => ls.getItemsById(id).map((i) => i.id) }
+}
+
+const cutShort: Record<string, (made: ReturnType<typeof checked>) => void> = {
+  "the agent does not answer": () => { throw new Error("Codex did not answer thread/read in 5 seconds.") },
+  "a turn starts": ({ rest }) => (rest.now = false),
+  "the thread is rewound": ({ ls, id }) => ls.removeItemsById(id, ["e0"]),
+  "the thread leaves its session": ({ ls, id }) => ls.updateThreadById(id, { nativeSessionId: "other" }),
+}
+
+test.each(Object.keys(cutShort))("the end of a turn does not count a turn from outside as seen if a check missed it since %s", async (name) => {
+  const made = checked(), { ls, id, agent, rest, transcripts, look, ids } = made
+  expect(await transcripts.readThread(id, "codex", "/p", "s")).toHaveLength(4)
+  Object.assign(agent, { stamp: 2, native: [...agent.native, ...dated(outside(1), 2_000)], reading: () => cutShort[name]!(made) })
+  expect(await look()).toBe(false)
+  expect(ids()).not.toContain("n1")
+  Object.assign(agent, { reading: () => {} }); rest.now = true
+  ls.updateThreadById(id, { nativeSessionId: "s" })
+
+  await transcripts.sawOwnTurn(id)
+  expect(await look()).toBe(true)
+  expect(ids().slice(-3)).toEqual(["n1", "n1:0", "result:n1"])
+
+  // That check vouches for the thread again, so Comet's own turn costs no read of the history.
+  const { reads } = agent
+  agent.stamp = 3
+  await transcripts.sawOwnTurn(id)
+  expect(await look()).toBe(false)
+  expect(agent.reads).toBe(reads)
+})
+
+test("a new name for the thread does not cut a check short", async () => {
+  const { ls, id, agent, transcripts, look, ids } = checked()
+  await transcripts.readThread(id, "codex", "/p", "s")
+  Object.assign(agent, { stamp: 2, native: [...agent.native, ...dated(outside(1), 2_000)], reading: () => Bun.sleep(3).then(() => ls.updateThreadById(id, { title: "Renamed" })) })
+  expect(await look()).toBe(true)
+  expect(ids().at(-1)).toBe("result:n1")
+})
+
+test("only a check, which a message may wait for, limits how long the agent may take to read its history", async () => {
+  const { id, agent, transcripts, look } = checked()
+  await transcripts.readThread(id, "codex", "/p", "s")
+  agent.stamp = 2
+  await look()
+  expect(agent.limits).toEqual([undefined, 5_000])
 })

@@ -771,3 +771,23 @@ test("appends what the agent's own CLI wrote after what a thread has, in its ord
   live({ type: "user", id: "u2", text: "Go on" })
   expect(["n1", "u2"].map((user) => store.importedFrom(id, user))).toEqual([false, false])
 })
+
+test("tells one state of a thread's items from the next, whatever happens to its row, and when the newest of them was", () => {
+  const store = openStore(), id = store.createThread({ project: "/work/app" }), say = (n: number, at?: number) => store.upsertItemById(id, { type: "text", id: `t${n}`, text: "Done.", done: true, ...(at ? { at } : {}) })
+  expect(store.lastItemAt(id)).toBeUndefined()
+  say(1, 1_000)
+  const one = store.itemsVersion(id)
+  say(2, 2_000)
+  store.upsertItemById(id, { type: "result", id: "r", durationMs: 1, isError: false })
+  const three = store.itemsVersion(id)
+  expect(three).not.toBe(one)
+  expect(store.lastItemAt(id)).toBe(2_000)
+  store.updateThreadById(id, { title: "Renamed" })
+  expect(store.itemsVersion(id)).toBe(three)
+
+  store.truncateFromById(id, "t2")
+  // As many items as before the cut, but not the same ones.
+  say(3); say(4)
+  expect(store.itemsVersion(id)).not.toBe(three)
+  expect(store.lastItemAt(id)).toBe(1_000)
+})

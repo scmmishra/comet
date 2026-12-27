@@ -29,7 +29,7 @@ export async function revert(server: AppServer, threadId: string, message: strin
 export const codexThreads = (server: AppServer, presenter: CometToolPresenter = NULL_PRESENTER): DriverThreads => ({
   list: async (dir) => (await server.request<{ data: CodexThread[] }>("thread/list", { cwd: dir, limit: THREAD_LIMIT, sortKey: "updated_at" }).catch(() => ({ data: [] }))).data
     .map((t) => ({ id: t.id, title: t.name ?? firstLine(t.preview), ...(t.gitInfo?.branch ? { branch: t.gitInfo.branch } : {}), updatedAt: t.updatedAt * 1000 })),
-  history: async (dir, threadId) => historyItems(dir, (await server.request<{ thread: CodexThread }>("thread/read", { threadId, includeTurns: true })).thread.turns, presenter),
+  history: async (dir, threadId, withinMs) => historyItems(dir, (await server.request<{ thread: CodexThread }>("thread/read", { threadId, includeTurns: true }, { withinMs })).thread.turns, presenter),
   async changedAt(_dir, threadId) {
     const { updatedAt } = (await server.request<{ thread: CodexThread }>("thread/read", { threadId, includeTurns: false }, { withinMs: CHANGED_AT_MS })).thread
     // Codex names only the second.
