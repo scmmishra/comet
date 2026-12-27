@@ -11,7 +11,7 @@ import { bundlePlugin } from "./bundle"
 import { enabledPlugins, pluginProjects, pluginsOn } from "./config"
 import { checkPlugin, readManifest } from "./manifest"
 import type { PluginRun, RunOptions } from "./runs"
-import { pluginSettingValues } from "./settings"
+import { missingSettings, pluginSettingValues } from "./settings"
 
 export const WORKER_START_TIMEOUT_MS = 15_000, WORKER_SHOW_TIMEOUT_MS = 10_000
 const pluginsFolder = () => join(cometHome(), "plugins")
@@ -110,9 +110,13 @@ export class Plugins {
     const active = enabledPlugins(); this.failed.clear()
     for (const [p, pending] of [...this.running]) if (!active.has(p)) { this.pluginGeneration.set(p, (this.pluginGeneration.get(p) ?? 0) + 1); this.unload(p, pending) }
   }
-  async settingsChanged(plugin: string) {
+  /** Answers whether a plugin that failed may start again, since it now has every setting it needs. */
+  async settingsChanged(plugin: string): Promise<boolean> {
     const r = await this.running.get(plugin)?.catch(() => undefined)
-    if (r) r.worker.postMessage({ type: "settings", settings: pluginSettingValues(plugin, readManifest(join(pluginsFolder(), plugin))?.settings ?? []) } satisfies ToPlugin)
+    if (!r && !this.failed.has(plugin)) return false
+    const wanted = readManifest(join(pluginsFolder(), plugin))?.settings ?? [], settings = pluginSettingValues(plugin, wanted)
+    if (r) r.worker.postMessage({ type: "settings", settings } satisfies ToPlugin)
+    return !r && missingSettings(wanted, settings).length === 0 && this.failed.delete(plugin)
   }
 
   private post(pending: Promise<Running>, message: ToPlugin) { void pending.then((r) => r.worker.postMessage(message), () => undefined) }

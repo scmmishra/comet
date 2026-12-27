@@ -121,7 +121,7 @@ A plugin to install with `add` needs a `package.json` with a `comet` field:
 - `api` is the range of plugin API versions the plugin works with. The API's version is in `plugin/package.json`. Comet does not start a plugin that needs a version it lacks.
 - `settings` lists what the user can set. `type` is `string` (one line), `text` (several lines), `boolean` or `select`.
 - A `key` has letters, digits and `_`, and starts with a letter.
-- If a `required` setting has no value, Comet says the plugin needs setup. The plugin still starts.
+- If a `required` setting has no value, Comet says the plugin needs setup. The plugin still starts. If it fails, Comet starts it again once every required setting has a value.
 - Comet saves the values as plain text in `~/.comet/plugin-settings/<plugin>.json`. Do not ask for a secret, such as an API key.
 
 ## Register contributions
