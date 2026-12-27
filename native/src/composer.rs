@@ -5,7 +5,7 @@ use crate::keyboard::COMPOSER;
 use crate::protocol::{ClientMessage, ImageAttachment, Question, QueuedMessage, Skill};
 use crate::questions::{self, Advance, QuestionDraft};
 use crate::triggers::{self, Trigger, TriggerKind};
-use crate::shell::Comet;
+use crate::shell::{Comet, CoreState};
 use crate::theme;
 use crate::thread_view::COLUMN;
 use rune::{El, Key, KeyEvent, TextEdit, auto_grow, col, el, icon, memo, row, text, text_input};
@@ -125,8 +125,8 @@ impl Drafts {
         Drafts { by_tab: saved.into_iter().map(|(tab, text)| (tab, TextEdit::new(text))).collect(), kept, file: Some(file), ..Drafts::default() }
     }
 
-    pub fn fail_file_search(&mut self, req_id: &str) -> bool {
-        let failed = self.files.fail(req_id);
+    pub fn fail_file_search(&mut self, req_id: &str, reason: &str) -> bool {
+        let failed = self.files.fail(req_id, reason);
         if failed {
             self.pick_waiting = None;
         }
@@ -308,7 +308,7 @@ impl Comet {
             return self.toasts.show(reason, true);
         }
         // Starting still sends: the message waits in the queue for the first connection.
-        if matches!(self.status, crate::shell::CoreState::Reconnecting { .. } | crate::shell::CoreState::Incompatible(_) | crate::shell::CoreState::Failed(_) | crate::shell::CoreState::Stopped) {
+        if matches!(self.status, CoreState::Reconnecting { .. } | CoreState::Incompatible(_) | CoreState::Failed(_) | CoreState::Stopped) {
             if !text.is_empty() || !self.drafts.attached(&tab).is_empty() {
                 self.toasts.error(NOT_CONNECTED.into(), Some(DRAFT_KEPT.into()));
             }
@@ -468,13 +468,13 @@ impl Comet {
     }
 
     fn files_in(&self, tab: &str) -> Option<std::time::Duration> {
-        let trigger = self.trigger(tab).filter(|t| t.kind == TriggerKind::File)?;
+        let trigger = self.trigger(tab).filter(|t| t.kind == TriggerKind::File && self.status == CoreState::Ready)?;
         self.drafts.files.answers_in(&self.workspace.tab(tab)?.project, &trigger.query)
     }
 
-    fn file_search_failed(&self, tab: &str) -> bool {
-        let trigger = self.trigger(tab).filter(|t| t.kind == TriggerKind::File);
-        trigger.zip(self.workspace.tab(tab)).is_some_and(|(trigger, info)| self.drafts.files.failed(&info.project, &trigger.query))
+    fn file_search_failed(&self, tab: &str) -> Option<&str> {
+        let trigger = self.trigger(tab).filter(|t| t.kind == TriggerKind::File)?;
+        self.drafts.files.failed(&self.workspace.tab(tab)?.project, &trigger.query)
     }
 
     fn listing(&self, tab: &str) -> Option<(String, usize, String)> {
@@ -494,7 +494,7 @@ impl Comet {
         let chosen = self.chosen_row(tab).is_some() && count > 0;
         match key {
             Key::Enter | Key::Tab if !chosen && self.files_in(tab).is_some() => self.drafts.pick_waiting = self.listing(tab),
-            Key::Escape if self.drafts.pick_waiting.take().is_some() || self.file_search_failed(tab) => self.dismiss_list(tab),
+            Key::Escape if self.drafts.pick_waiting.take().is_some() || self.file_search_failed(tab).is_some() => self.dismiss_list(tab),
             _ if count == 0 => return false,
             Key::Down | Key::Up => {
                 let active = self.active_row(tab);
@@ -671,9 +671,9 @@ fn suggestion_row(row: &Suggestion) -> (&'static rune::Icon, String, String) {
 
 fn suggestion_list(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
     let list = |key: &str| col().key(key.to_owned()).w(COLUMN).radius(10.0).fill(k.c.layer_01).border(1.0, k.c.border_base).padding(1.0);
-    if s.file_search_failed(tab) {
-        let words = text(crate::file_search::FAILED).font(crate::theme::text(13.0)).color(k.c.text_faint);
-        return Some(list("suggestions-failed").role("status").child(row().h(44.0).w_full().items_center().px(16.0).child(words)));
+    if let Some(reason) = s.file_search_failed(tab) {
+        let words = text(reason.to_owned()).font(crate::theme::text(13.0)).color(k.c.text_faint).wrap_anywhere().grow(1.0).shrink().min_w(0.0);
+        return Some(list("suggestions-failed").role("status").child(row().w_full().items_center().px(16.0).py(13.0).child(words)));
     }
     let rows = s.suggestions(tab);
     if rows.is_empty() {
@@ -729,6 +729,7 @@ fn sync(s: &mut Comet) -> Option<std::time::Duration> {
     }
     let trigger = s.trigger(&tab_id);
     if let Some(trigger) = trigger.as_ref().filter(|t| t.kind == TriggerKind::File)
+        && s.status == CoreState::Ready
         && s.drafts.files.unasked(&tab_project, &trigger.query)
     {
         let req_id = s.next_req_id();
@@ -1160,6 +1161,7 @@ mod tests {
 
     fn comet() -> Comet {
         let mut s = Comet::default();
+        s.status = CoreState::Ready;
         let tab = TabInfo { title: crate::workspace::NEW_TAB_TITLE.into(), ..TabInfo::test("t", "/code/x") };
         s.receive(Event::Message(CoreMessage::Tabs { tabs: vec![tab], active: Some("t".into()) })).unwrap();
         let _ = s.sent();
@@ -1692,12 +1694,26 @@ mod tests {
         crate::keyboard::tests::sent(rt, "files.search").iter().map(|m| (word(m, "query"), word(m, "reqId"))).collect()
     }
 
+    const NO_FOLDER: &str = "Comet cannot open /Users/me/.comet/worktrees/web/add-a-server-side-check-to-the-login-form: it is not a folder.";
+
     fn fails(rt: &mut rune::Runtime<Comet>, req_id: &str) {
-        get(rt, crate::keyboard::tests::message(serde_json::json!({ "type": "error", "message": "git did not run", "reqId": req_id })));
+        get(rt, crate::keyboard::tests::message(serde_json::json!({ "type": "error", "message": NO_FOLDER, "reqId": req_id })));
     }
 
     fn says_failed(rt: &rune::Runtime<Comet>) -> bool {
-        rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("The file search failed. Keep typing to try again."))
+        rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(NO_FOLDER))
+    }
+
+    #[test]
+    fn a_file_search_typed_while_the_core_is_away_is_asked_once_when_it_is_back() {
+        let mut rt = window();
+        get(&mut rt, Event::Reconnecting { reason: "The core stopped.".into(), attempt: 1 });
+        type_words(&mut rt, "@log");
+        press(&mut rt, Key::Enter);
+        assert_eq!(rt.state.toasts.messages(), [NOT_CONNECTED], "Enter waits for no answer");
+        assert_eq!(rt.state.drafts.text("t"), "@log");
+        get(&mut rt, Event::Ready(crate::shell::local_core()));
+        assert_eq!(searches(&rt).iter().map(|(query, _)| query.as_str()).collect::<Vec<_>>(), ["log"]);
     }
 
     #[test]
@@ -1723,6 +1739,9 @@ mod tests {
         let asked = searches(&rt);
         fails(&mut rt, &asked.last().unwrap().1);
         assert!(says_failed(&rt));
+        let [_, top, _, height] = rt.elements().into_iter().find(|e| e.text.as_deref() == Some(NO_FOLDER)).unwrap().rect;
+        let ([_, list_top, _, list_height], _) = rt.presented("suggestions-failed").unwrap();
+        assert!(height > 20.0 && top >= list_top && top + height <= list_top + list_height, "a long reason wraps inside the list");
         assert!(rt.state.toasts.messages().is_empty(), "the list says it, so no toast does");
         assert!(searches(&rt).is_empty(), "a failed search is not sent on every frame");
         type_words(&mut rt, "i");

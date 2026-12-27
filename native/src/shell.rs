@@ -576,7 +576,7 @@ impl Comet {
             CoreMessage::Error { message, detail, req_id } => {
                 let mut listed = false;
                 if let Some(id) = req_id.as_deref() {
-                    listed = self.drafts.fail_file_search(id) || self.fail_palette_files(id);
+                    listed = self.drafts.fail_file_search(id, &message) || self.fail_palette_files(id, &message);
                     self.fail_panel_req(id, &message);
                     self.fail_worktree_check(id);
                     self.fail_setups_req(id);

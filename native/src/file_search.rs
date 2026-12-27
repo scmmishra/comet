@@ -1,13 +1,12 @@
 use crate::protocol::ClientMessage;
 use std::time::{Duration, Instant};
 
-pub const FAILED: &str = "The file search failed. Keep typing to try again.";
 const ANSWERS_IN: Duration = Duration::from_secs(2);
 
 enum State {
     Searching(Instant),
     Done,
-    Failed,
+    Failed(String),
 }
 
 struct Asked {
@@ -49,9 +48,9 @@ impl FileSearch {
         }
     }
 
-    pub fn fail(&mut self, req_id: &str) -> bool {
+    pub fn fail(&mut self, req_id: &str, reason: &str) -> bool {
         let Some(asked) = self.asked.as_mut().filter(|asked| asked.req_id == req_id) else { return false };
-        asked.state = State::Failed;
+        asked.state = State::Failed(reason.to_owned());
         true
     }
 
@@ -63,15 +62,18 @@ impl FileSearch {
         matches!(self.state(project, query), Some(State::Done))
     }
 
-    pub fn failed(&self, project: &str, query: &str) -> bool {
-        matches!(self.state(project, query), Some(State::Failed))
+    pub fn failed(&self, project: &str, query: &str) -> Option<&str> {
+        match self.state(project, query) {
+            Some(State::Failed(reason)) => Some(reason),
+            _ => None,
+        }
     }
 
     pub fn answers_in(&self, project: &str, query: &str) -> Option<Duration> {
         let waited = match self.state(project, query) {
             None => Duration::ZERO,
             Some(State::Searching(at)) => at.elapsed(),
-            Some(State::Done | State::Failed) => return None,
+            Some(State::Done | State::Failed(_)) => return None,
         };
         ANSWERS_IN.checked_sub(waited).filter(|left| !left.is_zero())
     }
@@ -107,8 +109,9 @@ mod tests {
         let mut search = FileSearch::default();
         search.ask("/missing", "a", "1".into());
         assert!(search.answers_in("/missing", "a").is_some());
-        assert!(!search.fail("another"));
-        assert!(search.fail("1") && search.failed("/missing", "a"));
+        assert!(!search.fail("another", "No folder."));
+        assert!(search.fail("1", "No folder."));
+        assert_eq!(search.failed("/missing", "a"), Some("No folder."));
         assert!(search.answers_in("/missing", "a").is_none() && !search.unasked("/missing", "a"));
         search.forget_unanswered();
         assert!(search.unasked("/missing", "a"));
