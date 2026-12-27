@@ -76,6 +76,27 @@ test("refuses a required field that no property describes, or a list of them tha
   expect(refusal({ $ref: "#/$defs/b", enum: ["a"], description: "One of them.", $defs: { b: TEXT } })).toContain("`#` has `enum` beside `$ref`")
 })
 
+test("refuses a keyword that zod does not read, wherever a schema can hold one", () => {
+  const CANNOT_CHECK = (path: string, key: string) => `\`${path}\` has \`${key}\`, which Comet cannot check.`
+  for (const [path, key, schema] of [
+    ["#", "dependencies", { type: "object", properties: { a: TEXT, b: TEXT }, dependencies: { a: ["b"] } }],
+    ["#/properties/a", "$dynamicRef", { type: "object", properties: { a: { type: "string", $dynamicRef: "#/$defs/b" } }, $defs: { b: { type: "null" } } }],
+    ["#/items", "nullable", { type: "array", items: { type: "string", nullable: true } }],
+    ["#/propertyNames", "$dynamicRef", { type: "object", propertyNames: { $dynamicRef: "#/$defs/b" }, $defs: { b: { enum: ["a"] } } }],
+    ["#/$defs/b", "laterRule", { $ref: "#/$defs/b", $defs: { b: { type: "string", laterRule: { a: 1 } } } }],
+    ["#", "laterRule", { $ref: "#/$defs/b", laterRule: 1, $defs: { b: TEXT } }],
+  ] as const) expect({ schema, said: refusal(schema) }).toEqual({ schema, said: expect.stringContaining(CANNOT_CHECK(path, key)) })
+  expect(refusal({ type: "object", dependentRequired: { a: ["b"] }, if: { required: ["a"] }, then: { required: ["b"] } })).toContain("`#` has `dependentRequired`, `if`, `then`, which Comet cannot check.")
+  expect(refusal({ type: "object", propertyNames: { anyOf: [{ maxLength: 3 }] } })).toContain(NEEDS_TYPE("#/propertyNames/anyOf/0"))
+})
+
+test("takes the notes a schema can hold", () => {
+  const notes = { title: "Name", description: "Its name.", $comment: "x", examples: [{ dependencies: 1 }], default: "a", deprecated: false, readOnly: false, writeOnly: false, contentMediaType: "text/markdown", "x-unit": { dependencies: 1 } }
+  const ask = readOutputSchema({ $schema: "https://json-schema.org/draft/2020-12/schema", $id: "https://example.com/name", type: "object", required: ["a"], properties: { a: { type: "string", ...notes }, b: { $ref: "#/$defs/b", ...notes } }, $defs: { b: { type: "null", ...notes } } })!
+  expect(readOutput('{"a":"x","b":null}', ask)).toEqual({ a: "x", b: null })
+  expect(() => readOutput('{"a":"x","b":1}', ask)).toThrow("does not match")
+})
+
 test("takes a schema without a type that still says what its value is", () => {
   for (const [schema, good, bad] of [
     [{ enum: ["a", 1] }, '"a"', '"b"'],

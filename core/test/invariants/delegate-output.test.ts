@@ -5,6 +5,8 @@ import { createRng, type Rng } from "./prng"
 type Schema = boolean | { readonly [key: string]: any }
 const TYPES = ["string", "integer", "boolean", "null", "array", "object"]
 const NAMES = ["a", "b", "default", "required"]
+// Rules that zod skips without an error, in this version or a later one.
+const SKIPPED = [{ dependencies: { a: ["b"] } }, { $dynamicRef: "#/$defs/d" }, { $recursiveRef: "#/$defs/d" }, { laterRule: "a" }]
 
 function schema(rng: Rng, depth: number): Schema {
   const sub = () => schema(rng, depth - 1), kind = depth ? rng.int(0, 13) : rng.int(0, 5)
@@ -23,6 +25,8 @@ function object(rng: Rng, sub: () => Schema): Schema {
     properties: Object.fromEntries(names.map((name) => [name, sub()])),
     required: rng.bool(0.1) ? [rng.pick(NAMES)] : names.filter(() => rng.bool()),
     ...(rng.bool(0.1) ? { additionalProperties: sub() } : {}),
+    ...(rng.bool(0.1) ? { propertyNames: { ...rng.pick([{ maxLength: 1 }, { enum: ["a", "b"] }, { anyOf: [{ maxLength: 1 }, { type: "string", minLength: 8 }] }]), ...(rng.bool(0.2) ? rng.pick(SKIPPED) : {}) } } : {}),
+    ...(rng.bool(0.05) ? rng.pick(SKIPPED) : {}),
   }
 }
 
@@ -31,9 +35,11 @@ const typeOf = (value: unknown) => (value === null ? "null" : Array.isArray(valu
 function matches(at: Schema, value: any, defs: Record<string, Schema>): boolean {
   if (typeof at === "boolean") return at
   const all = (of: Schema) => matches(of, value, defs), type = typeOf(value)
-  return (at.type === undefined || [at.type].flat().includes(type)) && (!at.enum || at.enum.includes(value)) && !at.not && (typeof value !== "string" || value.length >= (at.minLength ?? 0)) && (!at.$ref || matches(defs.d!, value, defs))
+  return (at.type === undefined || [at.type].flat().includes(type)) && (!at.enum || at.enum.includes(value)) && !at.not && (typeof value !== "string" || (value.length >= (at.minLength ?? 0) && value.length <= (at.maxLength ?? Infinity))) && [at.$ref, at.$dynamicRef, at.$recursiveRef].every((ref) => !ref || matches(defs.d!, value, defs))
     && (!at.anyOf || at.anyOf.some(all)) && (!at.allOf || at.allOf.every(all))
     && (type !== "array" || !at.items || value.every((each: unknown) => matches(at.items, each, defs)))
+    && (type !== "object" || !at.dependencies || !Object.hasOwn(value, "a") || Object.hasOwn(value, "b")) && (type !== "object" || at.laterRule === undefined || Object.hasOwn(value, at.laterRule))
+    && (type !== "object" || !at.propertyNames || Object.keys(value).every((name) => matches(at.propertyNames, name, defs)))
     && (type !== "object" || (Array.isArray(at.required) ? at.required : []).every((name: string) => Object.hasOwn(value, name)))
     && (type !== "object" || Object.entries(value).every(([name, each]) => matches((Object.hasOwn(at.properties ?? {}, name) ? at.properties[name] : at.additionalProperties) ?? true, each, defs)))
 }
