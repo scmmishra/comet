@@ -79,7 +79,7 @@ test("a saved task that goes on brings its whole tree back with its items, and l
   expect(earlier(list.newTurn())).toEqual([["other", "a", "b", "c"]])
 })
 
-test("a session that closed leaves nothing in the list, whatever still reads as running", () => {
+test("a session that closed leaves nothing in the list, also when an agent's own subagent still reads as running", () => {
   const list = listOf(task("a"), meta("own", { status: "running" }))
   expect(list.clear()).toEqual([{ kind: "subagents.drop", ids: ["a", "own"] }, { kind: "subagents.earlier", subagents: [task("a")] }])
   expect(list.clear()).toEqual([])

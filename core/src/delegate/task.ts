@@ -233,6 +233,8 @@ export class DelegatedTask implements LiveTask {
     // A message sent while the task was stopping clears the stop, but the run it stopped still reads as stopped.
     const goesOn = this.runs.holdsNextRun, { stopped } = this
     if (goesOn) this.clearStop(); else this.named = new Set()
+    // A request that the end cut off is never answered. The agent can also ask in a turn it started by itself after a stop.
+    this.tracker.ask(this.spec.id, undefined)
     if (this.quiet) { this.quiet = false; if (!goesOn) this.endWaits(); return }
     const { id } = this.spec, { run, owed } = this, output = owed?.output, hasOutput = output !== undefined, at = Date.now()
     this.owed = undefined
@@ -245,8 +247,6 @@ export class DelegatedTask implements LiveTask {
       ...(unread.length ? [`Messages the task did not read before it stopped:\n${unread.map((message) => `- ${firstLine(stripPromptWrappers(message))}`).join("\n")}`] : []),
     ].join("\n\n")
     this.store.saveTaskRun(id, { run, status, summary: text, at, ...(hasOutput ? { output } : {}), ...(stopped?.cause?.by === "user" ? { stoppedBy: "user" } : {}) })
-    // A request that the end of the run cut off is never answered.
-    this.tracker.ask(id, undefined)
     this.tracker.end(id, SHOWN[status], at, { summary: taskWords(text) })
     this.hooks.ended({ run, status, text, hasOutput, returned: !goesOn && this.endWaits(), ...(stopped?.cause && !goesOn ? { cause: stopped.cause } : {}), leftRunning: this.background.map(({ label }) => label) })
   }

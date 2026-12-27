@@ -40,7 +40,7 @@ export class SubagentList {
     const all = [...this.now.values()], live = new Set(all.flatMap((s) => (s.status === "running" || s.asks !== undefined ? [rootOf(this.now, s)] : [])))
     return this.leave(all.filter((s) => !live.has(rootOf(this.now, s))))
   }
-  /** The session closed, so nothing in the list runs any more. */
+  /** The session closed, which ended its tasks first. Only an agent's own subagent may still read as running. */
   clear(): ThreadEvent[] { return this.leave([...this.now.values()]) }
   catchUpEvents(): ThreadEvent[] { return [...this.shown([...this.now.values()]), ...(this.earlier.size ? [this.record()] : [])] }
 

@@ -1948,6 +1948,28 @@ test("a session that closes under its tab empties the subagent list, and keeps i
   expect(subagentEvents(sent).slice(-2)).toMatchObject([{ kind: "subagents.drop", ids: [id, "own"] }, { kind: "subagents.earlier", subagents: [{ id, status: "stopped" }] }])
 })
 
+test("a session that closes records a task that runs, one that asks and a stopped one whose agent asks by itself as ended, as the store has them", async () => {
+  const delegating = await openDelegating({}, []), { window, claude, codex, sent, tools } = delegating
+  const { answer, task } = await delegate(delegating), stopped = JSON.parse((await answer).text).task as string
+  const use = async (tool: string, input: Record<string, unknown>) => JSON.parse((await tools.toolsFor(claude.sessions[0]!.options.tools!.authorization)!.call(tool, input, new AbortController().signal)).text)
+  const runs = (await use("delegate", { agent: "codex", task: "Run" })).task as string, asks = (await use("delegate", { agent: "codex", task: "Ask" })).task as string
+  codex.sessions[2]!.emit({ kind: "item", item: permission })
+  await use("task_cancel", { task: stopped })
+  codex.slowInterrupt = true
+  task.emit({ kind: "status", busy: true })
+  task.emit({ kind: "item", item: permission })
+  window.sessions.endSession("a")
+  const record = subagentEvents(sent).at(-1), caught: CoreMessage[] = [], tasks = record?.kind === "subagents.earlier" ? record.subagents : []
+  expect(tasks.map(({ id }) => id).toSorted()).toEqual([stopped, runs, asks].toSorted())
+  for (const each of tasks) {
+    expect(each).toMatchObject({ status: "stopped", endedAt: expect.any(Number) })
+    expect(each).not.toHaveProperty("asks")
+  }
+  window.sessions.catchUp("a", (message) => caught.push(message))
+  const saved = subagentEvents(caught)[0]
+  expect(saved?.kind === "subagents.earlier" && saved.subagents.toSorted((a, b) => a.id.localeCompare(b.id))).toEqual(tasks.toSorted((a, b) => a.id.localeCompare(b.id)))
+})
+
 test("a thread that waits for its next agent shows the record of the row it was handed from", async () => {
   const delegating = await openDelegating(), { window, claude } = delegating, { answer, task } = await delegate(delegating), id = JSON.parse((await answer).text).task as string
   task.finish()
