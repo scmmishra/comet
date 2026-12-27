@@ -38,3 +38,18 @@ test("a plugin installed from a folder is built, drawn and clicked after a resta
   c.send({ type: "plugin.event", plugin: "counter", handler, args: [] })
   await c.waitFor(() => nodes().some((node) => node.text === "Count 1"), 5000, "the click")
 }, 30_000)
+
+test("a setting the core refuses is answered to the client that asked, with its request", async () => {
+  world = await startWireWorld()
+  const [asker, other] = [await world.connect(), await world.connect()]
+  const errors = (c: typeof asker) => c.received.flatMap((m) => (m.type === "error" ? [m] : []))
+  asker.send({ type: "settings.update", change: { project: { dir: "web", settings: { name: "Web" } } }, reqId: "s-1" })
+  asker.send({ type: "plugin.setting", name: "ghost", key: "repo", value: "a/b", reqId: "s-2" })
+  await asker.waitFor(() => errors(asker).length === 2, 5000, "both refusals")
+  expect(errors(asker)).toEqual([
+    { type: "error", message: "A project is named by its absolute folder.", reqId: "s-1" },
+    { type: "error", message: "Comet could not save repo for ghost", detail: "No plugin named ghost is installed.", reqId: "s-2" },
+  ])
+  await other.waitFor(() => other.received.some((m) => m.type === "plugins"), 5000, "the plugins, sent after the refusal")
+  expect(errors(other)).toEqual([])
+}, 15_000)

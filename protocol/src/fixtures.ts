@@ -550,6 +550,8 @@ export const CLIENT_MESSAGES = [
   { type: "core.stop" },
   { type: "core.stop", whenIdle: true },
   { type: "core.stop", whenIdle: true, restart: true },
+  { type: "settings.update", change: { appearance: { uiFont: "Avenir" } }, reqId: "req-16" },
+  { type: "plugin.setting", name: "reviews", key: "repo", value: "chatwoot/chatwoot", reqId: "req-17" },
   { type: "launch.consume", id: "0b5c1d2e-3f40-4a5b-8c6d-7e8f9a0b1c2d", dir: "/Users/me/code/web", reqId: "req-14" },
   { type: "review.get", tabId: "tab-1", scope: "git", reqId: "req-4" },
   { type: "worktree.check", tabId: "tab-2", reqId: "req-5" },

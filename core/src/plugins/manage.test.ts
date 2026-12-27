@@ -49,11 +49,13 @@ test("saves a setting quietly, and lists it with the plugin, or says why it coul
   const listed = () => (sent.findLast((message) => message.type === "plugins") as Extract<CoreMessage, { type: "plugins" }>).plugins.find((plugin) => plugin.name === "prs")!
   expect(listed()).toMatchObject({ settings, values: {}, missing: ["repo"] })
   sent.length = 0
-  await manager.setting("prs", "repo", "chatwoot/chatwoot")
+  const replied: CoreMessage[] = [], reply = (message: CoreMessage) => void replied.push(message)
+  await manager.setting("prs", "repo", "chatwoot/chatwoot", reply)
   expect(sent.map((message) => message.type)).toEqual(["plugins"])
   expect(listed()).toMatchObject({ values: { repo: "chatwoot/chatwoot" }, missing: [] })
-  await manager.setting("prs", "repo", "a\nb")
-  expect(sent.at(-2)).toEqual({ type: "error", message: "Comet could not save repo for prs", detail: "Repository must be a value that is one line." })
+  await manager.setting("prs", "repo", "a\nb", reply)
+  expect(replied).toEqual([{ type: "error", message: "Comet could not save repo for prs", detail: "Repository must be a value that is one line." }])
+  expect(sent.map((message) => message.type)).toEqual(["plugins", "plugins"])
 }, 60_000)
 
 test("lists a plugin's description, and a broken plugin with its error", () => {
@@ -88,10 +90,11 @@ test("saves a setting for the plugin it names, and says why when there is no suc
   plugin("prs", JSON.stringify({ comet: { name: "prs", api: "^0.2.0", settings: [{ key: "repo", title: "Repository", type: "string" }] } }))
   const sent: CoreMessage[] = []
   const manager = pluginManager((message) => sent.push(message))
-  await manager.setting("prs", "repo", "chatwoot/chatwoot")
-  await manager.setting("ghost", "repo", "x")
-  await manager.setting("broken", "repo", "x")
-  expect(sent.filter((message) => message.type === "error")).toEqual([
+  const replied: CoreMessage[] = [], reply = (message: CoreMessage) => void replied.push(message)
+  await manager.setting("prs", "repo", "chatwoot/chatwoot", reply)
+  await manager.setting("ghost", "repo", "x", reply)
+  await manager.setting("broken", "repo", "x", reply)
+  expect(replied).toEqual([
     { type: "error", message: "Comet could not save repo for ghost", detail: "No plugin named ghost is installed." },
     { type: "error", message: "Comet could not save repo for broken", detail: "broken has no setting named repo. It has none." },
   ])

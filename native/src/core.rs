@@ -768,7 +768,7 @@ pub(crate) mod tests {
             let _ = send.send(event);
         });
         let project = home.join("project").to_string_lossy().into_owned();
-        core.send(&ClientMessage::SettingsUpdate { change: serde_json::json!({ "project": { "dir": project, "settings": { "name": "Web", "color": "blue" } }, "appearance": { "uiFont": "Inter" } }) });
+        core.send(&ClientMessage::SettingsUpdate { change: serde_json::json!({ "project": { "dir": project, "settings": { "name": "Web", "color": "blue" } }, "appearance": { "uiFont": "Inter" } }), req_id: None });
         let deadline = Instant::now() + START_TIMEOUT;
         let settings = 'outer: loop {
             let event = receive.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the core sends the new settings in time");

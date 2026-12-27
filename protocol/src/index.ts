@@ -767,7 +767,8 @@ export interface FsEntry {
 
 export type ClientMessage =
   | { readonly type: "hello"; readonly protocol: number; readonly minProtocol: number; readonly appVersion: string; readonly features?: readonly string[] }
-  | { readonly type: "settings.update"; readonly change: SettingsChange }
+  // A setting the core refuses answers the asking client alone, with an `error` that carries the `reqId`.
+  | { readonly type: "settings.update"; readonly change: SettingsChange; readonly reqId?: string }
   | { readonly type: "project.get"; readonly project: string; readonly part: ProjectPart; readonly reqId?: string }
   | { readonly type: "mcp.get"; readonly project: string; readonly agent: AgentId }
   | { readonly type: "mcp.toggle"; readonly project: string; readonly agent: AgentId; readonly name: string; readonly enabled: boolean; readonly fingerprint?: string }
@@ -847,7 +848,7 @@ export type ClientMessage =
   | { readonly type: "plugin.remove"; readonly name: string }
   | { readonly type: "plugins.update"; readonly names?: readonly string[] }
   | { readonly type: "plugin.toggle"; readonly name: string; readonly on: boolean; readonly project?: string }
-  | { readonly type: "plugin.setting"; readonly name: string; readonly key: string; readonly value: PluginSettingValue }
+  | { readonly type: "plugin.setting"; readonly name: string; readonly key: string; readonly value: PluginSettingValue; readonly reqId?: string }
   | { readonly type: "skills.get" }
   /** A repo as `owner/repo` or a URL. `owner/repo@skill` installs one skill of it. */
   | { readonly type: "skill.add"; readonly source: string }

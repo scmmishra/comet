@@ -594,6 +594,7 @@ impl Comet {
                     self.fail_panel_req(id);
                     self.fail_worktree_check(id);
                     self.fail_setups_req(id);
+                    self.fail_setting(id);
                     self.fail_subagent_load(id);
                     self.fail_folder_listing(id, &message);
                 }

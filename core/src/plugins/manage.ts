@@ -37,11 +37,11 @@ export function pluginManager(broadcast: Send) {
       const changed = updated.filter(({ from, to }) => from !== to)
       return changed.length ? `Updated ${changed.map(({ name, to }) => `${name} to ${to}`).join(", ")}.` : "The plugins are up to date."
     }),
-    setting: (name: string, key: string, value: PluginSettingValue) => run(`Comet could not save ${key} for ${name}`, () => {
+    setting: (name: string, key: string, value: PluginSettingValue, reply: Send) => run(`Comet could not save ${key} for ${name}`, () => {
       const plugin = listPlugins().find((p) => p.name === name)
       if (!plugin) throw new Error(`No plugin named ${name} is installed.`)
       savePluginSetting(name, plugin.manifest?.settings ?? [], key, value); return undefined
-    }),
+    }, reply),
     toggle: (name: string, on: boolean, project?: string) => run(`Comet could not turn ${name} ${on ? "on" : "off"}`, () => {
       requirePluginName(name)
       if (on && project !== undefined) requireProjectFolder(project)

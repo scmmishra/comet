@@ -1426,8 +1426,12 @@ pub enum ClientMessage {
     },
     #[serde(rename = "usage.get")]
     UsageGet,
-    #[serde(rename = "settings.update")]
-    SettingsUpdate { change: Value },
+    #[serde(rename = "settings.update", rename_all = "camelCase")]
+    SettingsUpdate {
+        change: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req_id: Option<String>,
+    },
     #[serde(rename = "agent.update")]
     AgentUpdate { agent: String },
     #[serde(rename = "agent.install")]
@@ -1530,8 +1534,14 @@ pub enum ClientMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         names: Option<Vec<String>>,
     },
-    #[serde(rename = "plugin.setting")]
-    PluginSetting { name: String, key: String, value: Value },
+    #[serde(rename = "plugin.setting", rename_all = "camelCase")]
+    PluginSetting {
+        name: String,
+        key: String,
+        value: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req_id: Option<String>,
+    },
     #[serde(rename = "plugin.toggle")]
     PluginToggle {
         name: String,
@@ -1885,7 +1895,7 @@ mod tests {
         let ours = [
             ClientMessage::AgentsGet,
             ClientMessage::UsageGet,
-            ClientMessage::SettingsUpdate { change: serde_json::json!({ "appearance": { "theme": "auto" }, "threads": { "agent": "codex" }, "agent": { "id": "claude", "defaults": { "effort": null } } }) },
+            ClientMessage::SettingsUpdate { change: serde_json::json!({ "appearance": { "theme": "auto" }, "threads": { "agent": "codex" }, "agent": { "id": "claude", "defaults": { "effort": null } } }), req_id: None },
             ClientMessage::AgentUpdate { agent: "claude".into() },
             ClientMessage::AgentInstall { agent: "antigravity".into() },
             ClientMessage::AgentSignIn { agent: "antigravity".into() },
@@ -1965,7 +1975,7 @@ mod tests {
             ClientMessage::PluginRemove { name: "reviews".into() },
             ClientMessage::PluginsUpdate { names: Some(vec!["reviews".into()]) },
             ClientMessage::PluginToggle { name: "reviews".into(), on: true, project: Some("/Users/me/code/web".into()) },
-            ClientMessage::PluginSetting { name: "reviews".into(), key: "repo".into(), value: "chatwoot/chatwoot".into() },
+            ClientMessage::PluginSetting { name: "reviews".into(), key: "repo".into(), value: "chatwoot/chatwoot".into(), req_id: None },
             ClientMessage::SkillsGet,
             ClientMessage::SkillAdd { source: "emilkowalski/skills@animate".into() },
             ClientMessage::SkillLink { name: "animate".into(), source: "emilkowalski/skills".into(), agent: "antigravity".into() },
@@ -2002,6 +2012,8 @@ mod tests {
             ClientMessage::CoreStop { when_idle: false, restart: false },
             ClientMessage::CoreStop { when_idle: true, restart: false },
             ClientMessage::CoreStop { when_idle: true, restart: true },
+            ClientMessage::SettingsUpdate { change: serde_json::json!({ "appearance": { "uiFont": "Avenir" } }), req_id: Some("req-16".into()) },
+            ClientMessage::PluginSetting { name: "reviews".into(), key: "repo".into(), value: "chatwoot/chatwoot".into(), req_id: Some("req-17".into()) },
             ClientMessage::LaunchConsume { id: "0b5c1d2e-3f40-4a5b-8c6d-7e8f9a0b1c2d".into(), dir: "/Users/me/code/web".into(), req_id: Some("req-14".into()) },
             ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into(), rev: None, req_id: Some("req-4".into()) },
             ClientMessage::WorktreeCheck { tab_id: "tab-2".into(), req_id: Some("req-5".into()) },
