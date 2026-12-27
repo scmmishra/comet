@@ -102,7 +102,7 @@ struct RootView: View {
                 if let tab = store.tabs.first(where: { $0.id == tabId }) {
                     SpaceSheet(store: store, tab: tab, presentation: .sheet { id in
                         nav.sheet = nil
-                        nav.path.append(.subagent(tabId: tabId, id: id))
+                        nav.openSubagent(id, tabId: tabId)
                     }) {
                         nav.sheet = nil
                         store.setReviewScope(.git, for: tabId)

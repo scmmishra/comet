@@ -22,6 +22,11 @@ struct AgentGlyph: View {
     }
 }
 
+extension AgentId {
+    // Its glyph's colour on a plain ground.
+    var tint: Color { self == .claude ? CometTheme.claude : CometTheme.fg }
+}
+
 struct CometMarkView: View {
     var size: CGFloat = 28
 

@@ -101,6 +101,12 @@ public struct Navigation<Sheet: Hashable>: Equatable {
         searching = true
     }
 
+    // One that is the screen below, as the subagent that started this one may be, goes back.
+    public mutating func openSubagent(_ id: String, tabId: String) {
+        let route = Route.subagent(tabId: tabId, id: id)
+        if path.dropLast().last == route { back() } else { path.append(route) }
+    }
+
     public mutating func back() {
         if !path.isEmpty { path.removeLast() }
     }

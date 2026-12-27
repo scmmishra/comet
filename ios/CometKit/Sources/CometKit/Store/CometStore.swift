@@ -268,8 +268,12 @@ public struct TabSessionState: Sendable, Equatable {
         subagents.sorted { $0.startedAt < $1.startedAt }
     }
 
+    public var allSubagents: [Subagent] {
+        subagentsByStart + earlierSubagents
+    }
+
     public func subagent(_ id: String) -> Subagent? {
-        (subagents + earlierSubagents).first { $0.id == id }
+        allSubagents.first { $0.id == id }
     }
 
     public func needsLoad(subagent id: String) -> Bool {
@@ -300,6 +304,7 @@ public struct TabSessionState: Sendable, Equatable {
                 meta.items = subagents[index].items
                 subagents[index] = meta
             } else {
+                meta.items = []
                 subagents.append(meta)
             }
         case .subagentItems(let id, let items, let toolUses):
@@ -693,6 +698,15 @@ public final class CometStore {
 
     public func agentName(_ id: String) -> String {
         AgentId(rawValue: id).map(agentName) ?? id
+    }
+
+    public func runsOn(_ subagent: Subagent, in tab: TabInfo) -> String {
+        let facts = if let agent = subagent.agent {
+            [agentName(agent), subagent.model, subagent.effort.map(ModelOption.effortLabel)]
+        } else {
+            [agentName(tab.agent), subagent.type]
+        }
+        return facts.compactMap { $0 }.joined(separator: " · ")
     }
 
     // Under the background commands, as the Mac app's background card says it: only an agent that wakes itself when

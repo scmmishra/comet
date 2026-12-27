@@ -40,7 +40,7 @@ public struct Subagent: Sendable, Equatable, Identifiable, Decodable {
     public var summary: String?
     public var toolUses = 0
     public var prompt: String?
-    // Nil in a `subagent.meta`, and for a task of an earlier turn until it loads.
+    // Nil for a task of an earlier turn until it loads.
     public var items: [ThreadItem]?
 
     public var isRunning: Bool { status == "running" }
@@ -72,21 +72,26 @@ public struct Subagent: Sendable, Equatable, Identifiable, Decodable {
         [state.label, elapsed(now: now)].compactMap { $0 }.joined(separator: " · ")
     }
 
-    // The line under the title of the Mac app's `cards::subagent_detail`.
-    public func facts(agentName: (String) -> String, now: Date) -> String {
-        let runsOn = agent.map { ([agentName($0)] + [model].compactMap { $0 }).joined(separator: " ") }
-        let toolUses = toolUses > 0 ? "\(toolUses) tool \(toolUses == 1 ? "use" : "uses")" : nil
-        return [runsOn, type, statusLine(now: now), toolUses].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    // A tool or a thought shows as its label and a text as markdown. Nothing else is a step.
+    // A tool or a thought shows as its label, a text as markdown and an error as its words. Nothing else is a step.
     public var steps: [ThreadItem] {
         (items ?? []).filter {
             switch $0 {
-            case .text, .thinking, .tool: true
+            case .text, .thinking, .tool, .error: true
             default: false
             }
         }
+    }
+
+    // What its steps end with: what it asks or does now, or how it ended if no step says so.
+    public var ending: String? {
+        if let asks { return "Asks: \(asks)" }
+        let told = steps.contains {
+            switch $0 {
+            case .text, .error: true
+            default: false
+            }
+        }
+        return isRunning || !told ? summary : nil
     }
 
     mutating func put(_ next: [ThreadItem], toolUses: Int?) {

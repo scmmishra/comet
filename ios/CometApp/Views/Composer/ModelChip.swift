@@ -12,7 +12,7 @@ struct ModelChip: View {
         Button(action: action) {
             HStack(spacing: 6) {
                 AgentGlyph(agent: agent, size: 15)
-                    .foregroundStyle(agent == .claude ? CometTheme.claude : CometTheme.fg)
+                    .foregroundStyle(agent.tint)
                 Text(model)
                     .cometFont(14, weight: .semibold)
                     .foregroundStyle(CometTheme.fg)

@@ -43,6 +43,16 @@ struct NavigationTests {
         #expect(nav.path == [.thread("a")])
     }
 
+    @Test func `a subagent opens over another, and the one below by going back`() {
+        var nav = Navigation<String>()
+        nav.open("a")
+        nav.openSubagent("child", tabId: "a")
+        nav.openSubagent("parent", tabId: "a")
+        #expect(nav.over == [.subagent(tabId: "a", id: "child"), .subagent(tabId: "a", id: "parent")])
+        nav.openSubagent("child", tabId: "a")
+        #expect(nav.over == [.subagent(tabId: "a", id: "child")])
+    }
+
     @Test func `back leaves review first, then the thread`() {
         var nav = Navigation<String>()
         nav.open("a")

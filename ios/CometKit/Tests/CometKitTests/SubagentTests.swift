@@ -68,11 +68,8 @@ struct SubagentTests {
         #expect(s1.items?.map(\.id) == ["i2"], "a meta keeps the items")
         #expect((s1.state, s1.summary, s1.toolUses) == (.done, "Done.", 2))
         #expect(session.subagentsByStart.map(\.id) == ["s0", "s1"])
-        let fresh = try #require(session.subagent("s0"))
-        #expect(Subagent(id: "x", description: "", type: "Explore", agent: "claude", model: "Opus 5.5", status: "running", startedAt: fresh.startedAt, toolUses: 1)
-            .facts(agentName: store.agentName, now: Date(timeIntervalSince1970: 3.5)) == "Claude Code Opus 5.5 · Explore · Running · 3 s · 1 tool use")
         #expect(s1.elapsed(now: .now) == "1 min 5 s")
-        #expect(s1.facts(agentName: store.agentName, now: .now) == "Done · 1 min 5 s · 2 tool uses", "a meta replaces every field, the agent too")
+        #expect(s1.agent == nil, "a meta replaces every field but the items")
     }
 
     @Test func `the title counts running subagents and background commands, and the headings follow the Mac`() throws {
@@ -295,14 +292,35 @@ struct SubagentTests {
         #expect(Subagent(id: "s", description: "", status: status, asks: asks, startedAt: 1_000, endedAt: endedAt).statusLine(now: Date(timeIntervalSince1970: 5)) == line)
     }
 
-    @Test func `the steps are the subagent's tools, thoughts and texts`() {
+    @Test func `a task names its agent, model and effort, and an agent's own subagent its kind`() {
+        let store = store()
+        #expect(store.runsOn(Subagent(id: "s", description: "", agent: "codex", model: "GPT-6-Sol", effort: "xhigh", status: "running", startedAt: 0), in: tab) == "Codex · GPT-6-Sol · Extra high")
+        #expect(store.runsOn(Subagent(id: "s", description: "", type: "Explore", status: "running", startedAt: 0), in: tab) == "Claude Code · Explore")
+        let newcomer = Subagent(id: "s", description: "", agent: "newcomer", status: "running", startedAt: 0)
+        #expect(store.runsOn(newcomer, in: tab) == "newcomer" && newcomer.mark(in: tab) == nil)
+    }
+
+    @Test func `the steps end with what the subagent asks or does, or how it ended if no step says so`() {
+        func ending(_ status: String, asks: String? = nil, items: [ThreadItem] = []) -> String? {
+            Subagent(id: "s", description: "", status: status, asks: asks, startedAt: 0, summary: "Reading", items: items).ending
+        }
+        let text = ThreadItem.text(id: "x", text: "Hi", done: true, at: nil, interrupted: nil)
+        #expect(ending("running", asks: "Which one?", items: [text]) == "Asks: Which one?")
+        #expect(ending("running", items: [text]) == "Reading")
+        #expect(ending("completed") == "Reading")
+        #expect(ending("completed", items: [text]) == nil)
+        #expect(ending("failed", items: [.error(id: "e", message: "529")]) == nil)
+    }
+
+    @Test func `the steps are the subagent's tools, thoughts, texts and errors`() {
         let subagent = Subagent(id: "s", description: "a\n  b", status: "running", startedAt: 0, items: [
             .tool(id: "t", name: "Read", summary: "", file: nil, edits: nil, result: nil, kind: "read", label: "Read"),
             .notice(id: "n", text: "Hi", warning: false, stopsTurn: nil),
             .thinking(id: "th", text: nil, kind: "thought", label: "Thinking"),
             .text(id: "x", text: "Hi", done: true, at: nil, interrupted: nil),
+            .error(id: "e", message: "529"),
         ])
-        #expect(subagent.steps.map(\.id) == ["t", "th", "x"])
+        #expect(subagent.steps.map(\.id) == ["t", "th", "x", "e"])
         #expect(subagent.description.oneLine == "a b")
     }
 

@@ -61,7 +61,7 @@ struct RouteView: View {
             ReviewView(store: store, tabId: tabId, scope: scope, onBack: { nav.back() })
                 .navigationBarBackButtonHidden(true)
         case .subagent(let tabId, let id):
-            SubagentView(store: store, tabId: tabId, subagentId: id, onBack: { nav.back() })
+            SubagentView(store: store, tabId: tabId, subagentId: id, onOpen: { nav.openSubagent($0, tabId: tabId) }, onBack: { nav.back() })
                 .navigationBarBackButtonHidden(true)
         }
     }

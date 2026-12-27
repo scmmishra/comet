@@ -20,6 +20,34 @@ struct SheetGroup<Content: View>: View {
     }
 }
 
+// One fact of a group: its name, and its value at the end.
+struct SheetRow<Value: View>: View {
+    let title: String
+    @ViewBuilder let value: Value
+
+    init(_ title: String, @ViewBuilder value: () -> Value) {
+        self.title = title
+        self.value = value()
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(title)
+                .foregroundStyle(CometTheme.fg)
+                .fixedSize()
+            Spacer(minLength: 12)
+            value
+                .foregroundStyle(CometTheme.fg2)
+                .monospacedDigit()
+                .lineLimit(1)
+        }
+        .cometFont(16)
+        .padding(.horizontal, 16)
+        .frame(minHeight: 50)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct SheetDivider: View {
     var body: some View {
         Hairline().padding(.leading, 16)

@@ -10,10 +10,10 @@ struct SessionRows: View {
     let context: ContextReading?
 
     var body: some View {
-        row("Model") {
+        SheetRow("Model") {
             HStack(spacing: 6) {
                 AgentGlyph(agent: agent, size: 14)
-                    .foregroundStyle(agent == .claude ? CometTheme.claude : CometTheme.fg)
+                    .foregroundStyle(agent.tint)
                 if fast {
                     Image(systemName: "bolt.fill")
                         .cometFont(11, weight: .semibold)
@@ -24,31 +24,15 @@ struct SessionRows: View {
             }
         }
         SheetDivider()
-        row("Mode") { Text(mode.displayName) }
+        SheetRow("Mode") { Text(mode.displayName) }
         if let context {
             SheetDivider()
-            row("Context") {
+            SheetRow("Context") {
                 HStack(spacing: 8) {
                     ContextRing(fraction: context.percent / 100)
                     Text("\(Int(context.percent.rounded()))% used")
                 }
             }
         }
-    }
-
-    private func row<Value: View>(_ title: String, @ViewBuilder value: () -> Value) -> some View {
-        HStack(spacing: 12) {
-            Text(title)
-                .foregroundStyle(CometTheme.fg)
-            Spacer(minLength: 12)
-            value()
-                .foregroundStyle(CometTheme.fg2)
-                .monospacedDigit()
-                .lineLimit(1)
-        }
-        .cometFont(16)
-        .padding(.horizontal, 16)
-        .frame(minHeight: 50)
-        .accessibilityElement(children: .combine)
     }
 }
