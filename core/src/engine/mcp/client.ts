@@ -76,7 +76,8 @@ async function connectTransport(transport: Transport, options: ClientOptions, pa
   let ready = false, closed = false
   const req: RpcReq = (method, params, signal, timeout) =>
     closed ? Promise.reject(new Error("The MCP client is closed.")) : client.request({ method, ...(params ? { params } : {}) }, LooseResult, { signal, timeout })
-  client.onclose = () => { if (ready && !closed) { closed = true; options.onClosed?.(hooks.closeError?.() ?? new Error("The MCP server closed the connection.")) } }
+  const closeError = () => hooks.closeError?.() ?? new Error("The MCP server closed the connection.")
+  client.onclose = () => { if (closed) return; closed = true; if (ready) options.onClosed?.(closeError()) }
   try {
     // Attach without Client.connect's strict InitializeResultSchema so minimal servers still handshake.
     await Protocol.prototype.connect.call(client, transport)
@@ -91,6 +92,7 @@ async function connectTransport(transport: Transport, options: ClientOptions, pa
         throw error
       })
     const [tools, resources] = parallel ? await Promise.all([listTools(), listResources()]) : [await listTools(), await listResources()]
+    if (closed) throw closeError()
     ready = true
     const runCall = async <T>(work: () => Promise<T>): Promise<T> => {
       try {

@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test"
 import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
 import { mkdirSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import type { McpServer } from "@comet/protocol"
-import { tempFolder, useTempHome } from "../../test-support"
-import { connectHttpMcp, McpAuthError, type UpstreamClient } from "./client"
-import { isHttpServer, loadMcpServers, McpConfigError, mcpConfigPath } from "./config"
-import { McpGateway } from "./gateway"
+import { fakeMcpServer, tempFolder, until, useTempHome } from "../../test-support"
+import { connectHttpMcp, connectStdioMcp, McpAuthError, type UpstreamClient } from "./client"
+import { isHttpServer, loadMcpServers, McpConfigError, mcpConfigPath, targetOf, type McpServerEntry } from "./config"
+import { McpGateway, RETRY_WAIT_MS } from "./gateway"
 
 useTempHome()
 
@@ -351,12 +352,12 @@ test("reconnects automatically when a remote session returns 404 and marks post-
     expect(connects).toBe(3)
 
     onClosedCb?.(new McpAuthError("401 unauthorized"))
-    expect(gateway.stateOf("docs", true)).toMatchObject({ status: "needs-auth" })
+    expect(gateway.stateOf("docs", { url: "https://docs.example/mcp" })).toMatchObject({ status: "needs-auth" })
     expect(loadMcpServers(dir)).toHaveLength(1)
 
     nextBehavior = "fail-connect"
     await gateway.read(dir, () => {})
-    expect(gateway.stateOf("docs", true)).toMatchObject({ status: "failed", error: "server still down" })
+    expect(gateway.stateOf("docs", { url: "https://docs.example/mcp" })).toMatchObject({ status: "failed", error: "server still down" })
   } finally {
     gateway.close()
   }
@@ -513,6 +514,175 @@ test("showing a project's servers closes its old connection to a changed one tha
     expect(closed).toEqual([])
     await gateway.read(dirA, () => {})
     expect(closed).toEqual(["https://remote.example/old"])
+  } finally {
+    gateway.close()
+  }
+})
+
+const LOCAL = { command: "local-mcp" }
+
+function failing(entry: McpServerEntry = LOCAL) {
+  writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { local: entry } }))
+  const server = fakeMcpServer(), world = { server, now: 1_000_000, connects: 0, refuse: undefined as Error | undefined }
+  const gateway = new McpGateway({
+    autoImport: false,
+    now: () => world.now,
+    connect: async (entry, cwd, options) => {
+      world.connects++
+      if (world.refuse) throw world.refuse
+      return connectStdioMcp({ command: targetOf(entry) }, cwd, { ...options, launch: () => server.launch(cwd) })
+    },
+  })
+  const ping = (dir: string, id = 0) => gateway.call(dir, "local", "ping", { id }, new AbortController().signal)
+  return Object.assign(world, { gateway, ping })
+}
+
+test("a server that crashed connects again on its next use, and the call it cut off is not sent again", async () => {
+  const dir = tempFolder("gw-crash"), world = failing(), { gateway, ping, server } = world
+  try {
+    expect(await ping(dir, 1)).toEqual({ text: "pong" })
+    server.holds = true
+    const cut = ping(dir, 2)
+    await until(() => server.processes[0]!.calls.length === 2)
+    server.processes[0]!.crash()
+    await expect(cut).rejects.toThrow("Connection closed")
+    expect(gateway.stateOf("local", LOCAL).status).toBe("failed")
+    expect(world.connects).toBe(1)
+    server.holds = false
+    expect(await ping(dir, 3)).toEqual({ text: "pong" })
+    expect(server.processes.map((p) => p.calls)).toEqual([[{ id: 1 }, { id: 2 }], [{ id: 3 }]])
+
+    server.processes[1]!.crash()
+    await until(() => gateway.stateOf("local", LOCAL).status === "failed")
+    expect(await gateway.search(dir)).toContain("## local (1 tools)")
+  } finally {
+    gateway.close()
+  }
+})
+
+test("a server that cannot connect is tried again only after the wait", async () => {
+  const dir = tempFolder("gw-wait"), world = failing(), { gateway, ping } = world
+  try {
+    world.refuse = new Error("The first try failed.")
+    await expect(ping(dir)).rejects.toThrow("The first try failed.")
+    world.refuse = new Error("The second try failed.")
+    world.now += 29_999
+    await expect(ping(dir)).rejects.toThrow("The first try failed.")
+    expect(await gateway.search(dir)).toContain("The first try failed.")
+    expect(world.connects).toBe(1)
+    world.now += 1
+    await expect(ping(dir)).rejects.toThrow("The second try failed.")
+    world.refuse = undefined
+    await expect(ping(dir)).rejects.toThrow("The second try failed.")
+    expect(world.connects).toBe(2)
+    world.now += RETRY_WAIT_MS
+    expect(await ping(dir)).toEqual({ text: "pong" })
+  } finally {
+    gateway.close()
+  }
+})
+
+test("a server that needs a sign-in waits for the user, however long the agent asks", async () => {
+  const dir = tempFolder("gw-sign-in"), world = failing(), { gateway, ping } = world
+  try {
+    world.refuse = new McpAuthError("MCP server requires authentication (401).")
+    for (let i = 0; i < 3; i++) {
+      await expect(ping(dir)).rejects.toThrow("requires authentication")
+      world.now += 24 * 60 * RETRY_WAIT_MS
+    }
+    expect(gateway.stateOf("local", LOCAL).status).toBe("needs-auth")
+    expect(world.connects).toBe(1)
+    world.refuse = undefined
+    gateway.forget("local")
+    expect(await ping(dir)).toEqual({ text: "pong" })
+  } finally {
+    gateway.close()
+  }
+})
+
+test("a command that does not exist counts as a failed server, not as one that still starts", async () => {
+  const dir = tempFolder("gw-missing")
+  const mcpServers = { gone: { command: "/no/such/mcp" }, typo: { url: "not a url" } }
+  writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers }))
+  const gateway = new McpGateway({ autoImport: false })
+  try {
+    await gateway.search(dir)
+    for (const [name, entry] of Object.entries(mcpServers)) expect(gateway.stateOf(name, entry)).toMatchObject({ status: "failed", error: expect.any(String) })
+  } finally {
+    gateway.close()
+  }
+})
+
+test("a start from Settings connects a failed server where it failed, and does not wait", async () => {
+  const [dirA, dirB] = [tempFolder("gw-retry-a"), tempFolder("gw-retry-b")], world = failing(), { gateway, ping, server } = world
+  try {
+    world.refuse = new Error("No.")
+    for (const dir of [dirA, dirB]) await expect(ping(dir)).rejects.toThrow("No.")
+    world.refuse = undefined
+    await gateway.start("local", LOCAL)
+    expect(server.processes.map((p) => p.cwd).sort()).toEqual([dirA, dirB].sort())
+    for (const dir of [dirA, dirB]) expect(await ping(dir)).toEqual({ text: "pong" })
+    for (const dir of [dirA, dirB]) gateway.release(dir)
+    await until(() => server.processes.every((p) => !p.live))
+    await gateway.start("local", LOCAL)
+    expect(server.processes.at(-1)!.cwd).toBe(homedir())
+  } finally {
+    gateway.close()
+  }
+})
+
+test("a start from Settings keeps no server that a project already has", async () => {
+  const shared = { command: "local-mcp", cwd: "/" }
+  for (const refuse of [undefined, new Error("No.")]) {
+    const dir = tempFolder("gw-shared"), world = failing(shared), { gateway, ping, server } = world
+    try {
+      world.refuse = refuse
+      await ping(dir).catch(() => undefined)
+      world.refuse = undefined
+      await gateway.start("local", shared)
+      expect(await ping(dir)).toEqual({ text: "pong" })
+      gateway.release(dir)
+      await until(() => server.processes.every((p) => !p.live))
+      expect(gateway.stateOf("local", shared).status).toBe("not-started")
+    } finally {
+      gateway.close()
+    }
+  }
+})
+
+test("a server that exits around the end of its start connects again later", async () => {
+  for (let ticks = 0; ticks < 40; ticks++) {
+    const dir = tempFolder("gw-gap"), world = failing(), { gateway, ping, server } = world
+    try {
+      server.slow = true
+      const first = ping(dir).catch(() => undefined)
+      server.slow = false
+      const process = server.processes[0]!
+      process.wake()
+      while (!process.ready) await Promise.resolve()
+      for (let i = 0; i < ticks; i++) await Promise.resolve()
+      process.crash()
+      await first
+      await Bun.sleep(0)
+      world.now += RETRY_WAIT_MS
+      expect({ ticks, answer: await ping(dir).catch((error) => error.message) }).toEqual({ ticks, answer: { text: "pong" } })
+    } finally {
+      gateway.close()
+    }
+  }
+})
+
+test("Settings shows and starts the user's server, not a project's own one of the same name", async () => {
+  const dir = tempFolder("gw-same-name"), world = failing(), { gateway, ping, server } = world
+  try {
+    writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { local: LOCAL }, projects: { [dir]: { mcpServers: { local: { command: "own-mcp" } } } } }))
+    world.refuse = new Error("No.")
+    await expect(ping(dir)).rejects.toThrow("No.")
+    expect(gateway.stateOf("local", LOCAL).status).toBe("not-started")
+    world.refuse = undefined
+    await gateway.start("local", LOCAL)
+    expect(server.processes.map((p) => p.cwd)).toEqual([homedir()])
+    expect(gateway.stateOf("local", LOCAL).status).toBe("connected")
   } finally {
     gateway.close()
   }

@@ -30,14 +30,15 @@ const userMessages = (items: readonly ThreadItem[]) => items.filter((item): item
 const changeItems = (items: readonly ThreadItem[]) => items.filter((item): item is Extract<ThreadItem, { type: "changes" }> => item.type === "changes")
 const permissions = (items: readonly ThreadItem[]) => items.filter((item): item is Extract<ThreadItem, { type: "permission" }> => item.type === "permission")
 
-function writeFakeStdioMcpScript(dir: string, filename: string, markerPath: string, toolOutput: string): string {
+function writeFakeStdioMcpScript(dir: string, filename: string, markerPath: string, toolOutput: string, needs?: string): string {
   const scriptPath = join(dir, filename)
   writeFileSync(
     scriptPath,
     `
-import { appendFileSync } from "node:fs"
+import { appendFileSync, existsSync } from "node:fs"
 import * as readline from "node:readline"
 appendFileSync(${JSON.stringify(markerPath)}, "started\\n")
+${needs ? `if (!existsSync(${JSON.stringify(needs)})) { console.error("No database."); process.exit(1) }` : ""}
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
 rl.on("line", (line) => {
   if (!line.trim()) return
@@ -217,6 +218,38 @@ describe("Wire Protocol v2 black-box security and lifecycle suite", () => {
       return !view.busy && textMessages(view.items).some((m) => m.done && m.text.includes('MCP server "repoTool" is disabled in Comet.'))
     }, 8000, "mcp_call blocked after repo edit")
     expect(existsSync(markerB)).toBe(false)
+  }, 20_000)
+
+  test("mcp.server.start connects a failed server again for Settings and for the agent, which waited till then", async () => {
+    world = await startWireWorld()
+    const scratch = mkdtempSync(join(tmpdir(), "comet-wire-retry-"))
+    extraDirs.push(scratch)
+    const marker = join(scratch, "started.log"), needs = join(scratch, "database"), starts = () => readFileSync(marker, "utf8").trim().split("\n").length
+    const script = writeFakeStdioMcpScript(scratch, "mcp.ts", marker, "pong", needs)
+    writeFileSync(join(world.cometHome, "mcp.json"), JSON.stringify({ mcpServers: { db: { command: process.execPath, args: [script] } } }))
+
+    const client = await world.connect()
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir })], active: "t1" })
+    const ask = async (reply: string) => {
+      const said = () => textMessages(client.tab("t1").items).filter((m) => m.done && m.text.includes(reply)).length, before = said()
+      client.send({ type: "session.send", tabId: "t1", text: '[call-mcp mcp_call {"server":"db","tool":"ping","arguments":{}}]' })
+      await client.waitFor(() => !client.tab("t1").busy && said() > before, 8000, `the agent hears ${reply}`)
+    }
+    const listed = () => client.received.filter((m): m is Extract<CoreMessage, { type: "mcp.servers" }> => m.type === "mcp.servers").at(-1)?.servers[0]
+
+    await ask("No database.")
+    await ask("No database.")
+    expect(starts()).toBe(1)
+    client.send({ type: "mcp.servers.get" })
+    const failed = await client.waitFor(() => listed(), 5000, "mcp.servers")
+    expect(failed).toMatchObject({ name: "db", status: "failed", error: expect.stringContaining("No database.") })
+
+    writeFileSync(needs, "")
+    client.send({ type: "mcp.server.start", name: "db" })
+    await client.waitFor(() => listed()?.status === "connected", 8000, "the retried server connects")
+    expect(listed()).toMatchObject({ tools: [{ name: "ping" }] })
+    await ask("MCP:mcp_call:pong")
+    expect(starts()).toBe(2)
   }, 20_000)
 
   test("toggles global MCP per project, validates mcp_call args, preserves unknown keys, and refuses corrupt mcp.json", async () => {

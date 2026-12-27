@@ -859,7 +859,7 @@ export type ClientMessage =
   | { readonly type: "mcp.server.signIn"; readonly name: string; readonly redirectUri?: string }
   | { readonly type: "mcp.server.signInComplete"; readonly name: string; readonly state: string; readonly code?: string; readonly error?: string }
   | { readonly type: "mcp.server.signOut"; readonly name: string }
-  /** Starts a server that no thread has started, so Settings can list its tools. */
+  /** Starts a server that no thread has started, so Settings can list its tools. Tries a failed one again at once. */
   | { readonly type: "mcp.server.start"; readonly name: string }
   /** Stops waiting for a sign-in to finish in the browser. */
   | { readonly type: "mcp.server.cancel"; readonly name: string }

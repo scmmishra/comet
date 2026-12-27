@@ -386,6 +386,7 @@ fn actions(s: &Comet, server: &McpServerListing, k: &Kit) -> El {
                 let name = server.name.clone();
                 parts.push(small_button("Sign in").variant(ButtonVariant::Contrast).disabled(busy).on_press(move |s: &mut Comet| s.start_mcp_sign_in(&name)).build(k));
             }
+            "failed" => parts.push(small_button("Retry").variant(ButtonVariant::Ghost).disabled(busy).on_press(named(|name| ClientMessage::McpServerStart { name })).build(k)),
             "not-started" => {
                 let name = server.name.clone();
                 parts.push(small_button("List tools").variant(ButtonVariant::Ghost).disabled(busy).on_press(move |s: &mut Comet| s.start_mcp_server(&name)).build(k));
@@ -587,6 +588,33 @@ mod tests {
         s.settings.mcp.oauth["linear"].listener.cancel();
         s.take_mcp_servers(vec![signing_in("linear")], None, None);
         assert!(!s.settings.mcp.oauth.contains_key("linear"), "an ended listener drops it");
+    }
+
+    #[test]
+    fn a_failed_server_has_a_retry_that_starts_it_once() {
+        use crate::keyboard::tests::{sent, settle, window};
+        let mut rt = window();
+        let with = |name: &str, status: &str| McpServerListing { status: status.into(), ..listing(name) };
+        rt.update(|s, _| {
+            s.open_settings("mcp");
+            s.take_mcp_servers(vec![with("github", "failed"), with("linear", "needs-auth"), with("notion", "pending"), with("sentry", "connected"), with("figma", "disabled")], None, None);
+        });
+        settle(&mut rt);
+        let retries = |rt: &rune::Runtime<Comet>| rt.elements().into_iter().filter(|e| e.role == "button" && e.label.as_deref() == Some("Retry")).map(|e| e.rect).collect::<Vec<_>>();
+        let shown = retries(&rt);
+        assert_eq!(shown.len(), 1, "only the failed server has one");
+        let [x, y, w, h] = shown[0];
+        let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("mcp-github")).unwrap().rect;
+        assert!(row[1] <= y && y + h <= row[1] + row[3], "it is in that server's row");
+        for _ in 0..2 {
+            rt.pointer_down(x + w / 2.0, y + h / 2.0);
+            rt.pointer_up(x + w / 2.0, y + h / 2.0);
+            settle(&mut rt);
+        }
+        assert_eq!(sent(&rt, "mcp.server.start"), [serde_json::json!({ "type": "mcp.server.start", "name": "github" })]);
+        rt.update(|s, _| s.take_mcp_servers(vec![with("github", "connected")], None, None));
+        settle(&mut rt);
+        assert!(retries(&rt).is_empty());
     }
 
     fn signing_in(name: &str) -> McpServerListing {
