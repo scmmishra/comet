@@ -120,6 +120,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - The context popover names the model as the picker does. Before, an Antigravity thread showed an internal name such as `gemini-4-neon-high`, and a Claude Code thread one such as `claude-opus-5-5`.
 - If your Antigravity account does not allow a permission mode, the message calls the mode by its name in the picker, such as Full access.
 - Antigravity's plan usage clears as soon as Comet sees that you are signed out, as with Claude Code and Codex.
+- On the Mac, Comet asks before it removes a plugin or a skill, or deletes a command or a group of commands. Stop now on the Core page says how many running turns it ends, and asks first. Escape or a click elsewhere takes the question back.
 
 ## 0.7.1
 

@@ -1,3 +1,4 @@
+use crate::confirm::question;
 use crate::protocol::{ApprovedDevice, ClientMessage, DevicesState, PairingWindow, PendingPairRequest, QrMatrix};
 use crate::settings::{SPINNER, body, compact_list, header, list, section, setting, title};
 use crate::shell::Comet;
@@ -15,7 +16,6 @@ const QUIET_ZONE: usize = 4;
 pub struct DevicesPage {
     pub(crate) state: Option<DevicesState>,
     editing: Option<String>,
-    confirm_remove: Option<String>,
     pending_id: Option<String>,
 }
 
@@ -24,9 +24,6 @@ impl Comet {
         let valid = |id: &str| state.devices.iter().any(|d| d.id == id);
         if self.settings.devices.editing.as_deref().is_some_and(|id| !valid(id)) {
             self.cancel_device_rename();
-        }
-        if self.settings.devices.confirm_remove.as_deref().is_some_and(|id| !valid(id)) {
-            self.settings.devices.confirm_remove = None;
         }
         match state.pairing.as_ref().and_then(|p| p.pending.as_ref()) {
             Some(p) if self.settings.devices.pending_id.as_deref() != Some(p.id.as_str()) => {
@@ -49,7 +46,6 @@ impl Comet {
 
     fn start_device_rename(&mut self, device: &ApprovedDevice) {
         self.settings.devices.editing = Some(device.id.clone());
-        self.settings.devices.confirm_remove = None;
         self.settings.fields.insert(RENAME_NAME.into(), TextEdit::new(&device.name));
     }
 
@@ -176,17 +172,15 @@ fn device_row(s: &Comet, device: &ApprovedDevice, k: &Kit) -> El {
         let mut head = row().gap(8.0).items_center().child(text(device.name.clone()).font(medium(13.0)).color(k.c.text_base));
         if device.connected { head = head.child(Badge::new("Connected").variant(BadgeVariant::Accent).build(k)); }
         let left = col().grow(1.0).min_w(0.0).gap(2.0).child(head).child(text(device_subtitle(device, crate::format::now_ms())).font(font(12.0)).color(k.c.text_muted).truncate().min_w(0.0));
-        let right = if page.confirm_remove.as_deref() == Some(device.id.as_str()) {
+        let about = format!("device-{}", device.id);
+        let right = if s.asks(&about) {
             let id = device.id.clone();
-            row().gap(4.0).items_center()
-                .child(text(format!("Remove {}?", device.name)).font(font(12.0)).color(k.c.text_muted).pr(4.0))
-                .child(small_button("Remove").variant(ButtonVariant::Danger).on_press(move |s: &mut Comet| s.tell(ClientMessage::DevicesRemove { id: id.clone() })).build(k))
-                .child(small_button("Cancel").variant(ButtonVariant::Ghost).on_press(|s: &mut Comet| s.settings.devices.confirm_remove = None).build(k))
+            question(&about, format!("Remove {}?", device.name), "Remove", move |s| s.tell(ClientMessage::DevicesRemove { id: id.clone() }), k)
         } else {
-            let (dev, remove_id) = (device.clone(), device.id.clone());
+            let dev = device.clone();
             row().gap(0.0).items_center()
                 .child(IconButton::new(&ic::EDIT).variant(IconButtonVariant::GhostMuted).label(format!("Rename {}", device.name)).help("Rename").on_press(move |s: &mut Comet| s.start_device_rename(&dev)).build(k).group_opacity(0.0, 1.0))
-                .child(IconButton::new(&ic::TRASH).variant(IconButtonVariant::GhostDanger).label(format!("Remove {}", device.name)).help("Remove").on_press(move |s: &mut Comet| { s.settings.devices.editing = None; s.settings.devices.confirm_remove = Some(remove_id.clone()); }).build(k).group_opacity(0.0, 1.0))
+                .child(IconButton::new(&ic::TRASH).variant(IconButtonVariant::GhostDanger).label(format!("Remove {}", device.name)).help("Remove").on_press(move |s: &mut Comet| { s.cancel_device_rename(); s.ask(&about); }).build(k).group_opacity(0.0, 1.0))
         };
         (left, right)
     };
@@ -280,10 +274,8 @@ mod tests {
 
         let mut cleared = sample_state();
         cleared.pairing = None; cleared.devices.pop();
-        s.settings.devices.confirm_remove = Some("d2".into());
         s.take_devices_state(cleared);
         assert!(!s.settings.fields.contains_key(PAIR_NAME));
-        assert!(s.settings.devices.confirm_remove.is_none());
     }
 
     #[test]
@@ -352,9 +344,7 @@ mod tests {
         assert_eq!(s.settings.fields[PAIR_NAME].text, "Second Device");
 
         let dev1 = sample_state().devices[0].clone();
-        s.settings.devices.confirm_remove = Some(dev1.id.clone());
         s.start_device_rename(&dev1);
-        assert!(s.settings.devices.confirm_remove.is_none());
         s.sent();
         s.settings.fields.insert(RENAME_NAME.into(), TextEdit::new("   "));
         s.save_device_rename(dev1.id.clone());

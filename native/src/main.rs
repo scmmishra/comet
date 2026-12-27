@@ -9,6 +9,7 @@ mod branch_notice;
 mod cards;
 mod commands_card;
 mod composer;
+mod confirm;
 mod context_chips;
 mod core;
 mod core_settings;

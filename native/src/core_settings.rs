@@ -1,15 +1,19 @@
+use crate::confirm::question;
+use crate::format::plural;
 use crate::settings::{body, header, list, setting, title};
 use crate::shell::Comet;
 use crate::theme::{small_button, text as font};
 use rune::{El, col, row, text};
 use rune_kit::{ButtonVariant, Kit};
 
+const STOP: &str = "core";
+
 // Settings shows only while the core is ready. The stopped and reconnecting banners offer Start and Retry.
 pub fn page(s: &Comet, k: &Kit) -> El {
     let status = s.core_status.as_ref();
     let draining = status.is_some_and(|st| st.draining);
     let active = status.map_or(0, |st| st.active_turns);
-    let sections = vec![list(k, details(s, k, draining)), list(k, vec![stop_row(k, draining, active)])];
+    let sections = vec![list(k, details(s, k, draining)), list(k, vec![stop_row(s, k, draining, active)])];
     col().w_full().child(header(k, "Core", "The Comet core runs your agents on this Mac. It keeps running when you close the window.")).child(body(sections))
 }
 
@@ -29,9 +33,9 @@ fn details(s: &Comet, k: &Kit, draining: bool) -> Vec<El> {
     rows
 }
 
-fn stop_row(k: &Kit, draining: bool, active: u32) -> El {
+fn stop_row(s: &Comet, k: &Kit, draining: bool, active: u32) -> El {
     let button = |words: &str, variant: ButtonVariant, key: &str, press: fn(&mut Comet)| small_button(words).variant(variant).on_press(press).build(k).key(key);
-    let stop_now = |words: &str, variant| button(words, variant, "core-stop-now", |s| s.stop_core(false));
+    let stop_now = |words: &str, variant| button(words, variant, "core-stop-now", if active > 0 { |s| s.ask(STOP) } else { |s| s.stop_core(false) });
     let (description, buttons) = if draining {
         ("The core stops once its active turns finish.", vec![stop_now("Stop now", ButtonVariant::Danger)])
     } else if active > 0 {
@@ -39,7 +43,12 @@ fn stop_row(k: &Kit, draining: bool, active: u32) -> El {
     } else {
         ("Agents stop running until you start the core again.", vec![stop_now("Stop Core", ButtonVariant::Ghost)])
     };
-    setting(k, title(k, "Stop the core"), Some(description.into()), Some(row().gap(6.0).items_center().children(buttons)))
+    let control = if active > 0 && s.asks(STOP) {
+        question(STOP, format!("Stop the core and end {}?", plural(active as usize, "running turn")), "Stop now", |s| s.stop_core(false), k)
+    } else {
+        row().gap(6.0).items_center().children(buttons)
+    };
+    setting(k, title(k, "Stop the core"), Some(description.into()), Some(control))
 }
 
 fn value_row(k: &Kit, label: &str, value: String) -> El {

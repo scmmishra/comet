@@ -1,5 +1,6 @@
 
 use crate::agents::{mark, state_label, status_line};
+use crate::confirm::question;
 use crate::format;
 use crate::models::{effort_label, permission, permission_for, permission_modes};
 use crate::protocol::{AgentDefaults, AgentInfo, AgentState, AgentVersion, ClientMessage, ColorTheme, PluginKind, PluginListing, ProjectSettings, SkillListing, ThemeChoice};
@@ -47,7 +48,6 @@ pub struct SettingsUi {
     skills: Option<Vec<SkillListing>>,
     skill_problem: Option<String>,
     skill_job: Option<ClientMessage>,
-    skill_confirm: Option<String>,
     pub(crate) devices: crate::devices_settings::DevicesPage,
     pub(crate) mcp: crate::mcp_settings::McpPage,
 }
@@ -86,7 +86,6 @@ impl Comet {
         if self.settings.skill_job.is_some() {
             return;
         }
-        self.settings.skill_confirm = None;
         self.tell(job.clone());
         self.settings.skill_job = Some(job);
     }
@@ -670,20 +669,18 @@ fn skill_group_actions(s: &Comet, source: &str, skills: &[&SkillListing], k: &Ki
     let busy = job.is_some();
     let names: Vec<String> = skills.iter().map(|skill| skill.name.clone()).collect();
     let removing = matches!(job, Some(ClientMessage::SkillRemove { names: gone }) if *gone == names);
-    if s.settings.skill_confirm.as_deref() == Some(source) {
-        let question = if names.len() == 1 { format!("Remove {}?", names[0]) } else { format!("Remove {} skills?", names.len()) };
-        let remove = crate::theme::small_button("Remove").variant(ButtonVariant::Danger).on_press(move |s: &mut Comet| s.run_skill_job(ClientMessage::SkillRemove { names: names.clone() })).build(k);
-        let cancel = crate::theme::small_button("Cancel").variant(ButtonVariant::Ghost).on_press(|s: &mut Comet| s.settings.skill_confirm = None).build(k);
-        return row().key(format!("skill-confirm-{source}")).gap(4.0).items_center().child(text(question).font(crate::theme::text(12.0)).color(k.c.text_muted).pr(4.0)).child(remove).child(cancel);
+    let about = format!("skills-{source}");
+    if s.asks(&about) {
+        let words = if names.len() == 1 { format!("Remove {}?", names[0]) } else { format!("Remove {} skills from {source}?", names.len()) };
+        return question(&about, words, "Remove", move |s| s.run_skill_job(ClientMessage::SkillRemove { names: names.clone() }), k);
     }
     let from = source.to_owned();
     let updating = matches!(job, Some(ClientMessage::SkillsUpdate { source: Some(updated) }) if updated == source);
     let update = working_button(k, "Update", "Updating", updating, busy, ButtonVariant::Ghost)
         .on_press(move |s: &mut Comet| s.run_skill_job(ClientMessage::SkillsUpdate { source: Some(from.clone()) }))
         .build(k);
-    let asked = source.to_owned();
     let remove_all = working_button(k, "Remove all", "Removing", removing, busy, ButtonVariant::GhostMuted)
-        .on_press(move |s: &mut Comet| s.settings.skill_confirm = Some(asked.clone()))
+        .on_press(move |s: &mut Comet| s.ask(&about))
         .build(k);
     row().key(format!("skill-actions-{source}")).gap(2.0).items_center().child(update).child(remove_all)
 }
@@ -704,16 +701,20 @@ fn skill_row(s: &Comet, skill: &SkillListing, k: &Kit) -> El {
     let job = s.settings.skill_job.as_ref();
     let leaving = matches!(job, Some(ClientMessage::SkillRemove { names }) if names.contains(&skill.name));
     let about = if skill.description.is_empty() { s.short_path(&skill.path) } else { skill.description.clone() };
-    let remove = if leaving && matches!(job, Some(ClientMessage::SkillRemove { names }) if names.len() == 1) {
+    let about_removal = format!("skill-{}", skill.path);
+    let asks = s.asks(&about_removal);
+    let remove = if asks {
+        let name = skill.name.clone();
+        question(&about_removal, format!("Remove {name}?"), "Remove", move |s| s.run_skill_job(ClientMessage::SkillRemove { names: vec![name.clone()] }), k)
+    } else if leaving && matches!(job, Some(ClientMessage::SkillRemove { names }) if names.len() == 1) {
         row().size(TRASH_SLOT, TRASH_SLOT).center().child(Spinner::new().size(SPINNER).color(k.c.icon_muted).build(k))
     } else if skill.source.is_some() {
-        let name = skill.name.clone();
         IconButton::new(&ic::TRASH)
             .variant(IconButtonVariant::GhostDanger)
-            .label(format!("Remove {name}"))
+            .label(format!("Remove {}", skill.name))
             .help("Remove")
             .disabled(job.is_some())
-            .on_press(move |s: &mut Comet| s.run_skill_job(ClientMessage::SkillRemove { names: vec![name.clone()] }))
+            .on_press(move |s: &mut Comet| s.ask(&about_removal))
             .build(k)
             .group_opacity(0.0, 1.0)
     } else {
@@ -731,7 +732,7 @@ fn skill_row(s: &Comet, skill: &SkillListing, k: &Kit) -> El {
         .opacity_motion(FADE)
         .child(text(skill.name.clone()).font(crate::theme::medium(13.0)).color(k.c.text_base).truncate().w(SKILL_NAME))
         .child(text(about).font(crate::theme::text(13.0)).color(k.c.text_muted).truncate().grow(1.0).min_w(0.0))
-        .child(row().gap(2.0).items_center().children(s.account.agents.iter().map(|agent| agent_slot(s, skill, &agent.id, &agent.name, k))))
+        .children((!asks).then(|| row().gap(2.0).items_center().children(s.account.agents.iter().map(|agent| agent_slot(s, skill, &agent.id, &agent.name, k)))))
         .child(remove);
     if !leaving {
         line = line.hover_group().hover(k.c.hover);
@@ -797,9 +798,11 @@ fn plugin_section(s: &Comet, plugin: &PluginListing, busy: bool, k: &Kit, layer:
         rows.push(setting(k, title(k, "Cannot run"), Some(error.clone()), None));
     }
     rows.extend(plugin.settings.iter().map(|wanted| plugin_setting(s, plugin, wanted, busy, k, layer)));
-    let (update, remove) = (name.clone(), name.clone());
+    let named = plugin.title.as_deref().unwrap_or(&plugin.name);
+    let (update, remove, about) = (name.clone(), name.clone(), format!("plugin-{name}"));
     let actions = match plugin.kind {
         PluginKind::Local => None,
+        _ if s.asks(&about) => Some(question(&about, format!("Remove {named}?"), "Remove", move |s| s.manage_plugins(&format!("Removing {remove}…"), ClientMessage::PluginRemove { name: remove.clone() }), k)),
         kind => Some(
             row()
                 .gap(8.0)
@@ -814,7 +817,7 @@ fn plugin_section(s: &Comet, plugin: &PluginListing, busy: bool, k: &Kit, layer:
                     crate::theme::small_button("Remove")
                         .variant(ButtonVariant::Ghost)
                         .disabled(busy)
-                        .on_press(move |s: &mut Comet| s.manage_plugins(&format!("Removing {remove}…"), ClientMessage::PluginRemove { name: remove.clone() }))
+                        .on_press(move |s: &mut Comet| s.ask(&about))
                         .build(k),
                 ),
         ),
@@ -824,7 +827,7 @@ fn plugin_section(s: &Comet, plugin: &PluginListing, busy: bool, k: &Kit, layer:
         PluginKind::Linked => format!("Linked to {}", plugin.source.as_deref().map(|p| s.short_path(p)).unwrap_or_default()),
         PluginKind::Local => "Made by hand in ~/.comet/plugins. Comet does not change it.".into(),
     };
-    let named = [plugin.title.as_deref().unwrap_or(&plugin.name), plugin.version.as_deref().unwrap_or("")].join(" ");
+    let named = [named, plugin.version.as_deref().unwrap_or("")].join(" ");
     let heading = row()
         .w_full()
         .gap(12.0)
@@ -1105,9 +1108,7 @@ mod tests {
     #[test]
     fn a_skill_job_runs_alone_and_ends_when_the_skills_come_back() {
         let mut s = comet();
-        s.settings.skill_confirm = Some("emilkowalski/skills".into());
         s.run_skill_job(ClientMessage::SkillRemove { names: vec!["animate".into(), "gestures".into()] });
-        assert_eq!(s.settings.skill_confirm, None);
         s.run_skill_job(ClientMessage::SkillsUpdate { source: None });
         let sent = s.sent();
         assert!(sent.iter().any(|m| *m == json!({ "type": "skill.remove", "names": ["animate", "gestures"] })));
