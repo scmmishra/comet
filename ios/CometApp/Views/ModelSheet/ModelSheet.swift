@@ -25,6 +25,7 @@ struct ModelSheet: View {
     let choice: ModelChoice
     let handOver: HandOver
     var presentation = Presentation.sheet
+    let onOpen: () -> Void
     let onPick: (AgentId, String) -> Void
     let onEffort: (String?) -> Void
     let onFast: (Bool) -> Void
@@ -36,13 +37,14 @@ struct ModelSheet: View {
     @State private var contentHeight: CGFloat = 300
 
     init(
-        agents: [AgentInfo], choice: ModelChoice, viewing: AgentId? = nil, handOver: HandOver, presentation: Presentation = .sheet,
+        agents: [AgentInfo], choice: ModelChoice, viewing: AgentId? = nil, handOver: HandOver, presentation: Presentation = .sheet, onOpen: @escaping () -> Void = {},
         onPick: @escaping (AgentId, String) -> Void, onEffort: @escaping (String?) -> Void, onFast: @escaping (Bool) -> Void = { _ in }, onMode: @escaping (PermissionMode) -> Void
     ) {
         self.agents = agents
         self.choice = choice
         self.handOver = handOver
         self.presentation = presentation
+        self.onOpen = onOpen
         self.onPick = onPick
         self.onEffort = onEffort
         self.onFast = onFast
@@ -98,6 +100,7 @@ struct ModelSheet: View {
         }
         .animation(.snappy(duration: 0.25), value: viewing)
         .onChange(of: viewing) { showOlder = false }
+        .task { onOpen() }
     }
 
     private var header: some View {
@@ -321,11 +324,12 @@ extension ModelSheet {
     init(store: CometStore, tab: TabInfo, viewing: AgentId? = nil, presentation: Presentation = .sheet) {
         let tabId = tab.id, session = store.session(for: tab.id)
         self.init(
-            agents: store.agents,
+            agents: store.agents(in: tab.project),
             choice: store.modelChoice(for: tab),
             viewing: viewing ?? Self.sceneAgent,
             handOver: session.busy ? .agentWorks : session.canStop ? .subagentsWork : .note,
             presentation: presentation,
+            onOpen: { store.requestModels(project: tab.project) },
             onPick: { store.pickModel(tabId: tabId, agent: $0, model: $1) },
             onEffort: { store.setEffort(tabId: tabId, $0) },
             onFast: { store.setFast(tabId: tabId, $0) },
@@ -344,11 +348,12 @@ extension ModelSheet {
     // The new thread's choices. No thread exists yet, so nothing is handed over.
     init(newThread draft: NewThreadDraft, store: CometStore, viewing: AgentId? = nil, presentation: Presentation = .sheet) {
         self.init(
-            agents: store.agents,
+            agents: store.agents(in: draft.project),
             choice: draft.choice,
             viewing: viewing ?? Self.sceneAgent,
             handOver: .none,
             presentation: presentation,
+            onOpen: { if let project = draft.project { store.requestModels(project: project) } },
             onPick: { store.pickNewThreadModel(agent: $0, model: $1) },
             onEffort: store.setNewThreadEffort,
             onFast: store.setNewThreadFast,

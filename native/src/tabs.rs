@@ -31,14 +31,14 @@ impl Comet {
 
     pub fn new_tab(&self, project: String) -> TabInfo {
         let mut tab = self.first_tab(project);
-        tab.fast = self.workspace.active_tab().filter(|t| t.agent == tab.agent).and_then(|t| t.fast).filter(|_| self.account.model(&tab.agent, &tab.model).is_some_and(|m| m.fast));
+        tab.fast = self.workspace.active_tab().filter(|t| t.agent == tab.agent).and_then(|t| t.fast).filter(|_| self.model_in(&tab.project, &tab.agent, &tab.model).is_some_and(|m| m.fast));
         tab
     }
 
     pub fn on_agent(&self, mut tab: TabInfo, agent: &str) -> TabInfo {
         let defaults = self.account.defaults(agent);
         let model = defaults.map_or(DEFAULT_MODEL, |d| d.model.as_str());
-        let option = self.account.model(agent, model);
+        let option = self.model_in(&tab.project, agent, model);
         tab.agent = agent.to_owned();
         tab.model = model.to_owned();
         tab.effort = defaults.and_then(|d| d.effort.clone()).filter(|e| option.is_none_or(|o| o.efforts.contains(e)));

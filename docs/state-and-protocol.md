@@ -68,6 +68,7 @@ Each device keeps this state. It never goes through the core.
 - A lost connection loses the answers. The Mac app then sends a text setting again once it has the core's settings.
 - `settings.update` changes only the fields it names, so two clients can each change another one. A project's change does this with `merge`, where `null` clears a field. With `settings` instead, the change replaces every setting of the project, as an older client expects.
 - A client sends `merge` only if the core's `welcome` lists `project-merge`. An older core would clear the project's settings.
+- A client asks for the `models` part of a project only if the core's `welcome` lists `project-models`. The part holds the models of each agent whose own list a project's config can change, such as Codex. An agent that is not in it, or is null, keeps the list in `agents`.
 - After the welcome, the core sends `settings`, the plugin state, `widths`, `recent`, `tabs`, the thread facts of each tab and `agents`.
 - `widths` is a legacy copy of the pane widths. A client uses it once, only if it has no `panes.json` yet, and saves it there. It ignores every later `widths`.
 - If no protocol fits, the core sends `welcome` with `ok: false` and a reason that names the versions. It then closes with code 4000.

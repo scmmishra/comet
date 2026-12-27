@@ -20,15 +20,18 @@ export function codexAgent(host: DriverHost, launch: Launch = launchCodex, optio
   const usage = new Usage(server, (reading) => host.publish({ usage: reading }), options.usageIntervalMs)
   const openLink = options.open ?? openUrl, check = options.checkForUpdate ?? checkForUpdate
   let state: "missing" | "signed-out" | "ready" | undefined, refresh: ReturnType<typeof setTimeout> | undefined
-  const listModels = async (models: Promise<readonly CodexModel[]>) => {
-    const [list, config] = await Promise.all([models, server.request<{ config: CodexConfig }>("config/read", { includeLayers: false }).then((r) => r.config, () => undefined)])
-    return modelOptions(list, config)
-  }
+  const readConfig = (dir?: string) => server.request<{ config: CodexConfig }>("config/read", { includeLayers: false, ...(dir ? { cwd: dir } : {}) }).then((r) => r.config, () => undefined)
+  const listModels = async (models: Promise<readonly CodexModel[]>) => modelOptions(...(await Promise.all([models, readConfig()])))
   return {
     id: "codex", name: "Codex", movesThreads: true, drawsVisuals: true,
     features: ["steer", "rewind", "live-rewind", "restore-files", "fork", "rename", "delete", "mcp", "slash-commands", "structured-output", "sign-in", "stop-subagents"],
     threads: codexThreads(server, host.presenter),
     commands: async (dir) => { const skills = await readSkills(server, dir); return skills && [COMPACT, ...skills] },
+    async models(dir) {
+      if (state !== "ready") return null
+      const [list, config] = await Promise.all([catalog.get(), readConfig(dir)])
+      return list.length && config ? modelOptions(list, config) : null
+    },
     async inspect() {
       let installed: string | undefined
       try { installed = await server.version() } catch (error) {

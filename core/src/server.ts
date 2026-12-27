@@ -129,7 +129,11 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   const project = <K extends ProjectPart>(dir: string, part: K, value: ProjectParts[K]) => ({ type: "project", project: dir, part, value }) as CoreMessage
   let settings = loadSettings()
   const report = (error: unknown) => broadcast({ type: "error", message: errorMessage(error) })
-  const engine = createEngine(broadcast, { coreVersion, compactIdle: () => settings.threads.compactIdle }, { makers: MAKERS, legacyAntigravityDir: join(antigravityHome(), "threads") })
+  const stale = (dir: string, part: ProjectPart) => void Promise.resolve(read(dir, part, broadcast)).catch(report)
+  const engine = createEngine(broadcast, { coreVersion, compactIdle: () => settings.threads.compactIdle }, {
+    makers: MAKERS, legacyAntigravityDir: join(antigravityHome(), "threads"),
+    modelsChanged: () => { for (const dir of new Set(desktop.store.saved.tabs.map((t) => t.project))) stale(dir, "models") },
+  })
   engine.registerTools(...DELEGATE_TOOLS, BACKGROUND_WAIT, SUBMIT_OUTPUT, SHOW, OPEN_FILE, OPEN_DIFF)
   const { agents, mcp: mcpGateway, tools, store: loopStore } = engine
   const delegations = new Delegations(agents, { tools, gateway: mcpGateway })
@@ -193,7 +197,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     turnEnded: (tabId, threadKey, outcome) => ui?.plugins.turnEnded(tabId, threadKey, outcome),
     tabMoved: (tabId) => void ui?.layouts.resend(tabId).catch(report),
     tabsChanged: () => ui?.layouts.sendVisible(),
-    stale: (dir, part) => void Promise.resolve(read(dir, part, broadcast)).catch(report),
+    stale,
     threadShown: (tabId, threadKey) => ui?.plugins.threadShown(tabId, threadKey),
     binaryFor: (reply) => binaryReplies.get(reply),
     readsSnapshots: (reply) => snapshotReaders.has(reply),
@@ -231,6 +235,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     icons: (dir, reply) => findIconFiles(dir).then(reply),
     skills: (dir, reply) => agents.commands(dir).then(reply),
     plugins: (dir, reply) => plugins.contributions(dir, reply),
+    models: (dir, reply) => agents.models(dir).then(reply),
   }
   const read = <K extends ProjectPart>(dir: string, part: K, reply: Send, signal?: AbortSignal) => readers[part](dir, (value) => reply(project(dir, part, value)), signal)
 

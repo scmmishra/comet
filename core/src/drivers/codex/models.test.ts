@@ -38,6 +38,14 @@ test("describes Default by the model in Codex's config, which it runs", () => {
   expect(modelOptions(MODELS, { model: "gpt-7" })[0]).toMatchObject({ value: DEFAULT_MODEL, label: "Default", runs: "gpt-7", description: "The model set in Codex's config" })
 })
 
+test("shows the effort in Codex's config on Default when its model takes it, as a turn on Default runs", () => {
+  const efforts = (config: CodexConfig) => modelOptions(MODELS, config).map((o) => o.defaultEffort)
+  expect(efforts({ model_reasoning_effort: "high" })).toEqual(["high", "low", "high"])
+  expect(efforts({ model: "gpt-6-luna", model_reasoning_effort: "low" })).toEqual(["low", "low", "high"])
+  expect(efforts({ model: "gpt-7", model_reasoning_effort: "high" })).toEqual(["high", "low", "high"])
+  expect(efforts({ model_reasoning_effort: "xhigh" })).toEqual(["low", "low", "high"])
+})
+
 test("says which models run Fast when a tab picks no speed", () => {
   const speeds = (models: readonly CodexModel[], config?: CodexConfig) => modelOptions(models, config).map((o) => [o.value, o.defaultFast])
   const none = [["default", undefined], ["gpt-6.1-sol", undefined], ["gpt-6-luna", undefined]]

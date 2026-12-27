@@ -29,9 +29,11 @@ export const REQUEST_DONE = "request-done"
 // A core that lists this takes `merge` in a project's change. An older core reads such a change as an empty `settings`,
 // which clears the project's settings.
 export const PROJECT_MERGE = "project-merge"
+// A core that lists this answers `project.get` for the `models` part. An older core answers a part it does not know with an error.
+export const PROJECT_MODELS = "project-models"
 // A core that lists `thread-load` answers `thread.load`. A core that lists `thread-pages` sends a thread in pages.
 // A core that lists `send-client-id` echoes a client's `clientId` on `session.send` user items, queue entries, and `session.unsent`.
-export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE] as const
+export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE, PROJECT_MODELS] as const
 
 export interface ProtocolRange {
   readonly min: number
@@ -578,6 +580,8 @@ export interface ProjectParts {
   readonly icons: readonly string[]
   readonly skills: Readonly<Partial<Record<AgentId, readonly Skill[] | null>>>
   readonly plugins: PluginContributions
+  /** Only an agent whose models run by a project's own config is here. Null means its own list stands. */
+  readonly models: Readonly<Partial<Record<AgentId, readonly ModelOption[] | null>>>
 }
 export type ProjectPart = keyof ProjectParts
 

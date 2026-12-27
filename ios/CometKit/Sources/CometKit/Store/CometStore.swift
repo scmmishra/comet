@@ -382,6 +382,7 @@ public final class CometStore {
         didSet { draftsChanged() }
     }
     public private(set) var projectSkills: [String: [AgentId: [Skill]]] = [:]
+    private var projectModels: [String: [AgentId: [ModelOption]]] = [:]
     public private(set) var projectCommands: [String: [CommandInfo]] = [:]
     public private(set) var reviews: [String: ReviewState] = [:]
     public private(set) var reviewScopes: [String: ReviewScope] = [:]
@@ -725,6 +726,17 @@ public final class CometStore {
         agents.first { $0.id == id }
     }
 
+    // An agent with its models as the project's own config runs them, else with its own list.
+    public func agent(_ id: AgentId, in project: String?) -> AgentInfo? {
+        guard var info = agent(id) else { return nil }
+        if let models = project.flatMap({ projectModels[$0]?[id] }) { info.models = models }
+        return info
+    }
+
+    public func agents(in project: String?) -> [AgentInfo] {
+        agents.compactMap { agent($0.id, in: project) }
+    }
+
     public func agentName(_ id: AgentId) -> String {
         agent(id)?.name ?? id.displayName
     }
@@ -772,9 +784,10 @@ public final class CometStore {
     // A project header names its project. The + on home keeps the draft's project, else takes the most recent one.
     public func startNewThread(in project: String? = nil) {
         let agent = settings?.threads.agent ?? .claude
+        let starting = project ?? savedNewThread?.project ?? recentProjects.first
         var draft = newThread ?? NewThreadDraft(
-            project: savedNewThread?.project,
-            choice: .starting(on: agent, info: self.agent(agent), defaults: settings?.agents[agent.rawValue])
+            project: starting,
+            choice: .starting(on: agent, info: self.agent(agent, in: starting), defaults: settings?.agents[agent.rawValue])
         )
         if newThread == nil, let saved = savedNewThread {
             draft.message = saved.message.draft
@@ -806,7 +819,7 @@ public final class CometStore {
     }
 
     public func pickNewThreadModel(agent: AgentId, model: String) {
-        guard let draft = newThread, let info = self.agent(agent),
+        guard let draft = newThread, let info = self.agent(agent, in: draft.project),
               let next = draft.choice.picking(model, on: info, defaults: settings?.agents[agent.rawValue]) else { return }
         newThread?.choice = next
     }
@@ -1454,14 +1467,14 @@ public final class CometStore {
 
     // The model a tab runs and its effort, as the composer's chip and the Space sheet name them.
     public func modelLabel(for tab: TabInfo) -> (name: String, effort: String?) {
-        let option = agent(tab.agent)?.model(tab.model)
+        let option = agent(tab.agent, in: tab.project)?.model(tab.model)
         return (option?.name ?? tab.model, modelChoice(for: tab).shownEffort(of: option).map(ModelOption.effortLabel))
     }
 
     // A model of another agent hands the thread over, which the core does when the saved tab names a new agent.
     // The core refuses that while the turn or a delegated task runs, so the thread keeps its agent until they stop.
     public func pickModel(tabId: String, agent: AgentId, model: String) {
-        guard let tab = tabs.first(where: { $0.id == tabId }), let info = self.agent(agent) else { return }
+        guard let tab = tabs.first(where: { $0.id == tabId }), let info = self.agent(agent, in: tab.project) else { return }
         if agent != tab.agent && session(for: tabId).canStop { return }
         guard let next = modelChoice(for: tab).picking(model, on: info, defaults: settings?.agents[agent.rawValue]) else { return }
         applyChoice(next, to: tabId)
@@ -1482,7 +1495,7 @@ public final class CometStore {
     }
 
     public func isFast(for tab: TabInfo) -> Bool {
-        modelChoice(for: tab).isFast(of: agent(tab.agent)?.model(tab.model))
+        modelChoice(for: tab).isFast(of: agent(tab.agent, in: tab.project)?.model(tab.model))
     }
 
     public func setPermissionMode(tabId: String, _ mode: PermissionMode) {
@@ -1510,6 +1523,12 @@ public final class CometStore {
     // Skills come from the agent, so they are asked for each time the list opens, as on the Mac.
     public func requestSkills(project: String) {
         if !demoMode { sendOutbound { try OutboundMessage.projectGet(project: project, part: "skills") } }
+    }
+
+    // Asked for with a project's first read, and as the picker opens, since the project's config may have changed.
+    public func requestModels(project: String) {
+        guard !demoMode, coreFeatures.contains(CometProtocol.projectModels) else { return }
+        sendOutbound { try OutboundMessage.projectGet(project: project, part: "models") }
     }
 
     public func commandSections(project: String, agent id: AgentId, commands: [CometCommand], trigger: ComposerTrigger) -> [CommandSection] {
@@ -1588,6 +1607,7 @@ public final class CometStore {
             { try OutboundMessage.projectGet(project: project, part: "space") },
             { try OutboundMessage.projectGet(project: project, part: "commands") }
         )
+        requestModels(project: project)
     }
 
     public func commandEntries(project: String) -> [CommandEntry] {
@@ -1884,7 +1904,7 @@ public final class CometStore {
             report(Self.unreachable)
             return nil
         }
-        let choice = ModelChoice.starting(on: thread.agent, info: agent(thread.agent), defaults: settings?.agents[thread.agent.rawValue])
+        let choice = ModelChoice.starting(on: thread.agent, info: agent(thread.agent, in: thread.project), defaults: settings?.agents[thread.agent.rawValue])
         let tab = TabInfo(
             id: UUID().uuidString.lowercased(),
             title: thread.shownTitle,
@@ -1919,7 +1939,7 @@ public final class CometStore {
     public func openSetup(project: String, setupId: String, title: String) -> String? {
         guard connectionState.isConnected || demoMode else { return nil }
         let agent = settings?.threads.agent ?? .claude
-        let choice = ModelChoice.starting(on: agent, info: self.agent(agent), defaults: settings?.agents[agent.rawValue])
+        let choice = ModelChoice.starting(on: agent, info: self.agent(agent, in: project), defaults: settings?.agents[agent.rawValue])
         let tab = TabInfo(
             id: UUID().uuidString.lowercased(),
             title: title,
@@ -2122,6 +2142,9 @@ public final class CometStore {
 
         case .projectSkills(let project, let skills):
             projectSkills[project] = skills
+
+        case .projectModels(let project, let models):
+            projectModels[project] = models
 
         case .projectCommands(let project, let commands):
             projectCommands[project] = commands
@@ -2577,6 +2600,7 @@ public final class CometStore {
     private func requestSpaceIfNeeded(_ project: String) {
         guard fetchedSpaces.insert(project).inserted else { return }
         sendOutbound { try OutboundMessage.projectGet(project: project, part: "space") }
+        requestModels(project: project)
     }
 
     private func requestLayoutIfNeeded(_ tabId: String) {
@@ -2628,6 +2652,7 @@ public final class CometStore {
         sessions.replace(with: [:])
         restoreDrafts()
         projectSkills = [:]
+        projectModels = [:]
         projectCommands = [:]
         reviews = [:]
         diffComments = [:]

@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import * as readline from "node:readline"
 import { invokeCometMcp, loadJsonState, parsePromptInput, saveJsonState, writeEditFile, type McpTarget } from "./mcp-helper"
@@ -74,6 +75,12 @@ const loadedThreads = new Set<string>()
 const activeTurns = new Map<string, ActiveTurn>()
 const pendingServerRequests = new Map<number | string, (msg: { result?: unknown; error?: { message: string } }) => void>()
 let serverReqSeq = 1
+
+// Stands for a trusted project's own .codex/config.toml.
+function projectConfig(cwd: unknown): Record<string, unknown> {
+  const file = typeof cwd === "string" ? join(cwd, ".codex", "config.json") : ""
+  return file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {}
+}
 
 function writeLine(msg: unknown) {
   process.stdout.write(`${JSON.stringify(msg)}\n`)
@@ -415,7 +422,7 @@ async function handleRequest(id: number | string, method: string, params: Record
     case "account/rateLimits/read":
       return sendResult(id, { rateLimits: { limitId: "codex", limitName: null, primary: null, secondary: null } })
     case "config/read":
-      return sendResult(id, { config: JSON.parse(process.env.FAKE_CODEX_CONFIG ?? "{}"), layers: null })
+      return sendResult(id, { config: { ...JSON.parse(process.env.FAKE_CODEX_CONFIG ?? "{}"), ...projectConfig(params?.cwd) }, layers: null })
     case "model/list":
       return sendResult(id, { data: MODELS, nextCursor: null })
     case "thread/loaded/list":

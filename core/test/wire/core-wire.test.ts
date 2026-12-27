@@ -358,6 +358,27 @@ describe("Wire Protocol v2 black-box suite", () => {
     expect(speeds()).toEqual(["Speed: priority", "Speed: standard", "Speed: priority"])
   }, 15_000)
 
+  test("Journey 7d2: says which speed and effort a project's own Codex settings give, which a turn there runs", async () => {
+    world = await startWireWorld()
+    world.writeRepoFile(".codex/config.json", JSON.stringify({ service_tier: "fast", model_reasoning_effort: "high" }))
+    const client = await world.connect(), project = world.repoDir
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project })], active: "t1" })
+    const lists = (dir: string) => client.received.flatMap((m) => (m.type === "project" && m.part === "models" && m.project === dir ? [m.value] : []))
+    const codexIn = (dir: string) => lists(dir).at(-1)?.codex?.map((m) => [m.value, m.defaultFast, m.defaultEffort])
+    // Asked for or not, the list of an open project comes again once Codex has listed its models.
+    await client.waitFor(() => codexIn(project)?.length, 8000, "the project's models")
+    expect(codexIn(project)).toEqual([["default", true, "high"], ["gpt-6.1-sol", true, "low"], ["gpt-6-luna", undefined, "high"]])
+    expect(client.agents.get("codex")!.models.some((m) => m.defaultFast)).toBe(false)
+    client.send({ type: "project.get", project: world.home, part: "models" })
+    await client.waitFor(() => codexIn(world!.home), 8000, "another folder's models")
+    expect(codexIn(world.home)!.some(([, fast]) => fast)).toBe(false)
+    expect(Object.keys(lists(world.home).at(-1)!)).toEqual(["codex"])
+
+    client.send({ type: "session.send", tabId: "t1", text: "[speed]" })
+    await client.waitFor(() => !client.tab("t1").busy && textMessages(client.tab("t1").items).some((m) => m.done && m.text === "Speed: priority"), 8000, "a Fast turn")
+  }, 15_000)
+
   test("Journey 7e: names the model Codex runs with the context numbers, through a change in the middle of a turn", async () => {
     world = await startWireWorld()
     const client = await world.connect()

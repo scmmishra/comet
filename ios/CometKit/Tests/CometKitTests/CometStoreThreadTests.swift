@@ -143,6 +143,33 @@ struct CometStoreThreadTests {
         #expect(store.commandSections(project: desk, agent: .codex, commands: CometCommand.allCases, trigger: later).isEmpty)
     }
 
+    @Test func `a project's own models show there, and the agent's everywhere else`() throws {
+        let store = try connected(features: [CometProtocol.projectModels])
+        let asked = { store.sentForTesting!.filter { $0.contains(#""part":"models""#) }.count }
+        store.sentForTesting = []
+        store.handleIncoming(.tabs(tabs: [TabInfo(id: "t1", title: "One", project: desk, agent: .codex, model: "gpt-5-codex"), TabInfo(id: "t2", title: "Two", project: "/repo/web", agent: .codex, model: "gpt-5-codex")], active: "t1"))
+        store.requestModels(project: desk)
+        #expect(asked() >= 1)
+        store.handleIncoming(try decode("""
+        {"type": "project", "project": "\(desk)", "part": "models", "value": {"newcomer": [], "claude": null, "codex": [
+          {"value": "gpt-5-codex", "label": "GPT-5 Codex", "description": "Coding", "efforts": ["low", "medium"], "defaultEffort": "low", "fast": true, "defaultFast": true, "permissionModes": ["default"]}
+        ]}}
+        """))
+        #expect(store.tabs.map(store.isFast(for:)) == [true, false])
+        #expect(store.tabs.map { store.modelLabel(for: $0).effort } == ["Low", "Medium"])
+        #expect(store.agents(in: desk).map(\.models.count) == [4, 1, 0], "an agent the project says nothing about keeps its own list")
+        store.pickModel(tabId: "t1", agent: .codex, model: "gpt-5-codex")
+        store.setFast(tabId: "t1", false)
+        #expect(store.tabs[0].fast == false)
+        store.handleIncoming(try decode(#"{"type": "project", "project": "\#(desk)", "part": "models", "value": {"codex": null}}"#))
+        #expect(store.modelLabel(for: store.tabs[0]).effort == "Medium")
+
+        let older = try connected(features: [])
+        older.sentForTesting = []
+        older.requestModels(project: desk)
+        #expect(older.sentForTesting == [], "an older core answers a part it does not know with an error")
+    }
+
     @Test func `a file search keeps the last answer while the next one comes`() throws {
         let store = try store()
         store.searchFiles(project: desk, query: "ta")

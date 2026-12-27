@@ -18,6 +18,8 @@ public enum CometProtocol {
     public static let threadPages = "thread-pages"
     // A core whose welcome lists this echoes a client's `clientId` on `session.send` user items, queue entries, and `session.unsent`.
     public static let sendClientId = "send-client-id"
+    // A core whose welcome lists this answers `project.get` for the `models` part.
+    public static let projectModels = "project-models"
     // Said in the hello, so the core sends a thread's history only when the phone asks for it.
     public static let historyOnRequest = "history-on-request"
 }
@@ -971,6 +973,15 @@ public struct CometSettings: Codable, Sendable, Equatable {
 
 // MARK: - Incoming Server Messages
 
+private extension KeyedDecodingContainer {
+    // An agent whose list could not be read is null, and one this app does not know is dropped.
+    func decodeByAgent<T: Decodable>(forKey key: Key) throws -> [AgentId: [T]] {
+        try decode([String: [T]?].self, forKey: key).reduce(into: [:]) { result, entry in
+            if let agent = AgentId(rawValue: entry.key), let list = entry.value { result[agent] = list }
+        }
+    }
+}
+
 public enum IncomingMessage: Sendable, Decodable {
     // Pre-auth remote bridge messages
     case remoteChallenge(nonce: String, serverId: String, hostname: String)
@@ -987,6 +998,7 @@ public enum IncomingMessage: Sendable, Decodable {
     case agentPatch(AgentPatch)
     case projectSpace(project: String, space: Space?)
     case projectSkills(project: String, skills: [AgentId: [Skill]])
+    case projectModels(project: String, models: [AgentId: [ModelOption]])
     case projectCommands(project: String, commands: [CommandInfo])
     case projectThreads(project: String, threads: [ThreadSummary])
     case projectPlugins(project: String, plugins: PluginContributions)
@@ -1090,12 +1102,9 @@ public enum IncomingMessage: Sendable, Decodable {
             if part == "space" {
                 self = .projectSpace(project: proj, space: try c.decodeIfPresent(Space.self, forKey: .value))
             } else if part == "skills" {
-                // An agent whose skills could not be read is null, and one the core does not know is dropped.
-                let raw = try c.decode([String: [Skill]?].self, forKey: .value)
-                let skills = raw.reduce(into: [AgentId: [Skill]]()) { result, entry in
-                    if let agent = AgentId(rawValue: entry.key), let list = entry.value { result[agent] = list }
-                }
-                self = .projectSkills(project: proj, skills: skills)
+                self = .projectSkills(project: proj, skills: try c.decodeByAgent(forKey: .value))
+            } else if part == "models" {
+                self = .projectModels(project: proj, models: try c.decodeByAgent(forKey: .value))
             } else if part == "commands" {
                 self = .projectCommands(project: proj, commands: try c.decode([CommandInfo].self, forKey: .value))
             } else if part == "threads" {

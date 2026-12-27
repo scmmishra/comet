@@ -205,6 +205,12 @@ export const CORE_MESSAGES = [
   {
     type: "project",
     project: "/Users/me/code/web",
+    part: "models",
+    value: { codex: [{ value: "default", label: "Default", description: "GPT-6.1-Sol model", runs: "GPT-6.1-Sol", efforts: ["low", "high"], defaultEffort: "high", fast: true, defaultFast: true, permissionModes: ["default", "auto"] }] },
+  },
+  {
+    type: "project",
+    project: "/Users/me/code/web",
     part: "skills",
     value: {
       claude: [

@@ -20,6 +20,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 - After a rewind, a phone gets the end of the thread first, not the whole thread at once. A long thread no longer fails to load there.
 - A thread you delete leaves its tab named “New thread” on every device, not only on the one that deleted it.
+- The model picker now shows the speed Codex runs at in each project. Before, it read only Codex's global config, so a project whose own `.codex/config.toml` sets the speed, the model or the effort could show the wrong one.
 - With Review, a file or a terminal open beside a thread, the button at the top now lists the subagents too. It says how many run or wait for you, and a click on one opens it. A long list scrolls inside the window.
 - A worktree now uses the plugin and MCP choices of its main project. A plugin that is on for the project is on in its worktrees. A plugin you had turned on only in a worktree stays on only there, until you turn it off in that worktree's folder. A server you approved does not ask again, and a server you turned off is off there too. A server from your own list that you had turned off in one worktree stays off there. A worktree whose own MCP config differs still asks for approval. A change you make in a worktree counts for the whole project.
 - When a thread moves into a worktree, its open plugin views now follow it there, so their buttons run commands in the new folder.

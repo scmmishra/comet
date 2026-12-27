@@ -29,8 +29,12 @@ function runsByDefault(models: readonly CodexModel[], config: CodexConfig) {
 
 export function modelOptions(models: readonly CodexModel[], config: CodexConfig = {}): ModelOption[] {
   const shown = models.filter((m) => !m.hidden).map((m) => option(m, config)), runs = runsByDefault(models, config), fallback = models.find((m) => m.isDefault)
-  if (runs.model) return [{ ...option(runs.model, config), value: DEFAULT_MODEL, label: "Default", runs: runs.model.displayName }, ...shown]
-  return fallback && runs.id ? [{ ...option({ ...fallback, defaultServiceTier: null }, config), value: DEFAULT_MODEL, label: "Default", runs: runs.id, description: "The model set in Codex's config" }, ...shown] : shown
+  const byDefault = (m: CodexModel) => {
+    const o = option(m, config), effort = config.model_reasoning_effort
+    return { ...o, value: DEFAULT_MODEL, label: "Default", ...(effort && o.efforts.includes(effort) ? { defaultEffort: effort } : {}) }
+  }
+  if (runs.model) return [{ ...byDefault(runs.model), runs: runs.model.displayName }, ...shown]
+  return fallback && runs.id ? [{ ...byDefault({ ...fallback, defaultServiceTier: null }), runs: runs.id, description: "The model set in Codex's config" }, ...shown] : shown
 }
 
 export interface TurnModel { readonly model?: string; readonly effort?: string; readonly serviceTier: string | null }

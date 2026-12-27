@@ -42,7 +42,7 @@ struct NewThreadCard: View {
 
     var body: some View {
         if let draft = store.newThread {
-            let option = store.agent(draft.choice.agent)?.model(draft.choice.model)
+            let option = store.agent(draft.choice.agent, in: draft.project)?.model(draft.choice.model)
             GlassEffectContainer(spacing: 8) {
                 VStack(spacing: 8) {
                     ComposerCard(

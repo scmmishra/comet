@@ -1,5 +1,5 @@
 import type {
-  AgentFeature, AgentId, AgentInfo, ContextReading, ImageAttachment, Opened, PermissionAnswer, PermissionMode,
+  AgentFeature, AgentId, AgentInfo, ContextReading, ImageAttachment, ModelOption, Opened, PermissionAnswer, PermissionMode,
   QueuedMessage, RunSettings, Skill, ThreadEvent, ThreadItem, ThreadSummary,
 } from "@comet/protocol"
 import { textStart } from "../platform/text"
@@ -154,6 +154,8 @@ export interface Driver {
   open(dir: string, emit: Emit, options: DriverSessionConfig): DriverSession
   readonly threads: DriverThreads
   commands?(dir: string): Promise<Skill[] | null>
+  /** The models as they run in this folder, if the folder's own config can change that. Null when the agent cannot say yet. */
+  models?(dir: string): Promise<readonly ModelOption[] | null>
   update?(): Promise<void>
   install?(signal: AbortSignal): Promise<void>
   signIn?(signal: AbortSignal): Promise<void>
