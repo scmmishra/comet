@@ -161,7 +161,7 @@ struct ModelSheet: View {
                     Hairline().padding(.leading, 16)
                 }
                 if let option = current, option.fast {
-                    speed
+                    speed(option)
                     Hairline().padding(.leading, 16)
                 }
                 mode
@@ -240,14 +240,15 @@ struct ModelSheet: View {
         }
     }
 
-    private var speed: some View {
-        Menu {
-            Toggle("Standard", isOn: Binding(get: { choice.fast != true }, set: { _ in onFast(false) }))
-            Toggle(isOn: Binding(get: { choice.fast == true }, set: { _ in onFast(true) })) {
+    private func speed(_ option: ModelOption) -> some View {
+        let fast = choice.isFast(of: option)
+        return Menu {
+            Toggle("Standard", isOn: Binding(get: { !fast }, set: { _ in onFast(false) }))
+            Toggle(isOn: Binding(get: { fast }, set: { _ in onFast(true) })) {
                 Label("Fast", systemImage: "bolt.fill")
             }
         } label: {
-            settingRow("Speed", value: choice.fast == true ? "Fast" : "Standard", bolt: choice.fast == true)
+            settingRow("Speed", value: fast ? "Fast" : "Standard", bolt: fast)
         }
     }
 

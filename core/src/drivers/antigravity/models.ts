@@ -38,6 +38,12 @@ export class ModelCache {
   learnModes = (modes: readonly string[]): ModelOption[] => this.write({ ...this.read(), modes })
   modes = (): readonly string[] | undefined => this.read().modes
   options = (): ModelOption[] => modelOptions(this.read())
+  // agy's transcript puts the effort at the end of a model's id, as in `gemini-4-neon-high`.
+  name = (id: string): string => {
+    const options = this.options(), named = (value: string) => options.find((o) => o.value === value)?.label
+    const effort = options.flatMap((o) => o.efforts).find((e) => id.endsWith(`-${e}`))
+    return named(id) ?? (effort ? named(id.slice(0, -effort.length - 1)) : undefined) ?? id
+  }
 
   private read(): CachedModels {
     const file = this.path()

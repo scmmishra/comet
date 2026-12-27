@@ -66,6 +66,17 @@ test("offers Auto only once a session listed agy's auto mode, and keeps the mode
   expect(cache.learnModes(["default", "accept-edits", "auto"])[0]?.permissionModes).toEqual(MODES)
 })
 
+test("names a model as the picker does, with or without the effort agy adds to its id", () => {
+  const path = join(tempFolder("antigravity-model-names"), "models.json"), cache = new ModelCache(() => path)
+  const choice = (value: string, name: string) => ({ value, name })
+  const model = { ...FAKE_OPTIONS[0]!, currentValue: "gemini-4-neon", options: [choice("gemini-4-neon", "Gemini Neon"), choice("gemini-4-carbon", "Gemini Carbon"), choice("orchestrator-neon", "Orchestrator"), choice("orchestrator", "Orchestrator"), choice("helium-high", "Helium High")] }
+  const thought = { ...FAKE_OPTIONS[1]!, options: ["low", "high", "xhigh"].map((effort) => choice(effort, effort)) }
+  const options = cache.learn([model, thought], true)
+  for (const { value, label } of options.slice(1)) expect(cache.name(value)).toBe(label)
+  expect(["gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-carbon-low", "orchestrator-neon-high"].map(cache.name)).toEqual(["Gemini Neon", "Gemini Neon", "Gemini Carbon", "Orchestrator"])
+  expect(["gemini-4-neon-lite", "gemini-worker", "worker-high"].map(cache.name)).toEqual(["gemini-4-neon-lite", "gemini-worker", "worker-high"])
+})
+
 test("reuses its in-memory cache across repeated reads and reloads when path changes", () => {
   const dir = tempFolder("antigravity-models-cache")
   let current = join(dir, "one.json")

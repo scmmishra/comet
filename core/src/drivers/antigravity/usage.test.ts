@@ -124,6 +124,21 @@ test("drops the reading once agy is signed out, and says to sign in", async () =
   expect(published).toEqual([{ usage: reading }, { usage: undefined, usageProblem: "Sign in to Antigravity to see your plan usage." }])
 })
 
+test("clears the reading at once on a sign-out, says nothing when there is none, and reads again without the minute's wait", async () => {
+  fakeAgy({ stdout: output() })
+  const published: DriverReading[] = []
+  const usage = new Usage((reading) => void published.push(reading))
+  usage.clear()
+  expect(published).toEqual([])
+  await usage.refresh()
+  usage.clear()
+  usage.clear()
+  expect(published).toEqual([{ usage: reading }, { usage: undefined, usageProblem: undefined }])
+  await usage.refresh()
+  expect(published.at(-1)).toEqual({ usage: reading })
+  expect(ranTimes()).toBe(2)
+})
+
 test("says an agy older than the usage command cannot show usage", async () => {
   fakeAgy({ stderr: 'error: unexpected argument "usage"', code: 2 })
   const published: DriverReading[] = []

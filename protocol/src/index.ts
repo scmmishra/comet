@@ -23,9 +23,15 @@ export const TERMINAL_SNAPSHOT = "terminal-snapshot"
 // A client that lists this in its hello gets a thread's history only when it asks with `thread.load`, never because a
 // tab came to the front. It is not in PROTOCOL_FEATURES, since the Mac app, which says every feature, reads the front tab.
 export const HISTORY_ON_REQUEST = "history-on-request"
+// A client that lists this in its hello gets `done` for a request with a `reqId` that ended with no reply of its own. A
+// core that does not list it says nothing then.
+export const REQUEST_DONE = "request-done"
+// A core that lists this takes `merge` in a project's change. An older core reads such a change as an empty `settings`,
+// which clears the project's settings.
+export const PROJECT_MERGE = "project-merge"
 // A core that lists `thread-load` answers `thread.load`. A core that lists `thread-pages` sends a thread in pages.
 // A core that lists `send-client-id` echoes a client's `clientId` on `session.send` user items, queue entries, and `session.unsent`.
-export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id"] as const
+export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE] as const
 
 export interface ProtocolRange {
   readonly min: number
@@ -314,11 +320,14 @@ export type Effort = string
 
 export const PERMISSION_MODES = ["default", "acceptEdits", "auto", "bypassPermissions"] as const
 export type PermissionMode = (typeof PERMISSION_MODES)[number]
+/** What every client and the core call each mode. The Mac and iOS tests compare their own copies with it. */
+export const PERMISSION_NAMES: Readonly<Record<PermissionMode, string>> = { default: "Supervised", acceptEdits: "Auto-accept edits", auto: "Auto", bypassPermissions: "Full access" }
 
 export interface RunSettings {
   readonly agent: AgentId
   readonly model: string
   readonly effort?: Effort
+  /** Absent when no speed is picked, so the model's `defaultFast` applies. False is Standard. */
   readonly fast?: boolean
   readonly permissionMode: PermissionMode
 }
@@ -331,6 +340,8 @@ export interface ModelOption {
   readonly efforts: readonly Effort[]
   readonly defaultEffort?: Effort
   readonly fast: boolean
+  /** This model runs in Fast mode when no speed is picked. */
+  readonly defaultFast?: boolean
   readonly permissionModes: readonly PermissionMode[]
   readonly older?: boolean
 }
@@ -517,7 +528,8 @@ export interface SettingsChange {
   readonly appearance?: Partial<AppearanceSettings>
   readonly threads?: Partial<ThreadSettings>
   readonly agent?: { readonly id: AgentId; readonly defaults: Partial<Omit<AgentDefaults, "effort">> & { readonly effort?: Effort | null } }
-  readonly project?: { readonly dir: string; readonly settings: ProjectSettings }
+  // `merge` changes only the fields it names, and null clears one. `settings` replaces them all.
+  readonly project?: { readonly dir: string } & ({ readonly settings: ProjectSettings } | { readonly merge: { readonly [K in keyof ProjectSettings]: ProjectSettings[K] | null } })
 }
 
 export interface SpaceCommand {
@@ -762,7 +774,7 @@ export interface FsEntry {
 
 export type ClientMessage =
   | { readonly type: "hello"; readonly protocol: number; readonly minProtocol: number; readonly appVersion: string; readonly features?: readonly string[] }
-  | { readonly type: "settings.update"; readonly change: SettingsChange }
+  | { readonly type: "settings.update"; readonly change: SettingsChange; readonly reqId?: string }
   | { readonly type: "project.get"; readonly project: string; readonly part: ProjectPart; readonly reqId?: string }
   | { readonly type: "mcp.get"; readonly project: string; readonly agent: AgentId }
   | { readonly type: "mcp.toggle"; readonly project: string; readonly agent: AgentId; readonly name: string; readonly enabled: boolean; readonly fingerprint?: string }
@@ -838,11 +850,11 @@ export type ClientMessage =
   | { readonly type: "plugin.event"; readonly plugin: string; readonly handler: number; readonly args: readonly UiValue[] }
   | { readonly type: "plugins.reload" }
   | { readonly type: "plugins.get" }
-  | { readonly type: "plugin.add"; readonly source: string }
-  | { readonly type: "plugin.remove"; readonly name: string }
-  | { readonly type: "plugins.update"; readonly names?: readonly string[] }
-  | { readonly type: "plugin.toggle"; readonly name: string; readonly on: boolean; readonly project?: string }
-  | { readonly type: "plugin.setting"; readonly name: string; readonly key: string; readonly value: PluginSettingValue }
+  | { readonly type: "plugin.add"; readonly source: string; readonly reqId?: string }
+  | { readonly type: "plugin.remove"; readonly name: string; readonly reqId?: string }
+  | { readonly type: "plugins.update"; readonly names?: readonly string[]; readonly reqId?: string }
+  | { readonly type: "plugin.toggle"; readonly name: string; readonly on: boolean; readonly project?: string; readonly reqId?: string }
+  | { readonly type: "plugin.setting"; readonly name: string; readonly key: string; readonly value: PluginSettingValue; readonly reqId?: string }
   | { readonly type: "skills.get" }
   /** A repo as `owner/repo` or a URL. `owner/repo@skill` installs one skill of it. */
   | { readonly type: "skill.add"; readonly source: string }
@@ -859,7 +871,7 @@ export type ClientMessage =
   | { readonly type: "mcp.server.signIn"; readonly name: string; readonly redirectUri?: string }
   | { readonly type: "mcp.server.signInComplete"; readonly name: string; readonly state: string; readonly code?: string; readonly error?: string }
   | { readonly type: "mcp.server.signOut"; readonly name: string }
-  /** Starts a server that no thread has started, so Settings can list its tools. */
+  /** Starts a server that no thread has started, so Settings can list its tools. Tries a failed one again at once. */
   | { readonly type: "mcp.server.start"; readonly name: string }
   /** Stops waiting for a sign-in to finish in the browser. */
   | { readonly type: "mcp.server.cancel"; readonly name: string }
@@ -1039,7 +1051,9 @@ export type CoreMessage =
   | { readonly type: "thread.session"; readonly tabId: string; readonly sessionId?: string; readonly agent?: AgentId }
   | { readonly type: "thread.rewound"; readonly tabId: string; readonly messageId: string }
   | { readonly type: "thread.forked"; readonly tabId: string; readonly agent: AgentId; readonly threadId: string; readonly title: string }
+  // A request with a `reqId` ends with one answer to the client that asked: its reply, an `error`, or `done`.
   | { readonly type: "error"; readonly message: string; readonly detail?: string; readonly reqId?: string }
+  | { readonly type: "done"; readonly reqId: string }
   | { readonly type: "notice"; readonly message: string }
   | { readonly type: "plugins"; readonly plugins: readonly PluginListing[] }
   /** `problem` says why Comet could not list them. */

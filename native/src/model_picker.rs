@@ -1,6 +1,6 @@
 use crate::agents::{self, mark, state_label};
 use crate::icons;
-use crate::models::{self, effort_label, option_label, permission, permission_for, permission_modes};
+use crate::models::{self, effort_label, option_label, permission, permission_for, permission_modes, runs_fast};
 use crate::protocol::{AgentInfo, AgentState, ModelOption, TabInfo};
 use crate::shell::Comet;
 use crate::theme;
@@ -104,7 +104,7 @@ pub fn model_picker(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> E
         .label(format!("{} model", s.agent_name(&tab.agent)))
         .expanded(s.picker.open)
         .on_press(|s: &mut Comet| s.toggle_picker())
-        .child(agent_mark(&tab.agent, tab.fast == Some(true), k))
+        .child(agent_mark(&tab.agent, runs_fast(selected, tab.fast), k))
         .child(text(name).font(crate::theme::text(13.0)).color(k.c.text_base))
         .children(effort.map(|e| faint(effort_label(&e))))
         .children((tab.permission_mode != "default").then(|| row().gap(8.0).child(faint("·".into())).child(faint(permission(&tab.permission_mode).0.to_owned()))))
@@ -134,7 +134,7 @@ fn popover_body(s: &Comet, tab: &TabInfo, selected: Option<&ModelOption>, k: &Ki
 
     let speed = selected.filter(|o| o.fast).map(|_| {
         let id = tab.id.clone();
-        SegmentedControl::new(&["Standard", "Fast"], Some(usize::from(tab.fast == Some(true))))
+        SegmentedControl::new(&["Standard", "Fast"], Some(usize::from(runs_fast(selected, tab.fast))))
             .label("Speed")
             .icon(1, &icons::BOLT)
             .fit()
@@ -476,6 +476,26 @@ mod tests {
             assert_eq!(told, locked, "agent: {agent:?}, {status}");
             rt.state.pick_model_by_number(1);
             assert_eq!(rt.state.workspace.active_tab().unwrap().agent, if locked { "claude" } else { "codex" }, "agent: {agent:?}, {status}");
+        }
+    }
+
+    #[test]
+    fn the_picker_shows_the_speed_the_agent_runs_at_when_none_is_picked_and_standard_turns_fast_off() {
+        use crate::keyboard::tests::{click, get, message, sent, window};
+        for (default_fast, picked, shown) in [(true, None, "Fast"), (true, Some(false), "Standard"), (false, None, "Standard"), (false, Some(true), "Fast")] {
+            let mut rt = window();
+            let model = serde_json::json!({ "value": "default", "label": "Default", "description": "", "efforts": [], "fast": true, "defaultFast": default_fast, "permissionModes": ["default"] });
+            get(&mut rt, message(serde_json::json!({ "type": "agents", "agents": [{ "id": "claude", "name": "Claude Code", "state": "ready", "features": [], "models": [model] }] })));
+            rt.update(|s, _| s.edit(|w| w.change_tab("t", |t| t.fast = picked)));
+            click(&mut rt, "model-picker");
+            let speed = |rt: &rune::Runtime<Comet>| rt.elements().into_iter().find(|e| e.role == "radio" && e.item_selected).and_then(|e| e.label.clone());
+            assert_eq!(speed(&rt).as_deref(), Some(shown), "default: {default_fast}, picked: {picked:?}");
+            let _ = sent(&rt, "tabs.save");
+            if shown == "Fast" {
+                click(&mut rt, "segment0");
+                assert_eq!(speed(&rt).as_deref(), Some("Standard"));
+                assert_eq!(sent(&rt, "tabs.save").last().unwrap()["tabs"][0]["fast"], false, "the core hears Standard, not that nothing is picked");
+            }
         }
     }
 

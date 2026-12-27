@@ -12,13 +12,13 @@ export function dispatch(handlers: Partial<Handlers<ClientMessage["type"]>>, mes
 
 export function actionQueue(broadcast: Send, after: () => Promise<void> | void) {
   let queue = Promise.resolve()
-  return (failure: string, change: () => Promise<string | undefined> | string | undefined) => {
+  return (failure: string, change: () => Promise<string | undefined> | string | undefined, refuse = broadcast) => {
     queue = queue.then(async () => {
       try {
         const done = await change()
         if (done) broadcast({ type: "notice", message: done })
       } catch (error) {
-        broadcast({ type: "error", message: failure, detail: error instanceof Error ? error.message : String(error) })
+        refuse({ type: "error", message: failure, detail: error instanceof Error ? error.message : String(error) })
       }
       try {
         await after()

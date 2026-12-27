@@ -38,6 +38,10 @@ pub fn effort_for(option: &ModelOption, effort: Option<&str>) -> Option<String> 
     effort.filter(|e| option.efforts.iter().any(|x| x == e)).map(str::to_owned)
 }
 
+pub fn runs_fast(option: Option<&ModelOption>, picked: Option<bool>) -> bool {
+    option.map_or(picked == Some(true), |o| o.fast && picked.unwrap_or(o.default_fast))
+}
+
 pub fn permission_modes(option: Option<&ModelOption>) -> impl Iterator<Item = &'static str> + '_ {
     PERMISSION.iter().map(|p| p.0).filter(move |mode| option.map_or(*mode != "auto", |o| o.permission_modes.iter().any(|m| m == mode)))
 }
@@ -55,7 +59,7 @@ mod tests {
     use super::*;
 
     fn model(value: &str, modes: &[&str]) -> ModelOption {
-        ModelOption { value: value.into(), label: value.into(), description: String::new(), runs: None, efforts: vec!["low".into(), "high".into()], default_effort: None, fast: false, permission_modes: modes.iter().map(|m| (*m).to_owned()).collect(), older: false }
+        ModelOption { value: value.into(), label: value.into(), description: String::new(), runs: None, efforts: vec!["low".into(), "high".into()], default_effort: None, fast: false, default_fast: false, permission_modes: modes.iter().map(|m| (*m).to_owned()).collect(), older: false }
     }
 
     #[test]

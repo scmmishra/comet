@@ -15,7 +15,8 @@ import { ModelCache } from "./models"
 useTempHome()
 
 const published: DriverReading[] = []
-const hooks = antigravityHooks({ coreVersion: "0.0.0", presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => `${t} ${s}`.trim() }, publish: (reading) => published.push(reading), compactIdle: () => false }, new ModelCache(modelsPath))
+let cleared = 0
+const hooks = antigravityHooks({ coreVersion: "0.0.0", presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => `${t} ${s}`.trim() }, publish: (reading) => published.push(reading), compactIdle: () => false }, new ModelCache(modelsPath), { clear: () => void cleared++ })
 const TOOLS = { name: "comet", url: "http://127.0.0.1:9/mcp", authorization: "Bearer t", timeoutMs: 60_000, autoApprovedTools: ["list_agents", "delegate", "show", "move_to_worktree", "open_file", "open_diff", "mcp_search", "mcp_describe"], instructions: "" }
 
 test("names itself Comet, and runs each of Comet's modes the CLI has, asking in the one it lacks", () => {
@@ -143,10 +144,11 @@ test("needs a sign-in only when the browser helper prints Google's sign-in link"
   expect(hooks.needsSignIn?.("Loading settings")).toBe(false)
 })
 
-test("tells the app the account is signed out, and the turn to sign in first", () => {
+test("tells the app the account is signed out and drops its plan usage, and tells the turn to sign in first", () => {
   published.length = 0
   expect(hooks.signedOut()).toBe("Sign in to Antigravity in Settings, then send again.")
   expect(published).toEqual([{ state: "signed-out", problem: SIGN_IN_PROBLEM }])
+  expect(cleared).toBe(1)
 })
 
 test("tells the app the models a session reports", () => {

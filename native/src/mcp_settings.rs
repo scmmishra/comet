@@ -1,3 +1,4 @@
+use crate::confirm::question;
 use crate::protocol::{ClientMessage, McpServerForm, McpServerListing};
 use crate::settings::{SPINNER, body, compact_list, header, list, setting, title, working_button};
 use crate::shell::Comet;
@@ -28,7 +29,6 @@ pub struct McpPage {
     problem: Option<String>,
     job: Option<ClientMessage>,
     form: Option<Form>,
-    confirm: Option<String>,
     open: HashSet<String>,
     oauth: HashMap<String, OAuthPending>,
 }
@@ -97,7 +97,6 @@ impl Comet {
         if self.settings.mcp.job.is_some() {
             return;
         }
-        self.settings.mcp.confirm = None;
         self.tell(job.clone());
         self.settings.mcp.job = Some(job);
     }
@@ -145,7 +144,6 @@ impl Comet {
             fields.insert(key.into(), TextEdit::new(value));
         }
         self.settings.mcp.form = Some(Form { previous: server.map(|x| x.name.clone()), url, saving: false, error: None });
-        self.settings.mcp.confirm = None;
     }
 
     fn close_mcp_form(&mut self) {
@@ -248,6 +246,7 @@ fn form_card(s: &Comet, form: &Form, k: &Kit) -> El {
     let cancel = small_button("Cancel").variant(ButtonVariant::Ghost).on_press(|s: &mut Comet| s.close_mcp_form()).build(k);
     col()
         .key("mcp-form")
+        .on_escape(|s: &mut Comet, _| s.close_mcp_form())
         .w_full()
         .gap(16.0)
         .px(20.0)
@@ -276,11 +275,17 @@ fn server_row(s: &Comet, server: &McpServerListing, k: &Kit) -> El {
     let leaving = matches!(job, Some(ClientMessage::McpServerRemove { name }) if *name == server.name);
     let working = server.signing_in || server.status == "pending" || job.and_then(job_server) == Some(server.name.as_str());
     let lead = if working { Spinner::new().size(SPINNER).color(k.c.icon_muted).build(k) } else { crate::extensions::dot(&server.status, k) };
-    let about = match (&server.status[..], &server.error) {
+    let detail = match (&server.status[..], &server.error) {
         ("failed", Some(error)) => text(crate::format::one_line(error)).color(k.c.danger.fg).help(error.clone()),
         _ => text(server.target.clone()).color(k.c.text_muted),
     };
-    let side = if page.confirm.as_deref() == Some(server.name.as_str()) { confirm(server, k) } else { actions(s, server, k) };
+    let about = format!("mcp-{}", server.name);
+    let side = if s.asks(&about) {
+        let name = server.name.clone();
+        question(&about, format!("Remove {name}?"), "Remove", move |s| s.run_mcp_job(ClientMessage::McpServerRemove { name: name.clone() }), k)
+    } else {
+        actions(s, server, about, k)
+    };
     let has_tools = server.status == "connected" && !server.tools.is_empty();
     let open = has_tools && page.open.contains(&server.name);
     let mut summary = row()
@@ -291,7 +296,7 @@ fn server_row(s: &Comet, server: &McpServerListing, k: &Kit) -> El {
         .gap(12.0)
         .items_center()
         .child(text(server.name.clone()).font(crate::theme::medium(13.0)).color(k.c.text_base).truncate().w(NAME_WIDTH))
-        .child(about.font(crate::theme::text(13.0)).truncate().grow(1.0).min_w(0.0));
+        .child(detail.font(crate::theme::text(13.0)).truncate().grow(1.0).min_w(0.0));
     if has_tools {
         let name = server.name.clone();
         summary = summary.role("button").label(format!("{} tools", server.name)).focusable(true).expanded(open).on_press(move |s: &mut Comet| s.toggle_mcp_tools(&name));
@@ -335,20 +340,7 @@ fn tools(server: &McpServerListing, k: &Kit) -> El {
         .children(rows.collect::<Vec<_>>())
 }
 
-fn confirm(server: &McpServerListing, k: &Kit) -> El {
-    let name = server.name.clone();
-    let remove = small_button("Remove").variant(ButtonVariant::Danger).on_press(move |s: &mut Comet| s.run_mcp_job(ClientMessage::McpServerRemove { name: name.clone() })).build(k);
-    let cancel = small_button("Cancel").variant(ButtonVariant::Ghost).on_press(|s: &mut Comet| s.settings.mcp.confirm = None).build(k);
-    row()
-        .key(format!("mcp-confirm-{}", server.name))
-        .gap(4.0)
-        .items_center()
-        .child(text(format!("Remove {}?", server.name)).font(crate::theme::text(12.0)).color(k.c.text_muted).pr(4.0))
-        .child(remove)
-        .child(cancel)
-}
-
-fn actions(s: &Comet, server: &McpServerListing, k: &Kit) -> El {
+fn actions(s: &Comet, server: &McpServerListing, about: String, k: &Kit) -> El {
     let busy = s.settings.mcp.job.is_some();
     let named = |message: fn(String) -> ClientMessage| {
         let name = server.name.clone();
@@ -386,6 +378,7 @@ fn actions(s: &Comet, server: &McpServerListing, k: &Kit) -> El {
                 let name = server.name.clone();
                 parts.push(small_button("Sign in").variant(ButtonVariant::Contrast).disabled(busy).on_press(move |s: &mut Comet| s.start_mcp_sign_in(&name)).build(k));
             }
+            "failed" => parts.push(small_button("Retry").variant(ButtonVariant::Ghost).disabled(busy).on_press(named(|name| ClientMessage::McpServerStart { name })).build(k)),
             "not-started" => {
                 let name = server.name.clone();
                 parts.push(small_button("List tools").variant(ButtonVariant::Ghost).disabled(busy).on_press(move |s: &mut Comet| s.start_mcp_server(&name)).build(k));
@@ -408,13 +401,12 @@ fn actions(s: &Comet, server: &McpServerListing, k: &Kit) -> El {
         .on_press(move |s: &mut Comet| s.open_mcp_form(Some(&edited)))
         .build(k)
         .group_opacity(0.0, 1.0);
-    let asked = server.name.clone();
     let remove = IconButton::new(&ic::TRASH)
         .variant(IconButtonVariant::GhostDanger)
         .label(format!("Remove {}", server.name))
         .help("Remove")
         .disabled(busy)
-        .on_press(move |s: &mut Comet| s.settings.mcp.confirm = Some(asked.clone()))
+        .on_press(move |s: &mut Comet| s.ask(&about))
         .build(k)
         .group_opacity(0.0, 1.0);
     row()
@@ -475,9 +467,7 @@ mod tests {
     fn a_server_change_runs_alone_and_ends_when_the_servers_come_back() {
         let mut s = Comet::default();
         s.open_settings("mcp");
-        s.settings.mcp.confirm = Some("linear".into());
         s.run_mcp_job(ClientMessage::McpServerRemove { name: "linear".into() });
-        assert!(s.settings.mcp.confirm.is_none());
         s.run_mcp_job(ClientMessage::McpServerSignIn { name: "github".into(), redirect_uri: None });
         assert!(matches!(s.settings.mcp.job, Some(ClientMessage::McpServerRemove { .. })), "the second change waits");
         s.take_mcp_servers(vec![listing("github")], None, None);
@@ -587,6 +577,33 @@ mod tests {
         s.settings.mcp.oauth["linear"].listener.cancel();
         s.take_mcp_servers(vec![signing_in("linear")], None, None);
         assert!(!s.settings.mcp.oauth.contains_key("linear"), "an ended listener drops it");
+    }
+
+    #[test]
+    fn a_failed_server_has_a_retry_that_starts_it_once() {
+        use crate::keyboard::tests::{sent, settle, window};
+        let mut rt = window();
+        let with = |name: &str, status: &str| McpServerListing { status: status.into(), ..listing(name) };
+        rt.update(|s, _| {
+            s.open_settings("mcp");
+            s.take_mcp_servers(vec![with("github", "failed"), with("linear", "needs-auth"), with("notion", "pending"), with("sentry", "connected"), with("figma", "disabled")], None, None);
+        });
+        settle(&mut rt);
+        let retries = |rt: &rune::Runtime<Comet>| rt.elements().into_iter().filter(|e| e.role == "button" && e.label.as_deref() == Some("Retry")).map(|e| e.rect).collect::<Vec<_>>();
+        let shown = retries(&rt);
+        assert_eq!(shown.len(), 1, "only the failed server has one");
+        let [x, y, w, h] = shown[0];
+        let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("mcp-github")).unwrap().rect;
+        assert!(row[1] <= y && y + h <= row[1] + row[3], "it is in that server's row");
+        for _ in 0..2 {
+            rt.pointer_down(x + w / 2.0, y + h / 2.0);
+            rt.pointer_up(x + w / 2.0, y + h / 2.0);
+            settle(&mut rt);
+        }
+        assert_eq!(sent(&rt, "mcp.server.start"), [serde_json::json!({ "type": "mcp.server.start", "name": "github" })]);
+        rt.update(|s, _| s.take_mcp_servers(vec![with("github", "connected")], None, None));
+        settle(&mut rt);
+        assert!(retries(&rt).is_empty());
     }
 
     fn signing_in(name: &str) -> McpServerListing {

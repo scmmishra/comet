@@ -29,7 +29,7 @@ export const NO_COMMAND_MATCHED = "None of these IDs is running background work 
 const str = (description: string) => ({ type: "string", description })
 const taskId = str("The task's id, from `delegate` or `task_status`.")
 const timeoutMs = (when: string) => ({ type: "integer", minimum: 1, description: `How long to wait${when}, in milliseconds. ${DEFAULT_WAIT_MS} by default, and ${MAX_WAIT_MS} at most.` })
-const outputSchema = (what: string, more = "") => ({ type: "object", description: `A JSON Schema for a result ${what} must return as data, in \`output\` of its status. Comet adds it to the end of the message. Give each object in it \`type: "object"\`. It cannot use \`pattern\` or \`patternProperties\`. ${MAX_SCHEMA_CHARS} characters of JSON at most.${more}` })
+const outputSchema = (what: string, more = "") => ({ type: "object", description: `A JSON Schema for a result ${what} must return as data, in \`output\` of its status. Comet adds it to the end of the message. Give each schema in it a \`type\`, and describe each \`required\` field in \`properties\`. \`true\` is the schema of a field that takes any value. It cannot use \`pattern\` or \`patternProperties\`. ${MAX_SCHEMA_CHARS} characters of JSON at most.${more}` })
 export const taskWords = (text: string) => textStart(firstLine(text), 80)
 
 export const LIST_AGENTS: CometTool = {
@@ -120,8 +120,8 @@ export const TASK_ANSWER: CometTool = {
     type: "object", required: ["task", "requestId", "answers"], additionalProperties: false,
     properties: {
       task: taskId,
-      requestId: str("The `requestId` of the `pendingQuestion` in the task's status."),
-      answers: { type: "object", additionalProperties: { type: "string" }, description: "One answer for every question in `pendingQuestion`. The key is the question's `id`, or its `question` text if it has no `id`. The value is the exact `label` of an option, or your own words. If the question has `multiSelect`, join several labels with a comma and a space." },
+      requestId: str("The `requestId` of one of the `pendingQuestions` in the task's status."),
+      answers: { type: "object", additionalProperties: { type: "string" }, description: "One answer for each of its `questions`. The key is the question's `id`, or its `question` text if it has no `id`. The value is the exact `label` of an option, or your own words. If the question has `multiSelect`, join several labels with a comma and a space." },
     },
   },
   summary: () => "a task's question",

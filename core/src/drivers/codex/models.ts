@@ -11,10 +11,15 @@ export class ModelCatalog {
   get(): Promise<readonly CodexModel[]> { return this.models ?? this.read().catch(() => []) }
 }
 
-const option = (m: CodexModel): ModelOption => ({
-  value: m.id, label: m.displayName, description: m.description, efforts: m.supportedReasoningEfforts.map((e) => e.reasoningEffort),
-  defaultEffort: m.defaultReasoningEffort, fast: m.serviceTiers.some((t) => t.id === FAST_TIER), permissionModes: PERMISSION_MODES,
-})
+const defaultTier = (model: CodexModel | undefined, config: CodexConfig) => (config.service_tier === "fast" ? FAST_TIER : config.service_tier) || model?.defaultServiceTier || null
+
+function option(m: CodexModel, config: CodexConfig): ModelOption {
+  const fast = m.serviceTiers.some((t) => t.id === FAST_TIER)
+  return {
+    value: m.id, label: m.displayName, description: m.description, efforts: m.supportedReasoningEfforts.map((e) => e.reasoningEffort),
+    defaultEffort: m.defaultReasoningEffort, fast, ...(fast && defaultTier(m, config) === FAST_TIER ? { defaultFast: true } : {}), permissionModes: PERMISSION_MODES,
+  }
+}
 
 function runsByDefault(models: readonly CodexModel[], config: CodexConfig) {
   const configured = config.model || undefined
@@ -23,9 +28,9 @@ function runsByDefault(models: readonly CodexModel[], config: CodexConfig) {
 }
 
 export function modelOptions(models: readonly CodexModel[], config: CodexConfig = {}): ModelOption[] {
-  const shown = models.filter((m) => !m.hidden).map(option), runs = runsByDefault(models, config), fallback = models.find((m) => m.isDefault)
-  if (runs.model) return [{ ...option(runs.model), value: DEFAULT_MODEL, label: "Default", runs: runs.model.displayName }, ...shown]
-  return fallback && runs.id ? [{ ...option(fallback), value: DEFAULT_MODEL, label: "Default", runs: runs.id, description: "The model set in Codex's config" }, ...shown] : shown
+  const shown = models.filter((m) => !m.hidden).map((m) => option(m, config)), runs = runsByDefault(models, config), fallback = models.find((m) => m.isDefault)
+  if (runs.model) return [{ ...option(runs.model, config), value: DEFAULT_MODEL, label: "Default", runs: runs.model.displayName }, ...shown]
+  return fallback && runs.id ? [{ ...option({ ...fallback, defaultServiceTier: null }, config), value: DEFAULT_MODEL, label: "Default", runs: runs.id, description: "The model set in Codex's config" }, ...shown] : shown
 }
 
 export interface TurnModel { readonly model?: string; readonly effort?: string; readonly serviceTier: string | null }
@@ -33,7 +38,7 @@ export function turnModel(models: readonly CodexModel[], settings: RunSettings, 
   const byDefault = settings.model === DEFAULT_MODEL
   const { id: model, model: chosen } = byDefault ? runsByDefault(models, config) : { id: settings.model, model: models.find((m) => m.id === settings.model) }
   const effort = settings.effort ?? (byDefault ? config.model_reasoning_effort || undefined : undefined) ?? chosen?.defaultReasoningEffort
-  const serviceTier = settings.fast !== undefined ? (settings.fast ? FAST_TIER : null) : config.service_tier ? (config.service_tier === "fast" ? FAST_TIER : config.service_tier) : chosen?.defaultServiceTier || null
+  const serviceTier = settings.fast !== undefined ? (settings.fast ? FAST_TIER : null) : defaultTier(chosen, config)
   return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), serviceTier }
 }
 export const modelName = (models: readonly CodexModel[], id: string) => models.find((m) => m.id === id)?.displayName ?? id

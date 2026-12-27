@@ -23,7 +23,7 @@ export function runForPlugin(agents: Pick<Agents, "get" | "info">, tab: TabInfo,
 
   const picked = !ownAgent || askedEffort !== undefined ? resolveRunAgent(agents, id, ownAgent ? tab.model : asked, askedEffort) : undefined
   const model = ownAgent ? tab.model : picked!.model.value, effort = askedEffort !== undefined ? picked!.effort : ownAgent ? tab.effort : undefined
-  const settings: RunSettings = { agent: id, model, ...(effort ? { effort } : {}), ...(ownAgent && tab.fast ? { fast: true } : {}), permissionMode: "default" }
+  const settings: RunSettings = { agent: id, model, ...(effort ? { effort } : {}), ...(ownAgent && tab.fast !== undefined ? { fast: tab.fast } : {}), permissionMode: "default" }
   const run = startRun(agent, tab.project, { settings, ...(schema ? { outputSchema: schema } : {}) }, prompt, {
     request: (item, s) => { if (!item.answered) item.type === "permission" ? s.answerPermission(item.requestId, "decline") : s.answerQuestion(item.requestId, undefined) },
   })

@@ -8,6 +8,7 @@ const REQUIRED_CORE_TYPES: Record<CoreMessage["type"], true> = {
   "core.status": true,
   "devices.state": true,
   asset: true,
+  done: true,
   error: true,
   file: true,
   "file.found": true,

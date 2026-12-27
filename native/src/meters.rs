@@ -166,11 +166,6 @@ pub fn context_ring(s: &Comet, tab: &TabInfo, reading: &ContextReading, k: &Kit,
 }
 
 fn context_popover(s: &Comet, tab: &TabInfo, reading: &ContextReading, k: &Kit) -> El {
-    let model = reading
-        .model
-        .as_deref()
-        .filter(|m| !m.is_empty())
-        .or_else(|| (tab.model != "default").then(|| s.account.model(&tab.agent, &tab.model).map(|m| m.label.as_str())).flatten().filter(|m| !m.is_empty()));
     let free = (reading.max_tokens - reading.tokens).max(0.0);
     let visible_categories: Vec<&ContextCategory> = reading.categories.iter().filter(|c| (c.kind == "used" || c.kind == "buffer") && c.tokens > 0.0).collect();
 
@@ -192,7 +187,7 @@ fn context_popover(s: &Comet, tab: &TabInfo, reading: &ContextReading, k: &Kit) 
         .w_full()
         .gap(6.0)
         .child(row().w_full().items_center().child(text("Context window").font(crate::theme::medium(12.0)).color(k.c.text_base).grow(1.0)).child(text(format!("{}%", reading.percent.round())).font(crate::theme::medium(12.0)).color(k.c.text_muted)))
-        .children(model.map(|name| text(name.to_owned()).font(crate::theme::text(11.0)).color(k.c.text_faint).truncate()))
+        .children(reading.model.clone().map(|name| text(name).font(crate::theme::text(11.0)).color(k.c.text_faint).truncate()))
         .child(row().w_full().items_center().child(text(format!("{} / {}", format::grouped(reading.tokens), format::grouped(reading.max_tokens))).font(crate::theme::text(12.0)).color(k.c.text_muted).grow(1.0)).child(text(format!("{} free", format::tokens(free))).font(crate::theme::text(12.0)).color(k.c.text_faint)))
         .child(bar)
         .children(auto_compact);
@@ -445,6 +440,25 @@ mod tests {
         rt.pointer_up(10.0, 10.0);
         rt.frame(1.0);
         assert!(rt.find("context-popover").is_none(), "clicking outside dismisses pinned popover");
+    }
+
+    #[test]
+    fn the_popover_names_the_model_that_runs_and_never_the_one_picked() {
+        for (running, shown) in [(serde_json::json!("GPT-6-Luna"), Some("GPT-6-Luna")), (serde_json::Value::Null, None)] {
+            let mut rt = runtime_with_context(serde_json::json!({ "percent": 25.0, "tokens": 50_000.0, "maxTokens": 200_000.0, "model": running }));
+            hear(&mut rt, serde_json::json!({
+                "type": "agent.patch",
+                "id": "claude",
+                "models": [{ "value": "gpt-6-sol", "label": "GPT-6-Sol", "description": "", "efforts": [], "fast": false, "permissionModes": ["auto"] }]
+            }));
+            rt.update(|s, _| s.edit(|w| w.change_tab("a", |t| t.model = "gpt-6-sol".into())));
+            let (x, y) = rt.find("context-ring").unwrap();
+            rt.pointer_move(x, y);
+            rt.frame(1.0);
+            let popover = rt.elements().into_iter().filter(|e| e.path.contains("context-popover")).filter_map(|e| e.text).collect::<Vec<_>>();
+            assert!(popover.iter().any(|t| t == "Context window"), "{popover:?}");
+            assert_eq!(popover.iter().find(|t| t.starts_with("GPT")).map(String::as_str), shown);
+        }
     }
 
     #[test]

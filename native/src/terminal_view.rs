@@ -239,7 +239,7 @@ impl Comet {
     }
 
     fn core_answers_terminals(&self) -> bool {
-        self.core_info.as_ref().is_some_and(|info| info.features.iter().any(|f| f == TERMINAL_ANSWERS))
+        self.core_has(TERMINAL_ANSWERS)
     }
 
     // The core answers what a program asks about colours and pixels from what this app draws with.

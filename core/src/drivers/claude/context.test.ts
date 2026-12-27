@@ -45,7 +45,7 @@ test("full getContextUsage response normalizes apiUsage cache counts, categories
     percent: 38,
     tokens: 76_000,
     maxTokens: 200_000,
-    model: "claude-opus-4-6",
+    model: "Opus 4.6",
     autoCompactThreshold: 167_000,
     autoCompactEnabled: true,
     categories: [

@@ -502,17 +502,17 @@ test("task_status shows whether a task works, waits for its own subagents or has
   expect(done.next).toBeUndefined()
 })
 
-test("task_status shows the oldest open question and permission prompt, and no next step while one is open", async () => {
+test("task_status shows the open questions and the oldest permission prompt, and no next step while one is open", async () => {
   const { codex, detached, use } = await delegations()
   const { id } = await detached({ agent: "codex", task: "Fix it." }), status = () => use("task_status", { task: id }), session = codex.sessions[0]!
   for (const item of [request, { ...request, requestId: "r2" }, question]) session.emit({ kind: "item", item })
   const asked = await status()
-  expect(asked).toMatchObject({ status: "running", pendingQuestion: { requestId: "q1", questions: question.questions }, pendingApproval: { requestId: "r1", summary: "Bash: ls" } })
+  expect(asked).toMatchObject({ status: "running", pendingQuestions: [{ requestId: "q1", questions: question.questions }], pendingApproval: { requestId: "r1", summary: "Bash: ls" } })
   expect(asked.next).toBeUndefined()
   for (const item of [request, { ...request, requestId: "r2" }, question]) session.emit({ kind: "item", item: { ...item, answered: true } })
   const free = await status()
   expect(free).toMatchObject({ next: NEXT })
-  expect([free.pendingQuestion, free.pendingApproval]).toEqual([undefined, undefined])
+  expect([free.pendingQuestions, free.pendingApproval]).toEqual([undefined, undefined])
 })
 
 test("a task with no live session is read from its row, and reading its result marks it delivered", async () => {
@@ -608,18 +608,19 @@ test("task_wait takes the result from the wake, whether it is pending as the run
 })
 
 test("a wait ends when the task asks a question or for permission, and the task then wakes the thread", async () => {
-  for (const [item, asked] of [[question, "pendingQuestion"], [request, "pendingApproval"]] as const) {
+  for (const [item, asked] of [[question, "pendingQuestions"], [request, "pendingApproval"]] as const) {
+    const shows = (requestId: string) => ({ [asked]: asked === "pendingQuestions" ? [{ requestId }] : { requestId } })
     const { codex, call, use, wakes } = await delegations()
     const first = call({ agent: "codex", task: "Fix it." }), session = codex.sessions[0]!
     session.emit({ kind: "item", item })
     const answer = await first
-    expect(answer).toMatchObject({ status: "running", [asked]: { requestId: item.requestId } })
+    expect(answer).toMatchObject({ status: "running", ...shows(item.requestId) })
     expect(answer.waitTimedOut).toBeUndefined()
     expect(await use("task_wait", { task: answer.task })).toEqual(answer)
     session.emit({ kind: "item", item: { ...item, answered: true } })
     const second = use("task_wait", { task: answer.task })
     session.emit({ kind: "item", item: { ...item, requestId: "again" } })
-    expect(await second).toMatchObject({ [asked]: { requestId: "again" } })
+    expect(await second).toMatchObject(shows("again"))
     answered(session, "Fixed.")
     expect(wakes).toHaveLength(1)
   }
@@ -1457,14 +1458,34 @@ test("a question a wait takes is not sent, nor one from a task that is stopping"
   const { codex, call, detached, use, wakes } = await delegations()
   const first = call({ agent: "codex", task: "Fix it." })
   codex.sessions[0]!.emit({ kind: "item", item: question })
-  expect(await first).toMatchObject({ pendingQuestion: { requestId: "q1" } })
+  expect(await first).toMatchObject({ pendingQuestions: [{ requestId: "q1" }] })
   const { id } = await detached({ agent: "codex", task: "Fix that." }), waiting = use("task_wait", { task: id })
   codex.sessions[1]!.emit({ kind: "item", item: question })
-  expect(await waiting).toMatchObject({ pendingQuestion: { requestId: "q1" } })
+  expect(await waiting).toMatchObject({ pendingQuestions: [{ requestId: "q1" }] })
   codex.slowInterrupt = true
   await use("task_cancel", { task: id })
   codex.sessions[1]!.emit({ kind: "item", item: { ...question, requestId: "q2" } })
   expect(wakes).toEqual([])
+})
+
+test("a status shows every open question, and an answer to one leaves the others", async () => {
+  const { codex, detached, use, parentThread, handoffs, news } = await delegations()
+  const { id } = await detached({ agent: "codex", task: "Fix it." }), session = codex.sessions[0]!, second = { ...question, id: "question:q2", requestId: "q2", questions: [{ ...question.questions[0]!, question: "Which branch?" }] }
+  const unread = async () => (await use("task_status")).tasks[0].unread
+  parentThread.takes = false
+  session.emit({ kind: "item", item: question })
+  session.emit({ kind: "item", item: second })
+  await use("task_wait", { task: id }, AbortSignal.abort())
+  expect(await unread()).toBe(true)
+  // The message about the second one says to read it with task_status, also while the first is open.
+  handoffs.told(news[1]!.id, true)
+  expect(await unread()).toBe(true)
+  const { pendingQuestions } = await use("task_status", { task: id })
+  expect(pendingQuestions).toEqual([{ requestId: "q1", questions: question.questions }, { requestId: "q2", questions: second.questions }])
+  expect(await unread()).toBeUndefined()
+  await use("task_answer", { task: id, requestId: "q2", answers: { "Which branch?": "main" } })
+  session.emit({ kind: "item", item: { ...second, answered: true } })
+  expect((await use("task_status", { task: id })).pendingQuestions).toEqual([{ requestId: "q1", questions: question.questions }])
 })
 
 test("makes the question message inert for a thread whose agent runs mid-prompt commands", async () => {
@@ -2266,6 +2287,7 @@ test("refuses a schema it cannot use before anything starts", async () => {
     for (const outputSchema of ["{}", [], 5]) expect(await refusal(tool, { ...input, outputSchema })).toBe("`outputSchema` must be a JSON Schema object.")
     expect(await refusal(tool, { ...input, outputSchema: { type: "nope" } })).toBe("Comet cannot read `outputSchema`: Unsupported type: nope")
     expect(await refusal(tool, { ...input, outputSchema: { type: "string", pattern: "^(a+)+$" } })).toBe("`outputSchema` cannot use `pattern` or `patternProperties`.")
+    expect(await refusal(tool, { ...input, outputSchema: { type: "object", properties: { count: { description: "How many." } } } })).toContain("`#/properties/count` has no `type`.")
     expect(await refusal(tool, { ...input, outputSchema: big(32_001) })).toBe("`outputSchema` takes 32000 characters of JSON at most.")
   }
   expect(codex.calls).toHaveLength(1)

@@ -230,4 +230,52 @@ struct CometStoreReconnectTests {
         store.handleIncoming(.tabs(tabs: tabs, active: "front"))
         #expect(try !types(store).contains("tabs.save"), "the core sends its front tab to every new connection")
     }
+
+    private func searches(_ store: CometStore) throws -> [String] {
+        try sent(store).filter { $0["type"] as? String == "files.search" }.compactMap { $0["query"] as? String }
+    }
+
+    private func answerSearch(_ store: CometStore, _ query: String, _ paths: [String]) throws {
+        let reqId = try #require(try sent(store).last { $0["type"] as? String == "files.search" }?["reqId"] as? String)
+        store.handleIncoming(.filesFound(project: desk, query: query, paths: paths, reqId: reqId))
+    }
+
+    @Test func `a file search with no answer is asked again after a reconnect, and one with an answer is not`() throws {
+        let store = store()
+        store.searchFiles(project: desk, query: "ta")
+        reconnect(store)
+        #expect(try searches(store) == ["ta", "ta"], "the connection dropped before the Mac answered")
+        let old = try #require(try sent(store).first { $0["type"] as? String == "files.search" }?["reqId"] as? String)
+        store.handleIncoming(.error(message: "Cancelled", detail: nil, reqId: old))
+        try answerSearch(store, "ta", ["src/tabs.rs"])
+        #expect(store.fileResults(project: desk, query: "ta").paths == ["src/tabs.rs"])
+
+        store.sentForTesting = []
+        reconnect(store)
+        #expect(try searches(store).isEmpty)
+
+        store.handleConnectionEvent(.reconnecting(reason: "The network connection was lost."))
+        store.searchFiles(project: desk, query: "tail")
+        #expect(try searches(store).isEmpty)
+        connect(store)
+        #expect(try searches(store) == ["tail"], "typed with no connection")
+        try answerSearch(store, "tail", [])
+        reconnect(store)
+        #expect(try searches(store) == ["tail"], "no match is an answer")
+    }
+
+    @Test func `a failed file search is not one with no match, and the same query typed again asks again`() throws {
+        let store = store()
+        store.searchFiles(project: desk, query: "ta")
+        let reqId = try #require(try sent(store).last?["reqId"] as? String)
+        store.handleIncoming(.error(message: "No such folder", detail: nil, reqId: reqId))
+        #expect(store.fileResults(project: desk, query: "ta") == FileResults(paths: [], state: .failed))
+        reconnect(store)
+        #expect(try searches(store) == ["ta"], "an error is an answer")
+        store.searchFiles(project: desk, query: "ta")
+        #expect(try searches(store) == ["ta", "ta"])
+        #expect(store.fileResults(project: desk, query: "ta").state == .searching)
+        try answerSearch(store, "ta", [])
+        #expect(store.fileResults(project: desk, query: "ta") == FileResults(paths: [], state: .done))
+    }
 }

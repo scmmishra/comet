@@ -26,7 +26,7 @@ export function mcpSettings(gateway: McpGateway, broadcast: Send, options: McpSe
     try {
       const servers = await Promise.all(
         userServers().map(async ([name, entry]): Promise<McpServerListing> => {
-          const enabled = entry.enabled !== false, wait = waiting.get(name), state = gateway.stateOf(name, enabled)
+          const enabled = entry.enabled !== false, wait = waiting.get(name), state = gateway.stateOf(name, entry)
           const showLink = wait?.link && (!wait.owner || wait.owner === viewer)
           return {
             name, form: formOf(entry), target: targetOf(entry), enabled, ...state,

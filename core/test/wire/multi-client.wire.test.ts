@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { HISTORY_ON_REQUEST, PROTOCOL_FEATURES, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
+import { HISTORY_ON_REQUEST, PROJECT_MERGE, PROTOCOL_FEATURES, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
 import { startWireWorld, type WireTestWorld } from "./harness"
 
 let world: WireTestWorld | undefined
@@ -23,6 +23,20 @@ const permission = (items: readonly ThreadItem[], id?: string) => items.find((i)
 const tabsCount = (client: { received: readonly { type: string }[] }) => client.received.filter((m) => m.type === "tabs").length
 
 describe("wire: several clients on one core", () => {
+  test("two clients each change another field of one project, in either order, and every client gets both", async () => {
+    world = await startWireWorld()
+    const [a, b, watching] = [await world.connect(), await world.connect(), await world.connect()], dir = world.repoDir
+    expect(a.welcome!.features).toContain(PROJECT_MERGE)
+    const named = { client: a, merge: { name: "Web" } }, colored = { client: b, merge: { color: "red" } } as const
+    for (const order of [[named, colored], [colored, named]]) {
+      await a.request({ type: "settings.update", change: { project: { dir, settings: { name: "Old", color: "blue", icon: "README.md" } } } })
+      await Promise.all(order.map(({ client, merge }) => client.request({ type: "settings.update", change: { project: { dir, merge } } })))
+      for (const client of [a, b, watching]) await client.waitFor(() => Bun.deepEquals(client.settings?.projects[dir], { name: "Web", color: "red", icon: "README.md" }), 5000, "both changes")
+    }
+    await b.request({ type: "settings.update", change: { project: { dir, merge: { name: null } } } })
+    await watching.waitFor(() => Bun.deepEquals(watching.settings?.projects[dir], { color: "red", icon: "README.md" }), 5000, "the name cleared")
+  }, 30_000)
+
   test("both clients get the agents, mirror the tabs, and share one permission prompt", async () => {
     world = await startWireWorld()
     const clientA = await world.connect()

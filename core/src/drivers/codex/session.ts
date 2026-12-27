@@ -262,10 +262,10 @@ export class CodexSession implements DriverSession, ThreadOwner {
     const threadId = await this.load(models, config)
     if (this.closed) return this.leave(turn)
     if (this.turn !== turn) return
-    const chosen = turnModel(models, this.settings, config)
-    turn.model = chosen.model ?? this.threadModel
     if (turn.compacts) {
       turn.phase = "starting"
+      // Codex takes no model with a compaction, and runs it on the one the thread has.
+      turn.model = this.threadModel
       // Ids buffered before this request belong to earlier turns. resumeCompaction must not adopt one.
       this.seenStarted.clear(); this.seenCompleted.clear()
       const compacted = await this.server.request<{ turn?: { id?: string } } | undefined>("thread/compact/start", { threadId })
@@ -274,6 +274,8 @@ export class CodexSession implements DriverSession, ThreadOwner {
       if (compacted?.turn?.id && turn.id === undefined) this.adoptCompaction(turn, compacted.turn.id)
       return
     }
+    const chosen = turnModel(models, this.settings, config), model = chosen.model ?? this.threadModel
+    turn.model = model
     const sent = await input
     if (this.closed) return this.leave(turn)
     if (this.turn !== turn) return
@@ -310,6 +312,7 @@ export class CodexSession implements DriverSession, ThreadOwner {
       if (!handedToLate) this.abandonedStarts.delete(startToken)
       turn.startToken = undefined
     }
+    this.threadModel = model
     turn.id ??= started.id
     const earlyCompleted = this.seenCompleted.get(started.id)
     if (earlyCompleted) this.seenCompleted.delete(started.id)
@@ -435,7 +438,8 @@ export class CodexSession implements DriverSession, ThreadOwner {
     const maxTokens = usage.modelContextWindow
     if (!maxTokens) return
     const tokens = usage.last.totalTokens, last = tokenBreakdown(usage.last), total = tokenBreakdown(usage.total)
-    this.emit({ kind: "context", reading: { percent: clampPercent((tokens / maxTokens) * 100), tokens, maxTokens, ...(last ? { last } : {}), ...(total ? { total } : {}) } })
+    const model = this.announced ?? (this.threadModel && modelName(this.models, this.threadModel))
+    this.emit({ kind: "context", reading: { percent: clampPercent((tokens / maxTokens) * 100), tokens, maxTokens, ...(model ? { model } : {}), ...(last ? { last } : {}), ...(total ? { total } : {}) } })
   }
   // A retry without "2/5" in its text has no limit: Codex drops the count while it waits for the network.
   private retry({ error, willRetry }: { error: TurnError; willRetry: boolean }) {

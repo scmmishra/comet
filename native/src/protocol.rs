@@ -6,7 +6,11 @@ use std::collections::{BTreeMap, HashMap};
 pub const PROTOCOL_VERSION: u32 = 2;
 // A core kept across an update may still speak version 1. It never says which subagents leave a thread's list, so the list only grows until that core is replaced.
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
-pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id"];
+pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE];
+// The core answers a request with a `reqId` that has no reply of its own with `done`. An older core says nothing then.
+pub const REQUEST_DONE: &str = "request-done";
+// The core takes one field of a project's settings. An older core would clear the others.
+pub const PROJECT_MERGE: &str = "project-merge";
 pub const TERMINAL_ANSWERS: &str = "terminal-answers";
 pub const TERMINAL_SNAPSHOT: &str = "terminal-snapshot";
 
@@ -420,6 +424,8 @@ pub struct ModelOption {
     pub efforts: Vec<String>,
     pub default_effort: Option<String>,
     pub fast: bool,
+    #[serde(default)]
+    pub default_fast: bool,
     pub permission_modes: Vec<String>,
     #[serde(default)]
     pub older: bool,
@@ -1334,6 +1340,8 @@ pub enum CoreMessage {
         #[serde(default, rename = "reqId")]
         req_id: Option<String>,
     },
+    #[serde(rename = "done", rename_all = "camelCase")]
+    Done { req_id: String },
     #[serde(rename = "notice")]
     Notice { message: String },
     #[serde(rename = "plugins")]
@@ -1424,8 +1432,12 @@ pub enum ClientMessage {
     },
     #[serde(rename = "usage.get")]
     UsageGet,
-    #[serde(rename = "settings.update")]
-    SettingsUpdate { change: Value },
+    #[serde(rename = "settings.update", rename_all = "camelCase")]
+    SettingsUpdate {
+        change: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req_id: Option<String>,
+    },
     #[serde(rename = "agent.update")]
     AgentUpdate { agent: String },
     #[serde(rename = "agent.install")]
@@ -1519,23 +1531,41 @@ pub enum ClientMessage {
     PluginsReload,
     #[serde(rename = "plugins.get")]
     PluginsGet,
-    #[serde(rename = "plugin.add")]
-    PluginAdd { source: String },
-    #[serde(rename = "plugin.remove")]
-    PluginRemove { name: String },
-    #[serde(rename = "plugins.update")]
+    #[serde(rename = "plugin.add", rename_all = "camelCase")]
+    PluginAdd {
+        source: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req_id: Option<String>,
+    },
+    #[serde(rename = "plugin.remove", rename_all = "camelCase")]
+    PluginRemove {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req_id: Option<String>,
+    },
+    #[serde(rename = "plugins.update", rename_all = "camelCase")]
     PluginsUpdate {
         #[serde(skip_serializing_if = "Option::is_none")]
         names: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req_id: Option<String>,
     },
-    #[serde(rename = "plugin.setting")]
-    PluginSetting { name: String, key: String, value: Value },
-    #[serde(rename = "plugin.toggle")]
+    #[serde(rename = "plugin.setting", rename_all = "camelCase")]
+    PluginSetting {
+        name: String,
+        key: String,
+        value: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req_id: Option<String>,
+    },
+    #[serde(rename = "plugin.toggle", rename_all = "camelCase")]
     PluginToggle {
         name: String,
         on: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         project: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req_id: Option<String>,
     },
     #[serde(rename = "skills.get")]
     SkillsGet,
@@ -1802,6 +1832,12 @@ mod tests {
     }
 
     #[test]
+    fn the_permission_modes_have_the_names_the_core_uses() {
+        let named: std::collections::BTreeMap<String, String> = crate::models::PERMISSION.iter().map(|(mode, name, ..)| ((*mode).to_owned(), (*name).to_owned())).collect();
+        assert_eq!(serde_json::to_value(named).unwrap(), printed_value("index", "PERMISSION_NAMES"));
+    }
+
+    #[test]
     fn decodes_every_core_fixture() {
         for (value, message) in fixtures("CORE_MESSAGES").iter().zip(core_messages()) {
             assert!(!matches!(message, CoreMessage::Other), "a fixture decodes as a message the app reads: {value}");
@@ -1877,7 +1913,7 @@ mod tests {
         let ours = [
             ClientMessage::AgentsGet,
             ClientMessage::UsageGet,
-            ClientMessage::SettingsUpdate { change: serde_json::json!({ "appearance": { "theme": "auto" }, "threads": { "agent": "codex" }, "agent": { "id": "claude", "defaults": { "effort": null } } }) },
+            ClientMessage::SettingsUpdate { change: serde_json::json!({ "appearance": { "theme": "auto" }, "threads": { "agent": "codex" }, "agent": { "id": "claude", "defaults": { "effort": null } } }), req_id: None },
             ClientMessage::AgentUpdate { agent: "claude".into() },
             ClientMessage::AgentInstall { agent: "antigravity".into() },
             ClientMessage::AgentSignIn { agent: "antigravity".into() },
@@ -1953,11 +1989,11 @@ mod tests {
             ClientMessage::FileOpen { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), line: Some(12) },
             ClientMessage::WindowFocus { focused: false },
             ClientMessage::PluginsGet,
-            ClientMessage::PluginAdd { source: "github:someone/comet-plugin-reviews".into() },
-            ClientMessage::PluginRemove { name: "reviews".into() },
-            ClientMessage::PluginsUpdate { names: Some(vec!["reviews".into()]) },
-            ClientMessage::PluginToggle { name: "reviews".into(), on: true, project: Some("/Users/me/code/web".into()) },
-            ClientMessage::PluginSetting { name: "reviews".into(), key: "repo".into(), value: "chatwoot/chatwoot".into() },
+            ClientMessage::PluginAdd { source: "github:someone/comet-plugin-reviews".into(), req_id: None },
+            ClientMessage::PluginRemove { name: "reviews".into(), req_id: None },
+            ClientMessage::PluginsUpdate { names: Some(vec!["reviews".into()]), req_id: None },
+            ClientMessage::PluginToggle { name: "reviews".into(), on: true, project: Some("/Users/me/code/web".into()), req_id: None },
+            ClientMessage::PluginSetting { name: "reviews".into(), key: "repo".into(), value: "chatwoot/chatwoot".into(), req_id: None },
             ClientMessage::SkillsGet,
             ClientMessage::SkillAdd { source: "emilkowalski/skills@animate".into() },
             ClientMessage::SkillLink { name: "animate".into(), source: "emilkowalski/skills".into(), agent: "antigravity".into() },
@@ -1994,6 +2030,14 @@ mod tests {
             ClientMessage::CoreStop { when_idle: false, restart: false },
             ClientMessage::CoreStop { when_idle: true, restart: false },
             ClientMessage::CoreStop { when_idle: true, restart: true },
+            ClientMessage::SettingsUpdate { change: serde_json::json!({ "appearance": { "uiFont": "Avenir" } }), req_id: Some("req-16".into()) },
+            ClientMessage::SettingsUpdate { change: serde_json::json!({ "project": { "dir": "/Users/me/code/web", "settings": { "name": "Web", "color": "blue" } } }), req_id: None },
+            ClientMessage::SettingsUpdate { change: serde_json::json!({ "project": { "dir": "/Users/me/code/web", "merge": { "name": null } } }), req_id: Some("req-22".into()) },
+            ClientMessage::PluginSetting { name: "reviews".into(), key: "repo".into(), value: "chatwoot/chatwoot".into(), req_id: Some("req-17".into()) },
+            ClientMessage::PluginAdd { source: "github:someone/comet-plugin-reviews".into(), req_id: Some("req-18".into()) },
+            ClientMessage::PluginRemove { name: "reviews".into(), req_id: Some("req-19".into()) },
+            ClientMessage::PluginsUpdate { names: Some(vec!["reviews".into()]), req_id: Some("req-20".into()) },
+            ClientMessage::PluginToggle { name: "reviews".into(), on: true, project: Some("/Users/me/code/web".into()), req_id: Some("req-21".into()) },
             ClientMessage::LaunchConsume { id: "0b5c1d2e-3f40-4a5b-8c6d-7e8f9a0b1c2d".into(), dir: "/Users/me/code/web".into(), req_id: Some("req-14".into()) },
             ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into(), rev: None, req_id: Some("req-4".into()) },
             ClientMessage::WorktreeCheck { tab_id: "tab-2".into(), req_id: Some("req-5".into()) },

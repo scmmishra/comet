@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import type { AgentId, QueuedMessage, ThreadEvent, ThreadItem } from "@comet/protocol"
-import type { DriverSession } from "../../src/engine/driver"
+import type { Driver, DriverReading, DriverSession } from "../../src/engine/driver"
 import type { LoopStore } from "../../src/engine/store"
 import { until } from "../../src/test-support"
 
@@ -35,7 +35,15 @@ export interface DriverContractHarness {
   cleanup(): Promise<void> | void
 }
 
+export interface DriverProbe {
+  readonly driver: Driver
+  known(): DriverReading
+  signOut(): void
+  cleanup?(): void
+}
+
 export interface DriverContractFactory {
+  openDriver(): DriverProbe
   open(options?: { readonly resume?: string; readonly permissionMode?: "default" | "bypassPermissions" }): DriverContractHarness
 }
 
@@ -241,6 +249,33 @@ export function defineDriverContract(driverId: AgentId, factory: DriverContractF
       await Bun.sleep(10)
       expect(h.events.length).toBe(afterSecondClose)
       expect(afterSecondClose).toBeGreaterThanOrEqual(countAtClose)
+    })
+
+    test("11. names the model that runs with the context numbers, by the name the session announced", async () => {
+      const h = open()
+      h.session.send("How full is it?")
+      await h.completeTurnWithTextAndThought("Thinking", ["Full"])
+      const read = () => h.events.flatMap((e) => (e.kind === "context" && e.reading ? [e.reading] : []))
+      await until(() => read().length > 0)
+      const announced = h.events.flatMap((e) => (e.kind === "init" ? [e.model] : [])).at(-1)
+      expect(announced).toBeTruthy()
+      expect(read().at(-1)!.model).toBe(announced)
+    })
+
+    test("12. drops the plan usage as soon as it finds the account signed out", async () => {
+      const { driver, known, signOut, cleanup } = factory.openDriver()
+      try {
+        await driver.inspect()
+        await driver.refreshUsage()
+        expect(known().usage?.windows).toHaveLength(1)
+        signOut()
+        await driver.inspect()
+        expect(known()).toMatchObject({ state: "signed-out" })
+        expect(known().usage).toBeUndefined()
+      } finally {
+        driver.close()
+        cleanup?.()
+      }
     })
   })
 }

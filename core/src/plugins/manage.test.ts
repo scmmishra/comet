@@ -7,32 +7,32 @@ import { pluginManager } from "./manage"
 
 beforeEach(() => useTempHome())
 
-test("tells every client what changed, or why it failed, and then sends the plugins whole", async () => {
+test("tells every client what changed, or the one that asked why it failed, and then sends the plugins whole", async () => {
   const source = join(realpathSync(tempFolder("source")), "demo")
   mkdirSync(source)
   writeFileSync(join(source, "package.json"), JSON.stringify({ name: "comet-plugin-demo", version: "1.0.0", comet: { name: "demo", title: "Demo", api: "^0.2.0" } }))
   writeFileSync(join(source, "index.tsx"), "export default 1\n")
-  const sent: CoreMessage[] = []
+  const sent: (CoreMessage | { asker: CoreMessage })[] = [], asker = (message: CoreMessage) => void sent.push({ asker: message })
   const manager = pluginManager((message) => sent.push(message))
 
-  await manager.add(source)
-  await manager.toggle("demo", true)
-  await manager.remove("nothing")
-  await manager.toggle("demo", true, "/no/such/folder")
-  await manager.toggle("demo", false, "/no/such/folder")
-  await manager.add("--global")
+  await manager.add(source, asker)
+  await manager.toggle("demo", true, undefined, asker)
+  await manager.remove("nothing", asker)
+  await manager.toggle("demo", true, "/no/such/folder", asker)
+  await manager.toggle("demo", false, "/no/such/folder", asker)
+  await manager.add("--global", asker)
   expect(sent).toEqual([
     { type: "notice", message: "Installed demo." },
     { type: "plugins", plugins: [{ name: "demo", kind: "installed", source, title: "Demo", version: "1.0.0", everywhere: false, projects: [], settings: [], values: {}, missing: [] }] },
     { type: "notice", message: "demo is on everywhere." },
     { type: "plugins", plugins: [{ name: "demo", kind: "installed", source, title: "Demo", version: "1.0.0", everywhere: true, projects: [], settings: [], values: {}, missing: [] }] },
-    { type: "error", message: "Comet could not remove nothing", detail: expect.stringContaining("No plugin named nothing") },
+    { asker: { type: "error", message: "Comet could not remove nothing", detail: expect.stringContaining("No plugin named nothing") } },
     { type: "plugins", plugins: [expect.objectContaining({ name: "demo" })] },
-    { type: "error", message: "Comet could not turn demo on", detail: expect.any(String) },
+    { asker: { type: "error", message: "Comet could not turn demo on", detail: expect.any(String) } },
     { type: "plugins", plugins: [expect.objectContaining({ name: "demo", projects: [] })] },
     { type: "notice", message: "demo is off in /no/such/folder." },
     { type: "plugins", plugins: [expect.objectContaining({ name: "demo", everywhere: true })] },
-    { type: "error", message: "Comet could not install --global", detail: '"--global" is not a plugin source.' },
+    { asker: { type: "error", message: "Comet could not install --global", detail: '"--global" is not a plugin source.' } },
     { type: "plugins", plugins: [expect.objectContaining({ name: "demo" })] },
   ])
 }, 60_000)
@@ -45,15 +45,17 @@ test("saves a setting quietly, and lists it with the plugin, or says why it coul
   writeFileSync(join(source, "index.tsx"), "export default 1\n")
   const sent: CoreMessage[] = []
   const manager = pluginManager((message) => sent.push(message))
-  await manager.add(source)
+  await manager.add(source, () => {})
   const listed = () => (sent.findLast((message) => message.type === "plugins") as Extract<CoreMessage, { type: "plugins" }>).plugins.find((plugin) => plugin.name === "prs")!
   expect(listed()).toMatchObject({ settings, values: {}, missing: ["repo"] })
   sent.length = 0
-  await manager.setting("prs", "repo", "chatwoot/chatwoot")
+  const replied: CoreMessage[] = [], reply = (message: CoreMessage) => void replied.push(message)
+  await manager.setting("prs", "repo", "chatwoot/chatwoot", reply)
   expect(sent.map((message) => message.type)).toEqual(["plugins"])
   expect(listed()).toMatchObject({ values: { repo: "chatwoot/chatwoot" }, missing: [] })
-  await manager.setting("prs", "repo", "a\nb")
-  expect(sent.at(-2)).toEqual({ type: "error", message: "Comet could not save repo for prs", detail: "Repository must be a value that is one line." })
+  await manager.setting("prs", "repo", "a\nb", reply)
+  expect(replied).toEqual([{ type: "error", message: "Comet could not save repo for prs", detail: "Repository must be a value that is one line." }])
+  expect(sent.map((message) => message.type)).toEqual(["plugins", "plugins"])
 }, 60_000)
 
 test("lists a plugin's description, and a broken plugin with its error", () => {
@@ -88,10 +90,11 @@ test("saves a setting for the plugin it names, and says why when there is no suc
   plugin("prs", JSON.stringify({ comet: { name: "prs", api: "^0.2.0", settings: [{ key: "repo", title: "Repository", type: "string" }] } }))
   const sent: CoreMessage[] = []
   const manager = pluginManager((message) => sent.push(message))
-  await manager.setting("prs", "repo", "chatwoot/chatwoot")
-  await manager.setting("ghost", "repo", "x")
-  await manager.setting("broken", "repo", "x")
-  expect(sent.filter((message) => message.type === "error")).toEqual([
+  const replied: CoreMessage[] = [], reply = (message: CoreMessage) => void replied.push(message)
+  await manager.setting("prs", "repo", "chatwoot/chatwoot", reply)
+  await manager.setting("ghost", "repo", "x", reply)
+  await manager.setting("broken", "repo", "x", reply)
+  expect(replied).toEqual([
     { type: "error", message: "Comet could not save repo for ghost", detail: "No plugin named ghost is installed." },
     { type: "error", message: "Comet could not save repo for broken", detail: "broken has no setting named repo. It has none." },
   ])
@@ -101,16 +104,16 @@ test("saves a setting for the plugin it names, and says why when there is no suc
 
 test("turns a plugin on in a project and says where, or says why it could not turn one off", async () => {
   const project = realpathSync(tempFolder("project"))
-  const sent: CoreMessage[] = []
+  const sent: (CoreMessage | { asker: CoreMessage })[] = [], asker = (message: CoreMessage) => void sent.push({ asker: message })
   const manager = pluginManager((message) => sent.push(message))
-  await manager.toggle("demo", true, project)
-  await manager.toggle("demo", false)
+  await manager.toggle("demo", true, project, asker)
+  await manager.toggle("demo", false, undefined, asker)
   writeFileSync(join(process.env.COMET_HOME!, "plugins.json"), "{ not json")
-  await manager.toggle("demo", false)
-  expect(sent.filter((message) => message.type !== "plugins")).toEqual([
+  await manager.toggle("demo", false, undefined, asker)
+  expect(sent.filter((message) => "asker" in message || message.type !== "plugins")).toEqual([
     { type: "notice", message: `demo is on in ${project}.` },
     { type: "notice", message: "demo is off everywhere." },
-    { type: "error", message: "Comet could not turn demo off", detail: expect.stringContaining("is not valid JSON") },
+    { asker: { type: "error", message: "Comet could not turn demo off", detail: expect.stringContaining("is not valid JSON") } },
   ])
 })
 
@@ -125,7 +128,7 @@ test("answers a list at once, then sends it again when a check finds an update",
   git("commit", "-qm", "one")
   const broadcast: CoreMessage[] = []
   const manager = pluginManager((message) => broadcast.push(message))
-  await manager.add(`git+file://${folder}`)
+  await manager.add(`git+file://${folder}`, () => {})
   writeFileSync(join(folder, "index.tsx"), "export default 2\n")
   git("commit", "-qam", "two")
 
@@ -139,8 +142,8 @@ test("answers a list at once, then sends it again when a check finds an update",
   writeFileSync(join(folder, "package.json"), JSON.stringify({ name: "comet-plugin-gitty", version: "1.1.0", comet: { name: "gitty", api: "^0.2.0" } }))
   git("commit", "-qam", "three")
   broadcast.length = 0
-  await manager.update(["gitty"])
-  await manager.update(["gitty"])
+  await manager.update(["gitty"], () => {})
+  await manager.update(["gitty"], () => {})
   expect(broadcast.filter((message) => message.type === "notice")).toEqual([
     { type: "notice", message: "Updated gitty to 1.1.0." },
     { type: "notice", message: "The plugins are up to date." },
@@ -164,22 +167,22 @@ test("keeps processing later plugin actions after after() fails on corrupt plugi
   const outsideLink = join(process.env.COMET_HOME!, "outside-link")
   symlinkSync(target, outsideLink)
 
-  const sent: CoreMessage[] = []
-  const manager = pluginManager((message) => sent.push(message))
+  const sent: CoreMessage[] = [], hear = (message: CoreMessage) => void sent.push(message)
+  const manager = pluginManager(hear)
 
   writeFileSync(join(process.env.COMET_HOME!, "plugins.json"), "{ not json")
-  await manager.toggle("demo", true)
+  await manager.toggle("demo", true, undefined, hear)
   expect(sent.filter((m) => m.type === "error")).toHaveLength(2)
 
   writeFileSync(join(process.env.COMET_HOME!, "plugins.json"), JSON.stringify({ everywhere: [] }))
   sent.length = 0
-  await manager.remove("../outside-link")
-  await manager.toggle("../bad", true)
+  await manager.remove("../outside-link", hear)
+  await manager.toggle("../bad", true, undefined, hear)
   expect(lstatSync(outsideLink).isSymbolicLink()).toBe(true)
   expect(sent.filter((m) => m.type === "error")).toHaveLength(2)
 
   sent.length = 0
-  await manager.toggle("demo", true)
+  await manager.toggle("demo", true, undefined, hear)
   expect(sent).toEqual([
     { type: "notice", message: "demo is on everywhere." },
     { type: "plugins", plugins: [expect.objectContaining({ name: "demo", everywhere: true })] },

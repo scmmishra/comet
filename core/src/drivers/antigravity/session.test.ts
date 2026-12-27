@@ -8,7 +8,8 @@ import { SessionRuns, type RunOutcome } from "../../engine/run"
 import { SessionRunner } from "../../engine/session"
 import { unfinishedResult } from "../../engine/steps"
 import { LoopStore } from "../../engine/store"
-import { brainFolder } from "./home"
+import { brainFolder, modelsPath } from "./home"
+import { ModelCache } from "./models"
 import { FAKE_OPTIONS, fakeAcpAgent } from "./test-agent"
 import { CHILD_POLL_MS, HOLD_LIMIT_MS, REPLY_LIMIT_MS, SETTLE_MS, type BackgroundWork, type SilenceWatch } from "./after-prompt"
 import type { PromptCheck } from "./prompt-outcome"
@@ -35,6 +36,7 @@ function start(options: Partial<DriverSessionConfig> = {}, handlers: Parameters<
   const store = new LoopStore(":memory:")
   stores.push(store)
   let signedOut = 0
+  const models = new ModelCache(modelsPath)
   const hooks: AntigravityHooks = {
     launch: () => agents.at(-1)!.process,
     connect: { clientInfo: { name: "fake-client", version: "1.0.0" }, authMethod: "fake-auth" },
@@ -47,7 +49,8 @@ function start(options: Partial<DriverSessionConfig> = {}, handlers: Parameters<
       signedOut++
       return SIGN_IN_TO_SEND
     },
-    learn: (found, opened) => void learned.push({ options: found, opened }),
+    learn: (found, opened) => { learned.push({ options: found, opened }); models.learn(found, opened) },
+    modelName: models.name,
     sessionGone: (error, sessionId) => error.code === -32002 && error.reason === `Session not found: ${sessionId}`,
     ...(check ? { watchPrompt: () => check } : {}),
     ...(background ? { background } : {}),
@@ -1971,7 +1974,7 @@ test("notifies on unsupported permissionMode fallback, syncs settings across cur
   run.session.send("Start")
   await until(() => run.agent().sent("session/prompt").length === 1)
   expect(modes).toEqual(["default"])
-  expect(run.items().some((item) => item.type === "notice" && item.warning)).toBe(true)
+  expect(run.items().flatMap((item) => (item.type === "notice" && item.warning ? [item.text] : []))).toEqual(["Antigravity does not support Auto on this account, so Comet switched this thread to Supervised."])
 
   const noticesBefore = run.items().filter((item) => item.type === "notice").length
   await run.session.configure({ agent: "antigravity", model: "default", permissionMode: "default" })
@@ -2011,7 +2014,7 @@ test("enriches usage_update context readings from transcript.jsonl when present"
     transcriptPath,
     JSON.stringify({
       type: "PLANNER_RESPONSE",
-      model: "gemini-4-neon-high",
+      model: "gemini-pro-high",
       input_tokens: 4_000,
       cache_read_tokens: 16_000,
       output_tokens: 500,
@@ -2029,11 +2032,25 @@ test("enriches usage_update context readings from transcript.jsonl when present"
       percent: 10,
       tokens: 20_500,
       maxTokens: 200_000,
-      model: "gemini-4-neon-high",
+      model: "Gemini Pro",
       last: { inputTokens: 20_000, cachedInputTokens: 16_000, outputTokens: 500 },
       total: { inputTokens: 20_000, cachedInputTokens: 16_000, outputTokens: 500 },
     },
   })
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+})
+
+test("tells apart two models with one name, as the picker does, when no transcript names the model", async () => {
+  const [model, thinking] = FAKE_OPTIONS as [ConfigOption, ConfigOption]
+  const configOptions = [{ ...model, currentValue: "gemini-pro-preview", options: [{ value: "gemini-pro", name: "Gemini Pro" }, { value: "gemini-pro-preview", name: "Gemini Pro" }] }, thinking]
+  const run = start({ settings: { ...SETTINGS, model: "default", effort: undefined } }, { "session/new": () => ({ sessionId: "s1", configOptions, modes: { currentModeId: "default" } }) })
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update({ sessionUpdate: "usage_update", used: 20_500, size: 200_000 })
+  await until(() => run.events.some((event) => event.kind === "context"))
+  const named = run.events.flatMap((event) => (event.kind === "init" ? [event.model] : event.kind === "context" ? [event.reading?.model] : []))
+  expect(new Set(named)).toEqual(new Set(["Gemini Pro (gemini-pro-preview)"]))
   run.agent().endTurn()
   await until(() => !run.session.busy)
 })
@@ -2076,7 +2093,7 @@ test("still emits base context reading when transcript.jsonl is unreadable witho
     await until(() => run.events.some((event) => event.kind === "context"))
     expect(run.events.findLast((event) => event.kind === "context")).toEqual({
       kind: "context",
-      reading: { percent: 10, tokens: 20_500, maxTokens: 200_000 },
+      reading: { percent: 10, tokens: 20_500, maxTokens: 200_000, model: "Claude Sonnet" },
     })
     run.agent().endTurn()
     await until(() => !run.session.busy)

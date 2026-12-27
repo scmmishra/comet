@@ -146,16 +146,16 @@ struct CometStoreThreadTests {
     @Test func `a file search keeps the last answer while the next one comes`() throws {
         let store = try store()
         store.searchFiles(project: desk, query: "ta")
-        #expect(store.fileResults(project: desk, query: "ta") == FileResults(paths: [], pending: true))
+        #expect(store.fileResults(project: desk, query: "ta") == FileResults(paths: [], state: .searching))
         store.handleIncoming(try decode(#"{"type": "files.found", "project": "\#(desk)", "query": "ta", "paths": ["src/tabs.rs", "src/tail.ts"], "reqId": "files-1"}"#))
-        #expect(store.fileResults(project: desk, query: "ta") == FileResults(paths: ["src/tabs.rs", "src/tail.ts"], pending: false))
+        #expect(store.fileResults(project: desk, query: "ta") == FileResults(paths: ["src/tabs.rs", "src/tail.ts"], state: .done))
 
         store.searchFiles(project: desk, query: "tabs")
-        #expect(store.fileResults(project: desk, query: "tabs") == FileResults(paths: ["src/tabs.rs"], pending: true))
+        #expect(store.fileResults(project: desk, query: "tabs") == FileResults(paths: ["src/tabs.rs"], state: .searching))
         store.handleIncoming(.filesFound(project: desk, query: "tabs", paths: [], reqId: "files-1"))
-        #expect(store.fileResults(project: desk, query: "tabs").pending, "an answer to an older search is dropped")
+        #expect(store.fileResults(project: desk, query: "tabs").state == .searching, "an answer to an older search is dropped")
         store.handleIncoming(.error(message: "No such folder", detail: nil, reqId: "files-2"))
-        #expect(store.fileResults(project: desk, query: "tabs") == FileResults(paths: [], pending: false))
+        #expect(store.fileResults(project: desk, query: "tabs") == FileResults(paths: [], state: .failed))
         #expect(store.notice == nil, "a failed search is not an app error")
     }
 
@@ -288,6 +288,27 @@ struct CometStoreThreadTests {
         store.pickModel(tabId: "t1", agent: .claude, model: "haiku")
         #expect(store.tabs[0].fast == nil)
         #expect(!store.isFast(for: store.tabs[0]))
+    }
+
+    @Test func `a tab with no speed picked shows the speed its model runs at, and Standard turns Fast off`() throws {
+        let store = try store()
+        store.handleConnectionEvent(.connected(mac: PairedMac(deviceId: "d", deviceName: "iPhone", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s"), coreVersion: "1", home: "/Users/me"))
+        store.sentForTesting = []
+        let models = #"{"id":"codex","models":[{"value":"gpt-5-codex","label":"GPT-5 Codex","description":"","efforts":[],"fast":true,"defaultFast":true,"permissionModes":["default"]}]}"#
+        store.handleIncoming(.agentPatch(try JSONDecoder().decode(AgentPatch.self, from: Data(models.utf8))))
+        store.pickModel(tabId: "t1", agent: .codex, model: "gpt-5-codex")
+        #expect(store.tabs[0].fast == nil)
+        #expect(store.isFast(for: store.tabs[0]))
+        store.setFast(tabId: "t1", false)
+        #expect(store.tabs[0].fast == false)
+        #expect(!store.isFast(for: store.tabs[0]))
+    }
+
+    @Test func `the permission modes have the names the core uses`() throws {
+        let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../../protocol/src/index.ts").standardized
+        let names = try #require(try String(contentsOf: file, encoding: .utf8).firstMatch(of: #/PERMISSION_NAMES: .*? = \{(.*?)\}/#)?.output.1)
+        let core = names.matches(of: #/(\w+): "([^"]+)"/#).map { "\($0.output.1) \($0.output.2)" }
+        #expect(core == PermissionMode.allCases.map { "\($0.rawValue) \($0.displayName)" })
     }
 
     @Test func `sendDraft keeps text and images while reconnecting and session.unsent restores before existing draft`() throws {

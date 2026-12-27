@@ -148,7 +148,7 @@ test("turning a server off ends its connection, and on starts it again", async (
   expect(server("linear")?.status).toBe("connected")
   await settings.enable("linear", false)
   expect(server("linear")?.status).toBe("disabled")
-  expect(gateway.stateOf("linear", true).status).toBe("not-started")
+  expect(gateway.stateOf("linear", { url: LINEAR }).status).toBe("not-started")
   await settings.enable("linear", true)
   expect(server("linear")?.status).toBe("connected")
 })

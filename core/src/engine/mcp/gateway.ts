@@ -9,26 +9,30 @@ import { importHarnessMcpConfigs, isHttpServer, loadMcpServers, mcpConfigPath, m
 import { memoryCredentials, type CredentialStore } from "./credentials"
 import type { ToolResult } from "./server"
 
-export type GatewayOptions = { readonly autoImport?: boolean; readonly connect?: (entry: McpServerEntry, cwd: string, options?: ClientOptions) => Promise<UpstreamClient>; readonly credentials?: CredentialStore }
+export type GatewayOptions = { readonly autoImport?: boolean; readonly connect?: (entry: McpServerEntry, cwd: string, options?: ClientOptions) => Promise<UpstreamClient>; readonly credentials?: CredentialStore; readonly now?: () => number }
 /** Holds the servers of one session that is no tab's: the folder whose MCP settings apply to it, and the folder its servers work in. */
 export interface McpLease { readonly settings: string; readonly dir: string }
 /** The tabs of a project use the gateway as one, by the project's folder. */
 export type McpUser = string | McpLease
 export type McpServerState = { readonly status: McpServer["status"]; readonly tools: readonly UpstreamTool[]; readonly error?: string }
-type PoolBase = { readonly key: string; readonly name: string; readonly users: Set<McpUser> }
-type PoolState = { readonly kind: "pending"; readonly abort: AbortController; readonly promise: Promise<UpstreamClient> } | { readonly kind: "connected"; readonly client: UpstreamClient } | { readonly kind: "failed"; readonly status: "failed" | "needs-auth"; readonly error: string }
+type PoolBase = { readonly key: string; readonly name: string; readonly fingerprint: string; readonly users: Set<McpUser> }
+type PoolState = { readonly kind: "pending"; readonly abort: AbortController; readonly promise: Promise<UpstreamClient> } | { readonly kind: "connected"; readonly client: UpstreamClient } | { readonly kind: "failed"; readonly status: "failed" | "needs-auth"; readonly error: string; readonly retryAt: number }
 type PoolEntry = PoolBase & PoolState
+
+export const RETRY_WAIT_MS = 30_000
 
 export class McpGateway {
   private readonly pool = new Map<string, PoolEntry>()
   private readonly connectUpstreamFn: NonNullable<GatewayOptions["connect"]>
   private readonly released = new WeakSet<McpLease>()
+  private readonly now: () => number
   private closed = false
   readonly credentials: CredentialStore
 
   constructor(options: GatewayOptions = {}) {
     this.connectUpstreamFn = options.connect ?? connectUpstream
     this.credentials = options.credentials ?? memoryCredentials()
+    this.now = options.now ?? Date.now
     if ((options.autoImport ?? !process.env.COMET_HOME) && !existsSync(mcpConfigPath())) importHarnessMcpConfigs()
   }
 
@@ -101,16 +105,19 @@ export class McpGateway {
     return this.withReconnect(user, serverName, signal, (client) => client.readResource(uri, signal))
   }
 
-  // A user server runs once for every project when it has a URL, so its state does not depend on a project.
-  stateOf(name: string, enabled: boolean): McpServerState {
-    if (!enabled) return { status: "disabled", tools: [] }
-    const entries = [...this.pool.values()].filter((e) => e.name === name)
+  // A user server runs once for every project when it has a URL, so its state does not depend on a project. A project's own server of the same name is another server.
+  stateOf(name: string, entry: McpServerEntry): McpServerState {
+    if (entry.enabled === false) return { status: "disabled", tools: [] }
+    const entries = this.entriesOf(name, mcpEntryFingerprint(entry))
     return entryState(entries.find((e) => e.kind === "connected") ?? entries.find((e) => e.kind === "pending") ?? entries.find((e) => e.kind === "failed"), "not-started")
   }
 
-  // Settings starts a server outside any project. A command then runs in the home folder until its settings change or Comet quits.
+  // Goes through a project or task that already holds the server, if there is one. So a failed server starts again where it failed, and Settings does not keep it open after them. Any other starts in the home folder, and runs until its settings change or Comet quits.
   async start(name: string, entry: McpServerEntry): Promise<void> {
-    if (entry.enabled !== false) await this.ensureConnected(homedir(), { name, entry, enabled: true, scope: "user", ownProject: false, target: targetOf(entry), fingerprint: mcpEntryFingerprint(entry), needsApproval: false }, { retryFailed: true }).catch(() => undefined)
+    if (entry.enabled === false) return
+    const server: ResolvedMcpServer = { name, entry, enabled: true, scope: "user", ownProject: false, target: targetOf(entry), fingerprint: mcpEntryFingerprint(entry), needsApproval: false }
+    const holders = this.entriesOf(name, server.fingerprint).flatMap((e) => [...e.users].slice(0, 1))
+    await Promise.allSettled((holders.length ? holders : [homedir()]).map((user) => this.ensureConnected(user, server, { retryFailed: true })))
   }
 
   // Ends every connection to a server whose settings or sign-in changed, so the next use connects with the new ones.
@@ -118,6 +125,8 @@ export class McpGateway {
   // A released lease takes no new server, since nothing would close it.
   release(user: McpUser) { if (typeof user !== "string") this.released.add(user); for (const entry of [...this.pool.values()]) this.drop(entry, user) }
   close() { this.closed = true; for (const entry of this.pool.values()) closePoolEntry(entry); this.pool.clear() }
+
+  private entriesOf(name: string, fingerprint: string) { return [...this.pool.values()].filter((e) => e.name === name && e.fingerprint === fingerprint) }
 
   private async connectAndPublish(dir: string, servers: readonly ResolvedMcpServer[], toConnect: readonly ResolvedMcpServer[], publish: (servers: McpServer[] | null) => void) {
     publish(this.snapshot(dir, servers))
@@ -131,11 +140,11 @@ export class McpGateway {
     })
   }
 
-  private async requireClient(user: McpUser, serverName: string, retryFailed = false): Promise<UpstreamClient> {
+  private async requireClient(user: McpUser, serverName: string): Promise<UpstreamClient> {
     const server = loadMcpServers(settingsOf(user)).find((found) => found.name === serverName)
     if (!server) throw new Error(`No MCP server named "${serverName}" is configured.`)
     if (!server.enabled) throw new Error(`MCP server "${serverName}" is disabled in Comet.`)
-    return this.ensureConnected(user, server, { retryFailed })
+    return this.ensureConnected(user, server)
   }
 
   private async withReconnect<T>(user: McpUser, serverName: string, signal: AbortSignal, run: (client: UpstreamClient) => Promise<T>): Promise<T> {
@@ -143,8 +152,9 @@ export class McpGateway {
     try {
       return await run(client)
     } catch (error) {
+      // Only a server that no longer knows the session did not take the call. After any other error it may have done the work.
       if (!isSessionExpiredError(error) || signal.aborted) throw error
-      return run(await this.requireClient(user, serverName, true))
+      return run(await this.requireClient(user, serverName))
     }
   }
 
@@ -154,31 +164,33 @@ export class McpGateway {
     const dir = folderOf(user), key = poolKey(dir, server), existing = this.join(user, server)
     if (existing?.kind === "connected") return existing.client
     if (existing?.kind === "pending") return existing.promise
-    if (existing?.kind === "failed" && !options.retryFailed) throw new Error(existing.error)
-    const base: PoolBase = { key, name: server.name, users: existing ? existing.users : new Set([user]) }
+    if (existing?.kind === "failed" && !options.retryFailed && this.now() < existing.retryAt) throw new Error(existing.error)
+    const base: PoolBase = { key, name: server.name, fingerprint: server.fingerprint, users: existing ? existing.users : new Set([user]) }
     const set = (state: PoolState, users = base.users) => this.pool.set(key, { ...base, users, ...state })
     const abort = new AbortController()
-    let pending!: Extract<PoolEntry, { kind: "pending" }>, connectedClient: UpstreamClient | undefined
-    const promise = this.connectUpstreamFn(server.entry, dir, {
+    let pending!: Extract<PoolEntry, { kind: "pending" }>, connectedClient: UpstreamClient | undefined, ended: Error | undefined
+    // Async, since a command that does not exist or a bad URL throws at once.
+    const promise = (async () => this.connectUpstreamFn(server.entry, dir, {
       signal: abort.signal,
       ...(isHttpServer(server.entry) ? { auth: storedAuth(server.entry.url, this.credentials) } : {}),
       onClosed: (error) => {
+        ended = error
         const cur = this.pool.get(key)
         if (!this.closed && cur?.kind === "connected" && cur.client === connectedClient) {
-          set({ kind: "failed", status: error instanceof McpAuthError ? "needs-auth" : "failed", error: errorMessage(error) }, cur.users)
+          set(failure(error, this.now()), cur.users)
         }
       },
-    }).then(
+    }))().then(
       (client) => {
         if (this.closed || this.pool.get(key) !== pending) { client.close(); throw new Error(`MCP server "${server.name}" was closed before finishing startup.`) }
+        if (ended) throw ended
         connectedClient = client
         return set({ kind: "connected", client }), client
       },
-      (error) => {
-        if (!this.closed && this.pool.get(key) === pending) set({ kind: "failed", status: error instanceof McpAuthError ? "needs-auth" : "failed", error: errorMessage(error) })
-        throw error
-      },
-    )
+    ).catch((error) => {
+      if (!this.closed && this.pool.get(key) === pending) set(failure(error, this.now() + RETRY_WAIT_MS))
+      throw error
+    })
     this.pool.set(key, (pending = { ...base, kind: "pending", abort, promise }))
     return promise
   }
@@ -203,6 +215,8 @@ export class McpGateway {
   }
 }
 
+// Only the user can sign in, so an agent's use never retries a server that asks for it.
+const failure = (error: unknown, retryAt: number): PoolState => ({ kind: "failed", error: errorMessage(error), ...(error instanceof McpAuthError ? { status: "needs-auth", retryAt: Infinity } : { status: "failed", retryAt }) })
 const entryState = (entry: PoolEntry | undefined, fallback: McpServer["status"]): McpServerState =>
   entry?.kind === "connected" ? { status: "connected", tools: entry.client.tools } : entry?.kind === "failed" ? { status: entry.status, tools: [], error: entry.error } : { status: entry?.kind === "pending" ? "pending" : fallback, tools: [] }
 const settingsOf = (user: McpUser) => (typeof user === "string" ? user : user.settings)

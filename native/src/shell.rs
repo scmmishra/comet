@@ -98,6 +98,7 @@ pub struct Comet {
     pub copied: Copied,
     pub now_ms: f64,
     pub toasts: crate::toasts::Toasts,
+    pub asking: Option<String>,
     pub palette: crate::palette::Palette,
     pub folder_picker: crate::folder_picker::FolderPicker,
     pub cards: crate::cards::Cards,
@@ -154,6 +155,7 @@ impl Comet {
             copied: Default::default(),
             now_ms: Default::default(),
             toasts: Default::default(),
+            asking: None,
             palette: Default::default(),
             folder_picker: Default::default(),
             cards: Default::default(),
@@ -211,6 +213,7 @@ impl Comet {
         self.worktrees.forget_moves();
         self.plugins.forget_asked();
         self.forget_subagent_load();
+        self.resync_settings();
         self.start.forget_read();
         self.resync_folder_picker();
         self.sync_panel();
@@ -253,6 +256,10 @@ impl Comet {
 
     pub fn is_same_user_local(&self) -> bool {
         std::env::var_os("COMET_SOCKET").is_none() && self.core_info.as_ref().is_none_or(|c| c.uid == Some(local_uid()))
+    }
+
+    pub fn core_has(&self, feature: &str) -> bool {
+        self.core_info.as_ref().is_some_and(|info| info.features.iter().any(|f| f == feature))
     }
 
     pub fn core_home(&self) -> Option<&str> {
@@ -373,8 +380,9 @@ impl Comet {
         !matches!(self.status, CoreState::Reconnecting { .. } | CoreState::Incompatible(_) | CoreState::Failed(_) | CoreState::Stopped)
     }
 
-    // A tab opened offline would be lost when the core's tab list comes back, so it waits for that list.
-    pub fn can_open_asked(&self) -> bool {
+    // Whether this connection's settings and tabs are here. The core sends the settings first. A tab opened
+    // before would be lost when the core's tab list comes.
+    pub fn caught_up(&self) -> bool {
         self.workspace.restored() && !self.workspace.awaiting_core_tabs && self.core_reachable()
     }
 
@@ -591,11 +599,13 @@ impl Comet {
                     self.fail_panel_req(id);
                     self.fail_worktree_check(id);
                     self.fail_setups_req(id);
+                    self.settle_setting(id, false);
                     self.fail_subagent_load(id);
                     self.fail_folder_listing(id, &message);
                 }
                 self.toasts.error(message, detail);
             }
+            CoreMessage::Done { req_id } => self.settle_setting(&req_id, true),
             CoreMessage::Notice { message } => self.toasts.show(message, false),
             CoreMessage::Plugins { plugins } => self.take_plugins(plugins),
             CoreMessage::Skills { skills, problem } => self.take_skills(skills, problem),
@@ -633,6 +643,17 @@ impl Comet {
 
 pub mod commands {
     use super::*;
+
+    /// The shortcuts both the menu bar and ⌘K name.
+    pub mod keys {
+        pub const NEW_SESSION: &str = "cmd+t";
+        pub const OPEN_FOLDER: &str = "cmd+o";
+        pub const REOPEN_TAB: &str = "cmd+shift+t";
+        pub const TERMINAL: &str = "ctrl+`";
+        pub const TOGGLE_PANEL: &str = "cmd+\\";
+        pub const SEARCH_THREADS: &str = "cmd+shift+o";
+        pub const SEARCH_FILES: &str = "cmd+p";
+    }
 
     pub fn new_session(s: &mut Comet, tx: &mut Tx) {
         s.new_session(Place::End, tx);
@@ -717,6 +738,7 @@ pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     crate::tab_bar::follow_active(s, tx);
     crate::panel::follow_active(s, tx);
     crate::keyboard::poll(s, tx);
+    crate::settings::poll(s, tx);
     crate::window_frame::poll(s, tx);
     crate::appearance::poll(s, tx);
     crate::panes::poll(s, tx);
@@ -809,7 +831,7 @@ fn local_uid() -> u32 {
 
 #[cfg(test)]
 pub fn local_core() -> crate::protocol::CoreInfo {
-    crate::protocol::CoreInfo { uid: Some(local_uid()), ..Default::default() }
+    crate::protocol::CoreInfo { uid: Some(local_uid()), features: vec![crate::protocol::REQUEST_DONE.into(), crate::protocol::PROJECT_MERGE.into()], ..Default::default() }
 }
 
 pub fn ime(s: &mut Comet, event: &rune::Ime, _: &mut Tx) -> bool {

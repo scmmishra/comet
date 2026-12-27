@@ -515,7 +515,7 @@ export class Sessions {
       ...(movable(agent, key) ? [moveTools((dir) => this.askMove(live(), dir))] : []),
       ...(agent.drawsVisuals ? [SHOW_TOOLS] : []),
       viewPaneTools({
-        project: () => project, reviewFolder: (scope) => reviewFolderFor(project, live().move, scope),
+        project: () => live().move ?? project, reviewFolder: (scope) => reviewFolderFor(project, live().move, scope),
         changes: async (scope) => (await this.turns.reviewFor(live().threadId, project, live().move, scope)).files,
         showFile: (path, line) => this.hooks.broadcast({ type: "file.show", tabId: shownIn(), path, ...(line ? { line } : {}) }),
         showReview: (scope, path) => this.hooks.broadcast({ type: "review.show", tabId: shownIn(), scope, ...(path ? { path } : {}) }),

@@ -32,10 +32,11 @@ export function loadSettings(): CometSettings {
 }
 
 export function updateSettings(current: CometSettings, change: SettingsChange): CometSettings {
-  const projects = { ...current.projects }
-  if (change.project) {
-    if (!isAbsolute(change.project.dir)) throw new Error("A project is named by its absolute folder.")
-    projects[change.project.dir] = apply<ProjectSettings>({}, section(change.project.settings), projectSchemas(change.project.dir), true)
+  const projects = { ...current.projects }, { project } = change
+  if (project) {
+    if (!isAbsolute(project.dir)) throw new Error("A project is named by its absolute folder.")
+    const [base, fields] = "merge" in project ? [projects[project.dir] ?? {}, project.merge] : [{}, project.settings]
+    projects[project.dir] = apply<ProjectSettings>(base, section(fields), projectSchemas(project.dir), true)
   }
   const agent = change.agent ? (z.enum(AGENTS).parse(change.agent.id) as AgentId) : undefined
   return {

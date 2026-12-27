@@ -46,10 +46,12 @@ test("runs the prompt on the tab's agent and model, in its folder, in a session 
   expect(codex.calls.at(-1)).toBe("close")
 })
 
-test("takes the tab's fast mode on the tab's agent", async () => {
+test("takes the tab's speed on the tab's agent, Standard as well as Fast", async () => {
   const { agents: found, codex } = await agents()
-  runForPlugin(found, { ...TAB, fast: true }, "Write a guide.")
-  expect(codex.sessions[0]!.options.settings).toEqual({ agent: "codex", model: "gpt", effort: "high", fast: true, permissionMode: "default" })
+  for (const picked of [{ fast: true }, { fast: false }, {}]) {
+    runForPlugin(found, { ...TAB, ...picked }, "Write a guide.")
+    expect(codex.sessions.at(-1)!.options.settings).toEqual({ agent: "codex", model: "gpt", effort: "high", ...picked, permissionMode: "default" })
+  }
 })
 
 test("closes its session at once when the plugin stops", async () => {

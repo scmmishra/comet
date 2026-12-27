@@ -73,10 +73,11 @@ type RpcReq = (method: string, params: Record<string, unknown> | undefined, sign
 async function connectTransport(transport: Transport, options: ClientOptions, parallel: boolean, hooks: { readonly closeError?: () => Error | undefined; readonly terminate?: () => void }): Promise<UpstreamClient> {
   const connectTimeout = options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS, callTimeout = options.callTimeoutMs ?? CALL_TIMEOUT_MS
   const client = new Client(INITIALIZE_PARAMS.clientInfo, { enforceStrictCapabilities: false })
-  let ready = false, closed = false
+  let ready = false, closed: unknown
   const req: RpcReq = (method, params, signal, timeout) =>
-    closed ? Promise.reject(new Error("The MCP client is closed.")) : client.request({ method, ...(params ? { params } : {}) }, LooseResult, { signal, timeout })
-  client.onclose = () => { if (ready && !closed) { closed = true; options.onClosed?.(hooks.closeError?.() ?? new Error("The MCP server closed the connection.")) } }
+    closed ? Promise.reject(closed) : client.request({ method, ...(params ? { params } : {}) }, LooseResult, { signal, timeout })
+  const closeError = () => hooks.closeError?.() ?? new Error("The MCP server closed the connection.")
+  client.onclose = () => { if (closed) return; const error = (closed = closeError()); if (ready) options.onClosed?.(error) }
   try {
     // Attach without Client.connect's strict InitializeResultSchema so minimal servers still handshake.
     await Protocol.prototype.connect.call(client, transport)
@@ -91,13 +92,14 @@ async function connectTransport(transport: Transport, options: ClientOptions, pa
         throw error
       })
     const [tools, resources] = parallel ? await Promise.all([listTools(), listResources()]) : [await listTools(), await listResources()]
+    if (closed) throw closed
     ready = true
     const runCall = async <T>(work: () => Promise<T>): Promise<T> => {
       try {
         return await work()
       } catch (error) {
         if (ready && !closed && (isSessionExpiredError(error) || error instanceof McpAuthError || (error instanceof McpError && error.code === ErrorCode.ConnectionClosed))) {
-          closed = true
+          closed = error
           void client.close().catch(() => undefined)
           options.onClosed?.(error instanceof Error ? error : new Error(errorMessage(error)))
         }
@@ -108,12 +110,12 @@ async function connectTransport(transport: Transport, options: ClientOptions, pa
       tools, resources,
       callTool: async (name, args, signal) => formatToolResult(await runCall(() => req("tools/call", { name, arguments: args }, signal, callTimeout))),
       readResource: async (uri, signal) => formatResourceContents(await runCall(() => req("resources/read", { uri }, signal, callTimeout))),
-      close: () => { if (!closed) { closed = true; hooks.terminate?.(); void client.close().catch(() => undefined) } },
+      close: () => { if (!closed) { closed = new Error("The MCP client is closed."); hooks.terminate?.(); void client.close().catch(() => undefined) } },
     }
   } catch (error) {
-    closed = true
+    closed = hooks.closeError?.() ?? error
     void client.close().catch(() => undefined)
-    throw hooks.closeError?.() ?? error
+    throw closed
   }
 }
 

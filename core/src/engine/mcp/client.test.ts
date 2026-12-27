@@ -1,31 +1,6 @@
 import { expect, test } from "bun:test"
-import type { Process } from "../../platform/process"
-import { memoryTransport, until } from "../../test-support"
+import { fakeStdioProcess, until } from "../../test-support"
 import { connectHttpMcp, connectStdioMcp, isSessionExpiredError, McpAuthError } from "./client"
-
-function fakeStdioProcess(onMessage: (message: { id?: number | string; method?: string; params?: Record<string, unknown> }, say: (msg: object) => void, close: () => void) => void) {
-  const exited = Promise.withResolvers<number>()
-  let closed = false
-  const finish = () => {
-    if (closed) return
-    closed = true
-    mem.hangUp()
-    exited.resolve(0)
-  }
-  const mem = memoryTransport((line) => {
-    const parsed = JSON.parse(line) as { id?: number | string; method?: string; params?: Record<string, unknown> }
-    onMessage(parsed, mem.say, finish)
-  })
-  const proc: Process = {
-    lines: mem.transport.lines,
-    write: mem.transport.write,
-    close: finish,
-    stderr: () => "",
-    onStderrLine: () => {},
-    exited: exited.promise,
-  }
-  return { proc, say: mem.say, crash: () => { closed = true; mem.hangUp(); exited.resolve(1) } }
-}
 
 test("stdio MCP client handshakes, paginates tools/resources, calls tools, handles aborts, and reports close", async () => {
   const seen: string[] = []

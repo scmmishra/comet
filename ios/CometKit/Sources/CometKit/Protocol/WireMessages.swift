@@ -711,10 +711,11 @@ public struct ModelOption: Codable, Sendable, Equatable, Identifiable {
     public let efforts: [String]
     public let defaultEffort: String?
     public let fast: Bool
+    public let defaultFast: Bool?
     public let permissionModes: [PermissionMode]
     private let older: Bool?
 
-    public init(value: String, label: String, description: String, runs: String? = nil, efforts: [String] = [], defaultEffort: String? = nil, fast: Bool = false, permissionModes: [PermissionMode], older: Bool = false) {
+    public init(value: String, label: String, description: String, runs: String? = nil, efforts: [String] = [], defaultEffort: String? = nil, fast: Bool = false, defaultFast: Bool? = nil, permissionModes: [PermissionMode], older: Bool = false) {
         self.value = value
         self.label = label
         self.description = description
@@ -722,6 +723,7 @@ public struct ModelOption: Codable, Sendable, Equatable, Identifiable {
         self.efforts = efforts
         self.defaultEffort = defaultEffort
         self.fast = fast
+        self.defaultFast = defaultFast
         self.permissionModes = permissionModes
         self.older = older ? true : nil
     }

@@ -30,22 +30,22 @@ export function pluginManager(broadcast: Send) {
   })().finally(() => (checking = undefined)))
   return {
     list: (reply: Send) => { reply(listing()); void checkUpdates().catch(() => undefined) },
-    add: (source: string) => run(`Comet could not install ${source}`, async () => `Installed ${(await addPlugin(source)).name}.`),
-    remove: (name: string) => run(`Comet could not remove ${name}`, async () => { requirePluginName(name); await removePlugin(name); checked.delete(name); return `Removed ${name}.` }),
-    update: (names?: readonly string[]) => run("Comet could not update the plugins", async () => {
+    add: (source: string, reply: Send) => run(`Comet could not install ${source}`, async () => `Installed ${(await addPlugin(source)).name}.`, reply),
+    remove: (name: string, reply: Send) => run(`Comet could not remove ${name}`, async () => { requirePluginName(name); await removePlugin(name); checked.delete(name); return `Removed ${name}.` }, reply),
+    update: (names: readonly string[] | undefined, reply: Send) => run("Comet could not update the plugins", async () => {
       const updated = await updatePlugins(names); for (const { name } of updated) checked.delete(name)
       const changed = updated.filter(({ from, to }) => from !== to)
       return changed.length ? `Updated ${changed.map(({ name, to }) => `${name} to ${to}`).join(", ")}.` : "The plugins are up to date."
-    }),
-    setting: (name: string, key: string, value: PluginSettingValue) => run(`Comet could not save ${key} for ${name}`, () => {
+    }, reply),
+    setting: (name: string, key: string, value: PluginSettingValue, reply: Send) => run(`Comet could not save ${key} for ${name}`, () => {
       const plugin = listPlugins().find((p) => p.name === name)
       if (!plugin) throw new Error(`No plugin named ${name} is installed.`)
       savePluginSetting(name, plugin.manifest?.settings ?? [], key, value); return undefined
-    }),
-    toggle: (name: string, on: boolean, project?: string) => run(`Comet could not turn ${name} ${on ? "on" : "off"}`, () => {
+    }, reply),
+    toggle: (name: string, on: boolean, project: string | undefined, reply: Send) => run(`Comet could not turn ${name} ${on ? "on" : "off"}`, () => {
       requirePluginName(name)
       if (on && project !== undefined) requireProjectFolder(project)
       setPluginOn(name, on, project); return `${name} is ${on ? "on" : "off"} ${project ? `in ${project}` : "everywhere"}.`
-    }),
+    }, reply),
   }
 }

@@ -95,7 +95,7 @@ impl Comet {
     }
 
     pub fn open_asked(&mut self, dir: String, prompt: Option<String>) {
-        if !self.can_open_asked() {
+        if !self.caught_up() {
             self.asked.push((dir, prompt));
             return;
         }

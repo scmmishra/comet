@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { DEFAULT_SETTINGS } from "@comet/protocol"
+import { DEFAULT_SETTINGS, type SettingsChange } from "@comet/protocol"
 import { loadSettings, saveSettings, updateSettings } from "./settings"
 import { tempFolder, useTempHome } from "../../test-support"
 
@@ -60,6 +60,20 @@ test("keeps a project's settings without blank fields", () => {
   const next = updateSettings(DEFAULT_SETTINGS, { project: { dir, settings: { name: " Comet ", color: "blue", icon: "./assets/logo.svg" } } })
   expect(next.projects[dir]).toEqual({ name: "Comet", color: "blue", icon: "assets/logo.svg" })
   expect(updateSettings(next, { project: { dir, settings: { name: "" } } }).projects[dir]).toEqual({})
+})
+
+test("merges a change of a project's fields, and replaces its settings when it gets them whole", () => {
+  const dir = "/work/comet", other = "/work/desk"
+  const saved = { ...DEFAULT_SETTINGS, projects: { [dir]: { name: "Comet", color: "blue", icon: "logo.svg" }, [other]: { name: "Desk" } } } as const
+  const change = (project: SettingsChange["project"]) => updateSettings(saved, { project }).projects
+  expect(change({ dir, merge: { color: "red" } })).toEqual({ [dir]: { name: "Comet", color: "red", icon: "logo.svg" }, [other]: { name: "Desk" } })
+  expect(change({ dir, merge: { name: null } })[dir]).toEqual({ color: "blue", icon: "logo.svg" })
+  expect(change({ dir, merge: { name: " ", icon: null } })[dir]).toEqual({ color: "blue" })
+  expect(change({ dir, merge: {} })[dir]).toEqual(saved.projects[dir])
+  expect(change({ dir: "/work/rune", merge: { name: "Rune", icon: null } })).toEqual({ ...saved.projects, "/work/rune": { name: "Rune" } })
+  expect(change({ dir, settings: { color: "red" } })).toEqual({ [dir]: { color: "red" }, [other]: { name: "Desk" } })
+  expect(() => change({ dir, merge: { icon: "../secret.png" } })).toThrow()
+  expect(() => change({ dir: "work/comet", merge: {} })).toThrow()
 })
 
 test("falls back to the default for a broken saved value, of any type", () => {

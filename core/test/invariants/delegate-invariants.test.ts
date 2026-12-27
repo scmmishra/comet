@@ -44,7 +44,7 @@ async function world() {
   const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { codex: codex.make }, { store })
   agents.send(() => {})
   await Bun.sleep(0)
-  const wakes: string[] = []
+  const news: { readonly id: string; readonly text: string }[] = [], wakes: string[] = []
   const opened: string[] = []
   const ended = { count: 0 }
   const handoffs = new Delegations(agents).open({
@@ -52,10 +52,10 @@ async function world() {
     project: APP,
     settings: () => ({ agent: "codex", model: "default", permissionMode: "default" }),
     emit: (event) => void (event.kind === "subagent.meta" && !opened.includes(event.subagent.id) && opened.push(event.subagent.id)),
-    wake: ({ text }) => void wakes.push(text),
+    wake: (each) => { news.push(each); wakes.push(each.text) },
     taskEnded: () => void ended.count++,
   })
-  return { codex, handoffs, wakes, opened, ended }
+  return { codex, handoffs, news, wakes, opened, ended }
 }
 
 test("property: every task answers its call or wakes the thread exactly once, unless it was stopped", async () => {
@@ -137,4 +137,51 @@ test("property: every task answers its call or wakes the thread exactly once, un
     }
     expect(wakes).toHaveLength(tasks.filter((t) => t.detached && !t.stopped).length)
   }
+})
+
+test("property: a question the parent was not shown is never marked heard", async () => {
+  const seen = { several: 0, unheard: 0 }
+  for (let seed = 1; seed <= 200; seed++) {
+    const rng = createRng(seed), { codex, handoffs, opened, news } = await world()
+    const use = async (tool: string, input: object = {}, signal = new AbortController().signal) => JSON.parse((await handoffs.tools.call(tool, { ...input }, signal)).text)
+    await use("delegate", { agent: "codex", task: "Fix it." })
+    const task = opened[0]!, session = codex.sessions[0]!, open = new Set<string>(), shown = new Set<string>()
+    const ask = (requestId: string, answered = false) => session.emit({ kind: "item", item: { type: "question", id: `question:${requestId}`, requestId, questions: [{ question: requestId, header: "", options: [], multiSelect: false }], ...(answered ? { answered } : {}) } })
+    const show = ({ pendingQuestions = [] }: { pendingQuestions?: { requestId: string }[] }) => { for (const { requestId } of pendingQuestions) shown.add(requestId) }
+
+    for (let step = 0; step < 25; step++) {
+      switch (rng.int(0, 5)) {
+        case 0:
+        case 1:
+          open.add(`q${step}`)
+          ask(`q${step}`)
+          break
+        case 2:
+          if (open.size) { const requestId = rng.pick([...open]); open.delete(requestId); ask(requestId, true) }
+          break
+        case 3:
+          show(await use("task_status", { task }))
+          break
+        case 4:
+          // A caller that gave up sees nothing. One with no question open would wait for real.
+          if (open.size) await use("task_wait", { task }, AbortSignal.abort())
+          break
+        case 5: {
+          if (!news.length) break
+          const { id } = rng.pick(news), requestId = id.split(":").at(-1)!, reached = rng.bool()
+          handoffs.told(id, reached)
+          if (!open.has(requestId)) break
+          if (reached) shown.add(requestId)
+          else shown.delete(requestId)
+          break
+        }
+      }
+      const hidden = [...open].filter((requestId) => !shown.has(requestId)), { unread = false } = (await use("task_status")).tasks[0]
+      if (open.size > 1) seen.several++
+      if (hidden.length) seen.unheard++
+      expect({ seed, step, unread }).toEqual({ seed, step, unread: hidden.length > 0 })
+    }
+    handoffs.close()
+  }
+  for (const count of Object.values(seen)) expect(count).toBeGreaterThan(200)
 })

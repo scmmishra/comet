@@ -2,7 +2,7 @@
 use crate::file_search::FileSearch;
 use crate::format;
 use crate::protocol::{ClientMessage, ThemeChoice, ThreadSummary};
-use crate::shell::{self, Comet};
+use crate::shell::{self, Comet, commands::keys};
 use crate::workspace::Place;
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, icon, row, text, text_input};
 use rune_kit::{Keybind, Kit};
@@ -16,6 +16,7 @@ const LIST_MAX: f32 = 302.0;
 const RADIUS: f32 = 12.0;
 const ROW_HEIGHT: f32 = 36.0;
 const ROW_RADIUS: f32 = 8.125;
+const THEME: &str = "theme";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Page {
@@ -25,7 +26,7 @@ pub enum Page {
     SearchThreadsIn,
     Setups,
     Panels,
-    Themes,
+    Modes,
     Settings,
     Input(String, String, String),
 }
@@ -39,7 +40,7 @@ impl Page {
             Page::SearchThreadsIn => "Search threads in".into(),
             Page::Setups => "Open setup".into(),
             Page::Panels => "Open panel".into(),
-            Page::Themes => "Change theme".into(),
+            Page::Modes => "Change mode".into(),
             Page::Settings => "Open settings".into(),
             Page::Input(_, _, prompt) => prompt.clone(),
         }
@@ -57,7 +58,7 @@ enum Action {
     Setup(String, String, String),
     Panel(String),
     Command(String, Option<String>),
-    Theme(ThemeChoice),
+    Mode(ThemeChoice),
     Settings(&'static str),
 }
 
@@ -69,7 +70,8 @@ struct Entry {
     icon: Option<&'static rune::Icon>,
     file_icon: Option<&'static rune::Icon>,
     project: Option<String>,
-    shortcut: Option<&'static [&'static str]>,
+    shortcut: Option<&'static str>,
+    also: &'static str,
     checked: bool,
     terms: Vec<Term>,
     action: Action,
@@ -77,7 +79,7 @@ struct Entry {
 
 impl Entry {
     fn new(section: &str, title: impl Into<String>, action: Action) -> Entry {
-        Entry { section: section.into(), title: title.into(), detail: None, icon: None, file_icon: None, project: None, shortcut: None, checked: false, terms: Vec::new(), action }
+        Entry { section: section.into(), title: title.into(), detail: None, icon: None, file_icon: None, project: None, shortcut: None, also: "", checked: false, terms: Vec::new(), action }
     }
 }
 
@@ -218,12 +220,13 @@ impl Comet {
                 entry
             }).collect()
         };
-        let theme = self.account.settings.as_ref().map(|x| x.appearance.theme);
-        let themes = || -> Vec<Entry> {
+        let mode = self.account.settings.as_ref().map(|x| x.appearance.theme);
+        let modes = || -> Vec<Entry> {
             ThemeChoice::ALL.iter().map(|t| {
-                let mut entry = Entry::new("Themes", t.label(), Action::Theme(*t));
+                let mut entry = Entry::new("Mode", t.label(), Action::Mode(*t));
+                entry.also = THEME;
                 entry.icon = Some(if *t == ThemeChoice::Auto { &ic::MONITOR } else { &ic::APPEARANCE });
-                entry.checked = theme == Some(*t);
+                entry.checked = mode == Some(*t);
                 entry
             }).collect()
         };
@@ -256,7 +259,7 @@ impl Comet {
         };
         match self.palette.pages.last() {
             Some(Page::Threads(project)) => threads(project),
-            Some(Page::Themes) => themes(),
+            Some(Page::Modes) => modes(),
             Some(Page::Settings) => settings(),
             Some(Page::Files(project)) => {
                 let files = self.palette.files.last(project);
@@ -281,7 +284,7 @@ impl Comet {
             Some(Page::Setups) => setups(),
             None => {
                 let project = self.workspace.project();
-                let action = |title: &str, icon: &'static rune::Icon, shortcut: Option<&'static [&'static str]>, action: Action| {
+                let action = |title: &str, icon: &'static rune::Icon, shortcut: Option<&'static str>, action: Action| {
                     let mut entry = Entry::new("Actions", title, action);
                     entry.icon = Some(icon);
                     entry.shortcut = shortcut;
@@ -289,23 +292,29 @@ impl Comet {
                 };
                 let panel_open = self.workspace.active_tab().is_some_and(|t| t.panel_open == Some(true));
                 let mut root = vec![
-                    action("New session", &ic::PLUS, Some(&["⌘", "T"]), Action::Run(shell::commands::new_session)),
+                    action("New session", &ic::PLUS, Some(keys::NEW_SESSION), Action::Run(shell::commands::new_session)),
                     action("New session in…", &ic::FOLDER_ADD_LEFT, None, Action::Open(Page::NewSessionIn)),
                 ];
                 if let Some(project) = &project {
-                    root.push(action("Search threads", &ic::MAGNIFYING_GLASS, Some(&["⌘", "⇧", "O"]), Action::Open(Page::Threads(project.clone()))));
+                    root.push(action("Search threads", &ic::MAGNIFYING_GLASS, Some(keys::SEARCH_THREADS), Action::Open(Page::Threads(project.clone()))));
                 }
                 root.push(action("Search threads in…", &ic::MAGNIFYING_GLASS, None, Action::Open(Page::SearchThreadsIn)));
                 if let Some(project) = &project {
-                    root.push(action("Search files", &ic::MAGNIFYING_GLASS, Some(&["⌘", "P"]), Action::Open(Page::Files(project.clone()))));
+                    root.push(action("Search files", &ic::MAGNIFYING_GLASS, Some(keys::SEARCH_FILES), Action::Open(Page::Files(project.clone()))));
                 }
+                root.push(action("Reopen closed tab", &ic::ARROW_UNDO_DOWN, Some(keys::REOPEN_TAB), Action::Run(shell::commands::reopen_tab)));
+                root.push(action("Go to terminal", &ic::TERMINAL, Some(keys::TERMINAL), Action::Run(shell::commands::terminal)));
                 root.push(action("New terminal", &ic::TERMINAL, None, Action::Run(shell::commands::new_terminal)));
-                root.push(action(if panel_open { "Hide panel" } else { "Show panel" }, &crate::icons::PANEL, Some(&["⌘", "\\"]), Action::Run(shell::commands::toggle_panel)));
-                root.push(action("Open folder…", &ic::FOLDER, Some(&["⌘", "O"]), Action::Run(shell::commands::open_folder)));
-                root.push(action("Open setup…", &ic::WORKSPACE, None, Action::Open(Page::Setups)));
-                root.push(action("Open panel…", &crate::icons::PANEL, None, Action::Open(Page::Panels)));
+                root.push(action(if panel_open { "Hide panel" } else { "Show panel" }, &crate::icons::PANEL, Some(keys::TOGGLE_PANEL), Action::Run(shell::commands::toggle_panel)));
+                root.push(action("Open folder…", &ic::FOLDER, Some(keys::OPEN_FOLDER), Action::Run(shell::commands::open_folder)));
+                if !self.plugins.setups.is_empty() {
+                    root.push(action("Open setup…", &ic::WORKSPACE, None, Action::Open(Page::Setups)));
+                }
+                if self.offered().is_some_and(|o| !o.panels.is_empty()) {
+                    root.push(action("Open panel…", &crate::icons::PANEL, None, Action::Open(Page::Panels)));
+                }
                 root.push(action("Reload plugins", &ic::REFRESH, None, Action::Run(shell::commands::reload_plugins)));
-                root.push(action("Change theme…", &ic::APPEARANCE, None, Action::Open(Page::Themes)));
+                root.push(Entry { also: THEME, ..action("Change mode…", &ic::APPEARANCE, None, Action::Open(Page::Modes)) });
                 root.push(action("Open settings…", &ic::SETTINGS_GEAR, None, Action::Open(Page::Settings)));
                 root.extend(self.offered().into_iter().flat_map(|o| o.commands.iter()).map(|c| {
                     let run = match &c.input {
@@ -325,7 +334,7 @@ impl Comet {
                 if self.palette.query.text.trim().is_empty() {
                     root.extend(project.as_deref().map(threads).unwrap_or_default().into_iter().take(RECENT_THREADS));
                 } else {
-                    root.extend(themes());
+                    root.extend(modes());
                     root.extend(settings());
                     root.extend(projects(Action::NewSessionIn));
                     root.extend(setups());
@@ -352,7 +361,7 @@ impl Comet {
         entries
             .into_iter()
             .filter_map(|mut e| {
-                let haystack = format!("{} {} {}", e.title, e.detail.as_deref().unwrap_or(""), e.section);
+                let haystack = format!("{} {} {} {}", e.title, e.detail.as_deref().unwrap_or(""), e.section, e.also);
                 let mut hint = None;
                 for w in query.split_whitespace() {
                     if !crate::search::contains(&haystack, w) {
@@ -392,7 +401,7 @@ impl Comet {
             Action::File(project, path) => {
                 if let Some(tab) = self.workspace.active.clone() {
                     let absolute = format!("{}/{path}", project.trim_end_matches('/'));
-                    self.edit(|w| w.open_file_tab(&tab, &absolute, None));
+                    self.open_file(&tab, &absolute, None);
                 }
             }
             Action::NewSessionIn(project) => {
@@ -409,7 +418,7 @@ impl Comet {
                     self.ask_plugin(ClientMessage::PluginCommand { tab_id: tab, command, input });
                 }
             }
-            Action::Theme(theme) => self.set_theme(theme.id()),
+            Action::Mode(mode) => self.set_theme(mode.id()),
             Action::Settings(page) => {
                 if self.workspace.settings_page.is_some() {
                     tx.instant();
@@ -559,8 +568,8 @@ pub fn palette(s: &Comet, window_height: f32, k: &Kit, layer: &mut Vec<El>) {
 
 /// A row's shortcut as one word, such as ⌘T, as T3 Code prints it: a ghost Keybind's keys with no gap
 /// between them, which rune-kit's Keybind does not offer.
-fn shortcut(keys: &[&str], k: &Kit) -> El {
-    text(keys.concat()).font(rune::TextStyle::new(11.0, 530.0).lh(14.0).tracking(0.05)).color(k.c.text_faint).px(1.0)
+fn shortcut(keys: &str, k: &Kit) -> El {
+    text(rune::Chord::parse(keys).expect("a shortcut").label()).font(rune::TextStyle::new(11.0, 530.0).lh(14.0).tracking(0.05)).color(k.c.text_faint).px(1.0)
 }
 
 fn entry_row(s: &Comet, entry: &Entry, index: usize, active: bool, k: &Kit) -> El {
@@ -804,5 +813,73 @@ mod tests {
         assert_eq!(rt.state.palette.pages, [Page::Files("/code/web".into())]);
         rt.update(|s, tx| s.toggle_palette(vec![Page::Files("/code/web".into())], tx));
         assert!(!rt.state.palette.is_open());
+    }
+
+    use crate::keyboard::tests::{click, get, message, press, run, sent, settle, type_words, window};
+
+    fn row(rt: &rune::Runtime<Comet>, title: &str) -> Option<Vec<String>> {
+        let all = rt.elements();
+        let rows = all.iter().filter(|e| !e.exiting && e.role == "option");
+        rows.map(|row| all.iter().filter(|e| e.path.starts_with(&format!("{}/", row.path))).filter_map(|e| e.text.clone()).collect::<Vec<_>>()).find(|texts| texts.first().is_some_and(|t| t == title))
+    }
+
+    fn searching(rt: &mut rune::Runtime<Comet>, words: &str) {
+        run(rt, shell::commands::palette);
+        type_words(rt, words);
+    }
+
+    #[test]
+    fn the_root_reopens_a_closed_tab_and_goes_to_the_terminal_and_shows_each_shortcut() {
+        let mut rt = window();
+        for (title, keys) in [("New session", "⌘T"), ("Search threads", "⇧⌘O"), ("Search files", "⌘P"), ("Show panel", "⌘\\"), ("Open folder…", "⌘O"), ("Reopen closed tab", "⇧⌘T"), ("Go to terminal", "⌃`")] {
+            searching(&mut rt, title);
+            assert_eq!(row(&rt, title), Some(vec![title.to_owned(), keys.to_owned()]));
+            press(&mut rt, Key::Escape);
+        }
+        searching(&mut rt, "reopen");
+        press(&mut rt, Key::Enter);
+        assert_eq!(sent(&rt, "tab.reopen").len(), 1);
+
+        run(&mut rt, shell::commands::new_terminal);
+        let terminal = crate::terminal_view::key(&rt.state.workspace.tabs[0].terminals[0].id);
+        for from in ["composer-input", terminal.as_str()] {
+            click(&mut rt, from);
+            searching(&mut rt, "go to terminal");
+            press(&mut rt, Key::Enter);
+            assert_eq!(rt.presented_focus_key(), Some(terminal.as_str()), "from {from}");
+        }
+    }
+
+    #[test]
+    fn open_setup_and_open_panel_show_only_with_one_to_open() {
+        let mut rt = window();
+        run(&mut rt, shell::commands::palette);
+        let shown = |rt: &rune::Runtime<Comet>| ["Open setup…", "Open panel…"].map(|title| titles(&rt.state).contains(&title.to_owned()));
+        assert_eq!(shown(&rt), [false, false]);
+        rt.update(|s, _| s.plugins.setups = vec![crate::protocol::ProjectSetup { project: "/code/x".into(), id: "inbox".into(), title: "Inbox".into() }]);
+        assert_eq!(shown(&rt), [true, false]);
+        get(&mut rt, message(serde_json::json!({ "type": "project", "project": "/code/x", "part": "plugins", "value": { "panels": [{ "id": "p", "title": "Notes" }], "commands": [] } })));
+        assert_eq!(shown(&rt), [true, true]);
+        rt.update(|s, _| s.plugins.setups.clear());
+        assert_eq!(shown(&rt), [false, true]);
+    }
+
+    #[test]
+    fn the_mode_goes_by_the_name_settings_use_and_theme_still_finds_it() {
+        let mut rt = window();
+        for words in ["mode", "theme", "change theme"] {
+            searching(&mut rt, words);
+            assert!(titles(&rt.state).contains(&"Change mode…".to_owned()), "{words}");
+            press(&mut rt, Key::Escape);
+        }
+        searching(&mut rt, "theme");
+        assert_eq!(titles(&rt.state), ["Change mode…", "Dark", "Light", "System"]);
+        assert_eq!(row(&rt, "Dark"), Some(vec!["Dark".to_owned()]), "a word that is not on the row adds nothing to it");
+        press(&mut rt, Key::Enter);
+        settle(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Change mode")));
+        press(&mut rt, Key::Down);
+        press(&mut rt, Key::Enter);
+        assert_eq!(sent(&rt, "settings.update")[0]["change"], serde_json::json!({ "appearance": { "theme": "light" } }));
     }
 }

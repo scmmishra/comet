@@ -6,6 +6,8 @@ use rune_kit::{ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant
 use rune_theme_opencode::icons as ic;
 use std::collections::HashSet;
 
+const DRAFT: &str = "command-draft";
+
 enum Entry<'a> {
     Command(&'a CommandInfo),
     Group(&'a str, Vec<&'a CommandInfo>),
@@ -39,6 +41,7 @@ fn group_run(members: &[&CommandInfo]) -> CommandRun {
 pub struct Draft {
     project: String,
     original: Vec<String>,
+    saved_name: String,
     grouped: bool,
     name: TextEdit,
     processes: Vec<(Option<String>, TextEdit, TextEdit)>,
@@ -109,6 +112,7 @@ impl Comet {
         self.commands_card.draft = Some(Draft {
             project: project.to_owned(),
             original: members.iter().map(|m| m.id.clone()).collect(),
+            saved_name: name.unwrap_or_default().to_owned(),
             grouped: members.len() > 1,
             name: TextEdit::new(name.unwrap_or("")),
             processes,
@@ -129,6 +133,11 @@ impl Comet {
             })
             .collect();
         self.tell(ClientMessage::CommandsSave { project: draft.project, name, processes, replacing: draft.original });
+    }
+
+    fn delete_commands(&mut self, project: &str, ids: &[String]) {
+        self.commands_card.draft = None;
+        self.tell(ClientMessage::CommandsRemove { project: project.to_owned(), ids: ids.to_vec() });
     }
 
     fn show_command(&mut self, command: &CommandInfo) {
@@ -200,6 +209,12 @@ fn run_button(name: &str, running: bool, project: &str, ids: Vec<String>, k: &Ki
         .build(k)
 }
 
+fn delete_question(about: &str, project: &str, name: &str, ids: Vec<String>, k: &Kit) -> El {
+    let words = if ids.len() > 1 { format!("Delete {name} and its {} commands?", ids.len()) } else { format!("Delete {name}?") };
+    let project = project.to_owned();
+    crate::confirm::question(about, words, "Delete", move |s| s.delete_commands(&project, &ids), k).w_full().min_w(0.0)
+}
+
 struct Target {
     project: String,
     name: String,
@@ -208,21 +223,23 @@ struct Target {
 
 fn with_menu(s: &Comet, key: String, target: Target, content: El, k: &Kit, layer: &mut Vec<El>) -> El {
     let Target { project, name, members } = target;
-    let project = project.as_str();
+    if s.asks(&key) {
+        let ids = members.into_iter().map(|m| m.id).collect();
+        return line(k).key(format!("{key}-asks")).child(delete_question(&key, &project, &name, ids, k));
+    }
     let point = s.commands_card.menu.as_ref().filter(|(k, _)| *k == key).map(|(_, p)| *p);
     let menu_key = key.clone();
     let trigger = content.on_secondary_press(move |s: &mut Comet, point, _| s.commands_card.menu = Some((menu_key.clone(), point)));
-    let (edit_project, edit_name, edit_members) = (project.to_owned(), name, members.clone());
-    let (delete_project, ids) = (project.to_owned(), members.iter().map(|m| m.id.clone()).collect::<Vec<_>>());
+    let asked = key.clone();
     context_menu(format!("{key}-menu"), trigger, point)
         .item(MenuItem::new("Edit…").on_select(move |s: &mut Comet| {
             s.commands_card.menu = None;
-            s.edit_commands(&edit_project, Some(&edit_name), &edit_members);
+            s.edit_commands(&project, Some(&name), &members);
         }))
         .separator()
         .item(MenuItem::new("Delete").danger(true).on_select(move |s: &mut Comet| {
             s.commands_card.menu = None;
-            s.tell(ClientMessage::CommandsRemove { project: delete_project.clone(), ids: ids.clone() });
+            s.ask(&asked);
         }))
         .on_close(|s: &mut Comet| s.commands_card.menu = None)
         .build(k, layer)
@@ -337,16 +354,12 @@ fn editor(s: &Comet, k: &Kit, layer: &mut Vec<El>) {
     let mut menus = Vec::new();
     let import = (!editing).then(|| import_menu(s, &draft.project, draft.importing, k, &mut menus));
     let delete = editing.then(|| {
-        let (project, ids) = (draft.project.clone(), draft.original.clone());
         crate::theme::button(if draft.grouped { "Delete group" } else { "Delete" })
             .variant(ButtonVariant::Danger)
-            .on_press(move |s: &mut Comet| {
-                s.tell(ClientMessage::CommandsRemove { project: project.clone(), ids: ids.clone() });
-                s.commands_card.draft = None;
-            })
+            .on_press(|s: &mut Comet| s.ask(DRAFT))
             .build(k)
     });
-    let footer = row()
+    let actions = row()
         .w_full()
         .gap(8.0)
         .items_center()
@@ -355,6 +368,7 @@ fn editor(s: &Comet, k: &Kit, layer: &mut Vec<El>) {
         .child(row().grow(1.0))
         .child(crate::theme::button("Cancel").variant(ButtonVariant::Ghost).on_press(|s: &mut Comet| s.commands_card.draft = None).build(k))
         .child(crate::theme::button("Save").variant(ButtonVariant::Submit).disabled(!ready).on_press(|s: &mut Comet| s.save_commands()).build(k));
+    let footer = if s.asks(DRAFT) { delete_question(DRAFT, &draft.project, &draft.saved_name, draft.original.clone(), k) } else { actions };
     let body = col()
         .w_full()
         .gap(12.0)
@@ -488,7 +502,7 @@ mod tests {
     }
 
     fn draft() -> Draft {
-        Draft { project: "/code/x".into(), original: vec![], grouped: false, name: TextEdit::new(""), processes: vec![(None, TextEdit::new(""), TextEdit::new(""))], importing: false }
+        Draft { project: "/code/x".into(), original: vec![], saved_name: String::new(), grouped: false, name: TextEdit::new(""), processes: vec![(None, TextEdit::new(""), TextEdit::new(""))], importing: false }
     }
 
     fn found(name: &str, command: &str) -> FoundCommand {

@@ -1318,7 +1318,7 @@ public final class CometStore {
     }
 
     public func isFast(for tab: TabInfo) -> Bool {
-        tab.fast == true && (agent(tab.agent)?.model(tab.model)?.fast ?? true)
+        modelChoice(for: tab).isFast(of: agent(tab.agent)?.model(tab.model))
     }
 
     public func setPermissionMode(tabId: String, _ mode: PermissionMode) {
@@ -1365,13 +1365,17 @@ public final class CometStore {
     }
 
     public func searchFiles(project: String, query: String) {
-        guard let reqId = fileSearch.ask(project: project, query: query) else { return }
+        guard let request = fileSearch.ask(project: project, query: query) else { return }
         if demoMode {
             let paths = (demoFiles[project] ?? []).filter { FileSearch.holds($0, query) }
-            fileSearch.take(project: project, query: query, paths: paths, reqId: reqId)
+            fileSearch.take(project: project, query: query, paths: paths, reqId: request.reqId)
             return
         }
-        sendOutbound { try OutboundMessage.filesSearch(project: project, query: query, reqId: reqId) }
+        sendFileSearch(request)
+    }
+
+    private func sendFileSearch(_ request: FileSearch.Request) {
+        sendOutbound { try OutboundMessage.filesSearch(project: request.project, query: request.query, reqId: request.reqId) }
     }
 
     public func fileResults(project: String, query: String) -> FileResults {
@@ -2238,7 +2242,7 @@ public final class CometStore {
             resumes = resumes.filter { !$0.value.bound || failedResumes.contains($0.key) }
             tabSessions = tabSessions.filter { resumes[$0.key] != nil }
             for id in resumes.keys { resumes[id]?.reqId = nil }
-            // A list the old connection did not answer is asked for again.
+            // A list or a file search the old connection did not answer is asked for again.
             let unanswered = pastThreadRequests.keys
             pastThreadRequests = [:]
             reloadViewedOnTabs = true
@@ -2246,6 +2250,7 @@ public final class CometStore {
             connectionState = .connected(mac)
             sendAssetRequests(assets.resetPending())
             for project in unanswered { loadPastThreads(project: project) }
+            if let search = fileSearch.askAgain() { sendFileSearch(search) }
 
         case .message(let msg):
             handleIncoming(msg)

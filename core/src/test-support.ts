@@ -6,6 +6,7 @@ import { ENGINE_TOOLS } from "./engine"
 import type { Driver, DriverHost, DriverSession, Rewound, DriverSessionConfig } from "./engine/driver"
 import { ToolRegistry } from "./engine/mcp/registry"
 import type { Transport } from "./platform/json-rpc"
+import type { Process } from "./platform/process"
 import { SHOW } from "./visuals/show"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -76,6 +77,62 @@ export function memoryTransport(write: (line: string) => void) {
     close: hangUp,
   }
   return { transport, say, hangUp }
+}
+
+export function fakeStdioProcess(onMessage: (message: { id?: number | string; method?: string; params?: Record<string, unknown> }, say: (msg: object) => void, close: () => void) => void) {
+  const exited = Promise.withResolvers<number>()
+  let closed = false
+  const finish = () => {
+    if (closed) return
+    closed = true
+    mem.hangUp()
+    exited.resolve(0)
+  }
+  const mem = memoryTransport((line) => {
+    const parsed = JSON.parse(line) as { id?: number | string; method?: string; params?: Record<string, unknown> }
+    onMessage(parsed, mem.say, finish)
+  })
+  const proc: Process = {
+    lines: mem.transport.lines,
+    write: mem.transport.write,
+    close: finish,
+    stderr: () => "",
+    onStderrLine: () => {},
+    exited: exited.promise,
+  }
+  return { proc, say: mem.say, crash: () => { closed = true; mem.hangUp(); exited.resolve(1) } }
+}
+
+/** An MCP server with one tool, `ping`. While `holds` is true, a call gets no answer. While `slow` is true, a process says nothing until `wake`. */
+export function fakeMcpServer() {
+  const processes: { readonly cwd: string; readonly calls: unknown[]; live: boolean; ready: boolean; crash(): void; wake(): void }[] = []
+  const server = {
+    processes, holds: false, slow: false,
+    launch: (cwd: string): Process => {
+      const calls: unknown[] = [], early: (() => void)[] = []
+      let asleep = server.slow
+      const fake = fakeStdioProcess((msg, say) => {
+        const answer = () => {
+          if (msg.method === "initialize") say({ jsonrpc: "2.0", id: msg.id, result: { capabilities: {} } })
+          else if (msg.method === "tools/list") say({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "ping" }] } })
+          else if (msg.method === "tools/call") {
+            calls.push(msg.params?.arguments)
+            if (!server.holds) say({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "pong" }] } })
+          } else if (msg.method === "resources/list") {
+            record.ready = true
+            say({ jsonrpc: "2.0", id: msg.id, result: { resources: [] } })
+          }
+        }
+        if (asleep) early.push(answer)
+        else answer()
+      })
+      const record = { cwd, calls, live: true, ready: false, crash: fake.crash, wake: () => { asleep = false; for (const answer of early.splice(0)) answer() } }
+      void fake.proc.exited.then(() => (record.live = false))
+      processes.push(record)
+      return fake.proc
+    },
+  }
+  return server
 }
 
 type FakeCalls = string[]

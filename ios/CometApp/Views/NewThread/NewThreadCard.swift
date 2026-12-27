@@ -51,7 +51,7 @@ struct NewThreadCard: View {
                         agent: draft.choice.agent,
                         model: option?.name ?? draft.choice.model,
                         effort: draft.choice.shownEffort(of: option).map(ModelOption.effortLabel),
-                        fast: draft.choice.fast == true && (option?.fast ?? true),
+                        fast: draft.choice.isFast(of: option),
                         hint: triggers?.pickedSkill?.argumentHint,
                         canSend: store.canSendNewThread,
                         focused: $focused,
@@ -82,7 +82,7 @@ struct NewThreadCard: View {
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 8)
-            .task(id: draft.message.trigger) { triggers?.fetch() }
+            .task(id: triggers?.fetchKey) { triggers?.fetch() }
             .onChange(of: covered) { _, covered in focused = !covered }
         }
     }

@@ -2,6 +2,7 @@ import type { Query, SDKControlGetUsageResponse, SDKRateLimitInfo, SDKResultMess
 import type { ContextCategory, ContextCategoryKind, ContextReading, ContextTokenBreakdown, PlanUsage, UsageWindow } from "@comet/protocol"
 import { homedir } from "node:os"
 import { clampPercent, makePlanUsage, makeTokenBreakdown, nonNegative, resetIsoFromSeconds, UsagePoller } from "../../engine/usage"
+import { modelLabel } from "./models"
 import { probe } from "./runtime"
 
 const WINDOWS = [{ id: "five_hour", label: "Session" }, { id: "seven_day", label: "This week" }] as const
@@ -54,7 +55,7 @@ export async function readContext(running: Query, total?: ContextTokenBreakdown)
   // Anthropic's API reports uncached input separately from cache reads/writes; normalize to total input.
   const last = api ? makeTokenBreakdown({ inputTokens: nonNegative(api.input_tokens) + nonNegative(api.cache_read_input_tokens) + nonNegative(api.cache_creation_input_tokens), cachedInputTokens: nonNegative(api.cache_read_input_tokens), cacheWriteTokens: nonNegative(api.cache_creation_input_tokens), outputTokens: nonNegative(api.output_tokens) }) : undefined
   return {
-    percent, tokens, maxTokens, ...(typeof model === "string" && model ? { model } : {}), ...(categories.length ? { categories } : {}),
+    percent, tokens, maxTokens, ...(typeof model === "string" && model ? { model: modelLabel(model) } : {}), ...(categories.length ? { categories } : {}),
     ...(typeof threshold === "number" && threshold > 0 ? { autoCompactThreshold: threshold } : {}),
     ...(typeof autoCompactEnabled === "boolean" ? { autoCompactEnabled } : {}), ...(last ? { last } : {}), ...(total ? { total } : {}),
   }

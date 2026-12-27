@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { encodePtyInput, encodePtyTaken, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
 import { statSync } from "node:fs"
+import { join } from "node:path"
 import { startWireWorld, type WireTestWorld } from "./harness"
 
 let world: WireTestWorld | undefined
@@ -282,6 +283,27 @@ describe("Wire Protocol v2 black-box suite", () => {
     client.assertConsistent("t1")
   }, 15_000)
 
+  test("open_file opens a file from the worktree the thread is about to move to", async () => {
+    world = await startWireWorld({ "README.md": "# Hello\n" })
+    const side = join(world.repoDir, "..", "side"), project = world.repoDir
+    world.git("worktree", "add", "-b", "side", side)
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project, agent: "codex" })], active: "t1" })
+    const call = async (tool: string, args: Record<string, unknown>) => {
+      client.send({ type: "session.send", tabId: "t1", text: `[call-mcp ${tool} ${JSON.stringify(args)}]` })
+      await client.waitFor(() => !client.tab("t1").busy && textMessages(client.tab("t1").items).some((t) => t.done && t.text.includes(`MCP:${tool}:`)), 8000, tool)
+    }
+    // A task that runs holds the move past the end of the turn that asked for it.
+    await call("delegate", { agent: "codex", task: "[slow]", title: "Look", mode: "async" })
+    await call("move_to_worktree", { path: side })
+    await call("open_file", { path: "README.md", line: 1 })
+    const fresh = await world.connect()
+    await fresh.waitFor(() => fresh.tabs.length > 0, 5000, "tabs")
+    expect(fresh.tabs[0]!.project).toBe(project)
+    expect(client.fileShows.at(-1)).toEqual({ type: "file.show", tabId: "t1", path: join(side, "README.md"), line: 1 })
+  }, 20_000)
+
   test("Journey 7b: hands the visuals of a thread to the next agent as text", async () => {
     world = await startWireWorld({ "README.md": "# Hello\n" })
     const client = await world.connect()
@@ -311,6 +333,61 @@ describe("Wire Protocol v2 black-box suite", () => {
     const { items, rows } = client.tab("t1"), shown = rows.slice(-2).map((row) => items.find((i) => i.id === row.id))
     expect(shown).toMatchObject([{ type: "notice", warning: true }, { type: "compaction", status: "done" }])
     client.assertConsistent("t1")
+  }, 15_000)
+
+  test("Journey 7d: says which speed Codex's settings give, and turns Fast off in an open thread when Standard is picked", async () => {
+    world = await startWireWorld(undefined, { extraEnv: { FAKE_CODEX_CONFIG: JSON.stringify({ service_tier: "fast" }) } })
+    const client = await world.connect()
+    const models = () => client.agents.get("codex")?.models ?? []
+    await client.waitFor(() => models().length > 0, 8000, "Codex's models")
+    expect(models().map((m) => [m.value, m.fast, m.defaultFast])).toEqual([["default", true, true], ["gpt-6.1-sol", true, true], ["gpt-6-luna", false, undefined]])
+
+    const speeds = () => textMessages(client.tab("t1").items).filter((m) => m.done).map((m) => m.text)
+    const run = async (picked: Partial<TabInfo>, turns: number) => {
+      client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world!.repoDir, ...picked })], active: "t1" })
+      client.send({ type: "session.send", tabId: "t1", text: "[speed]" })
+      await client.waitFor(() => !client.tab("t1").busy && speeds().length === turns, 8000, `turn ${turns}`)
+    }
+    await run({}, 1)
+    await run({ fast: false }, 2)
+    await run({ fast: true }, 3)
+    expect(speeds()).toEqual(["Speed: priority", "Speed: standard", "Speed: priority"])
+  }, 15_000)
+
+  test("Journey 7e: names the model Codex runs with the context numbers, through a change in the middle of a turn", async () => {
+    world = await startWireWorld()
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir })], active: "t1" })
+    client.send({ type: "session.send", tabId: "t1", text: "[reroute]" })
+    // A reading can come again with the same name, so a repeat counts once.
+    const named = () => client.received.flatMap((m) => (m.type === "session.event" && m.event.kind === "context" ? [m.event.reading?.model] : [])).filter((model, i, all) => model !== all[i - 1])
+    await client.waitFor(() => named().length === 2, 8000, "both readings")
+    expect(named()).toEqual(["GPT-6.1-Sol", "GPT-6-Luna"])
+  }, 15_000)
+
+  test("Journey 7f: Antigravity names models and modes as the picker does, and its plan usage goes when a message finds it signed out", async () => {
+    world = await startWireWorld()
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+    const agy = () => client.agents.get("antigravity")
+    await client.waitFor(() => agy()?.version !== undefined, 8000, "the look at agy")
+    client.send({ type: "usage.get" })
+    await client.waitFor(() => agy()?.usage?.windows.length === 1, 8000, "the plan usage")
+
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir, agent: "antigravity", permissionMode: "bypassPermissions" })], active: "t1" })
+    client.send({ type: "session.send", tabId: "t1", text: "Hello agy" })
+    const named = () => client.received.flatMap((m) => (m.type === "session.event" && m.event.kind === "context" ? [m.event.reading?.model] : []))
+    await client.waitFor(() => !client.tab("t1").busy && named().length > 0, 8000, "the first turn")
+    expect(named()).toEqual(["Gemini Pro"])
+    expect(agy()?.models.map((m) => m.label)).toContain("Gemini Pro")
+    const notices = client.tab("t1").items.flatMap((i) => (i.type === "notice" ? [i.text] : []))
+    expect(notices).toEqual(["Antigravity does not support Full access on this account, so Comet switched this thread to Supervised."])
+
+    client.send({ type: "session.send", tabId: "t1", text: "[sign-out]" })
+    await client.waitFor(() => client.tab("t1").items.some((i) => i.type === "error" && i.message.startsWith("Sign in to Antigravity")), 8000, "the sign-out")
+    expect(agy()).toMatchObject({ state: "signed-out" })
+    expect(agy()?.usage ?? undefined).toBeUndefined()
   }, 15_000)
 
   test("Journey 8: exchanges binary PTY frames with a live terminal session", async () => {

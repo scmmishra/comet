@@ -16,6 +16,9 @@ export type PromptDirective =
   | { readonly kind: "call-mcp"; readonly tool: string; readonly args: Record<string, unknown>; readonly abortMs?: number }
   | { readonly kind: "delay"; readonly ms: number; readonly text: string }
   | { readonly kind: "read-prompt" }
+  | { readonly kind: "speed" }
+  | { readonly kind: "reroute" }
+  | { readonly kind: "sign-out" }
   | { readonly kind: "echo" }
 
 export function parsePromptInput(raw: string): {
@@ -52,6 +55,15 @@ export function parsePromptInput(raw: string): {
   }
   if (userText === "[read-prompt]") {
     return { userText, hasContext, hasHandoff, directive: { kind: "read-prompt" } }
+  }
+  if (userText === "[speed]") {
+    return { userText, hasContext, hasHandoff, directive: { kind: "speed" } }
+  }
+  if (userText === "[reroute]") {
+    return { userText, hasContext, hasHandoff, directive: { kind: "reroute" } }
+  }
+  if (userText === "[sign-out]") {
+    return { userText, hasContext, hasHandoff, directive: { kind: "sign-out" } }
   }
   if (userText === "[fail]") {
     return { userText, hasContext, hasHandoff, directive: { kind: "fail" } }
