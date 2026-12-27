@@ -66,7 +66,6 @@ function start(options: Partial<DriverSessionConfig> = {}, handlers: Parameters<
       recorder?.flush()
       return store.history("antigravity", id)
     },
-    delete: async (_dir: string, id: string) => store.delete("antigravity", id),
   }
   const items = () => events.flatMap((event) => (event.kind === "item" ? [event.item] : []))
   const last = <T extends ThreadItem["type"]>(type: T) => items().findLast((item): item is Extract<ThreadItem, { type: T }> => item.type === type)

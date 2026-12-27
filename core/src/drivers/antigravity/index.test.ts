@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
 import type { AgentVersion } from "@comet/protocol"
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { AntigravitySession } from "./session"
 import { tempFolder, until, useTempHome } from "../../test-support"
@@ -13,7 +13,7 @@ const makeHost = (publish: DriverHost["publish"] = () => {}): DriverHost => ({
   publish,
   compactIdle: () => false,
 })
-import { antigravityHome, EXECUTABLE, markInstalled, modelsPath, runtimeFolder } from "./home"
+import { antigravityHome, EXECUTABLE, markInstalled, modelsPath, runtimeFolder, sessionLog } from "./home"
 import { antigravityAgent } from "."
 import { ModelCache } from "./models"
 
@@ -96,6 +96,25 @@ test("offers no update for the user's agy on the PATH, and says when Google has 
   expect(readings[0]).toEqual({ state: "ready", problem: undefined, version: { installed: "1.5.20", updateAvailable: false, updatable: false }, models: expect.any(Array) })
   expect(checked).toEqual([["1.5.20", false]])
   await until(() => readings.at(-1)?.version === newer)
+})
+
+test("deletes a session's files once the process that writes them has exited", async () => {
+  const id = "0b6f7c1e-8a2d-4c3b-9e1f-2a3b4c5d6e7f", log = sessionLog(id), folder = tempFolder("antigravity-late")
+  const program = join(folder, "agy"), started = join(folder, "started"), wrote = join(folder, "wrote")
+  mkdirSync(join(log, ".."), { recursive: true })
+  writeFileSync(program, `#!/bin/sh\ntrap '/bin/sleep 0.2; echo late > "${log}"; echo > "${wrote}"; exit 0' TERM\necho > "${started}"\nwhile :; do /bin/sleep 0.02; done\n`, { mode: 0o755 })
+  const agent = antigravityAgent(makeHost())
+  process.env.COMET_ANTIGRAVITY = program
+  try {
+    const session = agent.open(folder, () => {}, { settings: { agent: "antigravity", model: "default", permissionMode: "default" }, onSessionId: () => {}, resume: id })
+    session.send("Hello")
+    await until(() => existsSync(started))
+    session.close()
+  } finally {
+    delete process.env.COMET_ANTIGRAVITY
+  }
+  await agent.threads.delete!(folder, id)
+  expect([wrote, log].map((file) => existsSync(file))).toEqual([true, false])
 })
 
 test("reports the plan usage agy reads", async () => {

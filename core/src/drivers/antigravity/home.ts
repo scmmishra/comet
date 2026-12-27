@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, writeFileSync } from "node:fs"
-import { rm } from "node:fs/promises"
-import { join } from "node:path"
+import { realpath, rm } from "node:fs/promises"
+import { basename, dirname, join } from "node:path"
 import { cometHome, instanceHome } from "../../platform/data-files"
 import { isNewer } from "../../platform/versions"
 
@@ -25,6 +25,11 @@ export const installedVersions = () => versionFolders().filter(isInstalled).sort
 
 export async function removeSessionFiles(sessionId: string) {
   if (!UUID.test(sessionId)) return
-  const app = join(geminiHome(), APP_DATA)
-  await Promise.all([...LOG_SUFFIXES.map((s) => rm(join(app, "conversations", `${sessionId}${s}`), { force: true })), rm(brainFolder(sessionId), { recursive: true, force: true }), rm(join(app, "annotations", `${sessionId}.pbtxt`), { force: true })])
+  const app = await realpath(join(geminiHome(), APP_DATA)).catch(() => undefined)
+  if (!app) return
+  await Promise.all([...LOG_SUFFIXES.map((s) => `conversations/${sessionId}${s}`), `brain/${sessionId}`, `annotations/${sessionId}.pbtxt`].map(async (name) => {
+    // A folder in here may be a link to one of the user's own.
+    const folder = await realpath(join(app, dirname(name))).catch(() => undefined)
+    if (folder?.startsWith(`${app}/`)) await rm(join(folder, basename(name)), { recursive: true, force: true })
+  }))
 }

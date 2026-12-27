@@ -217,7 +217,7 @@ async function handleRequest(id: number | string, method: string, params: Record
     case "authenticate":
       return sendResult(id, {})
     case "session/new": {
-      const sessionId = `agy-s${++state.nextSession}`
+      const sessionId = `00000000-0000-4000-8000-${String(++state.nextSession).padStart(12, "0")}`
       save()
       const record: AgySessionRecord = {
         id: sessionId,

@@ -265,7 +265,6 @@ export function fakeAgent(
         ? {
             delete: async (_dir: string, threadId: string) => {
               calls.push(`delete ${threadId}`)
-              if (mirrorBacked) host.mirror?.delete(id, threadId)
               await fake.holdDelete
             },
           }

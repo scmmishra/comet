@@ -6,11 +6,17 @@ import type { Process } from "../../platform/process"
 import { commandsPath, modelsPath, removeSessionFiles, signInFolder } from "./home"
 import { ModelCache } from "./models"
 import { askPathRuntime, checkForUpdate, hasSignIn, installRuntime, launchAntigravity, missingProblem, resolveRuntime, SIGN_IN_PROBLEM, signInWithGoogle, Usage } from "./runtime"
-import { AntigravitySession, antigravityHooks } from "./session"
+import { AntigravitySession, antigravityHooks, type AntigravityHooks } from "./session"
 import { CommandCache } from "./skills"
 
 export function antigravityAgent(host: DriverHost, options: { readonly checkForUpdate?: (installed: string, updatable: boolean) => Promise<AgentVersion>; readonly hasSignIn?: () => Promise<boolean> } = {}): Driver {
-  const models = new ModelCache(modelsPath), commands = new CommandCache(commandsPath), usage = new Usage(host.publish), hooks = antigravityHooks(host, models, usage, commands)
+  const models = new ModelCache(modelsPath), commands = new CommandCache(commandsPath), usage = new Usage(host.publish)
+  // agy writes to its files until it exits, so they go only after that.
+  const exits = new Map<string, Promise<unknown>>()
+  const hooks: AntigravityHooks = {
+    ...antigravityHooks(host, models, usage, commands),
+    exiting: (sessionId, exited) => { exits.set(sessionId, exited); void exited.finally(() => { if (exits.get(sessionId) === exited) exits.delete(sessionId) }) },
+  }
   const check = options.checkForUpdate ?? ((installed, updatable) => checkForUpdate(installed, updatable))
   const signedIn = options.hasSignIn ?? hasSignIn
   let signingIn: Process | undefined
@@ -21,7 +27,7 @@ export function antigravityAgent(host: DriverHost, options: { readonly checkForU
       list: async (dir) => host.mirror?.list("antigravity", dir) ?? [],
       history: async (_dir, threadId) => host.mirror?.history("antigravity", threadId) ?? [],
       context: async () => undefined,
-      delete: async (_dir, threadId) => { host.mirror?.delete("antigravity", threadId); await removeSessionFiles(threadId) },
+      delete: async (_dir, sessionId) => { await exits.get(sessionId); await removeSessionFiles(sessionId) },
     },
     commands: (dir) => commands.of(dir),
     refreshUsage: () => usage.refresh(),

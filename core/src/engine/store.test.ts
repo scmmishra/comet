@@ -151,7 +151,7 @@ test("persists queues with externalized blobs, holds queues, deletes threads, an
   expect(existsSync(blobPath)).toBe(false)
 
   store.upsertItem("codex", "x-del", "/repo", { type: "user", id: "u1", text: "Delete me" })
-  store.delete("codex", "x-del")
+  store.deleteById(store.getThread("codex", "x-del")!.id)
   expect(store.isDeleted("codex", "x-del")).toBe(true)
   expect(store.list("codex", "/repo")).toEqual([])
 })
@@ -263,7 +263,7 @@ test("supports createFork, in-place recorder threadId binding, sliced copyItems,
   expect(store.getTurnCheckpointById(forkId, "u2")).toBeUndefined()
   expect(store.getThreadById(forkId)).toMatchObject({ branch: "feat", replayReason: "fork", title: "Turn 1 (fork)", forkedFrom: origId })
 
-  store.delete("antigravity", "s-bound")
+  store.deleteById(store.ensureByNative("antigravity", "s-bound", "/repo"))
   const rec = store.recorder("antigravity", "/repo", {
     threadId: forkId,
     settings: { agent: "antigravity", model: "default", permissionMode: "default" },

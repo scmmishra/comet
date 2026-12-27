@@ -478,13 +478,6 @@ export class LoopStore implements ThreadMirror {
     else this.q("DELETE FROM threads WHERE id = ?").run(threadId)
   }
 
-  delete(driver: AgentId, sessionId: string) {
-    if (this.closed) return
-    const existing = this.resolveThread(driver, sessionId)
-    if (existing) return this.deleteById(existing.id)
-    this.q("INSERT INTO threads (id, project, origin_project, driver, native_session_id, title, updated_at, deleted) VALUES (?, '', '', ?, ?, '', ?, 1) ON CONFLICT(id) DO UPDATE SET deleted = 1, replay_reason = NULL, updated_at = excluded.updated_at").run(threadKey(driver, sessionId), driver, sessionId, Date.now())
-  }
-
   saveTurnCheckpointById = (threadId: string, project: string, messageId: string, preSha: string, postSha?: string) => {
     if (!this.closed) this.q("INSERT INTO turn_checkpoints (thread_id, message_id, project, pre_sha, post_sha) VALUES (?, ?, ?, ?, ?) ON CONFLICT(thread_id, message_id) DO UPDATE SET pre_sha = COALESCE(turn_checkpoints.pre_sha, excluded.pre_sha), post_sha = COALESCE(excluded.post_sha, turn_checkpoints.post_sha)").run(threadId, messageId, project, preSha, postSha ?? null)
   }

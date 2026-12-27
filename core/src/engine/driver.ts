@@ -80,7 +80,6 @@ export type DriverReading = Partial<Pick<AgentInfo, "state" | "problem" | "versi
 export interface ThreadMirror {
   list(driver: AgentId, dir: string): ListedThread[]
   history(driver: AgentId, sessionId: string): ThreadItem[]
-  delete(driver: AgentId, sessionId: string): void
 }
 
 export interface SessionMirror {
@@ -135,7 +134,8 @@ export interface DriverThreads {
   context(dir: string, threadId: string): Promise<ContextReading | undefined>
   rename?(dir: string, threadId: string, title: string): Promise<void>
   fork?(dir: string, threadId: string, copy: { readonly title: string; readonly messageId?: string }): Promise<string>
-  delete?(dir: string, threadId: string): Promise<void>
+  /** Removes the agent's own session, and leaves Comet's thread. */
+  delete?(dir: string, sessionId: string): Promise<void>
   rewind?(dir: string, threadId: string, messageId: string): Promise<Rewound>
 }
 

@@ -20,7 +20,7 @@ import type { CommandCache } from "./skills"
 import { allowsCometTool, antigravityTools, UpdateMapper, type ToolReader } from "./tools"
 
 export interface AntigravityHooks {
-  launch(dir: string): Process; readonly connect: ConnectOptions; loaded?(process: Process): Promise<void>
+  launch(dir: string): Process; readonly connect: ConnectOptions; loaded?(process: Process): Promise<void>; exiting?(sessionId: string, exited: Promise<unknown>): void
   modeId(mode: PermissionMode): string; resolveMode?(mode: PermissionMode): ResolvedMode; readonly tools: ToolReader
   instructionsMeta?(agent: InitializeResult, instructions: string): Readonly<Record<string, unknown>> | undefined
   isQuestion?(request: PermissionRequest): boolean; readForm?(request: ElicitationRequest): FormQuestions | undefined
@@ -124,6 +124,7 @@ export class AntigravitySession implements DriverSession {
     const ephemeralId = this.options.ephemeral ? this.sessionId : undefined, exited = this.process?.exited
     this.turn?.steers.returnToQueue(); this.clearTurn()
     this.requests.settleAll((r) => r.cancelled); this.subagents.stopRunning(); this.mapper.clearClosed(); this.process?.close()
+    if (this.sessionId && exited) this.hooks.exiting?.(this.sessionId, exited)
     if (ephemeralId) void Promise.resolve(exited).then(() => removeSessionFiles(ephemeralId)).catch(() => undefined)
   }
 

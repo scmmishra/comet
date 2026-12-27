@@ -377,11 +377,7 @@ function createInvariantAgent(id: AgentId, mirrorBacked: boolean, counter: { ses
               nativeHistory.delete(threadId)
             },
           }
-        : {
-            delete: async (_dir, threadId) => {
-              host.mirror?.delete(id, threadId)
-            },
-          }),
+        : {}),
     },
     close() {},
   })
