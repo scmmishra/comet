@@ -157,7 +157,7 @@ struct HomeView: View {
                 store.runPluginCommand(tabId: tabId, command: command.id, input: input)
             }
         }
-        // ⇧⌘O opens search from anywhere in the window.
+        // ⌘K and ⇧⌘O open search from anywhere in the window.
         .onChange(of: nav.searching) { _, searching in
             if searching { startSearch() }
         }

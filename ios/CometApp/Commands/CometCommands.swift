@@ -119,6 +119,9 @@ struct CometCommands: Commands {
                 .keyboardShortcut("t", modifiers: [.command, .shift])
             item("Search Threads", window?.search)
                 .keyboardShortcut("o", modifiers: [.command, .shift])
+            // The Mac's ⌘K also lists actions, which iOS has no list of.
+            item("Search", window?.search)
+                .keyboardShortcut("k", modifiers: .command)
             ForEach(1...CometStore.numberedTabs, id: \.self) { number in
                 item("Go to Thread \(number)", window?.threads.indices.contains(number - 1) == true ? window?.threads[number - 1] : nil)
                     .keyboardShortcut(KeyEquivalent(Character("\(number)")), modifiers: .command)

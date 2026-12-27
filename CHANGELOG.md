@@ -64,6 +64,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On the Mac, a click on an image in a message or a reply opens it at its full size. Scroll or pinch to zoom and move it. Escape or a click outside closes it.
 - On iPad with a keyboard, Up and Down in the message box bring back the messages you sent in the thread, as on the Mac.
 - On iPad with a keyboard, Escape twice in the message box stops the agent, as on the Mac.
+- On iPad with a keyboard, ⌘K searches your threads, as ⇧⌘O does.
 
 ### Fixed
 

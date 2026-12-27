@@ -122,7 +122,7 @@ struct WideLayout: View {
         .onChange(of: store.lastReopened?.id) {
             if let id = store.lastReopened?.tabId { open(id) }
         }
-        // Search shows at the foot of the sidebar, so ⇧⌘O brings the sidebar back.
+        // Search shows at the foot of the sidebar, so ⌘K and ⇧⌘O bring the sidebar back.
         .onChange(of: nav.searching) { _, searching in
             if searching && !sidebarShown { showSidebar() }
         }
