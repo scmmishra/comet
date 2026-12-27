@@ -64,6 +64,7 @@ enum DebugScene: String, CaseIterable {
     case threadQueued = "thread-queued"
     case threadBranch = "thread-branch"
     case threadBranchStop = "thread-branch-stop"
+    case threadNewWorktree = "thread-new-worktree"
     case threadSystem = "thread-system"
     case threadChangesLong = "thread-changes-long"
     case threadScrolled = "thread-scrolled"
@@ -119,6 +120,7 @@ enum DebugScene: String, CaseIterable {
     case modelSheetEfforts = "model-sheet-efforts"
     case newThread = "new-thread"
     case newThreadEmpty = "new-thread-empty"
+    case newThreadWorktree = "new-thread-worktree"
     case newThreadSkills = "new-thread-skills"
     case newThreadSkillHint = "new-thread-skill-hint"
     case newThreadModel = "new-thread-model"
@@ -134,6 +136,7 @@ enum DebugScene: String, CaseIterable {
     case pairFailed = "pair-failed"
     case spaceSheet = "space-sheet"
     case spaceSheetEmpty = "space-sheet-empty"
+    case spaceWorktree = "space-worktree"
     case review
     case reviewLoading = "review-loading"
     case reviewEmpty = "review-empty"
@@ -175,7 +178,7 @@ enum DebugScene: String, CaseIterable {
         switch self {
         case .thread, .threadError, .threadMention, .threadMentionEmpty, .threadSkills, .threadSkillPicked, .threadSkillPick, .modelSheet, .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts,
              .spaceSheet, .review, .reviewLoading, .reviewEmpty, .reviewError, .threadImages, .composerImages, .imageViewer, .threadScrollEnd, .threadScrollEndNew, .threadRefreshError,
-             .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys, .threadVisual, .threadRewind, .threadForked, .threadClosedFold, .threadFind, .reviewAtFile, .reviewComment, .composerComments, .file, .fileFinder, .threadBranch:
+             .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys, .threadVisual, .threadRewind, .threadForked, .threadClosedFold, .threadFind, .reviewAtFile, .reviewComment, .composerComments, .file, .fileFinder, .threadBranch, .spaceWorktree:
             .conversation
         case .threadRich: .rich
         case .threadWorking, .threadBranchStop, .threadSendSwipe, .threadSendArmed, .ipadThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSpace, .ipadSpaceSwipe,
@@ -188,7 +191,7 @@ enum DebugScene: String, CaseIterable {
         case .threadCompacting: .compacting
         case .threadCompacted: .compacted
         case .threadLoading, .threadLoadingSlow, .threadLarge, .threadHistoryError, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump: .loading
-        case .threadEmpty: .empty
+        case .threadEmpty, .threadNewWorktree: .empty
         case .threadFolded: .folded
         case .threadFoldOpen: .foldOpen
         case .threadStopped: .stopped
@@ -267,7 +270,7 @@ enum DebugScene: String, CaseIterable {
         case .folders, .foldersError: .folders
         case .fileFinder: .files(tabId: tabId)
         case .macSheet, .macSheetDemo: .mac
-        case .spaceSheet, .spaceRunning: .space(tabId: tabId)
+        case .spaceSheet, .spaceRunning, .spaceWorktree: .space(tabId: tabId)
         case .spaceSheetEmpty: .space(tabId: "labels")
         case .pairManual, .pairConnecting, .pairConfirm, .pairFailed: .pairing
         default: nil
@@ -276,7 +279,7 @@ enum DebugScene: String, CaseIterable {
 
     var composing: Bool {
         switch self {
-        case .newThread, .newThreadEmpty, .newThreadSkills, .newThreadSkillHint, .newThreadModel, .folders, .foldersError, .ipadNewThread, .ipadResizeNewThread,
+        case .newThread, .newThreadWorktree, .newThreadEmpty, .newThreadSkills, .newThreadSkillHint, .newThreadModel, .folders, .foldersError, .ipadNewThread, .ipadResizeNewThread,
              .ipadNewThreadModel: true
         default: false
         }
@@ -528,6 +531,21 @@ enum DebugScene: String, CaseIterable {
                 "Add image support to the iOS thread",
                 "Add image support to the iOS thread, and make sure the images sent from the desktop show up on the phone too, including pasted screenshots"
             )))
+        case .newThreadWorktree:
+            store.startNewThread()
+            store.setNewThreadWorktree(true)
+            store.editNewThread(ComposerDraft(text: "Add image support to the iOS thread"))
+        case .threadNewWorktree:
+            if let tabId = self.tabId {
+                store.handleIncoming(.worktreeWaitEnded(tabId: tabId, again: true))
+                store.drafts[tabId] = ComposerDraft(text: "Add image support to the iOS thread")
+            }
+        case .spaceWorktree:
+            let main = store.tabs.first { $0.id == tabId }?.project ?? "", folder = pick("swipe-close", "run-the-login-tests-on-safari-with-the-new-retry-9f8e7d6c")
+            Self.receive("""
+            {"type": "project", "project": "\(main)", "part": "space", "value": {"name": "\(folder)", "root": "\(store.macHome)/.comet/worktrees/desk/\(folder)",
+              "branch": "comet/\(folder)", "worktree": {"main": "\(main)"}, "changes": {"files": 2, "additions": 12, "deletions": 3}}}
+            """, on: store)
         case .newThreadSkills:
             store.startNewThread()
             store.editNewThread(ComposerDraft(text: "/"))
@@ -644,6 +662,11 @@ enum DebugScene: String, CaseIterable {
         case .ipadResize, .ipadResizeNewThread, .ipadResizeSheet, .ipadResizePast: [SceneCanvas.landscape, split, SceneCanvas.landscape]
         default: []
         }
+    }
+
+    @MainActor
+    private static func receive(_ json: String, on store: CometStore) {
+        do { store.handleIncoming(try JSONDecoder().decode(IncomingMessage.self, from: Data(json.utf8))) } catch { preconditionFailure("The scene's message does not decode: \(error)") }
     }
 
     // `/compact` just picked, so its argument hint shows after it. The worst case puts it at the end of a wrapped line.

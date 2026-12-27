@@ -34,6 +34,10 @@ struct SpaceSheet: View {
         case .sheet:
             content
                 .background(CometTheme.sheet)
+                // The window's own toast is under this sheet.
+                .overlay(alignment: .bottom) {
+                    if let notice = store.notice { NoticeToast(notice: notice, onDismiss: store.dismissNotice).padding(.bottom, 8) }
+                }
                 .presentationDetents([.height(height)])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(34)
@@ -82,6 +86,10 @@ struct SpaceSheet: View {
                         if let pr = matched?.pr {
                             SheetDivider()
                             PullRequestRow(pr: pr)
+                        }
+                        if let space, space.worktree != nil {
+                            SheetDivider()
+                            WorktreeRow(store: store, tabId: tab.id, space: space)
                         }
                     }
                 }

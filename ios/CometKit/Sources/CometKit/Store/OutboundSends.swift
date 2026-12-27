@@ -14,6 +14,8 @@ struct OutboundSends {
         let text: String
         let images: [ImageAttachment]
         var newThread: NewThreadDraft? = nil
+        // The message asked for a new worktree. A new thread's draft says so itself.
+        var newWorktree = false
         var phase: Phase = .inFlight
 
         var isInFlight: Bool {
@@ -32,14 +34,15 @@ struct OutboundSends {
         tabId: String,
         text: String,
         images: [ImageAttachment],
-        newThread: NewThreadDraft? = nil
+        newThread: NewThreadDraft? = nil,
+        newWorktree: Bool = false
     ) {
         // The user moved on, so a later history must not take text out of the next draft.
         entries.removeAll { entry in
             guard !entry.isInFlight else { return false }
             return newThread != nil ? entry.newThread != nil : entry.tabId == tabId && entry.newThread == nil
         }
-        entries.append(Entry(clientId: clientId, tabId: tabId, text: text, images: images, newThread: newThread))
+        entries.append(Entry(clientId: clientId, tabId: tabId, text: text, images: images, newThread: newThread, newWorktree: newWorktree))
     }
 
     mutating func settle(_ clientId: String) {

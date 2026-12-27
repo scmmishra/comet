@@ -12,6 +12,8 @@ public struct NewThreadDraft: Sendable, Equatable {
 
     public var project: String?
     public var choice: ModelChoice
+    // The thread starts in a new worktree of the project, on a branch of its own.
+    public var newWorktree = false
     public var message = ComposerDraft()
 
     public init(project: String?, choice: ModelChoice) {

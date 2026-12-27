@@ -377,6 +377,10 @@ public final class CometStore {
     public var spaces: [String: Space] = [:]
     public var tabBranches: [String: String] = [:]
     var branchNotices = BranchNotices()
+    var newWorktrees = NewWorktrees() {
+        didSet { draftsChanged() }
+    }
+    public internal(set) var worktreeRemoval: WorktreeRemoval?
     public let sessions = Sessions()
     public let finder: ThreadFinder
     public let plugins = PluginStore()
@@ -804,10 +808,7 @@ public final class CometStore {
         } else {
             requestOlder(tabId)
         }
-        // Read afresh each time, since the core sends a new Space by itself only for the project in the Mac's front tab.
-        if let tab = tabs.first(where: { $0.id == tabId }), !demoMode {
-            if fetchedSpaces.contains(tab.project) { readSpace(tab.project) } else { requestSpaceIfNeeded(tab.project) }
-        }
+        if let tab = tabs.first(where: { $0.id == tabId }) { refreshSpace(tab.project) }
     }
 
     public func leaveTab() {
@@ -827,11 +828,12 @@ public final class CometStore {
         )
         if newThread == nil, let saved = savedNewThread {
             draft.message = saved.message.draft
+            draft.newWorktree = saved.newWorktree ?? false
             savedNewThread = nil
         }
         draft.project = project ?? draft.project ?? recentProjects.first
         newThread = draft
-        if let chosen = draft.project, !demoMode { requestSpaceIfNeeded(chosen) }
+        if let chosen = draft.project { refreshSpace(chosen) }
     }
 
     // The recent projects, with the chosen one first when it came from the folder list.
@@ -847,7 +849,7 @@ public final class CometStore {
     public func chooseNewThreadProject(_ project: String) {
         guard newThread != nil else { return }
         newThread?.project = project
-        if !demoMode { requestSpaceIfNeeded(project) }
+        refreshSpace(project)
     }
 
     public func editNewThread(_ message: ComposerDraft) {
@@ -872,6 +874,10 @@ public final class CometStore {
         newThread?.choice.permissionMode = mode
     }
 
+    public func setNewThreadWorktree(_ on: Bool) {
+        newThread?.newWorktree = on
+    }
+
     public enum ImageAssetState: Sendable, Equatable {
         case ready(ImageAttachment, generation: Int)
         case loading
@@ -894,11 +900,12 @@ public final class CometStore {
         let save: String, send: String
         do {
             save = try OutboundMessage.tabsSave(tabs: tabs + [tab], active: coreActiveTabId)
-            send = try OutboundMessage.sessionSend(tabId: tab.id, text: text, images: images, clientId: tracksEcho ? clientId : nil)
+            send = try OutboundMessage.sessionSend(tabId: tab.id, text: text, images: images, newWorktree: draft.newWorktree, clientId: tracksEcho ? clientId : nil)
         } catch {
             report(error.localizedDescription)
             return nil
         }
+        if draft.newWorktree { newWorktrees.make(tab.id) }
         if sentForTesting != nil {
             showNewThread(tab)
             outboundSends.track(clientId: clientId, tabId: tab.id, text: text, images: images, newThread: draft)
@@ -920,6 +927,7 @@ public final class CometStore {
                 if !tracksEcho { self?.outboundSends.settle(clientId) }
             }
         } else {
+            newWorktrees.settle(tab.id)
             report(Self.unreachable)
             return nil
         }
@@ -940,10 +948,12 @@ public final class CometStore {
         if let tabId {
             tabs.removeAll { $0.id == tabId }
             sessions[tabId] = nil
+            newWorktrees.settle(tabId)
         }
         if newThread == nil {
             newThread = draft
         } else {
+            if draft.newWorktree, newThread?.project == draft.project { newThread?.newWorktree = true }
             editDraft(.newThread) { $0.prepend(text: draft.message.text, images: draft.message.images.map(\.attachment)) }
         }
         report(Self.unreachable)
@@ -996,6 +1006,7 @@ public final class CometStore {
             sessions[id] = nil
             tabBranches.removeValue(forKey: id)
             tabSessions.removeValue(forKey: id)
+            newWorktrees.settle(id)
             resumes.removeValue(forKey: id)
             reviewScopes.removeValue(forKey: id)
             diffComments.removeValue(forKey: id)
@@ -1108,15 +1119,16 @@ public final class CometStore {
         let chosen = followUpChoice(tabId: tabId, text: trimmed).map { followUp ?? $0.main }
         let clientId = UUID().uuidString.lowercased()
         let tracksEcho = supportsSendClientId
+        let newWorktree = newWorktrees.take(tabId)
         let payload: String
         do {
-            payload = try OutboundMessage.sessionSend(tabId: tabId, text: trimmed, images: images, followUp: chosen, clientId: tracksEcho ? clientId : nil)
+            payload = try OutboundMessage.sessionSend(tabId: tabId, text: trimmed, images: images, followUp: chosen, newWorktree: newWorktree, clientId: tracksEcho ? clientId : nil)
         } catch {
-            restoreUnsent(tabId: tabId, text: trimmed, images: images)
+            restoreUnsent(tabId: tabId, text: trimmed, images: images, newWorktree: newWorktree)
             report(error.localizedDescription)
             return
         }
-        outboundSends.track(clientId: clientId, tabId: tabId, text: trimmed, images: images)
+        outboundSends.track(clientId: clientId, tabId: tabId, text: trimmed, images: images, newWorktree: newWorktree)
         if sentForTesting != nil {
             if failNextSendForTesting {
                 failNextSendForTesting = false
@@ -1169,9 +1181,10 @@ public final class CometStore {
             guard var draft = newThread else { return }
             // A new thread's draft comes back as it was typed, not trimmed.
             draft.message.removePrepended(text: entry.newThread?.message.text ?? entry.text, images: entry.images)
-            let unchanged = entry.newThread.map { $0.project == draft.project && $0.choice == draft.choice } ?? true
+            let unchanged = entry.newThread.map { $0.project == draft.project && $0.choice == draft.choice && $0.newWorktree == draft.newWorktree } ?? true
             newThread = draft.message.hasContent || !unchanged ? draft : nil
         } else {
+            if entry.newWorktree { newWorktrees.settle(entry.tabId) }
             guard var draft = drafts[entry.tabId] else { return }
             draft.removePrepended(text: entry.text, images: entry.images)
             drafts[entry.tabId] = draft.hasContent ? draft : nil
@@ -1182,19 +1195,24 @@ public final class CometStore {
         if let draft = entry.newThread {
             takeBackNewThread(draft, unsaved: entry.tabId)
         } else {
-            restoreUnsent(tabId: entry.tabId, text: entry.text, images: entry.images)
+            restoreUnsent(tabId: entry.tabId, text: entry.text, images: entry.images, newWorktree: entry.newWorktree)
         }
     }
 
-    private func restoreUnsent(tabId: String, text: String, images: [ImageAttachment]) {
+    // With `newWorktree`, the message asked for a new worktree and got none, so where it lands asks for one again.
+    private func restoreUnsent(tabId: String, text: String, images: [ImageAttachment], newWorktree: Bool) {
         if tabs.contains(where: { $0.id == tabId }) {
+            newWorktrees.waitEnded(tabId, again: newWorktree && !isStarted(tabId))
             editDraft(.thread(tabId)) { $0.prepend(text: text, images: images, skills: skillNames(for: tabId)) }
         } else {
             if newThread == nil { startNewThread() }
             editDraft(.newThread) { $0.prepend(text: text, images: images) }
+            if newWorktree { newThread?.newWorktree = true }
             report("That thread was closed. Your message was kept in New Thread.")
         }
     }
+
+    private func isStarted(_ tabId: String) -> Bool { tabSessions[tabId] != nil }
 
     public func draft(_ target: DraftTarget) -> ComposerDraft {
         switch target {
@@ -1823,7 +1841,8 @@ public final class CometStore {
     private var savedDraftsNow: SavedDrafts {
         SavedDrafts(
             threads: drafts.compactMapValues(SavedDraft.init),
-            newThread: newThread.map { draft in SavedDraft(draft.message).map { SavedNewThread(project: draft.project, message: $0) } } ?? savedNewThread
+            newThread: newThread.map { draft in SavedDraft(draft.message).map { SavedNewThread(project: draft.project, message: $0, newWorktree: draft.newWorktree) } } ?? savedNewThread,
+            newWorktrees: newWorktrees.chosen
         )
     }
 
@@ -1833,6 +1852,7 @@ public final class CometStore {
         let saved = demoMode ? SavedDrafts() : draftStore.load()
         if !demoMode { lastSavedDrafts = saved }
         savedNewThread = saved.newThread
+        newWorktrees = NewWorktrees(chosen: saved.newWorktrees ?? [])
         drafts = saved.threads.mapValues(\.draft)
         newThread = nil
     }
@@ -2163,6 +2183,7 @@ public final class CometStore {
             coreActiveTabId = active
             let ids = Set(nextTabs.map(\.id))
             tabSessions = tabSessions.filter { ids.contains($0.key) }
+            newWorktrees.keep(ids)
             resumes = resumes.filter { ids.contains($0.key) }
             askedRewinds.removeAll { !ids.contains($0.tabId) }
             plugins.prune(keepingTabIds: ids)
@@ -2213,6 +2234,8 @@ public final class CometStore {
                 if let main = space.worktree?.main { requestProjectPluginsIfNeeded(main) }
             } else {
                 spaces.removeValue(forKey: project)
+                // Git makes no worktree of a folder that is no repo.
+                if newThread?.project == project { newThread?.newWorktree = false }
             }
 
         case .projectSkills(let project, let skills):
@@ -2249,6 +2272,7 @@ public final class CometStore {
 
         case .threadSession(let tabId, let sessionId, let agent):
             tabSessions[tabId] = sessionId.map { ($0, agent) }
+            if sessionId != nil { newWorktrees.settle(tabId) }
             if let resume = resumes[tabId], resume.threadId == sessionId { resumes[tabId]?.bound = true }
 
         case .threadForked(let tabId, let agent, let threadId, let title, let project):
@@ -2317,9 +2341,18 @@ public final class CometStore {
         case .sessionEvent(let tabId, let event):
             applyThreadEvent(tabId: tabId, event: event)
 
-        case .sessionUnsent(let tabId, let text, let images, _, let clientId):
+        case .sessionUnsent(let tabId, let text, let images, let newWorktree, let clientId):
             if let clientId, outboundSends.settleUnsent(clientId) { break }
-            restoreUnsent(tabId: tabId, text: text, images: images)
+            restoreUnsent(tabId: tabId, text: text, images: images, newWorktree: newWorktree)
+
+        case .worktreeWaitEnded(let tabId, let again):
+            newWorktrees.waitEnded(tabId, again: again && !isStarted(tabId))
+
+        case .worktreeLosses(let tabId, let losses, let reqId):
+            takeWorktreeLosses(losses, tabId: tabId, reqId: reqId)
+
+        case .worktreeRemoved(let tabId):
+            worktreeRemoved(tabId: tabId)
 
         case .queue(let tabId, let messages, let held):
             sessions.mutate(tabId) { s in
@@ -2336,6 +2369,7 @@ public final class CometStore {
         case .tabMoved(let tabId, let project):
             if let idx = tabs.firstIndex(where: { $0.id == tabId }) {
                 tabs[idx].project = project
+                newWorktrees.moved(tabId)
                 tabBranches.removeValue(forKey: tabId)
                 let watched = watchedScope(tabId: tabId)
                 reviews.removeValue(forKey: tabId)
@@ -2396,6 +2430,7 @@ public final class CometStore {
             if let reqId, FileSearchPlace.allCases.contains(where: { fileSearches[$0]?.fail(reqId: reqId) == true }) { break }
             if let reqId, failIconSearch(reqId: reqId, message: message) { break }
             if let reqId, settleList(reqId: reqId, message: message, detail: detail) { break }
+            if let reqId { endWorktreeRemoval(reqId: reqId) }
             // The core holds no such part of the thread any more, so the phone stops asking and keeps what it has.
             if let reqId, let tabId = sessions.id(where: { $0.olderRequest?.reqId == reqId }) {
                 sessions.mutate(tabId) { s in
@@ -2553,7 +2588,9 @@ public final class CometStore {
     func handleConnectionEvent(_ event: ConnectionEvent) {
         guard !demoMode else { return }
         switch event {
-        case .connecting, .connected, .reconnecting, .disconnected: clearSettingsLists()
+        case .connecting, .connected, .reconnecting, .disconnected:
+            clearSettingsLists()
+            worktreeRemoval = nil
         case .pairingPending, .message, .unreadable: break
         }
         switch event {
@@ -2586,6 +2623,7 @@ public final class CometStore {
                 sessions.mutate(id) { $0.forgetConnection(keepRequests: id == viewedTabId) }
             }
             tabBranches = [:]
+            newWorktrees.forgetMaking()
             // A resume the core bound only loads on the new connection, since a second resume would end a turn that
             // started meanwhile. One that failed resumes again on Retry. A tab whose resume the core may not have had
             // keeps its thread, so the list does not offer it twice.
@@ -2709,6 +2747,12 @@ public final class CometStore {
         requestModels(project: project)
     }
 
+    // For what shows a project's branch, since the core sends a new Space by itself only for the project in the Mac's front tab.
+    private func refreshSpace(_ project: String) {
+        guard !demoMode else { return }
+        if fetchedSpaces.contains(project) { readSpace(project) } else { requestSpaceIfNeeded(project) }
+    }
+
     private func readSpace(_ project: String) {
         sendOutbound { try OutboundMessage.projectGet(project: project, part: "space") }
     }
@@ -2760,6 +2804,7 @@ public final class CometStore {
         spaces = [:]
         tabBranches = [:]
         branchNotices = BranchNotices()
+        worktreeRemoval = nil
         sessions.replace(with: [:])
         finder.close()
         restoreDrafts()

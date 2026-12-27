@@ -69,9 +69,10 @@ struct NewThreadCard: View {
                                 onPick: store.chooseNewThreadProject,
                                 onBrowse: onBrowse
                             )
-                            if let branch = draft.project.flatMap(store.branch(ofProject:)) {
-                                ContextPill(systemImage: "arrow.triangle.branch", text: branch)
-                                    .accessibilityLabel("Branch, \(branch)")
+                            // A folder that is no Git repo has no branch and takes no worktree.
+                            let branch = draft.project.flatMap(store.branch(ofProject:))
+                            if branch != nil || draft.newWorktree {
+                                CheckoutPill(branch: branch, newWorktree: draft.newWorktree, onPick: store.setNewThreadWorktree)
                             }
                         }
                         .padding(.leading, -6)

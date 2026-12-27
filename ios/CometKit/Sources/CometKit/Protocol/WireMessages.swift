@@ -1081,6 +1081,10 @@ public enum IncomingMessage: Sendable, Decodable {
     case sessionEvent(tabId: String, event: ThreadEvent)
     case subagentLoaded(tabId: String, subagent: Subagent, reqId: String?)
     case sessionUnsent(tabId: String, text: String, images: [ImageAttachment], newWorktree: Bool, clientId: String? = nil)
+    // No worktree comes for the tab's message. `again` says that the next message asks for one again.
+    case worktreeWaitEnded(tabId: String, again: Bool)
+    case worktreeLosses(tabId: String, WorktreeLosses, reqId: String?)
+    case worktreeRemoved(tabId: String)
     case queue(tabId: String, messages: [QueuedMessage], held: Bool)
     case tabTitle(tabId: String, title: String)
     case tabMoved(tabId: String, project: String)
@@ -1120,7 +1124,7 @@ public enum IncomingMessage: Sendable, Decodable {
         case key, mediaType, data, missing
         case tab, index
         case threadId, messageId, forkedFrom, forkedFromAgent, file
-        case servers, problem, skills, plugins
+        case servers, problem, skills, plugins, again
     }
 
     public init(from decoder: Decoder) throws {
@@ -1254,6 +1258,12 @@ public enum IncomingMessage: Sendable, Decodable {
                 newWorktree: try c.decodeIfPresent(Bool.self, forKey: .newWorktree) ?? false,
                 clientId: try c.decodeIfPresent(String.self, forKey: .clientId)
             )
+        case "worktree.waitEnded":
+            self = .worktreeWaitEnded(tabId: try c.decode(String.self, forKey: .tabId), again: try c.decode(Bool.self, forKey: .again))
+        case "worktree.losses":
+            self = .worktreeLosses(tabId: try c.decode(String.self, forKey: .tabId), try WorktreeLosses(from: decoder), reqId: try c.decodeIfPresent(String.self, forKey: .reqId))
+        case "worktree.removed":
+            self = .worktreeRemoved(tabId: try c.decode(String.self, forKey: .tabId))
         case "queue":
             self = .queue(
                 tabId: try c.decode(String.self, forKey: .tabId),
@@ -1412,16 +1422,17 @@ public enum OutboundMessage {
         try encodeJSON(["type": "tab.reopen"])
     }
 
-    public static func sessionSend(tabId: String, text: String, images: [ImageAttachment] = [], followUp: FollowUp? = nil, clientId: String? = nil) throws -> String {
+    public static func sessionSend(tabId: String, text: String, images: [ImageAttachment] = [], followUp: FollowUp? = nil, newWorktree: Bool = false, clientId: String? = nil) throws -> String {
         struct Payload: Encodable {
             let type = "session.send"
             let tabId: String
             let text: String
             let images: [ImageAttachment]?
             let followUp: FollowUp?
+            let newWorktree: Bool?
             let clientId: String?
         }
-        return try encodeEncodable(Payload(tabId: tabId, text: text, images: images.isEmpty ? nil : images, followUp: followUp, clientId: clientId))
+        return try encodeEncodable(Payload(tabId: tabId, text: text, images: images.isEmpty ? nil : images, followUp: followUp, newWorktree: newWorktree ? true : nil, clientId: clientId))
     }
 
     public static func commandsRun(project: String, ids: [String]) throws -> String {

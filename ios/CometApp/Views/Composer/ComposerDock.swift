@@ -133,6 +133,9 @@ struct ComposerDock: View {
                 if let notice = store.branchNotice(for: tab) {
                     BranchNoticeRow(store: store, tabId: tab.id, notice: notice).id(tab.id)
                 }
+                if let state = store.newWorktree(for: tab.id) {
+                    NewWorktreeRow(state: state, branch: store.branch(ofProject: tab.project)) { store.keepProjectFolder(tabId: tab.id) }
+                }
                 ComposerCard(
                     draft: draft,
                     placeholder: "Message \(tab.agent.displayName)",

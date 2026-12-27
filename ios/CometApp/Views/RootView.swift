@@ -83,6 +83,8 @@ struct RootView: View {
         .onChange(of: nav.tabId) { _, tabId in
             if let tabId { store.openTab(tabId) } else { store.leaveTab() }
         }
+        // A removed worktree takes its tab with it.
+        .onChange(of: store.worktreeRemoval) { nav.leaveClosedTab(on: store) }
         // A `comet://pair` link starts pairing with nothing on screen to show it.
         .onChange(of: store.connectionState) { _, state in
             guard nav.sheet == nil, !scanning, next == nil else { return }

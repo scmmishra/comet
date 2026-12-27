@@ -162,6 +162,7 @@ struct ImageTests {
         let store = connected()
         store.handleIncoming(.recent(projects: [desk]))
         store.startNewThread()
+        store.sentForTesting = []
         await store.attachImages([try noise(width: 16, height: 16)], to: .newThread)
         #expect(store.canSendNewThread)
         let id = try #require(store.sendNewThread())

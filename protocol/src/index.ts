@@ -863,7 +863,7 @@ export type ClientMessage =
   | { readonly type: "branch.restore"; readonly tabId: string }
   | { readonly type: "tab.move"; readonly tabId: string; readonly project: string }
   | { readonly type: "worktree.check"; readonly tabId: string; readonly reqId?: string }
-  | { readonly type: "worktree.remove"; readonly tabId: string }
+  | { readonly type: "worktree.remove"; readonly tabId: string; readonly reqId?: string }
   | { readonly type: "tasks.stop"; readonly tabId: string; readonly ids: readonly string[] }
   // Answered with `subagent.loaded`, to the asking client alone. `id` is a delegated task under the tab's thread.
   | { readonly type: "subagent.load"; readonly tabId: string; readonly id: string; readonly reqId?: string }
