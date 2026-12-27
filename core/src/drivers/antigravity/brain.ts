@@ -1,5 +1,5 @@
 import type { ContextTokenBreakdown } from "@comet/protocol"
-import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, type BigIntStats } from "node:fs"
+import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, type BigIntStats, type Dirent } from "node:fs"
 import { lstat, readdir, readFile, realpath, rm } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import { makeTokenBreakdown, nonNegative } from "../../engine/usage"
@@ -85,27 +85,27 @@ export interface SwarmWorker { readonly name: string; readonly member: Readonly<
 interface Children { readonly subagents: readonly string[]; readonly workers: ReadonlyMap<string, SwarmWorker> | undefined }
 const NO_SWARM = { members: {} }
 
-function childrenIn(sessionId: string, files: readonly string[], roster: object | undefined): Children {
+function childrenIn(sessionId: string, files: readonly Dirent[], roster: object | undefined): Children {
   const members = (roster as { members?: unknown } | undefined)?.members
   const listed = isRecord(members) ? Object.entries(members).flatMap(([name, m]) => (isRecord(m) && typeof m.conversation_id === "string" && isSessionId(m.conversation_id) ? [{ id: m.conversation_id, name, member: m }] : [])) : undefined
   // The workers are the coordinator's. A session that only takes part in the swarm started none of them.
   const leads = listed?.some(({ id, member }) => id === sessionId && member.role === "coordinator")
   const workers = listed && new Map(leads ? listed.flatMap(({ id, ...worker }) => (worker.member.role === "coordinator" ? [] : [[id, worker] as const])) : [])
-  return { subagents: files.flatMap((n) => (n.endsWith(".json") && isSessionId(n.slice(0, -5)) && !workers?.has(n.slice(0, -5)) ? [n.slice(0, -5)] : [])).sort(), workers }
+  return { subagents: files.flatMap((f) => { const id = f.name.slice(0, -5); return f.isFile() && f.name.endsWith(".json") && isSessionId(id) && !workers?.has(id) ? [id] : [] }).sort(), workers }
 }
 export function childrenOf(sessionId: string): Children | undefined {
   const records = recordsOf(sessionId)
   if (!records) return undefined
   const isFolder = (path: string) => !!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()
   const started = join(records, "subagents"), swarm = join(records, "swarm"), roster = join(swarm, "members.json")
-  return childrenIn(sessionId, isFolder(started) ? readdirSync(started) : [], isFolder(swarm) && present(roster) ? record(roster) : NO_SWARM)
+  return childrenIn(sessionId, isFolder(started) ? readdirSync(started, { withFileTypes: true }) : [], isFolder(swarm) && present(roster) ? record(roster) : NO_SWARM)
 }
 export async function childrenOfAsync(sessionId: string): Promise<Children | undefined> {
   const records = recordsOf(sessionId)
   if (!records) return undefined
   const isFolder = (path: string) => lstat(path).then((info) => info.isDirectory(), () => false)
   const started = join(records, "subagents"), swarm = join(records, "swarm"), roster = join(swarm, "members.json")
-  const files = (await isFolder(started)) ? await readdir(started).catch(() => []) : [], hasRoster = (await isFolder(swarm)) && (await lstat(roster).then(() => true, () => false))
+  const files = (await isFolder(started)) ? await readdir(started, { withFileTypes: true }).catch(() => []) : [], hasRoster = (await isFolder(swarm)) && (await lstat(roster).then(() => true, () => false))
   return childrenIn(sessionId, files, hasRoster ? await recordAsync(roster) : NO_SWARM)
 }
 

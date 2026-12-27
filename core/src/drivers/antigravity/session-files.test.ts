@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { existsSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, useTempHome } from "../../test-support"
-import { removeSessionFiles } from "./brain"
+import { childrenOf, childrenOfAsync, removeSessionFiles } from "./brain"
 import { APP_DATA, geminiHome } from "./home"
 
 useTempHome()
@@ -72,6 +72,19 @@ test("follows no link to find a session's subagents", async () => {
     expect(existsSync(join(app, "brain", id))).toBe(false)
     expect({ path, gone: kept.filter((file) => !existsSync(file)) }).toEqual({ path, gone: [] })
   }
+})
+
+test("takes only a file agy wrote for a subagent's record, not a link of that name", async () => {
+  const [root, child, other] = ["6a", "6b", "6c"].map((start) => `${start}000000-0000-4000-8000-000000000001`) as [string, string, string]
+  const folder = join(geminiHome(), APP_DATA, "brain", root, ".system_generated", "subagents"), outside = join(tempFolder("outside"), "record.json")
+  const gone = [root, child].flatMap(sessionFiles), kept = sessionFiles(other)
+  mkdirSync(folder, { recursive: true })
+  for (const file of [join(folder, `${child}.json`), outside]) writeFileSync(file, "{}")
+  symlinkSync(outside, join(folder, `${other}.json`))
+  expect([childrenOf(root), await childrenOfAsync(root)].map((found) => found?.subagents)).toEqual([[child], [child]])
+  await removeSessionFiles(root)
+  expect(gone.filter((file) => existsSync(file))).toEqual([])
+  expect(kept.filter((file) => existsSync(file))).toEqual(kept)
 })
 
 test("removes nothing outside the folder agy has, also through a link in it", async () => {
