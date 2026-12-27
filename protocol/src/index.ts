@@ -314,6 +314,8 @@ export type Effort = string
 
 export const PERMISSION_MODES = ["default", "acceptEdits", "auto", "bypassPermissions"] as const
 export type PermissionMode = (typeof PERMISSION_MODES)[number]
+/** What every client and the core call each mode. The Mac and iOS tests compare their own copies with it. */
+export const PERMISSION_NAMES: Readonly<Record<PermissionMode, string>> = { default: "Supervised", acceptEdits: "Auto-accept edits", auto: "Auto", bypassPermissions: "Full access" }
 
 export interface RunSettings {
   readonly agent: AgentId

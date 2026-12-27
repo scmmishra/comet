@@ -1,20 +1,26 @@
 import type { Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import type { QueuedMessage, RunSettings, ThreadEvent } from "@comet/protocol"
-import type { DriverSessionConfig } from "../../src/engine/driver"
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
+import type { Driver, DriverHost, DriverReading, DriverSessionConfig } from "../../src/engine/driver"
 import { SessionRunner } from "../../src/engine/session"
 import { LoopStore } from "../../src/engine/store"
-import { until } from "../../src/test-support"
+import { tempFolder, until, useTempHome } from "../../src/test-support"
+import { antigravityAgent } from "../../src/drivers/antigravity"
 import { AntigravitySession, type AntigravityHooks } from "../../src/drivers/antigravity/session"
 import { acpToolReader } from "../../src/drivers/antigravity/tools"
 import { FAKE_OPTIONS, fakeAcpAgent } from "../../src/drivers/antigravity/test-agent"
+import { claudeAgent } from "../../src/drivers/claude"
 import { ClaudeSession } from "../../src/drivers/claude/session"
+import { codexAgent } from "../../src/drivers/codex"
 import { ModelCatalog } from "../../src/drivers/codex/models"
 import { AppServer } from "../../src/drivers/codex/server"
 import { CodexSession } from "../../src/drivers/codex/session"
 import { fakeAppServer, MODELS } from "../../src/drivers/codex/test-app-server"
-import { defineDriverContract, reduceThreadEvents, type DriverContractHarness } from "./driver-contract"
+import { defineDriverContract, reduceThreadEvents, type DriverContractHarness, type DriverProbe } from "./driver-contract"
 
 process.env.COMET_CLAUDE ||= "/usr/bin/true"
+useTempHome()
 
 const DIR = "/work/contract"
 
@@ -57,7 +63,7 @@ class ContractFakeQuery implements AsyncIterable<SDKMessage> {
   }
 
   async getContextUsage() {
-    return { percentage: 5, totalTokens: 1000, maxTokens: 200_000 }
+    return { percentage: 5, totalTokens: 1000, maxTokens: 200_000, model: "claude-opus-5-5" }
   }
 
   async backgroundTasks() {
@@ -97,7 +103,7 @@ function makeClaudeHarness(opts?: { readonly resume?: string; readonly permissio
     queries.push(q)
     if (opts?.resume !== "missing-session-id" && !sentInit) {
       sentInit = true
-      q.push({ type: "system", subtype: "init", uuid: "init-1", session_id: sid, permissionMode: settings.permissionMode })
+      q.push({ type: "system", subtype: "init", uuid: "init-1", session_id: sid, model: "claude-opus-5-5", permissionMode: settings.permissionMode })
     }
     if (prompt) {
       void (async () => {
@@ -321,6 +327,7 @@ function makeCodexHarness(opts?: { readonly resume?: string; readonly permission
       codex.notify("item/started", { threadId, turnId, item: { type: "agentMessage", id: msgId, text: "", phase: null } })
       for (const delta of chunks) codex.notify("item/agentMessage/delta", { threadId, turnId, itemId: msgId, delta })
       codex.notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: msgId, text: chunks.join(""), phase: null, completedAtMs: Date.now() } })
+      codex.notify("thread/tokenUsage/updated", { threadId, turnId, tokenUsage: { last: { totalTokens: 1000 }, modelContextWindow: 200_000 } })
       codex.notify("turn/completed", { threadId, turnId, turn: { id: turnId, items: [], itemsView: "full", status: "completed", error: null, startedAt: 100, completedAt: 101, durationMs: 10 } })
     },
     async emitLoneSurrogateDelta(rawChunk) {
@@ -455,6 +462,7 @@ function makeAntigravityHarness(opts?: { readonly resume?: string; readonly perm
       for (const chunk of chunks) {
         agent.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: chunk } }, sid)
       }
+      agent.update({ sessionUpdate: "usage_update", used: 1000, size: 200_000 }, sid)
       agent.endTurn("end_turn")
     },
     async emitLoneSurrogateDelta(rawChunk) {
@@ -523,6 +531,43 @@ function makeAntigravityHarness(opts?: { readonly resume?: string; readonly perm
   }
 }
 
-defineDriverContract("claude", { open: makeClaudeHarness })
-defineDriverContract("codex", { open: makeCodexHarness })
-defineDriverContract("antigravity", { open: makeAntigravityHarness })
+function probeDriver(make: (host: DriverHost) => Driver, signOut: () => void): DriverProbe {
+  let known: DriverReading = {}
+  const presenter = { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (tool: string) => tool }
+  const driver = make({ coreVersion: "0.0.0", presenter, compactIdle: () => false, publish: (reading) => void (known = { ...known, ...reading }) })
+  return { driver, known: () => known, signOut }
+}
+
+function claudeDriver() {
+  let signedIn = true
+  const answers = {
+    initializationResult: async () => ({ models: [], account: signedIn ? { email: "ada@example.com", subscriptionType: "max" } : { tokenSource: "none" } }),
+    usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => ({ rate_limits_available: true, rate_limits: { five_hour: { utilization: 40, resets_at: null } } }),
+  }
+  const probe = async (_dir: string, read: (running: Query) => Promise<unknown>) => read(answers as unknown as Query)
+  return probeDriver((host) => claudeAgent(host, { probe: probe as never }), () => (signedIn = false))
+}
+
+function codexDriver() {
+  const codex = fakeAppServer()
+  codex.answer("account/read", { account: { type: "chatgpt", email: null, planType: "plus", workspaceName: null }, requiresOpenaiAuth: true })
+  codex.answer("model/list", { data: MODELS, nextCursor: null })
+  codex.answer("config/read", { config: {}, layers: null })
+  codex.answer("account/rateLimits/read", { rateLimits: { limitId: "codex", primary: { usedPercent: 40, windowDurationMins: 300, resetsAt: null }, secondary: null } })
+  return probeDriver((host) => codexAgent(host, codex.launch, { checkForUpdate: () => new Promise(() => {}) }), () => codex.answer("account/read", { account: null, requiresOpenaiAuth: true }))
+}
+
+function antigravityDriver() {
+  let signedIn = true
+  const usage = { status: "SUCCESS", command: { name: "usage", data: { groups: [{ name: "Gemini Models", buckets: [{ id: "gemini-5h", window: "5h", remaining_fraction: 0.6 }] }] } } }
+  const agy = join(tempFolder("contract-agy"), "agy")
+  writeFileSync(agy, `#!/bin/sh\necho '${JSON.stringify(usage)}'\n`, { mode: 0o755 })
+  const saved = process.env.COMET_ANTIGRAVITY
+  process.env.COMET_ANTIGRAVITY = agy
+  const restore = () => { if (saved === undefined) delete process.env.COMET_ANTIGRAVITY; else process.env.COMET_ANTIGRAVITY = saved }
+  return { ...probeDriver((host) => antigravityAgent(host, { hasSignIn: async () => signedIn }), () => (signedIn = false)), cleanup: restore }
+}
+
+defineDriverContract("claude", { open: makeClaudeHarness, openDriver: claudeDriver })
+defineDriverContract("codex", { open: makeCodexHarness, openDriver: codexDriver })
+defineDriverContract("antigravity", { open: makeAntigravityHarness, openDriver: antigravityDriver })

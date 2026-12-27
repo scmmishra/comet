@@ -221,10 +221,11 @@ interface UsageBucket { readonly id: string; readonly name?: string; readonly wi
 interface Reading { readonly usage: PlanUsage | undefined; readonly problem?: string }
 export class Usage {
   private readonly poller: UsagePoller<Reading>
-  constructor(publish: (reading: DriverReading) => void) {
+  constructor(private readonly publish: (reading: DriverReading) => void) {
     this.poller = new UsagePoller(async () => (await readUsage()) ?? (this.poller.current?.usage ? this.poller.current : { usage: undefined, problem: "agy could not read your plan usage." }), (r) => publish({ usage: r.usage, usageProblem: r.problem }), 60_000)
   }
   refresh = () => this.poller.refresh()
+  clear() { if (this.poller.current !== undefined) { this.poller.clear(); this.publish({ usage: undefined, usageProblem: undefined }) } }
 }
 async function readUsage(): Promise<Reading | undefined> {
   const runtime = resolveRuntime()

@@ -1,4 +1,4 @@
-import { DEFAULT_MODEL, isCompactCommand, isSlashCommand, PERMISSION_MODES, type ContextReading, type ImageAttachment, type PermissionAnswer, type PermissionMode, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
+import { DEFAULT_MODEL, isCompactCommand, isSlashCommand, PERMISSION_MODES, PERMISSION_NAMES, type ContextReading, type ImageAttachment, type PermissionAnswer, type PermissionMode, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import { NULL_PRESENTER, type CometToolPresenter, type DriverHost, type DriverSession, type DriverSessionConfig, type Emit, type McpEndpoint } from "../../engine/driver"
 import { RequestBroker, type OpenRequest } from "../../engine/requests"
 import { SteerBuffer } from "../../engine/steers"
@@ -15,7 +15,7 @@ import { choices, currentName, modeId, modelOption, resolvedMode, thoughtOption,
 import { CANCELLED, permissionItem, permissionResponse, questionItem, questionResponse, readForm, type FormQuestions } from "./permissions"
 import { watchCompaction, watchPrompt, watchReply, type CompactionCheck, type PromptCheck, type PromptFailure } from "./prompt-outcome"
 import { AcpConnection, AUTH_REQUIRED, StartTimeout, type AvailableCommand, type ConfigOption, type ConnectOptions, type ContentBlock, type ElicitationRequest, type ElicitationResponse, type InitializeResult, type McpServer, type PermissionRequest, type PermissionResponse, type SessionNotification, type SessionParams, type StopReason } from "./protocol"
-import { launchAntigravity, SIGN_IN_PROBLEM, signInLink } from "./runtime"
+import { launchAntigravity, SIGN_IN_PROBLEM, signInLink, type Usage } from "./runtime"
 import { allowsCometTool, antigravityTools, UpdateMapper, type ToolReader } from "./tools"
 
 export interface AntigravityHooks {
@@ -26,7 +26,7 @@ export interface AntigravityHooks {
   allowsCometTool?(request: PermissionRequest, mode: PermissionMode, tools?: McpEndpoint): boolean; sessionGone?(error: RpcError, sessionId: string): boolean
   needsSignIn?(line: string): boolean; watchPrompt?(sessionId: string, turn?: PromptCheck): PromptCheck | undefined
   watchCompaction?(sessionId: string): CompactionCheck | undefined; readonly silence?: SilenceWatch; readonly background?: BackgroundWork
-  signedOut(): string; learn(options: readonly ConfigOption[], opened: boolean): void; learnModes?(modes: readonly string[]): void
+  signedOut(): string; learn(options: readonly ConfigOption[], opened: boolean): void; modelName?(id: string): string; learnModes?(modes: readonly string[]): void
   learnCommands?(dir: string, commands: readonly AvailableCommand[]): void; readonly childPollMs?: number
   readonly readChildren?: (sessionId: string) => MaybePromise<readonly ChildSnapshot[] | undefined>
   readonly readChildTranscript?: (childId: string, state: ChildTranscriptState) => MaybePromise<ChildTranscriptDelta>
@@ -45,7 +45,7 @@ export const antigravityBackground: BackgroundWork = {
   endsReply: (update) => update.sessionUpdate === "usage_update",
   pendingReply, startsChildren, childrenAtWork,
 }
-export const antigravityHooks = (host: DriverHost, models: ModelCache, commands?: CommandCache): AntigravityHooks => ({
+export const antigravityHooks = (host: DriverHost, models: ModelCache, usage: Pick<Usage, "clear">, commands?: CommandCache): AntigravityHooks => ({
   launch: (dir) => launchAntigravity(dir),
   connect: { clientInfo: { name: "comet", version: host.coreVersion }, authMethod: "oauth-personal" },
   modeId: (mode) => modeId(mode, models.modes()), resolveMode: (mode) => resolvedMode(mode, models.modes()),
@@ -56,8 +56,9 @@ export const antigravityHooks = (host: DriverHost, models: ModelCache, commands?
   sessionGone: (e, id) => e.code === -32002 && e.reason === `Session not found: ${id}`,
   needsSignIn: (line) => signInLink(line) !== undefined,
   silence: { limitMs: 15 * 60_000, watchReply }, background: antigravityBackground,
-  signedOut: () => (host.publish({ state: "signed-out", problem: SIGN_IN_PROBLEM }), "Sign in to Antigravity in Settings, then send again."),
+  signedOut: () => (usage.clear(), host.publish({ state: "signed-out", problem: SIGN_IN_PROBLEM }), "Sign in to Antigravity in Settings, then send again."),
   learn: (opts, opened) => host.publish({ models: models.learn(opts, opened) }),
+  modelName: models.name,
   learnModes: (modes) => host.publish({ models: models.learnModes(modes) }),
   learnCommands: (dir, available) => commands?.learn(dir, available),
 })
@@ -249,7 +250,7 @@ export class AntigravitySession implements DriverSession {
     const resolved = this.hooks.resolveMode ? this.hooks.resolveMode(askedMode) : { mode: askedMode, id: this.hooks.modeId(askedMode), fellBack: false }
     if (resolved.fellBack) {
       this.settings = { ...this.settings, permissionMode: resolved.mode }
-      this.emitItem({ type: "notice", id: `mode:${crypto.randomUUID()}`, text: `Antigravity does not support ${askedMode} mode on this account, so Comet switched this thread to ${resolved.mode}.`, warning: true })
+      this.emitItem({ type: "notice", id: `mode:${crypto.randomUUID()}`, text: `Antigravity does not support ${PERMISSION_NAMES[askedMode]} on this account, so Comet switched this thread to ${PERMISSION_NAMES[resolved.mode]}.`, warning: true })
       this.options.onModeChanged?.(resolved.mode)
     }
     if (resolved.id !== live.mode) { await live.connection.setMode(live.sessionId, resolved.id); live.mode = resolved.id }
@@ -427,7 +428,8 @@ export class AntigravitySession implements DriverSession {
     const gen = ++this.contextGen
     const extra = await this.readTranscriptUsage().catch(() => undefined)
     if (this.closed || gen !== this.contextGen) return
-    this.emit(extra ? { kind: "context", reading: { ...reading, ...extra } } : { kind: "context", reading })
+    const picked = modelOption(this.configOptions), model = extra?.model ? this.hooks.modelName?.(extra.model) ?? extra.model : picked && currentName(picked)
+    this.emit({ kind: "context", reading: { ...reading, ...extra, ...(model ? { model } : {}) } })
   }
   private readTranscriptUsage() {
     const sid = this.live?.sessionId

@@ -343,6 +343,30 @@ describe("Wire Protocol v2 black-box suite", () => {
     expect(named()).toEqual(["GPT-6.1-Sol", "GPT-6-Luna"])
   }, 15_000)
 
+  test("Journey 7f: Antigravity names models and modes as the picker does, and its plan usage goes when a message finds it signed out", async () => {
+    world = await startWireWorld()
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+    const agy = () => client.agents.get("antigravity")
+    await client.waitFor(() => agy()?.version !== undefined, 8000, "the look at agy")
+    client.send({ type: "usage.get" })
+    await client.waitFor(() => agy()?.usage?.windows.length === 1, 8000, "the plan usage")
+
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir, agent: "antigravity", permissionMode: "bypassPermissions" })], active: "t1" })
+    client.send({ type: "session.send", tabId: "t1", text: "Hello agy" })
+    const named = () => client.received.flatMap((m) => (m.type === "session.event" && m.event.kind === "context" ? [m.event.reading?.model] : []))
+    await client.waitFor(() => !client.tab("t1").busy && named().length > 0, 8000, "the first turn")
+    expect(named()).toEqual(["Gemini Pro"])
+    expect(agy()?.models.map((m) => m.label)).toContain("Gemini Pro")
+    const notices = client.tab("t1").items.flatMap((i) => (i.type === "notice" ? [i.text] : []))
+    expect(notices).toEqual(["Antigravity does not support Full access on this account, so Comet switched this thread to Supervised."])
+
+    client.send({ type: "session.send", tabId: "t1", text: "[sign-out]" })
+    await client.waitFor(() => client.tab("t1").items.some((i) => i.type === "error" && i.message.startsWith("Sign in to Antigravity")), 8000, "the sign-out")
+    expect(agy()).toMatchObject({ state: "signed-out" })
+    expect(agy()?.usage ?? undefined).toBeUndefined()
+  }, 15_000)
+
   test("Journey 8: exchanges binary PTY frames with a live terminal session", async () => {
     world = await startWireWorld()
     const client = await world.connect()

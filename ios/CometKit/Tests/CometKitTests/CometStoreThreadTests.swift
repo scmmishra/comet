@@ -304,6 +304,13 @@ struct CometStoreThreadTests {
         #expect(!store.isFast(for: store.tabs[0]))
     }
 
+    @Test func `the permission modes have the names the core uses`() throws {
+        let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../../protocol/src/index.ts").standardized
+        let names = try #require(try String(contentsOf: file, encoding: .utf8).firstMatch(of: #/PERMISSION_NAMES: .*? = \{(.*?)\}/#)?.output.1)
+        let core = names.matches(of: #/(\w+): "([^"]+)"/#).map { "\($0.output.1) \($0.output.2)" }
+        #expect(core == PermissionMode.allCases.map { "\($0.rawValue) \($0.displayName)" })
+    }
+
     @Test func `sendDraft keeps text and images while reconnecting and session.unsent restores before existing draft`() throws {
         let store = try store()
         let img = ImageAttachment(mediaType: "image/png", data: "YQ==")

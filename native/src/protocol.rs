@@ -1804,6 +1804,12 @@ mod tests {
     }
 
     #[test]
+    fn the_permission_modes_have_the_names_the_core_uses() {
+        let named: std::collections::BTreeMap<String, String> = crate::models::PERMISSION.iter().map(|(mode, name, ..)| ((*mode).to_owned(), (*name).to_owned())).collect();
+        assert_eq!(serde_json::to_value(named).unwrap(), printed_value("index", "PERMISSION_NAMES"));
+    }
+
+    #[test]
     fn decodes_every_core_fixture() {
         for (value, message) in fixtures("CORE_MESSAGES").iter().zip(core_messages()) {
             assert!(!matches!(message, CoreMessage::Other), "a fixture decodes as a message the app reads: {value}");

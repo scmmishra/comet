@@ -117,6 +117,9 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On the Mac, a failed server in Settings → MCP servers has a Retry button.
 - The model picker shows the speed Codex really runs at, on the Mac, iPhone and iPad. If your Codex settings turn Fast mode on, a new tab says Fast. Picking Standard turns Fast mode off from the next message, in an open thread too.
 - On the Mac, the context popover of a Codex thread names the model Codex is running. That holds for a tab on Default, and when Codex moves to another model during a turn.
+- The context popover names the model as the picker does. Before, an Antigravity thread showed an internal name such as `gemini-4-neon-high`, and a Claude Code thread one such as `claude-opus-5-5`.
+- If your Antigravity account does not allow a permission mode, the message calls the mode by its name in the picker, such as Full access.
+- Antigravity's plan usage clears as soon as Comet sees that you are signed out, as with Claude Code and Codex.
 
 ## 0.7.1
 

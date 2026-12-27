@@ -1,9 +1,16 @@
-import { join } from "node:path"
+import { appendFileSync, mkdirSync } from "node:fs"
+import { dirname, join } from "node:path"
 import * as readline from "node:readline"
 import { invokeCometMcp, loadJsonState, parsePromptInput, saveJsonState, writeEditFile, type McpTarget } from "./mcp-helper"
 
 if (process.argv.includes("--version")) {
   process.stdout.write("1.5.20\n")
+  process.exit(0)
+}
+
+if (process.argv.includes("usage")) {
+  const buckets = [{ id: "gemini-5h", window: "5h", remaining_fraction: 0.6 }]
+  process.stdout.write(JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups: [{ name: "Gemini Models", buckets }] } } }))
   process.exit(0)
 }
 
@@ -91,9 +98,19 @@ function extractPromptText(prompt: unknown): string {
     .join("\n")
 }
 
+// agy's transcript names the model by an id that ends with its effort.
+function recordModel(sessionId: string, model: string) {
+  const after = (flag: string) => process.argv[process.argv.indexOf(flag) + 1]!
+  const path = join(after("--gemini-dir"), after("--app-data-dir"), "brain", sessionId, ".system_generated", "logs", "transcript.jsonl")
+  mkdirSync(dirname(path), { recursive: true })
+  appendFileSync(path, `${JSON.stringify({ type: "PLANNER_RESPONSE", model, input_tokens: 900, output_tokens: 100 })}\n`)
+}
+
 async function runPrompt(id: number | string, session: AgySessionRecord, rawText: string) {
   const parsed = parsePromptInput(rawText)
   const directive = parsed.directive
+
+  if (directive.kind === "sign-out") return sendError(id, -32000, "Authentication required")
 
   if (directive.kind === "slow") {
     notifyUpdate(session.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working..." } })
@@ -157,6 +174,7 @@ async function runPrompt(id: number | string, session: AgySessionRecord, rawText
   const mid = Math.max(1, Math.floor(reply.length / 2))
   notifyUpdate(session.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply.slice(0, mid) } })
   if (reply.length > mid) notifyUpdate(session.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply.slice(mid) } })
+  recordModel(session.id, "gemini-pro-high")
   notifyUpdate(session.id, { sessionUpdate: "usage_update", used: 1000, size: 100_000 })
   return sendResult(id, { stopReason: "end_turn" })
 }

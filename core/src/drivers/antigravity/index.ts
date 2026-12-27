@@ -9,9 +9,9 @@ import { askPathRuntime, checkForUpdate, hasSignIn, installRuntime, launchAntigr
 import { AntigravitySession, antigravityHooks } from "./session"
 
 export function antigravityAgent(host: DriverHost, options: { readonly checkForUpdate?: (installed: string, updatable: boolean) => Promise<AgentVersion>; readonly hasSignIn?: () => Promise<boolean> } = {}): Driver {
-  const models = new ModelCache(modelsPath), commands = new CommandCache(commandsPath), hooks = antigravityHooks(host, models, commands)
+  const models = new ModelCache(modelsPath), commands = new CommandCache(commandsPath), usage = new Usage(host.publish), hooks = antigravityHooks(host, models, usage, commands)
   const check = options.checkForUpdate ?? ((installed, updatable) => checkForUpdate(installed, updatable))
-  const signedIn = options.hasSignIn ?? hasSignIn, usage = new Usage(host.publish)
+  const signedIn = options.hasSignIn ?? hasSignIn
   let signingIn: Process | undefined
   return {
     id: "antigravity", name: "Antigravity", drawsVisuals: true, escapesMidPromptSlashCommands: true,
@@ -33,7 +33,7 @@ export function antigravityAgent(host: DriverHost, options: { readonly checkForU
       const runtime = resolveRuntime()
       if (!runtime) return host.publish({ state: "missing", problem: missingProblem() })
       const installed = runtime.version, updatable = !!runtime.own, version = { ...(installed ? { installed } : {}), updateAvailable: false, updatable }
-      if (!isSignedIn) host.publish({ state: "signed-out", problem: SIGN_IN_PROBLEM, version })
+      if (!isSignedIn) { usage.clear(); host.publish({ state: "signed-out", problem: SIGN_IN_PROBLEM, version }) }
       else host.publish({ state: "ready", problem: undefined, version, models: models.options() })
       if (installed) void check(installed, updatable).then((checked) => host.publish({ version: checked }))
     },
