@@ -19,7 +19,7 @@ const LANE_PADDING: f32 = 24.0;
 const ROW_GAP: f32 = 14.0;
 const LANE_TOP: f32 = 10.0;
 const ROW_ESTIMATE: f32 = 64.0;
-const BUBBLE_SHARE: f32 = 0.8;
+pub const BUBBLE_SHARE: f32 = 0.8;
 const BUBBLE_PAD_X: f32 = 14.0;
 const STEP_HEIGHT: f32 = 24.0;
 const STEP_ICON: f32 = crate::icons::SIZE;
@@ -288,40 +288,18 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
     let k = c.k;
     let marks = crate::thread_find::marks(c.s, c.tab, item.id());
     match item {
-        ThreadItem::User { text: words, self_started: true, .. } => row()
-            .gap(8.0)
-            .items_center()
-            .child(icon(&ic::OUTLINE_CONSOLE, STEP_ICON).color(k.c.text_faint))
-            .child(marked(small(crate::format::one_line(words)).color(k.c.text_faint).truncate(), k, &marks, Part::Words)),
+        ThreadItem::User { text: words, self_started: true, .. } => self_started_view(k, words, &marks),
         ThreadItem::User { text: words, task: true, .. } => notice_view(k, words, false, &marks),
         ThreadItem::User { text: words, steered, waiting, images, .. } => {
-            let mark = if *waiting { STEER_WAITING } else { STEERED };
-            let steered = steered.then(|| {
-                row().gap(4.0).items_center().child(icon(&ic::ARROW_UP_RIGHT, crate::icons::SIZE).color(k.c.text_faint)).child(text(mark).font(crate::theme::text(12.0)).color(k.c.text_faint))
-            });
-            let bubble = el().max_w(c.bubble_max).min_w(0.0).fill(k.c.layer_02).radius(BUBBLE_RADIUS).px(BUBBLE_PAD_X).py(9.0).child(
-                with_links(
-                    marked(text(words.clone()), k, &marks, Part::Words)
-                        .wrap_anywhere()
-                        .shrink()
-                        .min_w(0.0)
-                        .font(theme::thread_text(k, c.size))
-                        .color(k.c.text_base)
-                        .selectable(true)
-                        .selection_color(k.selection()),
-                    words,
-                    k.c.text_base,
-                ),
-            );
             let pictures = (!images.is_empty()).then(|| row().gap(8.0).flex_wrap().justify_end().max_w(c.bubble_max).children(images.iter().enumerate().map(|(index, image)| message_image(c, item.id(), index, image))));
             col()
                 .w_full()
                 .items_end()
                 .gap(4.0)
                 .hover_group()
-                .children(steered)
+                .children(steered.then(|| steer_mark(k, *waiting)))
                 .children(pictures)
-                .children((!words.is_empty()).then_some(bubble))
+                .children((!words.is_empty()).then(|| bubble(k, c.size, c.bubble_max, words, &marks)))
                 .child(message_meta(c, item.id(), words, message_actions(c, item.id(), words, images).into_iter().flatten()))
         }
         ThreadItem::Text { text: words, done, interrupted, .. } => {
@@ -346,6 +324,25 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
         ThreadItem::Thinking { .. } | ThreadItem::Tool { .. } => step_in_thread(c, item),
         ThreadItem::Result { .. } | ThreadItem::Permission { .. } | ThreadItem::Question { .. } => el(),
     }
+}
+
+pub fn self_started_view(k: &Kit, words: &str, marks: &Marks) -> El {
+    row()
+        .gap(8.0)
+        .items_center()
+        .child(icon(&ic::OUTLINE_CONSOLE, STEP_ICON).color(k.c.text_faint))
+        .child(marked(small(crate::format::one_line(words)).color(k.c.text_faint).truncate(), k, marks, Part::Words))
+}
+
+pub fn steer_mark(k: &Kit, waiting: bool) -> El {
+    let words = if waiting { STEER_WAITING } else { STEERED };
+    row().gap(4.0).items_center().child(icon(&ic::ARROW_UP_RIGHT, crate::icons::SIZE).color(k.c.text_faint)).child(text(words).font(crate::theme::text(12.0)).color(k.c.text_faint))
+}
+
+pub fn bubble(k: &Kit, size: f32, max_w: f32, words: &str, marks: &Marks) -> El {
+    let ink = k.c.text_base;
+    let said = marked(text(words.to_owned()), k, marks, Part::Words).wrap_anywhere().shrink().min_w(0.0).font(theme::thread_text(k, size)).color(ink).selectable(true).selection_color(k.selection());
+    el().max_w(max_w).min_w(0.0).fill(k.c.layer_02).radius(BUBBLE_RADIUS).px(BUBBLE_PAD_X).py(9.0).child(with_links(said, words, ink))
 }
 
 pub fn notice_view(k: &Kit, words: &str, warning: bool, marks: &Marks) -> El {

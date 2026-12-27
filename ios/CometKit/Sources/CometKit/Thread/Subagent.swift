@@ -72,11 +72,12 @@ public struct Subagent: Sendable, Equatable, Identifiable, Decodable {
         [state.label, elapsed(now: now)].compactMap { $0 }.joined(separator: " · ")
     }
 
-    // A tool or a thought shows as its label, a text as markdown and an error as its words. Nothing else is a step.
+    // What the subagent did and said, the messages it got after its task, the reports of its own tasks, and the turns
+    // it started itself. Nothing else is a step.
     public var steps: [ThreadItem] {
         (items ?? []).filter {
             switch $0 {
-            case .text, .thinking, .tool, .error: true
+            case .text, .thinking, .tool, .error, .user, .taskReport, .selfStarted: true
             default: false
             }
         }

@@ -4,7 +4,7 @@ use crate::shell::Comet;
 use crate::subagents::{self, Status};
 use crate::theme;
 use crate::thread_find::Marks;
-use crate::thread_view::{error_view, notice_view, step_view};
+use crate::thread_view::{BUBBLE_SHARE, bubble, error_view, notice_view, self_started_view, steer_mark, step_view};
 use rune::{Color, El, ScrollSpec, Tx, col, el, icon, memo, row, text};
 use rune_kit::{ButtonVariant, Kit, Link, LinkVariant, Placement, popover};
 use rune_theme_opencode::icons as ic;
@@ -257,6 +257,13 @@ fn step(s: &Comet, detail: &Detail, item: &ThreadItem, k: &Kit) -> Option<El> {
             Some(memo(key, (words, theme::look_key(k, s.account.color_theme(), TEXT)), || crate::reply::document(words).style(theme::markdown(k, TEXT)).build(k).my(4.0)))
         }
         ThreadItem::Error { message, .. } => Some(error_view(k, TEXT, message, &Marks::default()).key(key).my(4.0)),
+        ThreadItem::User { text: words, self_started: true, .. } => Some(self_started_view(k, words, &Marks::default()).key(key).my(4.0)),
+        ThreadItem::User { text: words, task: true, .. } => Some(notice_view(k, words, false, &Marks::default()).key(key).my(4.0)),
+        // Only the thread itself can be rewound or forked at a message, so one to a task offers neither.
+        ThreadItem::User { text: words, steered, waiting, .. } => {
+            let bubble = bubble(k, TEXT, (WIDTH - 2.0 * PADDING) * BUBBLE_SHARE, words, &Marks::default());
+            Some(col().key(key).w_full().items_end().gap(4.0).my(8.0).children(steered.then(|| steer_mark(k, *waiting))).child(bubble))
+        }
         ThreadItem::Notice { text: words, warning, .. } => Some(notice_view(k, words, *warning, &Marks::default()).key(key).my(4.0)),
         _ => None,
     }
@@ -450,6 +457,22 @@ mod tests {
             press_words(&mut rt, label);
             assert!(!has(&said(&rt), inside[0]), "{label} closes again");
         }
+    }
+
+    #[test]
+    fn a_follow_up_a_report_and_a_turn_of_its_own_show_among_the_steps_with_nothing_to_rewind() {
+        let (rt, said) = opened("a", json!({ "status": "running", "endedAt": null, "prompt": "Count them.", "items": [
+            { "type": "text", "id": "x", "text": "Two.", "done": true },
+            { "type": "user", "id": "u2", "text": "Skip the tests.", "steered": true },
+            { "type": "user", "id": "u3", "text": "Comet: The Codex subagent “Look” finished.", "task": true },
+            { "type": "user", "id": "u4", "text": "A command\nended", "selfStarted": true },
+        ] }));
+        for words in ["Two.", "Skip the tests.", "Steered", "Comet: The Codex subagent “Look” finished.", "A command ended"] {
+            assert!(has(&said, words), "{words} in {said:?}");
+        }
+        let left = |words: &str| rt.elements().into_iter().find(|e| e.text.as_deref() == Some(words)).unwrap().rect[0];
+        assert!(left("Skip the tests.") > left("Two."), "a message sits at the end of the line, as in a thread");
+        assert!(rt.elements().iter().all(|e| e.label.as_deref().is_none_or(|l| !l.contains("Rewind") && !l.contains("Fork"))));
     }
 
     #[test]

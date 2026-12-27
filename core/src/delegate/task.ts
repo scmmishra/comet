@@ -1,6 +1,6 @@
 import { followUpFor, isSlashCommand, PERMISSION_MODES, type PermissionAnswer, type PermissionMode, type RunSettings, type ThreadItem } from "@comet/protocol"
 import { canSteer, type Driver, type McpEndpoint } from "../engine/driver"
-import { notePrompt, stripPromptWrappers } from "../engine/handoff"
+import { notePrompt, stripPromptWrappers, unwrapUserItem } from "../engine/handoff"
 import { SessionRuns, type Message, type RunOutcome, type RunRequest } from "../engine/run"
 import type { LoopStore, TaskRunStatus } from "../engine/store"
 import type { SubagentTracker } from "../engine/subagents"
@@ -8,7 +8,7 @@ import { firstLine } from "../platform/text"
 import { newsAbout, type TaskNews } from "./news"
 import type { LiveTask } from "./status"
 import { readOutput, type OutputAsk } from "./output"
-import { SHOWN } from "./subagent"
+import { isMessage, SHOWN } from "./subagent"
 import { taskWords, type SendMode } from "./tools"
 
 /** Who stopped a task: the user, or the agent that delegated it, with a reason. `alone` says that the user picked this task, and did not stop the thread or a task above it. */
@@ -78,6 +78,8 @@ export class DelegatedTask implements LiveTask {
   // The runs of its tasks that a message of the open run, or one kept for the next, tells it the user stopped.
   private named: ReadonlySet<string> = new Set()
   private over = false
+  // The id of the first message of a new task, which its prompt already shows.
+  private first?: string
   private following: Promise<void> = Promise.resolve()
   private idleTimer?: ReturnType<typeof setTimeout>
 
@@ -90,7 +92,7 @@ export class DelegatedTask implements LiveTask {
       onModeChanged: (permissionMode) => { this.settings = { ...this.settings, permissionMode } },
     }, {
       held: () => this.tasks.running(), began: () => this.began(), background: () => this.waitIdle(), ended: (outcome, unread) => this.ended(outcome, unread),
-      item: (item) => tracker.addItems(id, [item], true), removeItems: (ids) => tracker.removeItems(id, ids),
+      item: (item) => this.show(unwrapUserItem(item)), removeItems: (ids) => { if (this.first && ids.includes(this.first)) this.first = undefined; tracker.removeItems(id, ids) },
       request: (item) => {
         const asks = item.type === "question" && !item.answered && !this.requests.has(item.requestId)
         if (item.answered) { this.requests.delete(item.requestId); this.heard.delete(item.requestId) } else this.requests.set(item.requestId, item)
@@ -114,6 +116,10 @@ export class DelegatedTask implements LiveTask {
   get background() { return this.runs.background }
   setAwaited(ids: readonly string[], waiting: boolean) { return this.runs.setAwaited(ids, waiting) }
 
+  private show(item: ThreadItem) {
+    if (this.spec.run === 0 && isMessage(item) && (this.first ??= item.id) === item.id) return
+    this.tracker.addItems(this.id, [item], true)
+  }
   /** `run` is the run the message belongs to. */
   send(text: string, mode: SendMode = "auto", ask?: OutputAsk): { readonly delivery: Delivery; readonly run: number } {
     // A run has one result, so the data is the result of a run of its own.

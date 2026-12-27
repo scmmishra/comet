@@ -203,16 +203,28 @@ test("a turn the agent owed the last run does not end the next one", async () =>
   expect(runs.running).toBe(true)
 })
 
-function openRuns(features: Parameters<typeof fakeAgent>[1] = ["steer"], held?: () => boolean) {
+function openRuns(features: Parameters<typeof fakeAgent>[1] = ["steer"], held?: () => boolean, item?: (item: ThreadItem) => void) {
   const fake = fakeAgent("claude", features), ended: [RunOutcome, readonly string[]][] = []
   const driver = fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, opened: () => undefined, summary: () => undefined, label: (t, s) => s } })
-  const runs = new SessionRuns(driver, "/repo", { settings: { agent: "claude", model: "default", permissionMode: "default" }, onSessionId: () => {} }, { request: () => {}, ...(held ? { held } : {}), ended: (outcome, unread) => ended.push([outcome, unread]) })
+  const runs = new SessionRuns(driver, "/repo", { settings: { agent: "claude", model: "default", permissionMode: "default" }, onSessionId: () => {} }, { request: () => {}, ...(held ? { held } : {}), ...(item ? { item } : {}), ended: (outcome, unread) => ended.push([outcome, unread]) })
   runs.send({ text: "Go" })
   const session = fake.sessions[0]!
   const say = (text: string) => session.emit({ kind: "item", item: { type: "text", id: text, text, done: true } })
   const stopTurn = () => session.emit({ kind: "item", item: { type: "result", id: "stopped", durationMs: 1, isError: false, stopped: true } })
   return { fake, runs, session, ended, say, stopTurn }
 }
+
+test("the watcher hears every message of the user, also one that comes while the run halts, and the run's answer leaves them out", async () => {
+  const seen: string[] = [], { fake, runs, session, ended, stopTurn } = openRuns(["steer"], undefined, (item) => { if (item.type === "user") seen.push(item.text) })
+  runs.steer({ text: "Hurry" })
+  fake.slowInterrupt = true
+  runs.stop()
+  session.emit({ kind: "item", item: { type: "user", id: "s1", text: "Steered" } })
+  stopTurn()
+  session.emit({ kind: "status", busy: false })
+  expect(seen).toEqual(["Go", "Hurry", "Steered"])
+  expect(ended).toEqual([[{ status: "stopped" }, ["Steered"]]])
+})
 
 test("a queued message is the next turn of the open run, also after a turn the agent owed", async () => {
   const { fake, runs, session, ended, say } = openRuns()

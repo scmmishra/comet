@@ -187,7 +187,10 @@ export class SessionRuns {
     }
     if (event.kind !== "item") return
     if (event.item.type === "permission" || event.item.type === "question") return this.watch.request(event.item, this.session)
-    if (event.item.type === "user") { if (this.halting && !event.item.steered && !event.item.selfStarted) this.unread([event.item]); return }
+    if (event.item.type === "user") {
+      if (this.halting && !event.item.steered && !event.item.selfStarted) this.unread([event.item])
+      return this.watch.item?.(event.item)
+    }
     this.setItem(event.item)
     if (event.item.type === "result" && this.run) { this.run.cut = !!event.item.stopped; if (this.halting) this.haltAgain() }
     if (event.item.type === "error" && this.run) { this.run.failed = true; if (!this.session.busy) this.end() }

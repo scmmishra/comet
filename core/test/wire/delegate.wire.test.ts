@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import type { TabInfo, ThreadItem } from "@comet/protocol"
+import type { Subagent, TabInfo, ThreadItem } from "@comet/protocol"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { startWireWorld, type WireTestWorld } from "./harness"
@@ -146,6 +146,23 @@ describe("delegate over the wire", () => {
     await client.waitFor(() => client.received.some((m) => m.type === "worktree.removed"), 8000, "the removal")
     expect(existsSync(dir!)).toBe(false)
   }, 30_000)
+
+  test("a message to a task shows among its steps as it was written, live and once the task is an earlier one", async () => {
+    world = await startWireWorld()
+    const client = await world.connect()
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir })], active: "t1" })
+    await client.runTurn("t1", '[call-mcp delegate {"agent":"codex","task":"Quick one","title":"Look","mode":"wait"}]')
+    const id = [...client.tab("t1").subagents.keys()][0]!
+    await client.runTurn("t1", `[call-mcp task_send {"task":"${id}","message":"And another","outputSchema":{"type":"object"}}]`)
+    const task = () => client.tab("t1").subagents.get(id)
+    await client.waitFor(() => task()?.status !== "running" && userTexts(task()?.items ?? []).length > 0 && !client.tab("t1").busy, 8000, "the follow-up")
+    expect(userTexts(task()!.items)).toEqual(["And another"])
+    await client.waitFor(() => client.tab("t1").items.some((item) => item.type === "user" && item.task) && !client.tab("t1").busy, 8000, "its report")
+    client.send({ type: "session.send", tabId: "t1", text: "Thanks" })
+    await client.waitFor(() => client.tab("t1").earlier.length > 0, 8000, "the record")
+    const { subagent } = await client.request({ type: "subagent.load", tabId: "t1", id }) as { subagent: Subagent }
+    expect([subagent.prompt, userTexts(subagent.items)]).toEqual(["Quick one", ["And another"]])
+  }, 20_000)
 
   test("a task leaves the list on the next turn for the earlier record, whose items load on request, and a client hears it with no session open, also after the core restarts", async () => {
     world = await startWireWorld()

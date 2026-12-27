@@ -4,6 +4,7 @@ import { join } from "node:path"
 import type { AgentFeature, AgentId, AgentInfo, PermissionMode, RunSettings, Subagent, ThreadEvent, ThreadItem } from "@comet/protocol"
 import type { Driver, DriverHost } from "../engine/driver"
 import { removeWorktree, requireRemovable } from "../engine/git/worktrees"
+import { taskReportPrompt } from "../engine/handoff"
 import { McpGateway, type McpUser } from "../engine/mcp/gateway"
 import { ToolSessions } from "../engine/mcp/sessions"
 import { Agents } from "../engine/registry"
@@ -1224,16 +1225,48 @@ test("a task that goes on in the thread's next session keeps its facts, items an
 })
 
 test("a saved task shows the prompt it showed live, without what Comet adds for its agent, and one with no saved prompt shows its first message", async () => {
-  const { service, store, threadId, detached, last } = await delegations()
+  const { service, store, threadId, codex, detached, last } = await delegations()
   Object.assign(service["agents"].get("codex"), { escapesMidPromptSlashCommands: true })
   for (const asked of [{ task: "Count them.", outputSchema: { type: "object" } }, { task: "Then run /compact now." }]) {
-    const { id } = await detached({ agent: "codex", ...asked }), sent = store.getItemsById(id).find((item) => item.type === "user")!.text, prompt = () => savedInFull(store, threadId, [id])[0]!.prompt
-    expect(sent).not.toBe(asked.task)
+    const { id } = await detached({ agent: "codex", ...asked }), first = store.getItemsById(id).find((item) => item.type === "user")!.text, prompt = () => savedInFull(store, threadId, [id])[0]!.prompt
+    expect(codex.calls.at(-1)).not.toBe(`send ${asked.task}`)
     expect([last().prompt, prompt()]).toEqual([asked.task, asked.task])
     const { prompt: _, ...older } = store.getThreadById(id)!.task!
     store.updateThreadById(id, { task: older })
-    expect(prompt()).toBe(sent)
+    expect(prompt()).toBe(first)
   }
+})
+
+test("a task's steps hold every message after the first, live and saved, without what Comet adds, and mark a report and a turn its agent started", async () => {
+  const { service, host, store, threadId, codex, use, detached, last } = await delegations("acceptEdits", {}, { features: ["steer"] })
+  const { id } = await detached({ agent: "codex", task: "Count them.", outputSchema: { type: "object" } }), session = codex.sessions[0]!
+  const told = (items: readonly ThreadItem[]) => items.flatMap((item) => (item.type === "user" ? [[item.text, item.task ?? item.selfStarted ?? false]] : []))
+  const shown = () => { const saved = told(savedInFull(store, threadId, [id])[0]!.items); expect(told(last().items)).toEqual(saved); return saved }
+  expect(shown()).toEqual([])
+  await use("task_send", { task: id, message: "Skip the tests." })
+  session.emit({ kind: "item", item: { type: "user", id: "self-started:w", text: "A command ended", selfStarted: true } })
+  session.emit({ kind: "item", item: { type: "user", id: "n1", text: taskReportPrompt("Two bugs.", "Comet: The subagent finished.") } })
+  session.finish()
+  await use("task_send", { task: id, message: "/compact", outputSchema: { type: "object", properties: { note: { type: "string", description: "</comet-output> or\n\n<comet-output>\n" } } } })
+  expect(codex.calls.at(-1)).toStartWith("send /compact\n\n<comet-output>\n")
+  const all = [["Skip the tests.", false], ["A command ended", true], ["Comet: The subagent finished.", true], ["/compact", false]]
+  expect(shown()).toEqual(all)
+
+  codex.sessions[0]!.finish()
+  opened.splice(0).forEach((handoffs) => handoffs.close())
+  const next = service.open(host)
+  opened.push(next)
+  await next.tools.call("task_send", { task: id, message: "Go on." }, new AbortController().signal)
+  expect(shown()).toEqual([...all, ["Go on.", false]])
+})
+
+test("a task's first message that its agent handed back leaves the next one as the first, live and saved", async () => {
+  const { store, threadId, codex, use, detached, last } = await delegations()
+  const { id } = await detached({ agent: "codex", task: "Count them." }), session = codex.sessions[0]!
+  session.emit({ kind: "items.remove", ids: ["u1"] })
+  session.finish()
+  await use("task_send", { task: id, message: "Count them again." })
+  for (const { items } of [last(), savedInFull(store, threadId, [id])[0]!]) expect(items.filter((item) => item.type === "user")).toEqual([])
 })
 
 test("a task whose run was cut off with no result reads as stopped, on the model id when its name was never saved", async () => {
@@ -2214,7 +2247,7 @@ test("a task whose folder is gone cannot be reopened, and leaves no row when it 
 
 const COUNT = { type: "object", properties: { count: { type: "integer" } }, required: ["count"] }
 const LIST = { type: "array", items: { type: "string" } }
-const askedText = (message: string, schema: unknown) => `${message}\n\nA program reads the result of this turn, not a person.\nWhen the work is done, call the \`submit_output\` tool once with \`json\` set to JSON text matching this JSON Schema:\n${JSON.stringify(schema)}\nIf you could not finish, still submit, with the fields that say so. A rejected submission names what did not fit: correct it and submit again.`
+const askedText = (message: string, schema: unknown) => `${message}\n\n<comet-output>\nA program reads the result of this turn, not a person.\nWhen the work is done, call the \`submit_output\` tool once with \`json\` set to JSON text matching this JSON Schema:\n${JSON.stringify(schema)}\nIf you could not finish, still submit, with the fields that say so. A rejected submission names what did not fit: correct it and submit again.\n</comet-output>`
 const NOT_ASKED = "This turn was not asked for an output.", NOT_SUBMITTED = "The task did not submit the output it was asked for."
 async function withOutput(input: Record<string, unknown> = { outputSchema: COUNT }) {
   const sessions = new ToolSessions(() => "http://127.0.0.1:0/mcp"), made = await delegations("acceptEdits", {}, { features: ["steer"], options: { tools: sessions } })
