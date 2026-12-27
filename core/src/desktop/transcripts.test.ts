@@ -364,6 +364,8 @@ test.each(Object.keys(holds))("leaves a thread alone that has %s", async (name) 
   const { repo, worktree } = repoWithWorktree(), made = open({ tabs: [tab("a", repo.dir)], active: "a", threads: {}, recent: [] }), { window, claude, client } = made
   await sendText(window, "one")
   claude.sessions[0]!.finish()
+  // A turn's end carries out a move once Git has recorded the turn. One asked for after that waits for the next turn.
+  await window.turns.whenSettled()
   await holds[name]!({ ...made, side: worktree })
   await writes(claude, user("u1"), ...outside(1))
   const calls = [...claude.calls]
@@ -372,6 +374,7 @@ test.each(Object.keys(holds))("leaves a thread alone that has %s", async (name) 
   expect(claude.historyReads).toBe(0)
   expect(claude.calls).toEqual(calls)
   expect(mirrored(window)).not.toContain("n1")
+  expect(window.sessions.movingTo("a") !== undefined).toBe(name === "a move to a worktree")
 })
 
 test("leaves a thread alone while a task it handed off still has work", async () => {
