@@ -78,6 +78,11 @@ enum DebugScene: String, CaseIterable {
     case spaceRunning = "space-running"
     case subagent
     case subagentDone = "subagent-done"
+    case subagentWaiting = "subagent-waiting"
+    case subagentWorktree = "subagent-worktree"
+    case subagentDeep = "subagent-deep"
+    case subagentEarlier = "subagent-earlier"
+    case subagentLoading = "subagent-loading"
     case modelSheet = "model-sheet"
     case modelSheetCodex = "model-sheet-codex"
     case modelSheetNotReady = "model-sheet-not-ready"
@@ -158,7 +163,7 @@ enum DebugScene: String, CaseIterable {
         case .threadFoldOpen: .foldOpen
         case .threadStopped: .stopped
         case .threadWorkingRows: .workingRows
-        case .threadRunning, .spaceRunning, .subagent, .subagentDone, .ipadSubagent: .running
+        case .threadRunning, .spaceRunning, .subagent, .subagentDone, .subagentWaiting, .subagentWorktree, .subagentDeep, .subagentEarlier, .subagentLoading, .ipadSubagent: .running
         case .threadSelfStarted: .selfStarted
         default: nil
         }
@@ -181,6 +186,10 @@ enum DebugScene: String, CaseIterable {
         switch self {
         case .subagent: DemoThread.runningSubagent
         case .subagentDone: DemoThread.doneSubagent
+        case .subagentWaiting: DemoThread.waitingSubagent
+        case .subagentWorktree: DemoThread.worktreeSubagent
+        case .subagentDeep: DemoThread.deepSubagent
+        case .subagentEarlier, .subagentLoading: DemoThread.earlierSubagent
         default: nil
         }
     }
@@ -516,13 +525,17 @@ enum DebugScene: String, CaseIterable {
             ]
             store.sessions[tabId]?.items.append(contentsOf: visuals)
             store.sessions[tabId]?.rows?.append(contentsOf: visuals.map { .item(id: $0.id) })
+        case .subagentLoading:
+            store.sessions.mutate(tabId) { s in
+                for index in s.earlierSubagents.indices { (s.earlierSubagents[index].prompt, s.earlierSubagents[index].items) = (nil, nil) }
+            }
         case .threadHistoryError:
             store.sessions[tabId]?.historyError = "This thread is too large to load on this device."
         case .threadRefreshError:
             store.sessions[tabId]?.history = .stale
             store.sessions[tabId]?.historyError = "Comet could not read this thread from your Mac."
         case .home, .homeWorkspace, .homeWorkspaceSearch, .homeWorkspaceSearchEmpty, .ipadWorkspace, .ipadWorkspaceSearch, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .usage, .thread, .threadRich, .threadWorking, .threadPermission, .threadApproveSlide, .threadApproveArmed, .threadQuestion,
-             .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadRunning, .threadSelfStarted, .spaceRunning, .subagent, .subagentDone, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
+             .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadRunning, .threadSelfStarted, .spaceRunning, .subagent, .subagentDone, .subagentWaiting, .subagentWorktree, .subagentDeep, .subagentEarlier, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
              .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts, .spaceSheet, .spaceSheetEmpty,
              .review, .reviewLoading, .reviewEmpty, .reviewError, .ipadThread, .ipadNoThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSplit, .ipadResize, .ipadResizeSheet,
              .ipadSpace, .ipadSubagent, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadSpaceSwipe, .ipadNoThreadKeys,

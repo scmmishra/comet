@@ -216,6 +216,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
             s.items = Self.conversation(worstCase: worstCase, at: at)
             s.rows = Self.conversationRows
             s.subagents = Self.subagents(worstCase: worstCase, at: at)
+            s.earlierSubagents = Self.earlierSubagents(worstCase: worstCase, at: at)
             s.background = [
                 BackgroundCommand(id: "b1", label: pick("mise run dev", "mise run dev -- --scene thread --snap /tmp/comet-shots/thread.png --size 1280x820 --theme light"), startedAt: at - 250_000),
             ]
@@ -313,10 +314,15 @@ public enum DemoThread: String, Sendable, CaseIterable {
 
     public static let runningSubagent = "s1"
     public static let doneSubagent = "s3"
+    public static let waitingSubagent = "s5"
+    public static let deepSubagent = "s8"
+    public static let worktreeSubagent = "s9"
+    public static let earlierSubagent = "e1"
 
-    // Two running, one done and one failed, as in the mock's Space sheet.
+    // A tree five levels deep, with one that needs the user and one in a worktree, then one running, one done and one
+    // failed.
     static func subagents(worstCase: Bool, at: Double) -> [Subagent] {
-        func pick(_ normal: String, _ worst: String) -> String { worstCase ? worst : normal }
+        func pick<Value>(_ normal: Value, _ worst: Value) -> Value { worstCase ? worst : normal }
         let done = ToolResult(output: "", isError: false)
         return [
             Subagent(
@@ -331,6 +337,26 @@ public enum DemoThread: String, Sendable, CaseIterable {
                     .tool(id: "s1-r2", name: "Grep", summary: "swipeActions", file: nil, edits: nil, result: done, kind: "search", label: "Searched for swipeActions"),
                     .text(id: "s1-a1", text: "The swipe is on the row. One case is open: a row that closes while the swipe is in flight.", done: true, at: nil, interrupted: nil),
                     .tool(id: "s1-t1", name: "Bash", summary: "swift test --filter HomeTests", file: nil, edits: nil, result: nil, kind: "command", label: "Running swift test --filter HomeTests"),
+                ]
+            ),
+            Subagent(
+                id: "s5", parentId: "s1", description: pick("Check the docs for swipe actions", "Check the docs for swipeActions(edge:allowsFullSwipe:) and list every breaking change…"),
+                agent: "antigravity", model: "Gemini Neon", effort: "high", role: "research", status: "running",
+                asks: pick("Which one should I check?", "The docs have a page for iOS 18 and a page for iOS 26, and they disagree on what a full swipe does in a lazy stack. Which one should I check?"),
+                startedAt: at - 38_000, toolUses: 6, prompt: "Check the docs for swipe actions.",
+                items: [.tool(id: "s5-r1", name: "Read", summary: "swipe.md", file: nil, edits: nil, result: done, kind: "read", label: "Read swipe.md")]
+            ),
+            Subagent(id: "s6", parentId: "s5", description: "Read the release notes", agent: "codex", model: "GPT-6.3-Astra", effort: "low", status: "completed", startedAt: at - 30_000, endedAt: at - 21_000, summary: "Two entries mention swipe actions.", toolUses: 2, items: []),
+            Subagent(id: "s7", parentId: "s6", description: "Trace the gesture through the list", agent: pick("claude", "gemini-cli"), model: "Sonnet 5.6", status: "running", startedAt: at - 20_000, items: []),
+            Subagent(id: "s8", parentId: "s7", description: "Run the gesture tests", agent: "codex", model: "GPT-6-Sol", effort: "medium", role: "test", status: "running", startedAt: at - 9_000, summary: "Running the gesture tests", toolUses: 1, prompt: "Run the gesture tests.", items: []),
+            Subagent(
+                id: "s9", parentId: "s1", description: pick("Run the home tests on an iPad", "🦊 راجع اختبارات الشاشة الرئيسية 修复登录表单的重试错误并运行测试"), agent: "claude", model: "Sonnet 5.6", effort: "medium", role: "test",
+                dir: pick("/Users/shivam/work/desk-ipad", "/Users/shivam/work/desk/.comet/worktrees/run-the-home-tests-on-an-ipad-in-portrait-and-landscape-9f8e7d6c"),
+                branch: pick("ipad-tests", "comet/run-the-home-tests-on-an-ipad-in-portrait-9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f"),
+                status: "failed", startedAt: at - pick(52_000, 7_477_000), endedAt: at, toolUses: pick(2, 1_284), prompt: "Run the home tests on an iPad.",
+                items: [
+                    .tool(id: "s9-t1", name: "Bash", summary: "swift test", file: nil, edits: nil, result: done, kind: "command", label: "Ran swift test"),
+                    .error(id: "s9-e1", message: "Claude Code stopped with an API error: 529 Overloaded."),
                 ]
             ),
             Subagent(id: "s2", description: "Port the file icon mapping", agent: "codex", model: "gpt-5-codex", status: "running", startedAt: at - 48_000, toolUses: 2),
@@ -351,6 +377,19 @@ public enum DemoThread: String, Sendable, CaseIterable {
             ),
             Subagent(id: "s4", description: "Check the Catalyst build", agent: "claude", status: "failed", startedAt: at - 200_000, endedAt: at - 169_000),
         ]
+    }
+
+    // The newest first, as the core sends them.
+    static func earlierSubagents(worstCase: Bool, at: Double) -> [Subagent] {
+        let reply = ThreadItem.text(id: "e1-a1", text: "The header keeps its place in **every** scene.", done: true, at: nil, interrupted: nil)
+        let more = (0..<(worstCase ? 200 : 2)).map { i in
+            Subagent(id: "m\(i)", description: "Migrate screen \(i + 1)", agent: "codex", model: "GPT-6-Sol", status: "completed", startedAt: at - 9_000_000, endedAt: at - 8_900_000, items: [])
+        }
+        return [
+            Subagent(id: "e2", parentId: "e1", description: "Compare with the mock", agent: "antigravity", model: "Gemini Carbon", status: "completed", startedAt: at - 3_500_000, endedAt: at - 3_420_000, toolUses: 3, items: []),
+            Subagent(id: "e1", description: "Review the header", agent: "codex", model: "GPT-6-Sol", effort: "medium", role: "review", status: "completed", startedAt: at - 3_600_000, endedAt: at - 3_413_000, summary: "The header keeps its place.", toolUses: 12, prompt: "Review the header in every scene.", items: [reply]),
+            Subagent(id: "e3", description: "Compare with the old home", agent: "antigravity", status: "stopped", startedAt: at - 4_000_000, items: []),
+        ] + more
     }
 
     static func changesLong(worstCase: Bool, at: Double) -> [ThreadItem] {
