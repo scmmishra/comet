@@ -409,6 +409,22 @@ describe("Wire Protocol v2 black-box suite", () => {
     expect(await skillsOf(world.home)).toEqual([goal])
   }, 15_000)
 
+  test("Journey 7i: a dev server Antigravity leaves running is in the background list, also for a client that comes later, until it ends", async () => {
+    world = await startWireWorld()
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir, agent: "antigravity" })], active: "t1" })
+    await client.runTurn("t1", "[serve]")
+    const lists = (of: typeof client) => of.received.flatMap((m) => (m.type === "session.event" && m.event.kind === "background" ? [m.event.tasks] : []))
+    const server = [{ id: "server", label: "vite", startedAt: expect.any(Number), canStop: false }]
+    expect(lists(client)).toEqual([server])
+    const late = await world.connect()
+    await late.waitFor(() => lists(late).length > 0, 8000, "the list on the second client")
+    expect(lists(late)).toEqual([server])
+    await client.runTurn("t1", "Stop the server")
+    expect(lists(client)).toEqual([server, []])
+  }, 15_000)
+
   test("Journey 7h: each step of Antigravity's own subagent says how it ended, with its output, and only its own words show as messages", async () => {
     world = await startWireWorld()
     const client = await world.connect()

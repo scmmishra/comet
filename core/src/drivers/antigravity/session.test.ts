@@ -2270,6 +2270,42 @@ test("a session keeps agy while a command runs in the background, and waits 20 m
   })
 })
 
+const background = (run: ReturnType<typeof start>) => run.events.flatMap((event) => (event.kind === "background" ? [event.tasks.map((task) => task.id)] : []))
+
+test("the background list has a daemon from its start, and no command of the open turn", async () => {
+  await fakeTime(async () => {
+    const run = start({}, {}, undefined, antigravityBackground)
+    run.session.send("Start the server, then test it")
+    await land()
+    const startedAt = Date.now()
+    for (const update of [command("t1", "in_progress"), command("dev", "in_progress", true)]) run.agent().update(update)
+    await land()
+    jest.advanceTimersByTime(1_000)
+    for (const update of [command("dev-update", "in_progress", true), command("t1-update", "completed")]) run.agent().update(update)
+    await land()
+    expect(run.events.filter((event) => event.kind === "background")).toEqual([{ kind: "background", tasks: [{ id: "dev", label: "sleep 20 && echo DONE", startedAt, canStop: false }] }])
+    run.agent().endTurn()
+    await land()
+    run.agent().update(command("dev-update", "failed", true))
+    await land()
+    expect([run.session.busy, background(run)]).toEqual([false, [["dev"], []]])
+    run.session.close()
+  })
+})
+
+test("the background list gets a command that outlives its turn, but not a schedule, and empties when agy goes", async () => {
+  const schedule: SessionUpdate = { sessionUpdate: "tool_call", toolCallId: "wake", title: "Run schedule", kind: "other", status: "in_progress" }
+  await idleSession({ updates: [command("t1", "in_progress"), schedule] }, async (run) => {
+    expect([run.session.busy, background(run)]).toEqual([true, []])
+    run.session.steer!("What else?")
+    await land()
+    expect(background(run)).toEqual([["t1"]])
+    run.agent().die("crashed", 2)
+    await land()
+    expect(background(run)).toEqual([["t1"], []])
+  })
+})
+
 test("a session keeps agy when its turn gave up on a command that still runs", async () => {
   await idleSession({ updates: [command("t1", "in_progress")] }, async (run, isClosed) => {
     expect(run.session.busy).toBe(true)

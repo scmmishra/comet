@@ -1007,6 +1007,8 @@ pub struct BackgroundTask {
     pub id: String,
     pub label: String,
     pub started_at: f64,
+    #[serde(default)]
+    pub can_stop: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

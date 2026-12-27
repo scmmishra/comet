@@ -109,7 +109,7 @@ export const CORE_MESSAGES = [
   { type: "session.event", tabId: "tab-1", event: { kind: "status", busy: true } },
   { type: "session.event", tabId: "tab-1", event: { kind: "status", busy: false, canStop: true } },
   { type: "session.event", tabId: "tab-1", event: { kind: "init", model: "Opus 5.5" } },
-  { type: "session.event", tabId: "tab-1", event: { kind: "background", tasks: [{ id: "b1", label: "npm run dev", startedAt: 1_700_000_000_000 }] } },
+  { type: "session.event", tabId: "tab-1", event: { kind: "background", tasks: [{ id: "b1", label: "npm run dev", startedAt: 1_700_000_000_000 }, { id: "b2", label: "vite", startedAt: 1_700_000_000_000, canStop: false }] } },
   {
     type: "session.event",
     tabId: "tab-1",

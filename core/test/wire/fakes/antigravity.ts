@@ -24,6 +24,7 @@ interface AgySessionRecord {
   mcp?: McpTarget
   mode: string
   cancelPrompt?: () => void
+  server?: string
 }
 
 const OPTIONS = [
@@ -191,6 +192,10 @@ async function runPrompt(id: number | string, session: AgySessionRecord, rawText
   }
 
   if (directive.kind === "subagent") runSubagent(session)
+  // A dev server that outlives its turn, and ends with the next prompt.
+  if (session.server) notifyUpdate(session.id, { sessionUpdate: "tool_call_update", toolCallId: session.server, status: "completed" })
+  session.server = directive.kind === "serve" ? "server" : undefined
+  if (session.server) notifyUpdate(session.id, { sessionUpdate: "tool_call", toolCallId: session.server, title: "vite", kind: "execute", status: "in_progress", rawInput: { CommandLine: "vite", IsDaemon: true } })
   notifyUpdate(session.id, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "**Planning**" } })
   const prefix = parsed.hasContext ? "Context " : parsed.hasHandoff ? "Handoff " : ""
   const reply = `${prefix}Agy: ${parsed.userText}`

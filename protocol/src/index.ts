@@ -242,6 +242,8 @@ export interface BackgroundTask {
   readonly id: string
   readonly label: string
   readonly startedAt: number
+  /** False if its agent cannot end one command. Absent means that `tasks.stop` stops it. */
+  readonly canStop?: boolean
 }
 
 export interface Subagent {

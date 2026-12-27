@@ -13,6 +13,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Antigravity's skills now show where `agy` really takes them from. A project in a subfolder of a repo also shows the skills of the repo's root, and skills in `_agents` and `_agent` count too. Comet no longer lists skills that `agy` leaves out, such as those in `.gemini/skills`.
 - When you rewind or delete an Antigravity thread, Comet now also removes the conversations of the subagents and swarm workers it started.
 - The model picker now lists Antigravity's models before your first thread, also if you signed in from a terminal.
+- The Background card now lists the dev servers and other commands that Antigravity leaves running. It has no Stop button for them, since `agy` cannot stop one command.
 
 ## 0.8.0
 

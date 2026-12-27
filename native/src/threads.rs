@@ -758,7 +758,7 @@ mod tests {
     fn work(threads: &mut Threads) {
         let subagent = serde_json::from_value(serde_json::json!({ "id": "s", "description": "s", "agent": "codex", "status": "running", "startedAt": 1.0, "items": [] })).unwrap();
         threads.apply("t", ThreadEvent::Subagent { subagent });
-        threads.apply("t", ThreadEvent::Background { tasks: vec![crate::protocol::BackgroundTask { id: "b".into(), label: "npm test".into(), started_at: 1.0 }] });
+        threads.apply("t", ThreadEvent::Background { tasks: vec![crate::protocol::BackgroundTask { id: "b".into(), label: "npm test".into(), started_at: 1.0, can_stop: None }] });
     }
 
     fn works(threads: &Threads) -> [bool; 3] {

@@ -240,6 +240,12 @@ struct SubagentTests {
         #expect(!session.unread)
     }
 
+    @Test func `a background command can be stopped unless the core says it cannot`() throws {
+        let store = store()
+        try apply(store, #"{"kind": "background", "tasks": [{"id": "b1", "label": "npm run dev", "startedAt": 1}, {"id": "b2", "label": "vite", "startedAt": 1, "canStop": false}]}"#)
+        #expect(store.session(for: "t1").background.map(\.canStop) == [true, false])
+    }
+
     @Test func `stopping a background command sends its id with the tab`() throws {
         let store = store()
         store.stopBackgroundCommand(tabId: "t1", id: "b1")

@@ -1344,7 +1344,7 @@ mod tests {
             thread.busy = true;
             thread.stopping = Some(crate::threads::Stopping { since: 0.0, unresponsive: true, forcing: false });
             thread.retry = Some(crate::protocol::Retry { attempt: 1, max_retries: None, delay_ms: 0.0, error: "busy".into() });
-            thread.background = vec![crate::protocol::BackgroundTask { id: "bg".into(), label: "npm test".into(), started_at: 0.0 }];
+            thread.background = vec![crate::protocol::BackgroundTask { id: "bg".into(), label: "npm test".into(), started_at: 0.0, can_stop: None }];
             thread.subagents = vec![subagent.clone()];
             assert_eq!(thread.state(), Some(crate::threads::ThreadState::Waiting));
         }

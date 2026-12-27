@@ -1,4 +1,4 @@
-import { DEFAULT_MODEL, isCompactCommand, isSlashCommand, PERMISSION_MODES, PERMISSION_NAMES, type ContextReading, type ImageAttachment, type PermissionAnswer, type PermissionMode, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
+import { DEFAULT_MODEL, isCompactCommand, isSlashCommand, PERMISSION_MODES, PERMISSION_NAMES, type BackgroundTask, type ContextReading, type ImageAttachment, type PermissionAnswer, type PermissionMode, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import { IDLE_CLOSE_MS, NULL_PRESENTER, type CometToolPresenter, type DriverHost, type DriverSession, type DriverSessionConfig, type Emit, type McpEndpoint } from "../../engine/driver"
 import { RequestBroker, type OpenRequest } from "../../engine/requests"
 import { SteerBuffer } from "../../engine/steers"
@@ -6,7 +6,7 @@ import { Stop } from "../../engine/stopping"
 import { conversationLost, errorItem, resultId, selfStartedItem, userItem } from "../../engine/turn-items"
 import { RpcError } from "../../platform/json-rpc"
 import type { Process } from "../../platform/process"
-import { isRecord } from "../../platform/text"
+import { firstLine, isRecord } from "../../platform/text"
 import { AfterPrompt, HOLD_LIMIT_MS, isOutput, opensTurn, PromptSilence, REPLY_LIMIT_MS, type BackgroundWork, type SilenceWatch } from "./after-prompt"
 import { pendingReply, removeSessionFiles, TranscriptUsageReader } from "./brain"
 import { AntigravitySubagents, childrenAtWork, readChildrenAsync, readChildTranscriptAsync, startsChildren, type ChildSnapshot, type ChildTranscriptDelta, type ChildTranscriptState, type MaybePromise } from "./children"
@@ -40,9 +40,11 @@ const UNFINISHED_STOPS: Partial<Record<StopReason, string>> = {
   max_tokens: "The agent stopped because its reply reached the output token limit.",
   max_turn_requests: "The agent stopped because it reached its request limit for this turn.",
 }
-const runsOn = (call: ToolCall) => SCHEDULE_TITLES.has(call.title ?? "") || call.kind === "execute"
+const isSchedule = (call: ToolCall) => SCHEDULE_TITLES.has(call.title ?? "")
+const isDaemon = (call: ToolCall) => call.kind === "execute" && isRecord(call.rawInput) && call.rawInput.IsDaemon === true
+const runsOn = (call: ToolCall) => isSchedule(call) || call.kind === "execute"
 export const antigravityBackground: BackgroundWork = {
-  outlivesPrompt: (call) => runsOn(call) && !(call.kind === "execute" && isRecord(call.rawInput) && call.rawInput.IsDaemon === true),
+  outlivesPrompt: (call) => runsOn(call) && !isDaemon(call),
   runsOn,
   endsReply: (update) => update.sessionUpdate === "usage_update",
   pendingReply, startsChildren, childrenAtWork,
@@ -72,6 +74,8 @@ interface Turn {
   compactionCheck?: CompactionCheck; compactionId?: string; compactionPreTokens?: number; acpCompaction: boolean; producedOutput: boolean
   exitWait?: ReturnType<typeof setTimeout>
 }
+/** `listed` says that the Background card has it. A schedule has no task, so the card never does. */
+interface RunningCommand { readonly task?: BackgroundTask; listed: boolean }
 interface AcpRequest extends OpenRequest<unknown> {
   readonly permit?: (a: PermissionAnswer) => PermissionResponse; readonly reply?: (a: Readonly<Record<string, string>> | undefined) => unknown; readonly cancelled: unknown
 }
@@ -86,7 +90,7 @@ export class AntigravitySession implements DriverSession {
   private turn?: Turn; private nextCheck?: PromptCheck; private commands?: ReadonlySet<string>; private defaultModel?: string
   private instruct: boolean; private metaInstructed = false; private signInProblem?: string; private exitReason?: string; private closed = false; private contextGen = 0
   private applying?: Promise<void>; private applyDirty = false
-  private readonly commandsRunning = new Set<string>(); private readonly claims = new Map<string, number>(); private idleTimer?: ReturnType<typeof setTimeout>
+  private readonly commandsRunning = new Map<string, RunningCommand>(); private readonly claims = new Map<string, number>(); private idleTimer?: ReturnType<typeof setTimeout>
   private transcriptUsage?: { readonly sessionId: string; readonly reader: TranscriptUsageReader }
 
   constructor(private readonly dir: string, private readonly emit: Emit, private readonly options: DriverSessionConfig, private readonly hooks: AntigravityHooks, presenter: CometToolPresenter = NULL_PRESENTER) {
@@ -155,13 +159,28 @@ export class AntigravitySession implements DriverSession {
   }
   // A turn may end while a command it started still runs, and the thread then may show the command as failed.
   private noteCommand(call: ToolCall) {
-    if (call.status === "completed" || call.status === "failed") this.commandsRunning.delete(call.toolCallId)
-    else if (call.status === "in_progress" && this.hooks.background?.runsOn?.(call)) this.commandsRunning.add(call.toolCallId)
+    const id = call.toolCallId, known = this.commandsRunning.get(id)
+    if (call.status === "completed" || call.status === "failed") { this.commandsRunning.delete(id); if (known?.listed) this.emitBackground() }
+    else if (call.status === "in_progress" && this.hooks.background?.runsOn?.(call)) {
+      // agy has no call that ends one command.
+      const task = isSchedule(call) ? undefined : { id, label: firstLine(this.hooks.tools.command(call) ?? call.title ?? "Command"), startedAt: known?.task?.startedAt ?? Date.now(), canStop: false }
+      const command = { ...(task ? { task } : {}), listed: known?.listed ?? false }
+      this.commandsRunning.set(id, command)
+      if (isDaemon(call)) this.list([command])
+    }
   }
+  private list(commands: Iterable<RunningCommand>) {
+    const added = [...commands].filter((c) => c.task && !c.listed)
+    for (const command of added) command.listed = true
+    if (added.length) this.emitBackground()
+  }
+  private emitBackground() { this.emit({ kind: "background", tasks: [...this.commandsRunning.values()].flatMap(({ task, listed }) => (task && listed ? [task] : [])) }) }
   /** Lets the process go. What ends it from here on is no news. */
   private release() {
     if (this.process && this.sessionId) this.hooks.exiting?.(this.sessionId, this.process.exited)
-    this.process = this.live = this.starting = this.commands = undefined; this.metaInstructed = false; this.commandsRunning.clear()
+    this.process = this.live = this.starting = this.commands = undefined; this.metaInstructed = false
+    const listed = [...this.commandsRunning.values()].some((command) => command.listed)
+    this.commandsRunning.clear(); if (listed) this.emitBackground()
   }
 
   private emitItem(item: ThreadItem) { this.emit({ kind: "item", item }) }
@@ -468,6 +487,7 @@ export class AntigravitySession implements DriverSession {
     if (result) this.emitItem({ type: "result", id: resultId(turn.id), durationMs: now - turn.start, isError: result.isError, ...(result.stopped ? { stopped: true } : {}) })
     this.clearTurn()
     this.mapper.clearClosed()
+    this.list(this.commandsRunning.values())
     if (turn.after) this.nextCheck = this.live ? this.hooks.watchPrompt?.(this.live.sessionId) : undefined
     this.emit({ kind: "status", busy: false }); this.waitIdle()
   }

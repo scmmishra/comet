@@ -124,11 +124,22 @@ public struct BackgroundCommand: Sendable, Equatable, Identifiable, Decodable {
     public let id: String
     public let label: String
     public let startedAt: Double
+    public let canStop: Bool
 
-    public init(id: String, label: String, startedAt: Double) {
+    public init(id: String, label: String, startedAt: Double, canStop: Bool = true) {
         self.id = id
         self.label = label
         self.startedAt = startedAt
+        self.canStop = canStop
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, label, startedAt, canStop }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decode(String.self, forKey: .id), label: try c.decode(String.self, forKey: .label),
+            startedAt: try c.decode(Double.self, forKey: .startedAt), canStop: try c.decodeIfPresent(Bool.self, forKey: .canStop) ?? true)
     }
 
     public func elapsed(now: Date) -> String {
