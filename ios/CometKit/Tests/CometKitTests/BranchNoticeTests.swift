@@ -81,10 +81,20 @@ struct BranchNoticeTests {
         #expect(notice(store) != nil, "another change of branch shows again")
     }
 
-    @Test func `a clean checkout restores at once and waits for the Space`() throws {
+    // The answer to the read that a tap on Restore makes, of a folder with that many changed files.
+    private func answer(_ store: CometStore, files: Int?) throws {
+        var read = try #require(try sent(store).last)
+        #expect(read.removeValue(forKey: "reqId") != nil && read == ["type": "project.get", "project": desk, "part": "space"])
+        #expect(notice(store)?.restoring == true)
+        store.sentForTesting = []
+        space(store, on: "main", changes: files.map { SpaceChanges(files: $0, additions: 0, deletions: 0) })
+    }
+
+    @Test func `a clean checkout restores once the Space read again is clean too, and waits for the next one`() throws {
         let store = try store(draft: "Go on")
-        #expect(store.restoreBranch(tabId: "t1") == nil)
-        #expect(try sent(store) == [restore])
+        store.restoreBranch(tabId: "t1")
+        try answer(store, files: 0)
+        #expect(try sent(store) == [restore] && notice(store)?.question == nil)
         #expect(notice(store)?.restoring == true)
         store.handleIncoming(.error(message: "Something else failed", detail: nil, reqId: nil))
         #expect(notice(store)?.restoring == true, "the restore still runs")
@@ -100,11 +110,38 @@ struct BranchNoticeTests {
     ] as [(SpaceChanges?, String)])
     func `changed files, and files Git could not count, ask first`(changes: SpaceChanges?, message: String) throws {
         let store = try store(changes: changes, draft: "Go on")
-        #expect(store.restoreBranch(tabId: "t1") == message)
+        store.restoreBranch(tabId: "t1")
+        #expect(notice(store)?.question == message)
         #expect(try sent(store).isEmpty, "nothing goes before the user confirms")
         #expect(notice(store)?.restoring == false)
-        #expect(store.restoreBranch(tabId: "t1", confirmed: true) == nil)
+        store.dropBranchQuestion(tabId: "t1")
+        #expect(notice(store)?.question == nil)
+        store.restoreBranch(tabId: "t1", confirmed: true)
         #expect(try sent(store) == [restore])
+    }
+
+    @Test(arguments: [2, nil]) func `files that changed since the phone read the Space ask first`(files: Int?) throws {
+        let store = try store(draft: "Go on")
+        store.restoreBranch(tabId: "t1")
+        try answer(store, files: files)
+        #expect(try sent(store).isEmpty)
+        #expect(notice(store)?.question != nil && notice(store)?.restoring == false)
+        store.handleIncoming(.projectSpace(project: desk, space: Space(name: "desk", root: desk, branch: "other", upstream: nil, changes: nil, pr: nil)))
+        #expect(notice(store)?.question == nil, "the question was about another change of branch")
+    }
+
+    @Test func `a check that is refused or cut off switches nothing later`() throws {
+        let store = try store(draft: "Go on")
+        store.restoreBranch(tabId: "t1")
+        store.handleIncoming(.error(message: "The folder is gone.", detail: nil, reqId: try sent(store).last?["reqId"]))
+        #expect(notice(store)?.restoring == false && store.notice?.message == "The folder is gone.")
+        store.restoreBranch(tabId: "t1")
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        connect(store)
+        ran(store, on: "login")
+        store.sentForTesting = []
+        space(store, on: "main", changes: SpaceChanges(files: 0, additions: 0, deletions: 0))
+        #expect(try sent(store).isEmpty && notice(store)?.restoring == false)
     }
 
     @Test func `a restore that never left does not wait for an answer`() throws {
@@ -165,7 +202,8 @@ struct BranchNoticeTests {
         store.enableDemoMode()
         let tab = try #require(store.tabs.first { $0.id == "rails" })
         store.drafts[tab.id] = ComposerDraft(text: "Go on")
-        #expect(store.restoreBranch(tabId: tab.id) != nil, "the demo's folder has changed files")
+        store.restoreBranch(tabId: tab.id)
+        #expect(store.branchNotice(for: tab)?.question != nil, "the demo's folder has changed files")
         store.restoreBranch(tabId: tab.id, confirmed: true)
         #expect(store.spaces[tab.project]?.branch == "main")
         #expect(store.branchNotice(for: tab) == nil)

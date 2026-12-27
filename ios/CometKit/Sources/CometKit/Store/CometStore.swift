@@ -390,6 +390,8 @@ public final class CometStore {
     // By tab.
     public internal(set) var worktreeRemovals: [String: WorktreeRemoval] = [:]
     var shownTerminal: TerminalScreen?
+    // The terminals a typed line is on its way to.
+    var terminalsTyping: Set<String> = []
     public let sessions = Sessions()
     public let finder: ThreadFinder
     public let plugins = PluginStore()
@@ -2253,6 +2255,7 @@ public final class CometStore {
                 // Git makes no worktree of a folder that is no repo.
                 if newThread?.project == project { newThread?.newWorktree = false }
             }
+            answerBranchCheck(project)
 
         case .projectSkills(let project, let skills):
             projectSkills[project] = skills
@@ -2450,6 +2453,7 @@ public final class CometStore {
             if let reqId, failIconSearch(reqId: reqId, message: message) { break }
             if let reqId, settleList(reqId: reqId, message: message, detail: detail) { break }
             if let reqId { endWorktreeRemoval(reqId: reqId) }
+            if let reqId { branchNotices.endCheck(reqId: reqId) }
             if let reqId, failTerminal(reqId: reqId, message: message) { break }
             // The core holds no such part of the thread any more, so the phone stops asking and keeps what it has.
             if let reqId, let tabId = sessions.id(where: { $0.olderRequest?.reqId == reqId }) {
@@ -2613,6 +2617,7 @@ public final class CometStore {
             clearSettingsLists()
             loseCommandChanges()
             worktreeRemovals = [:]
+            branchNotices.checking = [:]
             shownTerminal?.reqId = nil
         case .pairingPending, .message, .unreadable: break
         }
@@ -2816,15 +2821,16 @@ public final class CometStore {
         }
     }
 
-    func sendBytes(_ bytes: Data) -> Bool {
+    // True once the socket took them. One that died unnoticed still reads as connected.
+    func sendBytes(_ bytes: Data) async -> Bool {
         guard connectionState.isConnected else { return false }
         if sentBytesForTesting != nil {
-            sentBytesForTesting?.append(bytes)
-            return true
+            await Task.yield()
+            defer { failNextSendForTesting = false }
+            if !failNextSendForTesting { sentBytesForTesting?.append(bytes) }
+            return !failNextSendForTesting
         }
-        guard let transport else { return false }
-        Task { await transport.send(bytes) }
-        return true
+        return await transport?.send(bytes) ?? false
     }
 
     private func resetRuntimeState() {

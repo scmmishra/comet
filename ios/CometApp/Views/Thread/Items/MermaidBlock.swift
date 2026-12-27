@@ -27,7 +27,9 @@ struct MermaidBlock: View {
         let drawing = MermaidDrawings.shared.drawing(for: key) ?? drawn
         Group {
             if case .failed = drawing {
+                // The find knows a diagram only as a picture, so it counts no match in the source.
                 CodeBlock(language: "mermaid", code: source)
+                    .environment(\.findMarks, FindMarks())
             } else {
                 EdgeBlock {
                     CodeBlockHeader(label: "diagram", copying: source)

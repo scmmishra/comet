@@ -232,8 +232,8 @@ struct ThreadView: View {
         .environment(\.skillNames, Set(tab.map { store.skills(project: $0.project, agent: $0.agent).map(\.name) } ?? []))
         .scrollPosition($position)
         .onChange(of: finder.map { _ in store.sessions.version(tabId) }, initial: true) { finder?.search() }
-        .onChange(of: finder?.shows) { _, shows in
-            guard shows != nil else { return }
+        .onChange(of: finder?.shown) { _, shown in
+            guard shown != nil else { return }
             pinned = false
             scrollToFound()
         }

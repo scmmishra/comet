@@ -78,7 +78,7 @@ private extension ThreadItem {
         switch self {
         case .user(_, let text, _, _, _, _, _), .taskReport(_, let text), .notice(_, let text, _, _), .error(_, let text): [([], text)]
         case .selfStarted(_, let text, _): [([], text.oneLine)]
-        case .text(_, let text, _, _, _): MarkdownBlocks.parse(text).shownTexts
+        case .text(_, let text, _, _, _): MarkdownBlocks.reply(text).shownTexts
         case .thinking, .tool: [([], stepLabel)]
         case .visual(_, let title, let parts):
             (title.map { [([], $0)] } ?? []) + parts.enumerated().flatMap { index, part in part.shownTexts.map { ([index] + $0.place, $0.text) } }
@@ -89,7 +89,7 @@ private extension ThreadItem {
 
 private extension VisualPart {
     var shownTexts: [(place: ThreadFind.Place, text: String)] {
-        if case .markdown(let text) = self { MarkdownBlocks.parse(text).shownTexts } else { [] }
+        if case .markdown(let text) = self { MarkdownBlocks.reply(text).shownTexts } else { [] }
     }
 }
 

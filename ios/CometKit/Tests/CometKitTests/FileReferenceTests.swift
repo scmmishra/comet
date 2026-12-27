@@ -85,7 +85,7 @@ struct FileReferenceTests {
     }
 
     @Test func `inline code that names a file is a link with the file's name, in text, lists and tables`() throws {
-        let blocks = MarkdownBlocks.parse("""
+        let blocks = MarkdownBlocks.reply("""
         See `src/login.ts:12`, **`docs/a.md`** and `parse`, or [`src/kept.ts`](https://x.dev).
 
         - In `pkg/__init__.py`
@@ -97,7 +97,7 @@ struct FileReferenceTests {
         ```
         `src/a.ts`
         ```
-        """, linkingFiles: true)
+        """)
         guard case .paragraph(let paragraph) = blocks[0], case .list(let items) = blocks[1], case .table(_, let rows) = blocks[2] else { Issue.record("other blocks"); return }
         #expect(String(paragraph.characters) == "See login.ts · L12, a.md and parse, or src/kept.ts.")
         #expect(links(paragraph) == ["login.ts · L12": "comet-file:src/login.ts:12", "a.md": "comet-file:docs/a.md", "src/kept.ts": "https://x.dev"])

@@ -46,6 +46,8 @@ public final class ThreadFinder {
     public private(set) var at: Int?
     // Counts each time the thread has to scroll to the current match.
     public private(set) var shows = 0
+    // `shows` while the search is at a match, so a bar that only opened moves nothing.
+    public var shown: Int? { at == nil ? nil : shows }
     // Counts each time the bar has to take the keyboard.
     public private(set) var asks = 0
 

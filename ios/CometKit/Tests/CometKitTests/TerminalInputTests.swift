@@ -23,21 +23,36 @@ struct TerminalInputTests {
         #expect(TerminalInput.frame(id: String(repeating: "a", count: 256), Data([3])) == nil)
     }
 
-    @Test func `a line goes with Return, an empty one is Return alone, and Control-C is its own byte`() {
+    @Test func `a line goes with Return, an empty one is Return alone, and Control-C is its own byte`() async {
         let store = store()
-        #expect(store.typeInTerminal("s1", line: "git status"))
-        #expect(store.typeInTerminal("s1", line: ""))
-        store.interruptTerminal("s1")
+        #expect(await store.typeInTerminal("s1", line: "git status"))
+        #expect(await store.typeInTerminal("s1", line: ""))
+        await store.interruptTerminal("s1")
         #expect(store.sentBytesForTesting?.count == 3)
         #expect(store.sentBytesForTesting == [Data("git status\r".utf8), Data("\r".utf8), Data([3])].compactMap { TerminalInput.frame(id: "s1", $0) })
         #expect(store.sentForTesting == [], "typing opens nothing")
     }
 
-    @Test func `a line with no connection stays with the user`() {
+    @Test func `a line with no connection stays with the user`() async {
         let store = store()
         store.handleConnectionEvent(.reconnecting(reason: "Lost"))
-        #expect(!store.typeInTerminal("s1", line: "rm -rf build"))
+        #expect(await !store.typeInTerminal("s1", line: "rm -rf build"))
         #expect(store.sentBytesForTesting == [])
         #expect(store.notice?.message == CometStore.unreachable)
+    }
+
+    @Test func `a line that a dead socket did not take stays with the user`() async {
+        let store = store()
+        store.failNextSendForTesting = true
+        #expect(await !store.typeInTerminal("s1", line: "ls"))
+        #expect(store.connectionState.isConnected && store.notice?.message == CometStore.unreachable)
+        #expect(await store.typeInTerminal("s1", line: "ls"))
+    }
+
+    @Test func `a second line does not go while the first is on its way`() async {
+        let store = store()
+        async let first = store.typeInTerminal("s1", line: "ls"), second = store.typeInTerminal("s1", line: "ls"), other = store.typeInTerminal("s2", line: "ls")
+        #expect(await [first, second, other] == [true, false, true])
+        #expect(store.sentBytesForTesting?.count == 2 && store.notice == nil)
     }
 }

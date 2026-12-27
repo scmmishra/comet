@@ -50,8 +50,10 @@ public enum MarkdownBlocks {
         case image(MarkdownImageRef)
     }
 
-    // `linkingFiles` is for a reply of an agent, which names the files of its project.
-    public static func parse(_ markdown: String, linkingFiles: Bool = false) -> [MarkdownBlock] {
+    // An agent's reply names the files of its project. The thread draws these blocks, and its find searches them.
+    public static func reply(_ markdown: String) -> [MarkdownBlock] { parse(markdown).map(linkingFiles) }
+
+    public static func parse(_ markdown: String) -> [MarkdownBlock] {
         let options = AttributedString.MarkdownParsingOptions(allowsExtendedAttributes: false, interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
         guard let document = try? AttributedString(markdown: markingEmptyAlts(in: markdown), options: options) else {
             return [.paragraph(AttributedString(markdown))]
@@ -65,8 +67,7 @@ public enum MarkdownBlocks {
                 groups.append((outer, [(intent, range)]))
             }
         }
-        let blocks = groups.flatMap { outer, runs in blocks(outer?.kind, runs: runs, in: document) }
-        return linkingFiles ? blocks.map(self.linkingFiles) : blocks
+        return groups.flatMap { outer, runs in blocks(outer?.kind, runs: runs, in: document) }
     }
 
     private static func blocks(_ kind: PresentationIntent.Kind?, runs: [(PresentationIntent?, Range<AttributedString.Index>)], in document: AttributedString) -> [MarkdownBlock] {
@@ -336,7 +337,7 @@ public final class ParsedMarkdown {
 
     public func blocks(id: String, text: String) -> [MarkdownBlock] {
         if let kept = parsed[id], kept.text == text { return kept.blocks }
-        let blocks = MarkdownBlocks.parse(text, linkingFiles: true)
+        let blocks = MarkdownBlocks.reply(text)
         if parsed.updateValue((text, blocks), forKey: id) == nil { order.append(id) }
         if order.count > Self.kept { parsed[order.removeFirst()] = nil }
         return blocks

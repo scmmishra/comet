@@ -6,7 +6,6 @@ struct BranchNoticeRow: View {
     let store: CometStore
     let tabId: String
     let notice: BranchNotice
-    @State private var question: String?
 
     private var canRestore: Bool { notice.canRestore && store.canSend }
 
@@ -25,7 +24,7 @@ struct BranchNoticeRow: View {
             }
             .lineLimit(2)
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button(notice.restoring ? "Restoring…" : "Restore") { question = store.restoreBranch(tabId: tabId) }
+            Button(notice.restoring ? "Restoring…" : "Restore") { store.restoreBranch(tabId: tabId) }
                 .cometFont(13.5, weight: .semibold)
                 .foregroundStyle(canRestore ? CometTheme.accent : CometTheme.fg3)
                 .buttonStyle(.plain)
@@ -48,7 +47,7 @@ struct BranchNoticeRow: View {
         .padding(.vertical, 8)
         .cometGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .onChange(of: notice.change, initial: true) { _, change in store.keepBranchNotice(tabId: tabId, change) }
-        .alert("Switch to \(notice.change.thread)?", isPresented: Binding { question != nil } set: { if !$0 { question = nil } }, presenting: question) { _ in
+        .alert("Switch to \(notice.change.thread)?", isPresented: Binding { notice.question != nil } set: { if !$0 { store.dropBranchQuestion(tabId: tabId) } }, presenting: notice.question) { _ in
             Button("Cancel", role: .cancel) {}
             Button("Switch Branch") { store.restoreBranch(tabId: tabId, confirmed: true) }
         } message: { Text($0) }

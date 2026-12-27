@@ -15,14 +15,19 @@ enum TerminalInput {
 }
 
 extension CometStore {
-    // False when the line did not go, so the field keeps it.
-    public func typeInTerminal(_ id: String, line: String) -> Bool { press(line + TerminalInput.enter, in: id) }
+    // True once the line left, so the field keeps one that did not. A second line waits for the first, or a line the
+    // field still holds could go twice.
+    public func typeInTerminal(_ id: String, line: String) async -> Bool {
+        guard terminalsTyping.insert(id).inserted else { return false }
+        defer { terminalsTyping.remove(id) }
+        return await press(line + TerminalInput.enter, in: id)
+    }
 
-    public func interruptTerminal(_ id: String) { _ = press(TerminalInput.interrupt, in: id) }
+    public func interruptTerminal(_ id: String) async { _ = await press(TerminalInput.interrupt, in: id) }
 
-    private func press(_ keys: String, in id: String) -> Bool {
+    private func press(_ keys: String, in id: String) async -> Bool {
         guard !isDemoChange, let frame = TerminalInput.frame(id: id, Data(keys.utf8)) else { return false }
-        if sendBytes(frame) { return true }
+        if await sendBytes(frame) { return true }
         report(Self.unreachable)
         return false
     }

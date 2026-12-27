@@ -57,6 +57,30 @@ struct ThreadFindTests {
         #expect(found("needle", [reply("a", text)]).map { $0.place + [$0.nth] } == [[0, 0], [1, 0], [2, 1, 0], [3, 0, 0, 0], [3, 1, 1, 0], [3, 1, 1, 1], [4, 0]])
     }
 
+    @Test func `a file that inline code names is found by the label it shows`() {
+        let items: [ThreadItem] = [reply("a", "See `lib/util.ts:42` in lib."), .visual(id: "v", title: nil, parts: [.markdown("`lib/util.ts`")])]
+        #expect(found("lib", items).map { [$0.item, "\($0.nth)"] } == [["a", "0"]])
+        #expect(found("util", items).map(\.item) == ["a", "v"])
+        #expect(found("L42", items).map(\.item) == ["a"])
+    }
+
+    @Test func `a bar that opens, or finds nothing, moves the thread nowhere`() async {
+        let (_, finder) = finder([user("a", "needle")])
+        #expect(finder.shown == nil)
+        finder.query = "thread"
+        await finder.settle()
+        #expect(finder.shown == nil)
+        finder.query = "needle"
+        await finder.settle()
+        let shown = finder.shown
+        #expect(shown != nil)
+        finder.step(forward: true)
+        #expect(finder.shown != shown, "a step to the same match scrolls back to it")
+        finder.close()
+        finder.open("t")
+        #expect(finder.shown == nil)
+    }
+
     @Test(arguments: [
         ("pear", ["u"]), ("LYCHEE", ["self"]), ("quince", ["report"]), ("guava", ["notice"]), ("papaya", ["error"]), ("apples", ["thought"]), ("orange", ["read"]),
         ("harvest", ["visual"]), ("raisin", ["visual"]), ("cafe", ["u"]), ("peel", []), ("why", []), ("again", []), ("", []), ("  ", []),

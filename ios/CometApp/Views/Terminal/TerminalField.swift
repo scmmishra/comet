@@ -22,7 +22,7 @@ struct TerminalField: View {
                     send()
                     focused = true
                 }
-            Button("⌃C") { store.interruptTerminal(terminalId) }
+            Button("⌃C") { Task { await store.interruptTerminal(terminalId) } }
                 .cometFont(15, weight: .semibold)
                 .foregroundStyle(CometTheme.fg)
                 .buttonStyle(.plain)
@@ -42,6 +42,11 @@ struct TerminalField: View {
     }
 
     private func send() {
-        if store.typeInTerminal(terminalId, line: line) { line = "" }
+        let sent = line
+        Task {
+            guard await store.typeInTerminal(terminalId, line: sent) else { return }
+            // The user may have typed on meanwhile.
+            if line.hasPrefix(sent) { line.removeFirst(sent.count) }
+        }
     }
 }
