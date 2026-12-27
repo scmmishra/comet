@@ -7,7 +7,7 @@ import { conversationLost, errorItem, resultId, selfStartedItem, userItem } from
 import { RpcError } from "../../platform/json-rpc"
 import type { Process } from "../../platform/process"
 import { isRecord } from "../../platform/text"
-import { AfterPrompt, isOutput, opensTurn, PromptSilence, type BackgroundWork, type SilenceWatch } from "./after-prompt"
+import { AfterPrompt, HOLD_LIMIT_MS, isOutput, opensTurn, PromptSilence, REPLY_LIMIT_MS, type BackgroundWork, type SilenceWatch } from "./after-prompt"
 import { pendingReply, TranscriptUsageReader } from "./brain"
 import { AntigravitySubagents, childrenAtWork, readChildrenAsync, readChildTranscriptAsync, startsChildren, type ChildSnapshot, type ChildTranscriptDelta, type ChildTranscriptState, type MaybePromise } from "./children"
 import { removeSessionFiles } from "./home"
@@ -87,7 +87,7 @@ export class AntigravitySession implements DriverSession {
   private turn?: Turn; private nextCheck?: PromptCheck; private commands?: ReadonlySet<string>; private defaultModel?: string
   private instruct: boolean; private metaInstructed = false; private signInProblem?: string; private exitReason?: string; private closed = false; private contextGen = 0
   private applying?: Promise<void>; private applyDirty = false
-  private readonly commandsRunning = new Set<string>(); private idleTimer?: ReturnType<typeof setTimeout>
+  private readonly commandsRunning = new Set<string>(); private readonly claims = new Map<string, number>(); private idleTimer?: ReturnType<typeof setTimeout>
   private transcriptUsage?: { readonly sessionId: string; readonly reader: TranscriptUsageReader }
 
   constructor(private readonly dir: string, private readonly emit: Emit, private readonly options: DriverSessionConfig, private readonly hooks: AntigravityHooks, presenter: CometToolPresenter = NULL_PRESENTER) {
@@ -131,16 +131,27 @@ export class AntigravitySession implements DriverSession {
   }
 
   private get idle() { return !!this.live && !this.turn && !this.subagents.running }
-  private waitIdle() { clearTimeout(this.idleTimer); if (this.idle) this.idleTimer = setTimeout(() => { if (this.idle) void this.closeIdle(this.live!) }, IDLE_CLOSE_MS) }
+  private waitIdle() { this.claims.clear(); this.countIdle() }
+  private countIdle() { clearTimeout(this.idleTimer); if (this.idle) this.idleTimer = setTimeout(() => { if (this.idle) void this.closeIdle(this.live!) }, IDLE_CLOSE_MS) }
   private async closeIdle(live: Live) {
-    if (await this.worksOn(live).catch(() => true)) return this.waitIdle()
+    if (await this.worksOn(live).catch(() => true)) return this.countIdle()
     if (this.live !== live || !this.idle) return
-    this.release(); live.connection.close()
+    this.release(); live.connection.close(); this.subagents.stopRunning()
   }
-  // What agy still has to do with no turn open.
+  // agy's files can go on saying that it works, so a claim of theirs holds agy no longer than it would hold a turn.
+  // It counts the checks and not the clock, which runs on while the Mac sleeps.
+  private claimed(claim: "reply" | "children", says: boolean, limitMs: number) {
+    if (!says) { this.claims.delete(claim); return false }
+    const heldMs = this.claims.get(claim) ?? 0
+    this.claims.set(claim, heldMs + IDLE_CLOSE_MS)
+    return heldMs < limitMs
+  }
+  // What agy still has to do with no turn open. A command that Comet saw start holds agy until it ends.
   private async worksOn({ sessionId }: Live) {
     const { background } = this.hooks
-    return this.commandsRunning.size > 0 || !!background?.pendingReply?.(sessionId) || !!background?.childrenAtWork?.(sessionId) || (await this.subagents.worked())
+    const replyDue = this.claimed("reply", !!background?.pendingReply?.(sessionId), REPLY_LIMIT_MS)
+    const childrenWork = this.claimed("children", this.subagents.commandsRun || !!background?.childrenAtWork?.(sessionId), HOLD_LIMIT_MS)
+    return this.commandsRunning.size > 0 || replyDue || childrenWork || (await this.subagents.worked())
   }
   // A turn may end while a command it started still runs, and the thread then may show the command as failed.
   private noteCommand(call: ToolCall) {

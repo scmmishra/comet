@@ -393,11 +393,12 @@ export class AntigravitySubagents {
     if (ends) this.tracker.end(snap.id, snap.status, snap.endedAt ?? now, { ...(snap.summary !== undefined ? { summary: snap.summary } : {}) })
   }
 
-  private get commandsRun() { return [...this.transcripts.values()].some((s) => s.running.length > 0) }
-  /** Whether a subagent still runs a command, or wrote anything since the last look. One that reported goes on when its command ends. */
+  /** Whether a transcript says that a command still runs. */
+  get commandsRun() { return [...this.transcripts.values()].some((s) => s.running.length > 0) }
+  /** Whether a subagent wrote anything since the last look. One that reported goes on when its command ends. */
   async worked(): Promise<boolean> {
     // The poll reads these transcripts now.
-    if (this.syncing || this.commandsRun) return true
+    if (this.syncing) return true
     let worked = false
     for (const [id, state] of this.transcripts) {
       const { items } = await this.readTranscriptFn(id, state)

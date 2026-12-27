@@ -179,14 +179,14 @@ test("follows a command that a subagent left running after it reported, until it
   h.subagents.sync("root-1", 200)
   const labels = () => h.byId(childId)?.items.flatMap((item) => (item.type === "tool" ? [item.label] : []))
   expect(labels()).toEqual(["Stopped vite"])
-  expect(await h.subagents.worked()).toBe(true)
+  expect(h.subagents.commandsRun).toBe(true)
   ended = true
   await until(() => labels()?.length === 2)
   expect(labels()).toEqual(["Stopped vite", "Ran vite"])
   const settled = reads
   await Bun.sleep(25)
   expect(reads).toBe(settled)
-  expect(await h.subagents.worked()).toBe(false)
+  expect([h.subagents.commandsRun, await h.subagents.worked()]).toEqual([false, false])
 })
 
 test("consumes pending launch metadata when tool_call_update delivers conversationId so sibling children stay isolated", () => {

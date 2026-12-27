@@ -2259,7 +2259,7 @@ test("a message starts the 20 minutes again, and a turn that runs keeps agy howe
 test("a session keeps agy while a command runs in the background, and waits 20 minutes again once it ends", async () => {
   await idleSession({ updates: [command("t1", "in_progress", true)] }, async (run, isClosed) => {
     expect(run.session.busy).toBe(false)
-    await wait(3 * IDLE_MS)
+    for (let i = 0; i < 6; i++) await wait(IDLE_MS)
     expect(isClosed()).toBe(false)
     run.agent().update(command("t1-update", "completed", true))
     await land()
@@ -2314,6 +2314,55 @@ test("a session keeps agy while a command of a subagent that reported still runs
     expect(run.events).toContainEqual(expect.objectContaining({ kind: "subagent.items", id: CHILD, items: [expect.objectContaining({ id: "late" })] }))
     await wait(IDLE_MS)
     expect(isClosed()).toBe(true)
+  })
+})
+
+test("a session closes agy when its files say for longer than a turn would wait that a reply is due or a subagent works", async () => {
+  for (const [due, works, looks] of [[true, false, 1], [false, true, 2], [true, true, 2]] as const) {
+    let idle = false
+    await idleSession({ background: { pendingReply: () => idle && due, childrenAtWork: () => idle && works } }, async (_run, isClosed) => {
+      idle = true
+      for (let i = 0; i < looks; i++) await wait(IDLE_MS)
+      expect(isClosed()).toBe(false)
+      await wait(IDLE_MS)
+      expect(isClosed()).toBe(true)
+    })
+  }
+})
+
+test("a new turn starts the wait for a reply again", async () => {
+  let due = false
+  await idleSession({ background: { pendingReply: () => due } }, async (run, isClosed) => {
+    due = true
+    await wait(IDLE_MS)
+    run.agent().update(text("The reply"))
+    await land()
+    run.agent().update(USAGE)
+    await wait(SETTLE_MS + REPLY_LIMIT_MS)
+    await wait(SETTLE_MS)
+    expect(run.session.busy).toBe(false)
+    await wait(IDLE_MS)
+    expect(isClosed()).toBe(false)
+    await wait(IDLE_MS)
+    expect(isClosed()).toBe(true)
+  })
+})
+
+test("a session closes agy when a subagent's transcript never says that a command ended, and shows the command as stopped", async () => {
+  const hooks: Partial<AntigravityHooks> = {
+    readChildren: () => [{ id: CHILD, description: "Auditor", status: "completed" }],
+    readChildTranscript: (_id, state) => {
+      if (!state.seq++) state.running.push({ id: "dev", name: "run_command", args: { CommandLine: "vite" }, task: "t1", startedAt: Date.now() })
+      return { items: [] }
+    },
+  }
+  await idleSession({ updates: [CHILD_CALL], hooks }, async (run, isClosed) => {
+    await wait(IDLE_MS)
+    await wait(IDLE_MS)
+    expect(isClosed()).toBe(false)
+    await wait(IDLE_MS)
+    expect(isClosed()).toBe(true)
+    expect(run.events).toContainEqual(expect.objectContaining({ kind: "subagent.items", id: CHILD, items: [expect.objectContaining({ id: "dev", label: "Stopped vite" })] }))
   })
 })
 
