@@ -45,6 +45,7 @@ struct HomeView: View {
         #if DEBUG
         _swipedRow = State(initialValue: DebugScene.current?.swipedThreadId)
         _pageQuery = State(initialValue: DebugScene.current?.pageQuery)
+        _collapsed = State(initialValue: DebugScene.current?.collapsedProjects(in: store) ?? [])
         #endif
     }
 
@@ -313,20 +314,21 @@ struct HomeView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(store.groupedProjectPaths, id: \.self) { project in
+                    let isCollapsed = store.isCollapsed(project, in: collapsed)
                     ProjectHeader(
                         name: Self.projectName(project),
-                        collapsed: collapsed.contains(project),
+                        collapsed: isCollapsed,
                         setups: store.plugins.contributions[project]?.setups ?? [],
                         onNewThread: { startNewThread(in: project) },
                         onPastThreads: { nav.pastThreads = project },
                         onOpenSetup: { openSetup(project: project, setup: $0) },
-                        onToggleCollapse: { toggleCollapse(project) },
+                        onToggleCollapse: store.hasSearchQuery ? nil : { toggleCollapse(project) },
                         onCloseAll: { closingProject = project }
                     )
                     .padding(.leading, 8)
                     .padding(.top, 14)
                     .padding(.bottom, 4)
-                    if !collapsed.contains(project) {
+                    if !isCollapsed {
                         card(store.tabs(inProject: project))
                     }
                 }
@@ -566,7 +568,7 @@ struct HomeView: View {
     // Past threads join the search once there is a query. A filter shows only threads that run or wait, and a past
     // thread does neither.
     private var pastSearch: PastThreadSearch? {
-        guard store.filterMode == .all, !store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard store.filterMode == .all, store.hasSearchQuery else { return nil }
         return store.searchPastThreads(store.searchQuery)
     }
 

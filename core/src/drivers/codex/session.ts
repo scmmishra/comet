@@ -20,13 +20,14 @@ import { revert } from "./threads"
 
 // Codex retries without limit while it waits for the network, and may never resume.
 const RETRY_STALL_MS = 10 * 60_000, CAPACITY_RETRIES = 5
+const UNUSED_COMPACT_TEXT = "Codex takes no text with /compact, so it did not use this:"
 const MODEL_OUTPUT = new Set(["item/started", "item/agentMessage/delta", "turn/plan/updated"])
 const THREAD_CONFIG = { mcp_optional_startup_grace_ms: 10_000, "features.concurrent_reasoning_summaries": true }
 
 type TurnPhase = "preparing" | "starting" | "running" | "backoff"
 
 function createTurn(message: string, text: string, images: readonly ImageAttachment[]) {
-  const compacts = !images.length && isCompactCommand(text, true), gate = Promise.withResolvers<string | undefined>()
+  const compacts = !images.length && isCompactCommand(text), gate = Promise.withResolvers<string | undefined>()
   let stall: ReturnType<typeof setTimeout> | undefined
   const turn = {
     message, text, images, compacts,
@@ -242,7 +243,11 @@ export class CodexSession implements DriverSession, ThreadOwner {
   }
   private run(message: string, text: string, images: readonly ImageAttachment[]) {
     const turn = (this.turn = createTurn(message, text, images))
-    this.emit({ kind: "status", busy: true }); this.begin(turn, this.inputFor(text, images), message)
+    this.emit({ kind: "status", busy: true })
+    // The thread drops the command's row once the compaction shows, so the note keeps the text.
+    const unused = turn.compacts && text.replace(/^\s*\S+/, "").trim()
+    if (unused) this.warn(`${message}:compact`, `${UNUSED_COMPACT_TEXT}\n${unused}`)
+    this.begin(turn, this.inputFor(text, images), message)
     return turn
   }
   private async inputFor(text: string, images: readonly ImageAttachment[]): Promise<object[]> {

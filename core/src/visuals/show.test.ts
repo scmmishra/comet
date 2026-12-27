@@ -47,6 +47,8 @@ test("tells the model what is wrong with input it cannot draw", () => {
   expect(wrong([{ type: "chart", form: "bar", labels: ["a"], series: [{ name: "Calls", values: [null] }] }])).toBe("Calls's values are numbers.")
   const labels = Array.from({ length: 201 }, (_, index) => `d${index}`)
   expect(wrong([{ type: "chart", form: "bar", labels, series: [{ name: "Calls", values: labels.map(() => 1) }] }])).toStartWith("A chart holds at most 400 labels and values together.")
+  const long = Array.from({ length: 200 }, (_, i) => `core/test/invariants/handoff-visuals-${i}.ts`)
+  expect(wrong([{ type: "chart", form: "bar", labels: long, series: [{ name: "Calls", values: long.map(() => 1) }] }])).toMatch(/^A chart holds at most 8000 characters as Mermaid source, and this one has \d+\. Shorten its labels/)
   expect(wrong([{ type: "actions", options: [] }])).toBe("Actions need at least one option.")
   expect(wrong([{ type: "actions", options: ["x".repeat(81)] }])).toBe("Option 1 has 81 characters. An option fits a button: at most 80, in a few words.")
 })

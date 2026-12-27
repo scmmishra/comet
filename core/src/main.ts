@@ -1,10 +1,9 @@
 import type { CoreReady } from "@comet/protocol"
-import { version } from "../package.json"
 import { bundledCommand, linkCommand } from "./platform/command-line-tool"
 import { errorMessage } from "./platform/errors"
 import { takeLoginEnvironment } from "./platform/login-environment"
 import { CoreAlreadyRunningError, defaultSocketPath, prepareSocketPath, socketPathFromArgs, writeCoreMeta } from "./platform/socket"
-import { startCore, type CoreServer } from "./server"
+import { CORE_VERSION, startCore, type CoreServer } from "./server"
 
 process.on("unhandledRejection", (reason) => {
   console.error(`Unhandled rejection in Comet core: ${errorMessage(reason)}`)
@@ -39,7 +38,7 @@ const remote = remoteBind?.length ? { bindAddresses: remoteBind } : undefined
 
 const startedAt = Date.now()
 core = startCore({ unix: socket, onShutdown: () => shutdown(0), ...(remote ? { remote } : {}) })
-writeCoreMeta(socket, { pid: process.pid, socket, version, startedAt })
+writeCoreMeta(socket, { pid: process.pid, socket, version: CORE_VERSION, startedAt })
 process.on("SIGTERM", () => shutdown(0))
 process.on("SIGINT", () => shutdown(0))
 console.log(JSON.stringify({ socket, pid: process.pid } satisfies CoreReady))

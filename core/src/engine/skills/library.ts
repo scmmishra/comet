@@ -38,10 +38,10 @@ export async function linkSkill(name: string, source: string, agent: AgentId, cl
 export const removeSkills = async (names: readonly string[], cli: SkillsCli = skillsCli) => { await cli(["remove", ...names, "-g", "-y"]); return `Removed ${skillsNamed(names)}.` }
 export const updateSkills = async (source: string | undefined, cli: SkillsCli = skillsCli) => { await cli(["update", "-g", "-y", ...(source ? ["--source", source] : [])]); return source ? `Updated the skills from ${source}.` : "Updated the skills." }
 
-// The CLI ignores `owner/repo@skill`, so Comet passes the skill as `--skill`. A `git@host:` URL has its @ before any slash.
+// The CLI splits a skill off only the short form, `owner/repo@skill`, so Comet passes it as `--skill`. An @ before the last slash is part of the address, and one right after it starts a folder's name.
 export function splitSkill(source: string): { readonly from: string; readonly skill?: string } {
-  const at = source.lastIndexOf("@"), slash = source.indexOf("/")
-  return slash < 0 || at < slash || at === source.length - 1 ? { from: source } : { from: source.slice(0, at), skill: source.slice(at + 1) }
+  const at = source.lastIndexOf("@"), slash = source.lastIndexOf("/")
+  return slash < 0 || at <= slash + 1 || at === source.length - 1 ? { from: source } : { from: source.slice(0, at), skill: source.slice(at + 1) }
 }
 
 async function skillsCli(args: readonly string[]): Promise<string> {

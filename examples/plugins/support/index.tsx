@@ -4,7 +4,7 @@ import { createStore } from "solid-js/store"
 
 /**
  * A support inbox, as a Comet plugin, on made-up conversations. It calls no service. The inbox sidebar
- * lists open conversations. Picking one opens it as a panel in the view pane and opens the Claude
+ * lists open conversations. Picking one opens it as a panel in the view pane and opens the
  * thread kept for it. Turn it on for a project in `~/.comet/plugins.json`.
  */
 

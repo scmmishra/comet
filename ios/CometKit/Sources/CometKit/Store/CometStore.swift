@@ -618,6 +618,13 @@ public final class CometStore {
         filteredTabs.filter { $0.project == project && !plugins.isWorkspace($0.id) }
     }
 
+    public var hasSearchQuery: Bool { !ThreadMatch.normalized(searchQuery).isEmpty }
+
+    // A search shows every match, so it opens the projects the user collapsed until it ends.
+    public func isCollapsed(_ project: String, in collapsed: Set<String>) -> Bool {
+        !hasSearchQuery && collapsed.contains(project)
+    }
+
     // The threads in the order the list shows them, workspaces first and then by project, as ⌘1 to ⌘9 count them.
     public var listedTabs: [TabInfo] {
         workspaceTabs + groupedProjectPaths.flatMap(tabs(inProject:))

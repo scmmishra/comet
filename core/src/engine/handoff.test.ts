@@ -43,6 +43,18 @@ test("keeps a command's last output and cuts the rest", () => {
   expect(prompt.length).toBeLessThan(output.length)
 })
 
+test("writes a visual as text, and cuts a long part after a whole word", () => {
+  const visual: ThreadItem = { type: "visual", id: "v1", title: "Late replies", parts: [{ type: "markdown", text: "| Inbox | Late |\n| :-- | --: |\n| Sales | 41 |" }, { type: "actions", options: ["Fix it", "Leave it"] }] }
+  expect(transcriptEntry(visual)).toEqual({ text: "[Visual]\nLate replies\n| Inbox | Late |\n| :-- | --: |\n| Sales | 41 |\nButtons:\n- Fix it\n- Leave it", conversation: true, kind: "other" })
+
+  const rows = Array.from({ length: 900 }, (_, i) => `| row ${i} | 12345 |`).join("\n"), { text } = transcriptEntry({ type: "visual", id: "v2", parts: [{ type: "markdown", text: rows }, { type: "actions", options: ["Next"] }] })!
+  const kept = text.slice("[Visual]\n".length, text.indexOf("\n[cut]"))
+  expect(kept.length).toBeGreaterThan(5_000)
+  expect(rows).toStartWith(kept)
+  expect(rows[kept.length]).toMatch(/\s/)
+  expect(text).toEndWith("\n[cut]\nButtons:\n- Next")
+})
+
 test("cuts a long thread to the budget, keeping the first and the latest turns and whole items", () => {
   const long = "x".repeat(5_000)
   const items: ThreadItem[] = [user("u-first", "The first ask"), ...Array.from({ length: 40 }, (_, index) => [user(`u${index}`, `Ask ${index} ${long}`), reply(`x${index}`, `Answer ${index} ${long}`)]).flat(), user("u-last", "The last ask"), reply("x-last", "The last answer")]

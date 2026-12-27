@@ -360,6 +360,12 @@ async function runTurn(thread: FakeThreadRecord, params: Record<string, unknown>
       return
     }
 
+    if (directive.kind === "read-prompt") {
+      emitReply(rawText)
+      emitCompletedTurn(thread, turnId, items, startedAt, "completed")
+      return
+    }
+
     if (directive.kind === "delay") {
       await Bun.sleep(directive.ms)
       emitReply(`Reply: ${directive.text}`)
@@ -523,6 +529,17 @@ async function handleRequest(id: number | string, method: string, params: Record
         },
       })
       void runTurn(thread, params)
+      return
+    }
+    case "thread/compact/start": {
+      const thread = state.threads[String(params.threadId)]
+      if (!thread) return sendError(id, -32600, `no rollout found for thread id ${String(params.threadId)}`)
+      const turnId = nextId("turn"), startedAt = Math.floor(Date.now() / 1000), item = { type: "contextCompaction", id: nextId("c") }
+      sendResult(id, {})
+      notify("turn/started", { threadId: thread.id, turn: { id: turnId, items: [], itemsView: "notLoaded", status: "inProgress", error: null, startedAt, completedAt: null, durationMs: null } })
+      notify("item/started", { threadId: thread.id, turnId, item })
+      notify("item/completed", { threadId: thread.id, turnId, item })
+      emitCompletedTurn(thread, turnId, [item], startedAt, "completed")
       return
     }
     case "turn/steer": {

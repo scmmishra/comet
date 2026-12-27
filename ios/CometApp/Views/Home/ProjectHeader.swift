@@ -8,7 +8,7 @@ struct ProjectHeader: View {
     let onNewThread: () -> Void
     let onPastThreads: () -> Void
     let onOpenSetup: (PluginEntry) -> Void
-    let onToggleCollapse: () -> Void
+    let onToggleCollapse: (() -> Void)?
     let onCloseAll: () -> Void
 
     var body: some View {
@@ -34,7 +34,9 @@ struct ProjectHeader: View {
                         }
                     }
                 }
-                Button(collapsed ? "Expand" : "Collapse", systemImage: collapsed ? "chevron.down" : "chevron.up", action: onToggleCollapse)
+                if let onToggleCollapse {
+                    Button(collapsed ? "Expand" : "Collapse", systemImage: collapsed ? "chevron.down" : "chevron.up", action: onToggleCollapse)
+                }
                 Divider()
                 Button("Close All Threads", systemImage: "xmark", role: .destructive, action: onCloseAll)
             } label: {

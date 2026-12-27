@@ -15,8 +15,7 @@ const REQUEST_MAX: usize = 8 * 1024;
 const POLL: Duration = Duration::from_millis(50);
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const NOT_FOUND: &[u8] = b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot found";
-const SIGNED_IN: &str = "Signed in. You can close this window and return to Comet.";
-const FAILED: &str = "Sign-in failed. You can close this window and return to Comet.";
+const PAGE: &str = "You can close this window and return to Comet.";
 
 pub struct Listener {
     pub redirect_uri: String,
@@ -48,12 +47,6 @@ pub struct CallbackParams {
     pub error: Option<String>,
 }
 
-impl CallbackParams {
-    fn signed_in(&self) -> bool {
-        self.code.is_some() && self.error.is_none()
-    }
-}
-
 pub fn listen(name: String, core: Core, timeout: Duration) -> Result<Listener, String> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
@@ -77,37 +70,31 @@ fn serve(listener: &TcpListener, name: &str, core: &Core, stop: &AtomicBool, tim
         match listener.accept() {
             Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(POLL),
             Err(_) => return,
-            Ok((stream, _)) => {
-                if answer(stream, name, core, stop) {
-                    return;
-                }
-            }
+            Ok((stream, _)) => answer(stream, name, core, stop),
         }
     }
 }
 
-// True once the callback came, so the listener stops. Any other request gets a 404, since the
-// browser may ask for a favicon first.
-fn answer(mut stream: TcpStream, name: &str, core: &Core, stop: &AtomicBool) -> bool {
+// Only the core knows whether a callback is the real answer, so the listener stays open until the
+// core's listing says the sign-in ended, and the page names no outcome. Comet shows it.
+fn answer(mut stream: TcpStream, name: &str, core: &Core, stop: &AtomicBool) {
     // BSD sockets take non-blocking mode from the listener that accepted them.
     if stream.set_nonblocking(false).and_then(|()| stream.set_read_timeout(Some(READ_TIMEOUT))).is_err() {
-        return false;
+        return;
     }
     let request = read_head(&mut stream);
     let Some(params) = request.lines().next().and_then(parse_callback) else {
         let _ = stream.write_all(NOT_FOUND);
-        return false;
+        return;
     };
     if stop.load(Ordering::Relaxed) {
-        return true;
+        return;
     }
-    let words = if params.signed_in() { SIGNED_IN } else { FAILED };
     let CallbackParams { state, code, error } = params;
     core.send(&ClientMessage::McpServerSignInComplete { name: name.to_owned(), state, code, error });
-    let body = format!("<!doctype html><meta charset=\"utf-8\"><title>Comet</title><p style=\"font-family: -apple-system, sans-serif\">{words}</p>");
+    let body = format!("<!doctype html><meta charset=\"utf-8\"><title>Comet</title><p style=\"font-family: -apple-system, sans-serif\">{PAGE}</p>");
     let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
     let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body.as_bytes()));
-    true
 }
 
 fn read_head(stream: &mut TcpStream) -> String {
@@ -196,21 +183,28 @@ mod tests {
         assert!(missing.starts_with("HTTP/1.1 404 Not Found"), "{missing}");
         assert!(core.sent().is_empty());
         let done = request(&at, "GET /callback?code=c-123&state=st-9 HTTP/1.1\r\nHost: localhost\r\n\r\n");
-        assert!(done.starts_with("HTTP/1.1 200 OK") && done.contains("Signed in."), "{done}");
+        assert!(done.starts_with("HTTP/1.1 200 OK") && done.contains(PAGE), "{done}");
         assert_eq!(core.sent(), vec![json!({ "type": "mcp.server.signInComplete", "name": "linear", "state": "st-9", "code": "c-123" })]);
-        let closed = (0..40).any(|_| {
-            std::thread::sleep(POLL);
-            TcpStream::connect(&at).is_err()
-        });
-        assert!(closed, "the listener stops after the callback");
     }
 
     #[test]
-    fn a_refused_sign_in_shows_the_failure_page() {
+    fn a_stray_callback_leaves_the_listener_open_for_the_real_answer() {
+        let core = Core::default();
+        let listener = listen("linear".into(), core.clone(), Duration::from_secs(5)).unwrap();
+        let at = address(&listener);
+        for state in ["forged", "real"] {
+            request(&at, &format!("GET /callback?code=c-{state}&state={state} HTTP/1.1\r\n\r\n"));
+            assert_eq!(core.sent(), vec![json!({ "type": "mcp.server.signInComplete", "name": "linear", "state": state, "code": format!("c-{state}") })]);
+        }
+        assert!(!listener.is_done());
+    }
+
+    #[test]
+    fn a_refused_sign_in_reaches_the_core_with_its_error() {
         let core = Core::default();
         let listener = listen("linear".into(), core.clone(), Duration::from_secs(5)).unwrap();
         let done = request(&address(&listener), "GET /callback?error=access_denied&state=s HTTP/1.1\r\n\r\n");
-        assert!(done.contains("Sign-in failed."), "{done}");
+        assert!(done.contains(PAGE), "{done}");
         assert_eq!(core.sent(), vec![json!({ "type": "mcp.server.signInComplete", "name": "linear", "state": "s", "error": "access_denied" })]);
     }
 

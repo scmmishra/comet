@@ -92,7 +92,7 @@ function open(state: object) {
   const shown: [string, string | undefined][] = []
   const agents = new Agents(
     () => {},
-    { compactIdle: () => false },
+    { coreVersion: "0.0.0", compactIdle: () => false },
     { claude: fakeAgent("claude").make, codex: fakeAgent("codex").make, antigravity: fakeAgent("antigravity").make },
     { store: openDb() },
   )
@@ -413,7 +413,7 @@ function openWithAgents(state: object, hooks: Pick<DesktopHooks, "onActiveTurnsC
   const ended: [string, string, string][] = []
   const closed: string[] = []
   let shownChanges = 0
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, codex: codex.make }, { store: openDb() })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { claude: claude.make, codex: codex.make }, { store: openDb() })
   const window = trackWindow({
     broadcast: (message) => sent.push(message),
     agents,
@@ -901,7 +901,7 @@ function openWithLiveRewind(state: object) {
   }
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify(state))
   const sent: CoreMessage[] = []
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: make }, { store: openDb() })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { claude: make }, { store: openDb() })
   const hooks = { tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} }
   const window = trackWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), ...hooks })
   return { window, sent, fake }
@@ -1222,7 +1222,7 @@ function openInRepo(threads: { id: string; title: string; updatedAt: number }[] 
   const tabIn = (dir: string): TabInfo => ({ ...tab("a", dir), agent: id })
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tabIn(repo.dir)], threads: {}, recent: [] }))
   const sent: CoreMessage[] = []
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { [id]: agent.make }, { store: openDb() })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { [id]: agent.make }, { store: openDb() })
   const tools = new ToolSessions(() => "http://127.0.0.1:0/mcp")
   const window = trackWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools, tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   const moved = () => sent.find((message): message is Extract<CoreMessage, { type: "tab.moved" }> => message.type === "tab.moved")
@@ -1336,7 +1336,7 @@ test("gives Comet's move tool only to an agent whose threads can move, and its s
   expect(agent.sessions[0]!.options.onMoved).toBeUndefined()
 
   const drawing = fakeAgent("claude")
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: (host: DriverHost): Driver => ({ ...drawing.make(host), drawsVisuals: true }) }, { store: openDb() })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { claude: (host: DriverHost): Driver => ({ ...drawing.make(host), drawsVisuals: true }) }, { store: openDb() })
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a", tempFolder("draws"))], threads: {}, recent: [] }))
   const other = trackWindow({ broadcast: () => {}, agents, delegations: new Delegations(agents), tools, tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   await send(other, "a", "Hi")
@@ -1371,7 +1371,7 @@ test("finds a changed file for a project in a folder of its repo, which Review l
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a", project)], threads: {}, recent: [] }))
   const sent: CoreMessage[] = []
   const agent = fakeAgent("claude")
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: agent.make }, { store: openDb() })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { claude: agent.make }, { store: openDb() })
   const sessions = new ToolSessions(() => "http://127.0.0.1:0/mcp")
   const window = trackWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: sessions, tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   await send(window, "a", "Show me the diff")
@@ -1410,7 +1410,7 @@ test("refuses a rewind to the message whose turn moved the thread, or to one bef
 test("refuses to restore the files of a thread whose agent can rewind but not restore them", async () => {
   const agent = fakeAgent("claude", ["rewind"])
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a", tempFolder("rewind"))], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] }))
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: agent.make }, { store: openDb() })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { claude: agent.make }, { store: openDb() })
   const window = trackWindow({ broadcast: () => {}, agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   await expect(ask(window, { type: "thread.rewind", tabId: "a", messageId: "u1", restoreFiles: true })).rejects.toThrow("Fake claude cannot restore the files a thread changed.")
   expect(agent.calls).toEqual([])
@@ -1440,7 +1440,7 @@ test("lists the threads of the agents that answer when another agent cannot list
     return { ...agent, threads: { ...agent.threads, list: async () => Promise.reject(new Error("no store")) } }
   }
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a", project)], threads: {}, recent: [] }))
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, codex: broken }, { store: openDb() })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { claude: claude.make, codex: broken }, { store: openDb() })
   const window = trackWindow({ broadcast: () => {}, agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   expect(await window.threads.list(project)).toEqual([{ id: "c1", title: "Older", updatedAt: 1, agent: "claude", project }])
 })
@@ -1824,7 +1824,7 @@ async function openDelegating(threads: object = {}, features: AgentFeature[] = [
   const [claude, codex] = [fakeAgent("claude", features, [], false, { escapesMidPromptSlashCommands: inert }), fakeAgent("codex")]
   const project = tempFolder("delegate")
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a", project)], threads, recent: [] }))
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, codex: codex.make }, { store: openDb() })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { claude: claude.make, codex: codex.make }, { store: openDb() })
   agents.send(() => {})
   await until(() => agents.info("codex")?.state === "ready")
   const tools = new ToolSessions(() => "http://127.0.0.1:0/mcp")
@@ -3222,7 +3222,7 @@ test("a running session that cannot take its tab's new settings says why", async
   }
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a", project)], threads: {}, recent: [] }))
   const sent: CoreMessage[] = []
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: make }, { store: openDb() })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { claude: make }, { store: openDb() })
   const window = trackWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   await send(window, "a", "Go")
   await saveTabs(window, [{ ...tab("a", project), model: "new" }], "a")
@@ -3560,7 +3560,7 @@ function openWithCodex(state: object) {
   const fake = fakeAgent("codex", ["steer"])
   const app = new AppServer(server.launch)
   const codex = (host: DriverHost): Driver => ({ ...fake.make(host), threads: codexThreads(app), open: (dir, emit, options) => new CodexSession(dir, emit, options, app, new ModelCatalog(app)) })
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { codex }, { store: openDb() })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { codex }, { store: openDb() })
   const hooks = { tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} }
   const window = trackWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), ...hooks })
   const end = (status: string) => server.notify("turn/completed", { threadId: "thread-1", turn: { ...turn, status } })
@@ -3713,7 +3713,7 @@ function openHandingBack(state: object) {
   }
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify(state))
   const sent: CoreMessage[] = []
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: make, codex: fakeAgent("codex").make }, { store: openDb() })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { claude: make, codex: fakeAgent("codex").make }, { store: openDb() })
   const window = trackWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   const unsent = () => sent.flatMap((message) => (message.type === "session.unsent" ? [message] : []))
   return { window, agent, unread, sent, unsent }
@@ -3933,7 +3933,7 @@ test("injects the gateway tools, sends a /skill message as typed for the agent t
   const sent: CoreMessage[] = []
   const claude = fakeAgent("claude", ["steer"])
   const codex = fakeAgent("codex", ["steer"])
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, codex: codex.make }, { store: openDb() })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { claude: claude.make, codex: codex.make }, { store: openDb() })
   const sessions = new ToolSessions(() => "http://127.0.0.1:0/mcp")
   const mcpGateway = new McpGateway({ autoImport: false })
   try {
@@ -3996,7 +3996,7 @@ test("serves mirrored live sessions from LoopStore without calling driver thread
     }
   }
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [codexTab("a", project)], threads: {}, recent: [] }))
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { codex: make }, { store: openDb() })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { codex: make }, { store: openDb() })
   const window = trackWindow({ broadcast: () => {}, agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
 
   await send(window, "a", "First question")
@@ -4034,7 +4034,7 @@ test("imports external thread once via agent.threads.history then serves subsequ
     }
   }
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a", project)], threads: { a: { sessionId: "ext-1", agent: "claude" } }, recent: [] }))
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: make }, { store: openDb() })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { claude: make }, { store: openDb() })
   const window = trackWindow({ broadcast: () => {}, agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
 
   const first = await shown(window, "a")
@@ -4150,7 +4150,7 @@ function openWithMirrorAgents(state?: object, offsets: { readonly sessionOffset?
   const sent: CoreMessage[] = []
   const stale: string[] = []
   const store = openDb()
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { antigravity: antigravity.make, codex: codex.make, claude: claude.make }, { store })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { antigravity: antigravity.make, codex: codex.make, claude: claude.make }, { store })
   const window = trackWindow({
     broadcast: (message) => sent.push(message),
     agents,
@@ -4515,7 +4515,7 @@ test("notifies projectClosed only when the last tab in a project closes or moves
   const [projA, projB, projC] = [tempFolder("proj-a"), tempFolder("proj-b"), tempFolder("proj-c")]
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a1", projA), tab("a2", projA), tab("b1", projB)], threads: {}, recent: [] }))
   const closedProjects: string[] = []
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: fakeAgent("claude").make }, { store: openDb() })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { claude: fakeAgent("claude").make }, { store: openDb() })
   const window = trackWindow({
     broadcast: () => {},
     agents,
@@ -4544,7 +4544,7 @@ test("notifies projectClosed when the last tab moves into a new worktree", async
   const repo = gitRepo({ "a.txt": "one\n" })
   const closedProjects: string[] = []
   const claude = fakeAgent("claude")
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make }, { store: openDb() })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { claude: claude.make }, { store: openDb() })
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a1", repo.dir)], threads: {}, recent: [] }))
   const window = trackWindow({
     broadcast: () => {},
@@ -4568,7 +4568,7 @@ test("defers projectClosed while a plugin session no tab shows is busy and relea
   const [projA, projB] = [tempFolder("park-a"), tempFolder("park-b")]
   const closedProjects: string[] = []
   const claude = fakeAgent("claude")
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make }, { store: openDb() })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { claude: claude.make }, { store: openDb() })
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a1", projA), tab("b1", projB)], threads: {}, recent: [] }))
   const window = trackWindow({
     broadcast: () => {},
@@ -4613,7 +4613,7 @@ test("worktree.remove closes the plugin sessions no tab shows in that worktree b
   repo.git("worktree", "add", "-q", "-b", "side", side)
   const closedProjects: string[] = []
   const claude = fakeAgent("claude")
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make }, { store: openDb() })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { claude: claude.make }, { store: openDb() })
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a1", repo.dir), tab("w1", side)], threads: {}, recent: [] }))
   const window = trackWindow({
     broadcast: () => {},
@@ -4673,7 +4673,7 @@ test("defers synchronous callbacks fired during agent.open() until live session 
       }
     },
   })
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: eagerMake }, { store: openDb() })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { claude: eagerMake }, { store: openDb() })
   const window = trackWindow({
     broadcast: (m) => void sent.push(m),
     agents,

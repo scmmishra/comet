@@ -19,6 +19,7 @@ pub struct Keyboard {
     typed: Option<Instant>,
     let_go: bool,
     asked: bool,
+    answers_with: Option<Mods>,
 }
 
 impl Comet {
@@ -76,6 +77,19 @@ impl Comet {
         self.workspace.active.clone().filter(|_| free && matches!(self.status, CoreState::Ready | CoreState::Reconnecting { .. }))
     }
 
+    /// What to hold for a number to pick an answer: Control while a text field takes the plain number, else nothing.
+    fn answers_with(&self, tx: &Tx) -> Option<Mods> {
+        let heard = match tx.focused() {
+            Some(key) => tx.focus_within("ground") && terminal_view::id(key).is_none(),
+            None => self.hears_stray_keys(tx).is_some(),
+        };
+        heard.then(|| Mods { ctrl: tx.text_focused(), ..Mods::default() })
+    }
+
+    pub fn answer_keys(&self, number: String) -> Option<Vec<String>> {
+        self.keyboard.answers_with.map(|mods| mods.ctrl.then(|| "⌃".to_owned()).into_iter().chain([number]).collect())
+    }
+
     fn take_up_field(&mut self, tab: &str, tx: &mut Tx) -> &mut TextEdit {
         tx.focus(COMPOSER, false);
         let field = self.field_mut(tab);
@@ -93,6 +107,14 @@ pub fn on_key(s: &mut Comet, event: &KeyEvent, tx: &mut Tx) -> bool {
         s.open_thread_find(tx);
         return true;
     }
+    // Some keyboards, such as the French one, type a number with Shift.
+    if let Key::Text(number) = &event.key
+        && s.answers_with(tx) == Some(Mods { shift: false, ..event.mods })
+        && !tx.key_repeat()
+        && s.pick_number(number)
+    {
+        return true;
+    }
     if cmd || ctrl || logo {
         return false;
     }
@@ -100,7 +122,8 @@ pub fn on_key(s: &mut Comet, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Escape if s.workspace.settings_page.is_some() => s.close_settings(),
         _ if tx.focused().is_some() => return false,
         Key::Escape => return s.workspace.active.clone().is_some_and(|tab| s.escape(&tab, tx.key_repeat())),
-        Key::Text(words) if !words.chars().any(char::is_control) => {
+        // A key that types gives the composer the keyboard, so one still held here picked an answer.
+        Key::Text(words) if !tx.key_repeat() && !words.chars().any(char::is_control) => {
             let Some(tab) = s.hears_stray_keys(tx) else { return false };
             s.take_up_field(&tab, tx).insert(words);
         }
@@ -119,6 +142,11 @@ pub fn on_paste(s: &mut Comet, content: &ClipboardContent, tx: &mut Tx) {
 
 pub fn returning(el: El) -> El {
     el.focus_return(COMPOSER)
+}
+
+pub fn answers_poll(s: &mut Comet, tx: &Tx) -> bool {
+    let now = s.answers_with(tx);
+    std::mem::replace(&mut s.keyboard.answers_with, now) != now
 }
 
 pub fn poll(s: &mut Comet, tx: &mut Tx) {

@@ -36,7 +36,7 @@ function open(state: object) {
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify(state))
   const claude = fakeAgent("claude", ["steer", "rewind", "fork"]), codex = fakeAgent("codex")
   const store = new LoopStore(loopDbPath()); stores.push(store)
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, codex: codex.make, antigravity: fakeAgent("antigravity").make }, { store })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { claude: claude.make, codex: codex.make, antigravity: fakeAgent("antigravity").make }, { store })
   const rows = new Map<Send, ThreadRows>()
   const window = openDesktop({
     broadcast: () => {}, terminals: new Terminals({ output: () => {}, exit: () => {} }), agents, loopStore: store,

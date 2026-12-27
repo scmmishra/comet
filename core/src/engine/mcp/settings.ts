@@ -2,7 +2,7 @@ import type { CoreMessage, McpServerForm, McpServerListing } from "@comet/protoc
 import { spawn } from "../../platform/environment"
 import { errorMessage } from "../../platform/errors"
 import { firstLine } from "../../platform/text"
-import { signIn, signOut } from "./auth"
+import { signIn, signOut, takeAnswer } from "./auth"
 import { enableUserMcpServer, isHttpServer, loadMcpConfig, removeUserMcpServer, saveUserMcpServer, targetOf, type McpServerEntry } from "./config"
 import { entryOf, formOf } from "./form"
 import type { McpGateway } from "./gateway"
@@ -104,14 +104,9 @@ export function mcpSettings(gateway: McpGateway, broadcast: Send, options: McpSe
       finally { if (waiting.get(name) === wait) waiting.delete(name) }
       await publish(); await check(name)
     },
-    // A wrong state leaves the sign-in waiting, so a stale or forged answer cannot end it.
     completeSignIn: (name: string, state: string, code?: string, error?: string) => {
       const wait = waiting.get(name)
-      if (!wait?.code) return
-      if (wait.state === undefined || wait.state !== state) throw new Error("The sign-in answer did not match Comet's request.")
-      if (error) wait.code.reject(new Error(error))
-      else if (code) wait.code.resolve(code)
-      else wait.code.reject(new Error("The sign-in answer had no authorization code."))
+      if (wait?.code) takeAnswer(wait.code, wait.state, { state, code, error })
     },
     cancel: async (name: string) => { cancel(name); await publish() },
     signOut: async (name: string) => {

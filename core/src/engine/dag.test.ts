@@ -158,9 +158,6 @@ test("core/src/engine uses an exhaustive allowlist and sub-package DAG with zero
     // A test of the core's terminals reads their snapshots as a wire client does.
     if (testOnly && relFile.startsWith("engine/terminal/") && targetRel === "../test/wire/screen") return true
     if (inLayer(targetRel, "platform")) return true
-    if (!testOnly && relFile === "engine/registry.ts" && targetRel === "../package.json") {
-      return true
-    }
     if (!inLayer(targetRel, "engine")) return false
     if (testOnly) return true
 

@@ -4,6 +4,8 @@ import { isRecord, trimString } from "../platform/text"
 export interface Component { readonly description: string; readonly props: Readonly<Record<string, unknown>>; readonly required: readonly string[]; draw(props: Record<string, unknown>): VisualPart }
 
 const CHART_FORMS = ["bar", "line"] as const
+// A handoff cuts a longer one, and its values come last (`VISUAL_CHARS` in `engine/handoff.ts`).
+const CHART_CHARS = 8_000
 const fail = (message: string): never => { throw new Error(message) }
 const isNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v)
 const text = (v: unknown, what: string) => trimString(v) ?? fail(`${what} is text that is not empty.`)
@@ -32,7 +34,7 @@ export const CATALOG: Readonly<Record<string, Component>> = {
     },
   },
   chart: {
-    description: "Amounts across labels. `bar` compares amounts. `line` shows change along ordered labels, such as days. Every series has one value for each label. All series share one axis, so measures on different scales go in separate charts.",
+    description: "Amounts across labels. `bar` compares amounts. `line` shows change along ordered labels, such as days. Every series has one value for each label. All series share one axis, so measures on different scales go in separate charts. At most 400 labels and values together, and 8000 characters as Mermaid source, so keep labels short.",
     props: {
       form: { type: "string", enum: CHART_FORMS }, labels: arr(str(), { minItems: 1, description: "The categories or points along the chart, in order." }),
       series: arr({ type: "object", properties: { name: str(), values: arr({ type: "number" }) }, required: ["name", "values"], additionalProperties: false }, { minItems: 1 }),
@@ -50,7 +52,9 @@ export const CATALOG: Readonly<Record<string, Component>> = {
       })
       if (labels.length * (series.length + 1) > 400) fail("A chart holds at most 400 labels and values together. Use fewer labels or fewer series, or show the data as a table.")
       const unit = trimString(props.unit)
-      return { type: "markdown", text: mermaid(["xychart-beta", `    x-axis [${labels.map(quoted).join(", ")}]`, ...(unit ? [`    y-axis ${quoted(unit)}`] : []), ...series.map(({ name, values }) => `    ${form} ${quoted(name)} [${values.join(", ")}]`)].join("\n")) }
+      const drawn = mermaid(["xychart-beta", `    x-axis [${labels.map(quoted).join(", ")}]`, ...(unit ? [`    y-axis ${quoted(unit)}`] : []), ...series.map(({ name, values }) => `    ${form} ${quoted(name)} [${values.join(", ")}]`)].join("\n"))
+      if (drawn.length > CHART_CHARS) fail(`A chart holds at most ${CHART_CHARS} characters as Mermaid source, and this one has ${drawn.length}. Shorten its labels, series names or unit, or round its values.`)
+      return { type: "markdown", text: drawn }
     },
   },
   diagram: {

@@ -421,7 +421,7 @@ test("Desktop + Engine + LoopStore + DesktopClients uphold all state invariants 
       clients = new DesktopClients()
       agents = new Agents(
         clients.broadcast,
-        { compactIdle: () => false },
+        { coreVersion: "0.0.0", compactIdle: () => false },
         { codex: codexDriver.make, antigravity: agyDriver.make },
         { store },
       )

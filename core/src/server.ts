@@ -1,6 +1,6 @@
 import { decodePtyFrame, encodePtyOutput, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, HISTORY_ON_REQUEST, TERMINAL_ANSWERS, type AgentId, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
 import { join } from "node:path"
-import { version } from "../package.json"
+import cargo from "../../native/Cargo.toml"
 import { Delegations } from "./delegate/delegations"
 import { BACKGROUND_WAIT, DELEGATE_TOOLS, SUBMIT_OUTPUT } from "./delegate/tools"
 import { openDesktop } from "./desktop"
@@ -44,6 +44,7 @@ import { runForPlugin } from "./plugins/runs"
 import { watchInstalls, watchSettings } from "./plugins/watch"
 import { SHOW } from "./visuals/show"
 
+export const CORE_VERSION: string = cargo.package.version
 const MCP_PATH = "/mcp"
 const MAKERS: Record<AgentId, (host: DriverHost) => Driver> = { claude: claudeAgent, codex: codexAgent, antigravity: antigravityAgent }
 const CORRELATED = new Set<CoreMessage["type"]>(["review", "file", "asset", "file.found", "files.found", "worktree.losses", "setups", "error", "fs.entries", "file.checked", "launch.consumed", "subagent.loaded", "devices.state"])
@@ -111,13 +112,13 @@ export interface CoreOptions {
 }
 
 // Clients reach the core through the local Unix socket (`0o600`), or the edge Tailscale bridge when enabled.
-export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtocolVersion = MIN_PROTOCOL_VERSION, coreVersion = version, onShutdown, remote, power: powerOptions }: CoreOptions): CoreServer {
+export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtocolVersion = MIN_PROTOCOL_VERSION, coreVersion = CORE_VERSION, onShutdown, remote, power: powerOptions }: CoreOptions): CoreServer {
   const versions: CoreVersions = { min: minProtocolVersion, max: protocolVersion, coreVersion }
   const clients = new DesktopClients(), broadcast = clients.broadcast
   const project = <K extends ProjectPart>(dir: string, part: K, value: ProjectParts[K]) => ({ type: "project", project: dir, part, value }) as CoreMessage
   let settings = loadSettings()
   const report = (error: unknown) => broadcast({ type: "error", message: errorMessage(error) })
-  const engine = createEngine(broadcast, { compactIdle: () => settings.threads.compactIdle }, { makers: MAKERS, legacyAntigravityDir: join(antigravityHome(), "threads") })
+  const engine = createEngine(broadcast, { coreVersion, compactIdle: () => settings.threads.compactIdle }, { makers: MAKERS, legacyAntigravityDir: join(antigravityHome(), "threads") })
   engine.registerTools(...DELEGATE_TOOLS, BACKGROUND_WAIT, SUBMIT_OUTPUT, SHOW, OPEN_FILE, OPEN_DIFF)
   const { agents, mcp: mcpGateway, tools, store: loopStore } = engine
   const delegations = new Delegations(agents, { tools, gateway: mcpGateway })

@@ -104,6 +104,15 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - A long reply that links to files takes less work to draw as each word arrives. Comet now runs on a December build of Rune, its UI framework.
 - Stop, Rewind and the agent picker now follow what the core says still runs. A Codex rewind keeps its subagents and background commands on screen, and a thread opened in the tab no longer shows the work of the one before it.
 - A Claude thread you rewound keeps the turns you send after the rewind. Before, if no tab showed the thread as the next turn ended, or Claude Code exited in that turn, your following message went back to the rewind and the agent forgot what came after it.
+- On the Mac, the tooltip of the panel button shows its shortcut, ⌘\\, with one backslash.
+- On the Mac, a long answer to a question wraps onto more lines. Before, it ran under its number and was cut off.
+- On the Mac, the number beside an answer to a question now picks it. While you type in a text box, hold Control and press the number, so a plain number still types. The label beside each answer shows the keys that work.
+- A skill installs from an address with an `@` in it, such as `ssh://git@github.com/owner/repo.git`. Before, Comet took the part after the `@` for a skill's name. A local folder whose own name has an `@` needs a `/` at its end.
+- Signing in to an MCP server goes on when some other request reaches Comet's sign-in address first, such as an old sign-in page. Before, Comet stopped waiting, and the real answer from your browser failed.
+- When a thread moves to another agent, or you fork or rewind it, the agent also gets the tables, charts, diagrams and buttons shown so far, as text. Before, they were missing, so “as the table shows” pointed to nothing.
+- In a Codex thread, `/compact` with more text after it, such as `/compact keep the plan`, now compacts the thread. Codex cannot use the text, so a note says so and shows the text. Before, Codex got it as a normal message.
+- Settings, the iPhone and iPad app and `comet core status` show the version of Comet that the running core came with. Before, they always showed 0.0.1.
+- On iPhone and iPad, a search of your threads also shows the matches in a project you collapsed. The project is collapsed again when the search ends. Before, only the project's name showed.
 
 ## 0.7.1
 

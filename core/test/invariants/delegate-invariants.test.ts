@@ -41,7 +41,7 @@ async function world() {
   const codex = fakeAgent("codex")
   const store = new LoopStore(":memory:")
   stores.push(store)
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { codex: codex.make }, { store })
+  const agents = new Agents(() => {}, { coreVersion: "0.0.0", compactIdle: () => false }, { codex: codex.make }, { store })
   agents.send(() => {})
   await Bun.sleep(0)
   const wakes: string[] = []

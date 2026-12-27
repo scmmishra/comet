@@ -11,6 +11,7 @@ enum DebugScene: String, CaseIterable {
     case homeSwiped = "home-swiped"
     case homeSearch = "home-search"
     case homeSearchEmpty = "home-search-empty"
+    case homeSearchCollapsed = "home-search-collapsed"
     case homeSearchPastLoading = "home-search-past-loading"
     case homeSearchPastOnly = "home-search-past-only"
     case homeSearchPastFailed = "home-search-past-failed"
@@ -289,6 +290,9 @@ enum DebugScene: String, CaseIterable {
 
     var swipedThreadId: String? { self == .homeSwiped ? "plan" : nil }
 
+    @MainActor
+    func collapsedProjects(in store: CometStore) -> Set<String> { self == .homeSearchCollapsed ? Set(store.tabs.map(\.project)) : [] }
+
     var hidesSidebar: Bool { self == .ipadSidebarHidden }
 
     // Past threads of the first project in the list: in a sheet on the phone layout, over the sidebar's list in the
@@ -398,7 +402,7 @@ enum DebugScene: String, CaseIterable {
         let mac = store.connectionState.pairedMac
         let tabId = DemoThread.conversation.tabId
         switch self {
-        case .homeSearch, .homeSearchPastLoading, .homeSearchPastFailed:
+        case .homeSearch, .homeSearchCollapsed, .homeSearchPastLoading, .homeSearchPastFailed:
             store.searchQuery = "ios"
         case .homeSearchOffline:
             store.searchQuery = "ios"

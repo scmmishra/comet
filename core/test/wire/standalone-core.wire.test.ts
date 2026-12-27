@@ -29,6 +29,8 @@ describe("wire: standalone core", () => {
     const first = await world.connect()
     const status = await first.waitFor(() => first.coreStatus, 8000, "core.status")
     expect(status).toMatchObject({ pid: world.pid, activeTurns: 0, clients: 1, draining: false })
+    expect(await Bun.file(`${world.socket}.json`).json()).toMatchObject({ pid: world.pid, version: status.version })
+    expect(status.version).toBe(first.welcome!.coreVersion)
 
     const second = await world.connect()
     await first.waitFor(() => first.coreStatus?.clients === 2, 8000, "two clients")

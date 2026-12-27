@@ -184,22 +184,27 @@ async function readJson(response: Response, action: string): Promise<Record<stri
   return value
 }
 
+export type SignInAnswer = { readonly state: string | null; readonly code?: string | null; readonly error?: string | null }
+
+/** Whether the answer is to this sign-in. A wrong state leaves the sign-in waiting, so a stale or forged answer cannot end it. */
+export function takeAnswer(waiting: Pick<PromiseWithResolvers<string>, "resolve" | "reject">, state: string | undefined, answer: SignInAnswer): boolean {
+  if (state === undefined || answer.state !== state) return false
+  if (answer.error) waiting.reject(new Error(answer.error))
+  else if (answer.code) waiting.resolve(answer.code)
+  else waiting.reject(new Error("The sign-in answer had no authorization code."))
+  return true
+}
+
 function listen(state: string) {
   const code = Promise.withResolvers<string>()
   code.promise.catch(() => undefined)
-  let settled = false
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     fetch(request) {
-      const { pathname, searchParams: params } = new URL(request.url)
-      if (pathname !== CALLBACK_PATH || settled) return new Response("Not found", { status: 404 })
-      settled = true
-      const error = params.get("error"), received = params.get("code")
-      if (params.get("state") !== state) code.reject(new Error("The sign-in answer did not match Comet's request."))
-      else if (error) code.reject(new Error(params.get("error_description") || error))
-      else if (!received) code.reject(new Error("The sign-in answer had no authorization code."))
-      else { code.resolve(received); return page("Signed in. You can close this window and return to Comet.") }
-      return page("Sign-in failed. You can close this window and return to Comet.")
+      const { pathname, searchParams: params } = new URL(request.url), error = params.get("error")
+      const answer = { state: params.get("state"), code: params.get("code"), error: error && (params.get("error_description") || error) }
+      if (pathname !== CALLBACK_PATH || !takeAnswer(code, state, answer)) return new Response("Not found", { status: 404 })
+      return page(`${answer.code && !error ? "Signed in" : "Sign-in failed"}. You can close this window and return to Comet.`)
     },
   })
   // A forced stop would cut off the page the browser is still loading.
