@@ -2149,7 +2149,7 @@ test("compacts the thread on /compact, and does not go on with it when the model
 })
 
 test("compacts the thread on /compact with more text, and says the text was not used", async () => {
-  for (const [text, noted] of [["/compact keep the plan", true], ["/compact\nkeep the plan", true], ["/compact \n", false]] as const) {
+  for (const [text, unused] of [["/compact keep the plan", "keep the plan"], ["/compact\n keep\nthe plan ", "keep\nthe plan"], ["/compact \n", undefined]] as const) {
     const s = setup()
     s.codex.answer("thread/compact/start", {})
     s.session.send(text)
@@ -2161,7 +2161,7 @@ test("compacts the thread on /compact with more text, and says the text was not 
     await until(() => !s.session.busy)
     expect(s.codex.sent("turn/start")).toEqual([])
     expect(s.last("compaction")).toMatchObject({ status: "done" })
-    expect(s.items().flatMap((i) => (i.type === "notice" ? [i.text] : []))).toEqual(noted ? ["Codex takes no text with /compact, so it did not use the text after the command."] : [])
+    expect(s.items().flatMap((i) => (i.type === "notice" ? [i.text] : []))).toEqual(unused ? [`Codex takes no text with /compact, so it did not use this:\n${unused}`] : [])
   }
 })
 
