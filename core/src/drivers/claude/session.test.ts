@@ -133,7 +133,7 @@ function setup(resume?: string, onUnsent?: DriverSessionConfig["onUnsent"], { id
   }
   const renames: string[] = []
   const moves: string[] = []
-  const modes: string[] = []
+  const modes: string[] = [], approved: number[] = []
   const sessionIds: (string | undefined)[] = []
   const rateLimits: unknown[] = []
   let signedOut = 0
@@ -149,7 +149,7 @@ function setup(resume?: string, onUnsent?: DriverSessionConfig["onUnsent"], { id
       onSessionLost: () => void sessionIds.push(undefined),
       onRenamed: (title) => void renames.push(title),
       onMoved: (dir) => void moves.push(dir),
-      onModeChanged: (mode) => void modes.push(mode),
+      onModeChanged: (mode, planApproved) => { if (planApproved) approved.push(modes.length); modes.push(mode) },
       ...(onUnsent ? { onUnsent } : {}),
       ...(ephemeral ? { ephemeral } : {}),
       ...(reportsIdle ? { reportsIdle } : {}),
@@ -165,7 +165,7 @@ function setup(resume?: string, onUnsent?: DriverSessionConfig["onUnsent"], { id
   const results = () => items().filter((item): item is Extract<ThreadItem, { type: "result" }> => item.type === "result")
   const statuses = () => events.flatMap((event) => (event.kind === "status" ? [event.busy] : []))
   const contexts = () => events.filter((event) => event.kind === "context")
-  return { session, events, queries, items, results, statuses, contexts, renames, moves, modes, sessionIds, rateLimits, resumedAt: () => resumedAt, signedOut: () => signedOut }
+  return { session, events, queries, items, results, statuses, contexts, renames, moves, modes, approved, sessionIds, rateLimits, resumedAt: () => resumedAt, signedOut: () => signedOut }
 }
 
 async function started(s: ReturnType<typeof setup>) {
@@ -269,7 +269,7 @@ test("starts Claude Code with streamed replies, subagent text, file copies and e
   })
   expect(running.options.systemPrompt).toEqual({ type: "preset", preset: "claude_code" })
   expect(running.options.persistSession).toBeUndefined()
-  expect(running.options.settings).toEqual({ fastMode: false, showThinkingSummaries: true })
+  expect(running.options.settings).toEqual({ fastMode: false, showThinkingSummaries: true, useAutoModeDuringPlan: false })
   expect(running.options.thinking).toBeUndefined()
   expect(running.options.allowedTools).toBeUndefined()
   expect(running.options.additionalDirectories).toBeUndefined()
@@ -277,7 +277,7 @@ test("starts Claude Code with streamed replies, subagent text, file copies and e
 
 test("starts Claude Code at the tab's model, effort and speed", async () => {
   const running = await started(setup(undefined, undefined, { settings: { ...SETTINGS, model: "opus", effort: "high", fast: true } }))
-  expect(running.options).toMatchObject({ model: "opus", effort: "high", settings: { fastMode: true, showThinkingSummaries: true } })
+  expect(running.options).toMatchObject({ model: "opus", effort: "high", settings: { fastMode: true, showThinkingSummaries: true, useAutoModeDuringPlan: false } })
 })
 
 test("a change of settings reaches a running Claude Code, a cleared effort goes back to the model's own, and a cleared speed to standard", async () => {
@@ -635,7 +635,7 @@ test("tells the tab a mode Claude Code switches to by itself, and no mode it onl
   status("acceptEdits")
   running.push(result("r1"))
   await until(() => s.statuses().length === 2)
-  expect(s.modes).toEqual(["acceptEdits"])
+  expect(s.modes).toEqual(["plan", "acceptEdits"])
 
   await s.session.configure({ ...SETTINGS, permissionMode: "bypassPermissions" })
   s.session.send("Hi")
@@ -643,7 +643,27 @@ test("tells the tab a mode Claude Code switches to by itself, and no mode it onl
   status("bypassPermissions")
   running.push(result("r2"))
   await until(() => s.statuses().length === 4)
-  expect(s.modes).toEqual(["acceptEdits"])
+  expect(s.modes).toEqual(["plan", "acceptEdits"])
+})
+
+test("says that a mode came from an approved plan, and only then", async () => {
+  const s = setup(undefined, undefined, { settings: { ...SETTINGS, permissionMode: "plan" } }), running = await started(s), ask = running.options.canUseTool as CanUseTool
+  const status = (permissionMode: string) => running.push({ type: "system", subtype: "status", status: null, permissionMode, uuid: crypto.randomUUID(), session_id: "s1" })
+  const plan = async (id: string, answer: "allow" | "decline") => { const asked = ask("ExitPlanMode", { plan: "Fix it." }, { signal: new AbortController().signal, toolUseID: id, requestId: id }); s.session.answerPermission(id, answer); return asked }
+  await plan("p1", "decline")
+  status("default")
+  await until(() => s.modes.length === 1)
+  status("plan")
+  await until(() => s.modes.length === 2)
+  const other = ask("Bash", { command: "ls" }, { signal: new AbortController().signal, toolUseID: "b1", requestId: "b1" })
+  expect(await plan("p2", "allow")).toMatchObject({ updatedPermissions: [{ type: "setMode", mode: "default" }] })
+  s.session.answerPermission("b1", "allow")
+  await other
+  status("default")
+  status("acceptEdits")
+  await until(() => s.modes.length === 4)
+  expect(s.modes).toEqual(["default", "plan", "default", "acceptEdits"])
+  expect(s.approved).toEqual([2])
 })
 
 test("a Claude Code that starts below the Auto the tab asked for switches the tab to its mode, and says so once", async () => {

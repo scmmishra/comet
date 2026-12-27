@@ -73,6 +73,8 @@ Each device keeps this state. It never goes through the core.
 - `thread.delete` can name the thread the user was asked about, by its `sessionId`. The core refuses if the tab shows another thread by then. An older core ignores the field, and deletes the thread the tab shows.
 - A core whose `welcome` lists `delete-retitles` gives every tab of a deleted thread the title of a new one. With an older core, the client that deletes the thread does so.
 - A `layout` can come before every plugin is ready. It then names the tab's sidebar in `lateSidebar` and its panels in `latePanels`, and a later `layout` has them. A client keeps such a view's place, and does not take it as closed. The core sends such a layout only to a client that lists `partial-layouts` in its `hello`. Any other client gets only the whole layout.
+- A client that knows the permission mode `plan` lists `plan-mode` in its `hello`. The core sends any other client `default` in its place, and leaves `plan` out of the modes of each model (`core/src/desktop/plan-mode.ts`). If such a client then saves a tab as `default`, the tab keeps `plan`.
+- `settings.json` and `window.json` hold `plan` as the mode `default` with `plan: true` beside it (`core/src/engine/project/saved-mode.ts`). A Comet from before plan mode then reads Supervised. A bare `plan` loads as plan too.
 - After the welcome, the core sends `settings`, the plugin state, `widths`, `recent`, `tabs`, the thread facts of each tab and `agents`.
 - `widths` is a legacy copy of the pane widths. A client uses it once, only if it has no `panes.json` yet, and saves it there. It ignores every later `widths`.
 - If no protocol fits, the core sends `welcome` with `ok: false` and a reason that names the versions. It then closes with code 4000.

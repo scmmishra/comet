@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
-import { mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { DEFAULT_SETTINGS, type SettingsChange } from "@comet/protocol"
+import { DEFAULT_SETTINGS, PERMISSION_MODES, type SettingsChange } from "@comet/protocol"
 import { loadSettings, saveSettings, updateSettings } from "./settings"
 import { tempFolder, useTempHome } from "../../test-support"
 
@@ -21,6 +21,21 @@ test("starts from the defaults and keeps a change across a reload", () => {
   rmSync(settingsPath())
 })
 
+test("saves every mode so that it loads again, and plan so that a Comet from before it reads Supervised", () => {
+  const onDisk = () => JSON.parse(readFileSync(settingsPath(), "utf8")).agents.claude
+  for (const permissionMode of PERMISSION_MODES) {
+    saveSettings(updateSettings(DEFAULT_SETTINGS, { agent: { id: "claude", defaults: { permissionMode } } }))
+    expect(loadSettings().agents.claude).toEqual({ model: "default", permissionMode })
+    expect(onDisk().permissionMode).toBe(permissionMode === "plan" ? "default" : permissionMode)
+  }
+  const claudeFrom = (saved: object) => { writeFileSync(settingsPath(), JSON.stringify({ agents: { claude: { model: "default", ...saved } } })); return loadSettings().agents.claude.permissionMode }
+  expect(claudeFrom({ permissionMode: "plan" })).toBe("plan")
+  // An older Comet that keeps the mark, but was set to another mode.
+  expect(claudeFrom({ permissionMode: "auto", plan: true })).toBe("auto")
+  expect(claudeFrom({ permissionMode: "default", plan: "yes" })).toBe("default")
+  rmSync(settingsPath())
+})
+
 test("null clears an optional field and cannot clear a required one", () => {
   const high = updateSettings(DEFAULT_SETTINGS, { agent: { id: "claude", defaults: { effort: "high" } } })
   expect(high.agents.claude.effort).toBe("high")
@@ -33,7 +48,7 @@ test("refuses values Comet cannot use", () => {
   expect(() => updateSettings(DEFAULT_SETTINGS, { appearance: { colorTheme: "solarized" as never } })).toThrow()
   expect(() => updateSettings(DEFAULT_SETTINGS, { appearance: { fontSize: 40 } })).toThrow()
   expect(() => updateSettings(DEFAULT_SETTINGS, { agent: { id: "claude", defaults: { effort: " " } } })).toThrow()
-  expect(() => updateSettings(DEFAULT_SETTINGS, { agent: { id: "claude", defaults: { permissionMode: "plan" as never } } })).toThrow()
+  expect(() => updateSettings(DEFAULT_SETTINGS, { agent: { id: "claude", defaults: { permissionMode: "dontAsk" as never } } })).toThrow()
   expect(() => updateSettings(DEFAULT_SETTINGS, { agent: { id: "cursor" as never, defaults: {} } })).toThrow()
   expect(() => updateSettings(DEFAULT_SETTINGS, { threads: { agent: "cursor" as never } })).toThrow()
   expect(() => updateSettings(DEFAULT_SETTINGS, { project: { dir: "/work/comet", settings: { color: "teal" as never } } })).toThrow()
@@ -82,7 +97,7 @@ test("falls back to the default for a broken saved value, of any type", () => {
     settingsPath(),
     JSON.stringify({
       appearance: { theme: "neon", fontSize: 13, uiFont: 3, codeFont: 3 },
-      agents: { codex: "gpt", claude: { model: 3, permissionMode: "plan" } },
+      agents: { codex: "gpt", claude: { model: 3, permissionMode: "dontAsk" } },
       threads: { agent: "cursor", compactIdle: "yes" },
       projects: { "/work/comet": null, "/work/desk": { name: 3, icon: 3 }, "/work/rune": { icon: "/etc/logo.svg" } },
     }),

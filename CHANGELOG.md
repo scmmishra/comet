@@ -16,6 +16,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On iPhone and iPad, tap a line in Review to comment on it, and tap another to comment on every line up to it. Your comments go in front of your next message, as on the Mac. They show above the message box, where you can remove them.
 - On iPhone and iPad, code in a reply, diffs and files now have syntax colours, the same ones as the Comet theme on the Mac.
 - On Mac, a subagent that has ended has a button, “Continue in a new tab”. It copies the subagent's thread into a thread of your own, on the same agent and in the same folder. The subagent stays as it was.
+- You can now choose Plan for Claude Code, next to the other modes. It plans first, and asks before it runs commands or changes files. Once you approve its plan, the thread goes to Supervised, whatever mode it had before. A subagent on Codex or Antigravity, which have no plan mode, runs Supervised.
 
 ### Fixed
 

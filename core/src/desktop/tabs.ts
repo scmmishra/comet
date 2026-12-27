@@ -3,6 +3,7 @@ import type { Handlers, Send } from "../platform/handlers"
 import { cannotOpen, isProjectFolder } from "../engine/project/project-path"
 import { isInside } from "../platform/checkouts"
 import { removeWorktree, requireRemovable, worktreeLosses } from "../engine/git/worktrees"
+import { savedMode } from "./plan-mode"
 import type { Sessions } from "./sessions"
 import { paneWidths, sameRunSettings, type ClosedTab } from "./state"
 import type { Store } from "./store"
@@ -14,6 +15,7 @@ const sameTabs = (a: readonly TabInfo[], b: readonly TabInfo[]) => a.length === 
 
 export interface TabHooks {
   readonly tabClosed: (tabId: string) => void; readonly projectClosed?: (project: string) => void; readonly worktreeGoing: (root: string) => void; readonly stale?: (project: string, part: ProjectPart) => void
+  readonly knowsPlanMode?: (reply: Send) => boolean
   // Seeds the rows the client's live row patches count from with the whole thread, when the client gets only a page of it.
   readonly seedRows?: (reply: Send, tabId: string, items: readonly ThreadItem[]) => readonly ThreadRow[] | undefined
 }
@@ -144,7 +146,8 @@ export class Tabs {
   private save(listed: readonly TabInfo[], front: string | undefined, reply: Send) {
     const ls = this.store.loopStore, { saved } = this.store, before = new Map(saved.tabs.map((t) => [t.id, t]))
     const known = new Map([...saved.closed.map(({ tab }) => [tab.id, tab] as const), ...before])
-    const placed = listed.map((t) => ({ ...t, project: known.get(t.id)?.project ?? t.project }))
+    const knowsPlan = this.hooks.knowsPlanMode?.(reply) ?? true
+    const placed = listed.map((t) => { const held = known.get(t.id); return { ...t, project: held?.project ?? t.project, permissionMode: knowsPlan ? t.permissionMode : savedMode(t, held) } })
     const refused = placed.filter((t) => !before.has(t.id) && !isProjectFolder(t.project))
     const tabs = placed.filter((t) => !refused.includes(t)), active = refused.some((t) => t.id === front) ? saved.active : front, now = new Set(tabs.map((t) => t.id))
     const closing: ClosedTab[] = saved.tabs.flatMap((tab, index) =>

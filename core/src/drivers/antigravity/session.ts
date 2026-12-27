@@ -1,5 +1,5 @@
-import { DEFAULT_MODEL, isCompactCommand, isSlashCommand, PERMISSION_MODES, PERMISSION_NAMES, type BackgroundTask, type ContextReading, type ImageAttachment, type PermissionAnswer, type PermissionMode, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
-import { IDLE_CLOSE_MS, NULL_PRESENTER, type CometToolPresenter, type DriverHost, type DriverSession, type DriverSessionConfig, type Emit, type McpEndpoint } from "../../engine/driver"
+import { DEFAULT_MODEL, isCompactCommand, isSlashCommand, PERMISSION_NAMES, type BackgroundTask, type ContextReading, type ImageAttachment, type PermissionAnswer, type PermissionMode, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
+import { IDLE_CLOSE_MS, MODES_WITHOUT_PLAN, NULL_PRESENTER, type CometToolPresenter, type DriverHost, type DriverSession, type DriverSessionConfig, type Emit, type McpEndpoint } from "../../engine/driver"
 import { RequestBroker, type OpenRequest } from "../../engine/requests"
 import { SteerBuffer } from "../../engine/steers"
 import { Stop } from "../../engine/stopping"
@@ -346,7 +346,7 @@ export class AntigravitySession implements DriverSession {
     if (update.sessionUpdate === "current_mode_update") {
       if (!this.live) return
       this.live.mode = update.currentModeId
-      const mode = this.hooks.modeId(this.settings.permissionMode) !== update.currentModeId ? PERMISSION_MODES.find((m) => this.hooks.modeId(m) === update.currentModeId) : undefined
+      const mode = this.hooks.modeId(this.settings.permissionMode) !== update.currentModeId ? MODES_WITHOUT_PLAN.find((m) => this.hooks.modeId(m) === update.currentModeId) : undefined
       if (mode) { this.settings = { ...this.settings, permissionMode: mode }; this.options.onModeChanged?.(mode) }
       return
     }

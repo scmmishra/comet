@@ -771,6 +771,15 @@ test("a session whose agent changed its own mode tells the app the tab's new mod
   expect(sent).toContainEqual({ type: "tab.mode", tabId: "a", permissionMode: "acceptEdits" })
 })
 
+test("the subagents of a session follow the mode its agent changed to", async () => {
+  const project = tempFolder("agents"), followed: string[] = [], { open } = Delegations.prototype
+  spyOn(Delegations.prototype, "open").mockImplementation(function (this: Delegations, host) { return { ...open.call(this, host), followMode: async () => void followed.push(host.settings().permissionMode) } })
+  const { window, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
+  await send(window, "a", "Plan it")
+  claude.sessions.at(-1)!.options.onModeChanged!("plan")
+  expect(followed).toEqual(["plan"])
+})
+
 test("forks a thread under the tab's name, from a message when given, and answers with the copy", async () => {
   const project = tempFolder("agents")
   const { window, claude } = openWithAgents({ tabs: [{ ...tab("a", project), title: "Fix the login form" }], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })

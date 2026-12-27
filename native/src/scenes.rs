@@ -344,7 +344,7 @@ fn models_signing_in(s: &mut Comet) {
 }
 
 fn agents(s: &mut Comet) {
-    let modes = ["default", "acceptEdits", "auto", "bypassPermissions"];
+    let modes = ["plan", "default", "acceptEdits", "auto", "bypassPermissions"];
     let codex_efforts = ["low", "medium", "high", "xhigh", "max", "ultra"];
     let messages = serde_json::json!([
         { "type": "settings", "settings": {
@@ -374,10 +374,10 @@ fn agents(s: &mut Comet) {
                 "features": ["steer", "rewind", "live-rewind", "fork", "rename", "delete"],
                 "usage": { "windows": [{ "id": "primary", "label": "Session", "percent": 9 }, { "id": "secondary", "label": "This week", "percent": 31 }] },
                 "models": [
-                    { "value": "default", "label": "Default", "description": "Latest workhorse model for coding and everyday work.", "runs": "GPT-6.1-Sol", "efforts": codex_efforts, "defaultEffort": "low", "fast": true, "permissionModes": modes },
-                    { "value": "gpt-6.1-sol", "label": "GPT-6.1-Sol", "description": "Latest workhorse model for coding and everyday work.", "efforts": codex_efforts, "defaultEffort": "low", "fast": true, "permissionModes": modes },
-                    { "value": "gpt-6-astra", "label": "GPT-6-Astra", "description": "Frontier intelligence for the most demanding work.", "efforts": codex_efforts, "defaultEffort": "low", "fast": true, "permissionModes": modes },
-                    { "value": "gpt-6-luna", "label": "GPT-6-Luna", "description": "Fast and affordable model for easier tasks.", "efforts": ["low", "medium", "high"], "defaultEffort": "medium", "fast": true, "permissionModes": modes }
+                    { "value": "default", "label": "Default", "description": "Latest workhorse model for coding and everyday work.", "runs": "GPT-6.1-Sol", "efforts": codex_efforts, "defaultEffort": "low", "fast": true, "permissionModes": &modes[1..] },
+                    { "value": "gpt-6.1-sol", "label": "GPT-6.1-Sol", "description": "Latest workhorse model for coding and everyday work.", "efforts": codex_efforts, "defaultEffort": "low", "fast": true, "permissionModes": &modes[1..] },
+                    { "value": "gpt-6-astra", "label": "GPT-6-Astra", "description": "Frontier intelligence for the most demanding work.", "efforts": codex_efforts, "defaultEffort": "low", "fast": true, "permissionModes": &modes[1..] },
+                    { "value": "gpt-6-luna", "label": "GPT-6-Luna", "description": "Fast and affordable model for easier tasks.", "efforts": ["low", "medium", "high"], "defaultEffort": "medium", "fast": true, "permissionModes": &modes[1..] }
                 ]
             },
             { "id": "antigravity", "name": "Antigravity", "state": "missing", "problem": "Install it to use the models of your Google account.", "features": ["delete", "install", "sign-in"], "models": [] }

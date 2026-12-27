@@ -1,5 +1,6 @@
 import { beforeEach, expect, test } from "bun:test"
-import { existsSync, writeFileSync } from "node:fs"
+import { PERMISSION_MODES, type TabInfo } from "@comet/protocol"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder } from "../test-support"
 import { emptyWindowState, loadWindowState, paneWidths, saveWindowState, windowStatePath } from "./state"
@@ -24,6 +25,18 @@ test("saves and loads slim window chrome across projects with tabThreads pointer
   }
   saveWindowState(windowStatePath(), state)
   expect(loadWindowState(windowStatePath())).toEqual(state)
+})
+
+test("saves a tab in every mode so that it loads again, open or closed, and plan so that a Comet from before it reads Supervised", () => {
+  const tabs = PERMISSION_MODES.map((permissionMode) => ({ id: permissionMode, title: "T", project: "/work/comet", terminals: [], agent: "claude" as const, model: "opus", permissionMode }))
+  const state = { ...emptyWindowState(), tabs, closed: tabs.map((tab, index) => ({ tab, index })) }
+  saveWindowState(windowStatePath(), state)
+  expect(loadWindowState(windowStatePath())).toEqual(state)
+  const onDisk = JSON.parse(readFileSync(windowStatePath(), "utf8")) as { tabs: TabInfo[]; closed: { tab: TabInfo }[] }
+  const older = PERMISSION_MODES.map((mode) => (mode === "plan" ? "default" : mode))
+  expect([onDisk.tabs, onDisk.closed.map(({ tab }) => tab)].map((saved) => saved.map((t) => t.permissionMode))).toEqual([older, older])
+  writeFileSync(windowStatePath(), JSON.stringify({ tabs: [tabs[0]] }))
+  expect(loadWindowState(windowStatePath()).tabs).toEqual([tabs[0]!])
 })
 
 test("drops a saved tab that is not whole", () => {

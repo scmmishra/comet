@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { HISTORY_ON_REQUEST, PROJECT_MERGE, PROTOCOL_FEATURES, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
+import { HISTORY_ON_REQUEST, PLAN_MODE, PROJECT_MERGE, PROTOCOL_FEATURES, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
 import { startWireWorld, type WireTestWorld } from "./harness"
 
 let world: WireTestWorld | undefined
@@ -76,6 +76,35 @@ describe("wire: several clients on one core", () => {
     clientA.assertConsistent("t1")
     clientB.assertConsistent("t1")
   }, 30_000)
+
+  test("a client from before plan mode reads Supervised for it, and what it saves takes no thread out of plan mode", async () => {
+    world = await startWireWorld()
+    const [now, old] = [await world.connect(), await world.connect({ features: PROTOCOL_FEATURES.filter((f) => f !== PLAN_MODE) })]
+    const plan = tab({ id: "t1", project: world.repoDir, agent: "claude", permissionMode: "plan" })
+    const tabsOf = (client: typeof now) => client.received.flatMap((m) => (m.type === "tabs" ? [m.tabs] : [])).at(-1)
+    const modes = (client: typeof now) => tabsOf(client)?.map((t) => [t.title, t.permissionMode])
+    now.send({ type: "tabs.save", tabs: [plan], active: "t1" })
+    await old.waitFor(() => tabsOf(old)?.length === 1, 5000, "the plan thread")
+    expect(modes(old)).toEqual([["New session", "default"]])
+    now.send({ type: "settings.update", change: { agent: { id: "claude", defaults: { permissionMode: "plan" } } } })
+    await now.waitFor(() => now.settings?.agents.claude.permissionMode === "plan", 5000, "the default")
+    await old.waitFor(() => old.received.filter((m) => m.type === "settings").length === 2, 5000, "the old client's settings")
+    expect(old.settings?.agents.claude.permissionMode).toBe("default")
+
+    const seen = (title: string) => () => modes(now)?.[0]?.[0] === title
+    await old.request({ type: "tabs.save", tabs: [{ ...tabsOf(old)![0]!, title: "Renamed" }], active: "t1" })
+    await now.waitFor(seen("Renamed"), 5000, "the rename")
+    expect(modes(now)).toEqual([["Renamed", "plan"]])
+    await old.request({ type: "tabs.save", tabs: [{ ...plan, title: "Edits", permissionMode: "acceptEdits" }], active: "t1" })
+    await now.waitFor(seen("Edits"), 5000, "a mode it knows")
+    expect(modes(now)).toEqual([["Edits", "acceptEdits"]])
+
+    now.send({ type: "tabs.save", tabs: [{ ...plan, title: "Plans" }], active: "t1" })
+    await old.waitFor(() => modes(old)?.[0]?.[0] === "Plans", 5000, "plan again")
+    await now.request({ type: "tabs.save", tabs: [{ ...plan, title: "Supervised", permissionMode: "default" }], active: "t1" })
+    await old.waitFor(() => modes(old)?.[0]?.[0] === "Supervised", 5000, "a client that knows plan leaves it")
+    expect((await world.connect().then((c) => c.waitFor(() => tabsOf(c), 5000, "the tabs")))[0]!.permissionMode).toBe("default")
+  }, 20_000)
 
   test("a client loads a background thread for itself without moving the other clients' active tab", async () => {
     world = await startWireWorld()

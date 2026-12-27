@@ -26,6 +26,8 @@ public enum CometProtocol {
     public static let historyOnRequest = "history-on-request"
     // Said in the hello, so the core sends a layout before every plugin is ready, and names what is still to come.
     public static let partialLayouts = "partial-layouts"
+    // Said in the hello by an app that knows the permission mode `plan`. The core sends any other `default` in its place.
+    public static let planMode = "plan-mode"
 }
 
 // MARK: - Lossless JSONValue (preserves desktop-only TabInfo fields)
@@ -97,6 +99,7 @@ public enum AgentId: String, Codable, Sendable, CaseIterable, Identifiable {
 }
 
 public enum PermissionMode: String, Codable, Sendable, CaseIterable, Identifiable {
+    case plan
     case `default`
     case acceptEdits
     case auto
@@ -104,9 +107,15 @@ public enum PermissionMode: String, Codable, Sendable, CaseIterable, Identifiabl
 
     public var id: String { rawValue }
 
+    // A mode of a newer core reads as Supervised, so the message that names it still loads.
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .default
+    }
+
     // Words as the Mac app's `models::PERMISSION` puts them.
     public var displayName: String {
         switch self {
+        case .plan: "Plan"
         case .default: "Supervised"
         case .acceptEdits: "Auto-accept edits"
         case .auto: "Auto"
@@ -116,6 +125,7 @@ public enum PermissionMode: String, Codable, Sendable, CaseIterable, Identifiabl
 
     public var summary: String {
         switch self {
+        case .plan: "Plans first, and asks before it runs commands or changes files."
         case .default: "Asks before commands and file changes."
         case .acceptEdits: "Makes edits, and asks before anything else."
         case .auto: "Approves routine actions, asks about the rest."
@@ -1316,7 +1326,7 @@ public enum OutboundMessage {
             let `protocol` = CometProtocol.version
             let minProtocol = CometProtocol.minVersion
             let appVersion: String
-            let features = [CometProtocol.historyOnRequest, CometProtocol.partialLayouts]
+            let features = [CometProtocol.historyOnRequest, CometProtocol.partialLayouts, CometProtocol.planMode]
         }
         return try encodeEncodable(Payload(appVersion: appVersion))
     }

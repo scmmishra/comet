@@ -1,12 +1,14 @@
-import type {
-  AgentFeature, AgentId, AgentInfo, ContextReading, ImageAttachment, ModelOption, Opened, PermissionAnswer, PermissionMode,
-  QueuedMessage, RunSettings, Skill, ThreadEvent, ThreadItem, ThreadSummary,
+import {
+  PERMISSION_MODES, type AgentFeature, type AgentId, type AgentInfo, type ContextReading, type ImageAttachment, type ModelOption, type Opened, type PermissionAnswer, type PermissionMode,
+  type QueuedMessage, type RunSettings, type Skill, type ThreadEvent, type ThreadItem, type ThreadSummary,
 } from "@comet/protocol"
 import { textStart } from "../platform/text"
 
 export const THREAD_LIMIT = 200
 /** A session with no work closes its agent's process after this long. */
 export const IDLE_CLOSE_MS = 20 * 60_000
+/** Every mode but plan, which only Claude Code has. */
+export const MODES_WITHOUT_PLAN = PERMISSION_MODES.filter((mode) => mode !== "plan")
 export type Emit = (event: ThreadEvent) => void
 
 export interface CometToolPresenter {
@@ -107,7 +109,8 @@ export interface DriverHost {
 export interface DriverSessionConfig {
   readonly threadId?: string; readonly resume?: string; readonly resumeAt?: string; readonly onResumedAt?: () => void
   readonly settings: RunSettings; readonly onSessionId: (id: string) => void; readonly onSessionLost?: () => void
-  readonly onRenamed?: (title: string) => void; readonly onModeChanged?: (mode: PermissionMode) => void
+  readonly onRenamed?: (title: string) => void; /** The agent changed its own mode. `planApproved` says that the user approved its plan, which ends plan mode. */
+  readonly onModeChanged?: (mode: PermissionMode, planApproved?: boolean) => void
   readonly onMoved?: (dir: string) => void
   /** The agent's process is gone, with every subagent and command in it. The driver calls it before it reports any of that, and says what happened. */
   readonly onExit?: (why: string) => void; readonly onUnsent?: (messages: readonly QueuedMessage[]) => void

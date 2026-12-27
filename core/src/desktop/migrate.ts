@@ -1,8 +1,8 @@
 import { DEFAULT_AGENT, type AgentId, type ChangedFile, type ImageAttachment, type PluginLayout } from "@comet/protocol"
 import type { BlobRef } from "../engine/blobs"
 import type { LoopStore, StoredHandoff, StoredQueueMessage, StoredRewind, UpdateThreadPatch } from "../engine/store"
-import { readJsonFile, writeJsonFile } from "../platform/data-files"
-import { emptyWindowState, isRecord, isTab, parseWindowState, refAgent, refSession, withAgent, type ClosedTab, type TabThread, type WindowState } from "./state"
+import { readJsonFile } from "../platform/data-files"
+import { emptyWindowState, isRecord, isTab, parseWindowState, readTab, refAgent, refSession, saveWindowState, type ClosedTab, type TabThread, type WindowState } from "./state"
 
 // A queue had these owners before it belonged to its thread. Dev Comet (`COMET_INSTANCE=native`) and installed Comet share `comet.db`.
 const instancePrefix = () => (process.env.COMET_INSTANCE ? `${process.env.COMET_INSTANCE}:` : "")
@@ -43,7 +43,7 @@ function moveQueuesToThreads(path: string, state: WindowState, loopStore: LoopSt
     if (!made) return state
     const next = { ...state, tabThreads, closed }
     // Written before the queues commit, so no queue moves to a thread that no tab names.
-    writeJsonFile(path, next)
+    saveWindowState(path, next)
     return next
   })()
 }
@@ -125,13 +125,13 @@ export function loadAndMigrateWindowState(path: string, loopStore: LoopStore): {
 
     for (const entry of rawClosed) {
       if (!isRecord(entry) || !isTab(entry.tab) || !Number.isInteger(entry.index)) continue
-      const tab = withAgent(entry.tab), prevId = typeof entry.threadId === "string" && entry.threadId ? entry.threadId : undefined
+      const tab = readTab(entry.tab), prevId = typeof entry.threadId === "string" && entry.threadId ? entry.threadId : undefined
       const threadId = entry.thread ? migrateThread(entry.thread, tab.project, tab.agent, prevId) : prevId
       closed.push({ tab, index: entry.index as number, ...(threadId ? { threadId } : {}), ...(entry.layout ? { layout: entry.layout as PluginLayout } : {}) })
     }
   })()
 
   const state: WindowState = { ...base, tabThreads, closed }
-  writeJsonFile(path, state)
+  saveWindowState(path, state)
   return { state, migrated: true }
 }

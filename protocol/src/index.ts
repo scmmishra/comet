@@ -37,9 +37,11 @@ export const FORK_SUBAGENT = "fork-subagent"
 export const DELETE_RETITLES = "delete-retitles"
 // A client that lists this in its hello takes a layout whose `lateSidebar` and `latePanels` are still to come. Another gets only whole layouts.
 export const PARTIAL_LAYOUTS = "partial-layouts"
+// A client that lists this in its hello knows the permission mode `plan`. Any other reads `default` in its place.
+export const PLAN_MODE = "plan-mode"
 // A core that lists `thread-load` answers `thread.load`. A core that lists `thread-pages` sends a thread in pages.
 // A core that lists `send-client-id` echoes a client's `clientId` on `session.send` user items, queue entries, and `session.unsent`.
-export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE, PROJECT_MODELS, FORK_SUBAGENT, PARTIAL_LAYOUTS, DELETE_RETITLES] as const
+export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE, PROJECT_MODELS, FORK_SUBAGENT, PARTIAL_LAYOUTS, DELETE_RETITLES, PLAN_MODE] as const
 
 export interface ProtocolRange {
   readonly min: number
@@ -334,10 +336,11 @@ export const DEFAULT_MODEL = "default"
 
 export type Effort = string
 
-export const PERMISSION_MODES = ["default", "acceptEdits", "auto", "bypassPermissions"] as const
+// From the narrowest to the widest.
+export const PERMISSION_MODES = ["plan", "default", "acceptEdits", "auto", "bypassPermissions"] as const
 export type PermissionMode = (typeof PERMISSION_MODES)[number]
 /** What every client and the core call each mode. The Mac and iOS tests compare their own copies with it. */
-export const PERMISSION_NAMES: Readonly<Record<PermissionMode, string>> = { default: "Supervised", acceptEdits: "Auto-accept edits", auto: "Auto", bypassPermissions: "Full access" }
+export const PERMISSION_NAMES: Readonly<Record<PermissionMode, string>> = { plan: "Plan", default: "Supervised", acceptEdits: "Auto-accept edits", auto: "Auto", bypassPermissions: "Full access" }
 
 export interface RunSettings {
   readonly agent: AgentId

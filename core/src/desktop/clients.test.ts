@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import type { CoreMessage, ThreadItem, ThreadRow } from "@comet/protocol"
+import { CORE_MESSAGES } from "../../../protocol/src/fixtures"
 import { DesktopClients } from "./clients"
 
 const socket = () => {
@@ -56,4 +57,29 @@ test("a closed tab's thread starts again from nothing", () => {
   clients.forget("t")
   clients.broadcast({ type: "session.event", tabId: "t", event: { kind: "item", item: text("x1") } })
   expect(a.got.at(-1)).toEqual({ type: "session.rows", tabId: "t", rows: [{ type: "item", id: "x1" }] })
+})
+
+test("a client from before plan mode never hears of it, in any message, and one that knows it hears everything", () => {
+  const clients = new DesktopClients(), [old, now] = [socket(), socket()]
+  clients.add(old, { planMode: false })
+  clients.add(now)
+  const planned = (value: unknown, key = ""): unknown => {
+    if (key === "permissionMode") return "plan"
+    if (key === "permissionModes") return ["plan", ...(value as string[])]
+    if (Array.isArray(value)) return value.map((each) => planned(each))
+    return value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([name, held]) => [name, planned(held, name)])) : value
+  }
+  const modes = (value: unknown, key = ""): unknown[] => (key.startsWith("permissionMode") ? [value].flat() : value && typeof value === "object" ? Object.entries(value).flatMap(([name, held]) => modes(held, name)) : [])
+  const models = CORE_MESSAGES.flatMap((m) => (m.type === "agents" ? [m.agents[0]!.models] : []))[0]!, tabInfo = CORE_MESSAGES.flatMap((m) => (m.type === "tabs" ? m.tabs : []))[0]!
+  const carriers: CoreMessage[] = [{ type: "agent.patch", id: "claude", models }, { type: "tab.reopened", tab: tabInfo, index: 0 }, { type: "project", project: "/p", part: "models", value: { claude: models, codex: null } }]
+  for (const message of [...CORE_MESSAGES, ...carriers].map((m) => planned(m) as CoreMessage)) {
+    clients.broadcast(message)
+    clients.replyTo(old)(message)
+  }
+  expect(modes(old.got).length).toBeGreaterThan(10)
+  expect(modes(old.got)).not.toContain("plan")
+  expect(modes(old.got)).toContain("default")
+  expect(modes(now.got).filter((mode) => mode === "plan").length).toBeGreaterThan(5)
+  const types = (got: readonly CoreMessage[]) => [...new Set(got.map((m) => m.type))]
+  expect(types(old.got)).toEqual(types(now.got))
 })

@@ -152,7 +152,7 @@ export class Delegations {
   private async startApart(thread: ThreadTasks, asked: DelegateInput, signal: AbortSignal): Promise<TaskStatus & { readonly warning?: string }> {
     const { host, making, halts } = thread, { clientRequestId: requestId } = asked, { promise, resolve } = Promise.withResolvers<void>()
     // `delegate` runs without asking the user, and Comet makes the worktree itself, outside the agent's own prompts.
-    if (host.settings().permissionMode === "default") throw new Error('Comet did not make a worktree: this thread asks the user before every change, and making one creates a branch and runs the repo\'s checkout hook. Delegate with isolation "shared", or ask the user to change the permission mode.')
+    if (["plan", "default"].includes(host.settings().permissionMode)) throw new Error('Comet did not make a worktree: this thread asks the user before every change, and making one creates a branch and runs the repo\'s checkout hook. Delegate with isolation "shared", or ask the user to change the permission mode.')
     // An agent that cannot run must not leave a worktree behind.
     this.target(host, asked)
     if (requestId) making.set(requestId, promise)
@@ -193,7 +193,7 @@ export class Delegations {
     const task = found ?? this.reopen(thread, row)
     if (requestId) task.taken.add(requestId)
     try {
-      await task.followParent()
+      await task.followParent({ message: true })
       if (live.get(id) !== task) throw new Error(`Nothing was sent: the session of task ${id} closed first.`)
       if (thread.halts !== halts) throw new Error(`Nothing was sent: the thread that delegated task ${id} was stopped first.`)
       const sent = task.send(messageFor(this.agents.get(row.agent!), message, outputSchema), mode, outputSchema)
@@ -217,7 +217,8 @@ export class Delegations {
     const shownLine = (what: string) => `Comet: The ${info.name} subagent “${title}” ${what}.`
     const tasks = this.open({
       threadId: id, project, isTask: true, mcpProject, escapesMidPromptSlashCommands: driver.escapesMidPromptSlashCommands, emit: host.emit,
-      settings: () => ({ ...task.settings, permissionMode: lower(task.settings.permissionMode, permissionMode()) }),
+      // The thread may be in plan mode, which this task's agent may not have, but one under it may.
+      settings: () => ({ ...task.settings, permissionMode: [permissionMode(), host.settings().permissionMode].reduce(lower, task.settings.permissionMode) }),
       wake: (news) => task.wake(news), taskEnded: () => { task.taskEnded(); host.taskEnded() },
     })
     const endNews = (report: RunReport) => {
@@ -377,6 +378,6 @@ const inertCommands = (task: string) => { const lead = isSlashCommand(task) ? /^
 const writtenFor = (reader: { readonly escapesMidPromptSlashCommands?: boolean }, text: string) => (reader.escapesMidPromptSlashCommands ? inertCommands(text) : text)
 const messageFor = (reader: { readonly escapesMidPromptSlashCommands?: boolean }, text: string, ask: OutputAsk | undefined) => writtenFor(reader, ask ? withOutputAsk(text, ask) : text)
 const lower = (one: PermissionMode, other: PermissionMode) => PERMISSION_MODES[Math.min(PERMISSION_MODES.indexOf(one), PERMISSION_MODES.indexOf(other))]!
-/** A task never gets more than the user gave the thread. */
+/** A task never gets more than the user gave the thread. An agent without plan mode runs it as Supervised, where it asks before every change too. */
 export const narrowed = (parent: PermissionMode, modes: readonly PermissionMode[]): PermissionMode =>
-  PERMISSION_MODES.findLast((mode, rank) => rank <= PERMISSION_MODES.indexOf(parent) && modes.includes(mode)) ?? PERMISSION_MODES[0]
+  PERMISSION_MODES.findLast((mode, rank) => rank <= PERMISSION_MODES.indexOf(parent) && modes.includes(mode)) ?? "default"

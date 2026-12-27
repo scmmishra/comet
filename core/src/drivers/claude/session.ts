@@ -10,7 +10,7 @@ import { conversationLost, errorItem, forcedStop, resultId, userItem } from "../
 import { AsyncQueue, withTimeout } from "../../platform/abort"
 import { errorMessage } from "../../platform/errors"
 import { sdkEffort, sdkModel } from "./models"
-import { ASK_USER_QUESTION, cometToolPrefix, keptApprovals, permissionItem, permissionResult, questionItem, questionResult } from "./requests"
+import { ASK_USER_QUESTION, cometToolPrefix, EXIT_PLAN_MODE, keptApprovals, permissionItem, permissionResult, questionItem, questionResult } from "./requests"
 import { claudeCodeFile, claudeCodePath, claudeSdk, mcpOptions } from "./runtime"
 import { BackgroundTasks, OwedTurn, REPORT_STATE, Subagents } from "./subagents"
 import { CONVERSATION_NOT_FOUND, signsOut, ThreadMapper, toolStep } from "./thread"
@@ -50,7 +50,7 @@ export class ClaudeSession implements DriverSession {
   private readonly worktreeCalls = new Set<string>()
   private readonly approvals: PermissionUpdate[] = []
   private readonly state = { running: false, started: false, closed: false, steering: false, lost: false, scheduled: false }
-  private readonly meta: { id?: string; resumeAt?: string; settings: RunSettings; renamedTo?: string; reportedMode?: string; startedFrom?: string; total?: ContextTokenBreakdown }
+  private readonly meta: { id?: string; resumeAt?: string; settings: RunSettings; renamedTo?: string; reportedMode?: string; planApproved?: boolean; startedFrom?: string; total?: ContextTokenBreakdown }
   private readonly rt: ReturnType<typeof createRuntime>
   constructor(private readonly dir: string, private readonly emit: Emit, private readonly options: ClaudeSessionOptions, deps: typeof query | ClaudeSessionDeps = {}) {
     this.meta = { id: options.resume, resumeAt: options.resumeAt, settings: options.settings }
@@ -108,7 +108,7 @@ export class ClaudeSession implements DriverSession {
     if (!result.canRewind) throw new Error(result.error ?? "Claude Code kept no copies of the files from that message.")
   }
   answerPermission(requestId: string, answer: PermissionAnswer) {
-    this.rt.requests.answerPermission(requestId, answer, (r, a) => permissionResult(a, r.tool, r.input, r.suggestions, this.policyTools), (_, r) => this.afterAnswer(r))
+    this.rt.requests.answerPermission(requestId, answer, (r, a) => permissionResult(a, r.tool, r.input, r.suggestions, this.policyTools), (asked, reply) => { if (asked.tool === EXIT_PLAN_MODE && reply.behavior === "allow") this.meta.planApproved = true; this.afterAnswer(reply) })
   }
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined) {
     this.rt.requests.answerQuestion(requestId, answers, (r, a) => questionResult(r.input, a), (_, r) => this.afterAnswer(r))
@@ -142,7 +142,8 @@ export class ClaudeSession implements DriverSession {
         ...(allowedTools.length ? { allowedTools } : {}), ...(approved.additionalDirectories.length ? { additionalDirectories: approved.additionalDirectories } : {}),
         canUseTool: this.askPermission, model: sdkModel(settings.model), ...(settings.effort ? { effort: sdkEffort(settings.effort) } : {}),
         // Always set fastMode, or the user's `/fast` from settings.json applies unseen. The `thinking` option would turn thinking on against settings.
-        settings: { fastMode: !!settings.fast, showThinkingSummaries: true }, permissionMode: settings.permissionMode, allowDangerouslySkipPermissions: true, ...mcpOptions({}),
+        // Without useAutoModeDuringPlan off, Claude Code's own classifier passes shell commands in plan mode and nobody is asked. A session can go into plan mode later.
+        settings: { fastMode: !!settings.fast, showThinkingSummaries: true, useAutoModeDuringPlan: false }, permissionMode: settings.permissionMode, allowDangerouslySkipPermissions: true, ...mcpOptions({}),
         env: { ...process.env, ENABLE_CLAUDEAI_MCP_SERVERS: "false", ...(this.options.reportsIdle ? REPORT_STATE : {}) }, ...(this.options.ephemeral ? { persistSession: false } : {}),
         ...(this.options.outputSchema ? { outputFormat: { type: "json_schema", schema: { ...this.options.outputSchema } } } : {}),
         ...(id ? { resume: id } : {}), ...(id && resumeAt ? { resumeSessionAt: resumeAt } : {}), enableFileCheckpointing: true, supportedDialogKinds: ["resume_return"],
@@ -225,10 +226,11 @@ export class ClaudeSession implements DriverSession {
     if (frame.type === "result" && frame.local_command === "rename" && this.meta.renamedTo) { this.options.onRenamed?.(this.meta.renamedTo); this.meta.renamedTo = undefined }
     if (message.type === "system" && (message.subtype === "status" || message.subtype === "init") && message.permissionMode && message.permissionMode !== this.meta.reportedMode) {
       this.meta.reportedMode = message.permissionMode
-      const mode = PERMISSION_MODES.find((m) => m === message.permissionMode)
+      const mode = PERMISSION_MODES.find((m) => m === message.permissionMode), { planApproved } = this.meta
+      this.meta.planApproved = false
       if (mode && mode !== this.meta.settings.permissionMode) {
         if (message.subtype === "init" && this.meta.settings.permissionMode === "auto") this.emit({ kind: "item", item: { type: "notice", id: `${message.uuid}:mode`, text: AUTO_REFUSED, warning: true } })
-        this.meta.settings = { ...this.meta.settings, permissionMode: mode }; this.options.onModeChanged?.(mode)
+        this.meta.settings = { ...this.meta.settings, permissionMode: mode }; this.options.onModeChanged?.(mode, planApproved)
       }
     }
     if ((message.type === "assistant" || message.type === "user") && !message.parent_tool_use_id && Array.isArray(message.message.content)) {

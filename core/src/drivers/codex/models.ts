@@ -1,4 +1,5 @@
-import { DEFAULT_MODEL, PERMISSION_MODES, type ModelOption, type RunSettings } from "@comet/protocol"
+import { DEFAULT_MODEL, type ModelOption, type RunSettings } from "@comet/protocol"
+import { MODES_WITHOUT_PLAN } from "../../engine/driver"
 import type { CodexConfig, CodexModel } from "./protocol"
 import type { AppServer } from "./server"
 
@@ -17,7 +18,7 @@ function option(m: CodexModel, config: CodexConfig): ModelOption {
   const fast = m.serviceTiers.some((t) => t.id === FAST_TIER)
   return {
     value: m.id, label: m.displayName, description: m.description, efforts: m.supportedReasoningEfforts.map((e) => e.reasoningEffort),
-    defaultEffort: m.defaultReasoningEffort, fast, ...(fast && defaultTier(m, config) === FAST_TIER ? { defaultFast: true } : {}), permissionModes: PERMISSION_MODES,
+    defaultEffort: m.defaultReasoningEffort, fast, ...(fast && defaultTier(m, config) === FAST_TIER ? { defaultFast: true } : {}), permissionModes: MODES_WITHOUT_PLAN,
   }
 }
 

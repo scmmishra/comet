@@ -1,6 +1,7 @@
 import { DEFAULT_AGENT, type AgentId, type PaneWidths, type PluginLayout, type RunSettings, type TabInfo } from "@comet/protocol"
 import { join } from "node:path"
 import type { MirroredThreadMeta, StoredHandoff, StoredQueueMessage } from "../engine/store"
+import { modeFromFile, modeToFile } from "../engine/project/saved-mode"
 import { instanceHome, readJsonFile, writeJsonFile, writeJsonFileAsync } from "../platform/data-files"
 
 export type WaitingMessage = StoredQueueMessage
@@ -28,7 +29,7 @@ export const sameRunSettings = (a: RunSettings, b: RunSettings) => a.model === b
 export const windowStatePath = () => join(instanceHome(), "window.json")
 
 export const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
-export const withAgent = (tab: TabInfo): TabInfo => (tab.agent ? tab : { ...tab, agent: DEFAULT_AGENT })
+export const readTab = (saved: TabInfo): TabInfo => { const tab = modeFromFile(saved); return tab.agent ? tab : { ...tab, agent: DEFAULT_AGENT } }
 export const isTab = (v: unknown): v is TabInfo =>
   isRecord(v) && ["id", "title", "project", "model", "permissionMode"].every((k) => typeof v[k] === "string") && Array.isArray(v.terminals)
 
@@ -44,7 +45,7 @@ export const emptyWindowState = (): WindowState => ({ tabs: [], tabThreads: {}, 
 export function parseWindowState(raw: unknown): WindowState {
   if (!isRecord(raw)) return emptyWindowState()
   return {
-    tabs: Array.isArray(raw.tabs) ? raw.tabs.filter(isTab).map(withAgent) : [],
+    tabs: Array.isArray(raw.tabs) ? raw.tabs.filter(isTab).map(readTab) : [],
     ...(typeof raw.active === "string" ? { active: raw.active } : {}),
     tabThreads: isRecord(raw.tabThreads) ? Object.fromEntries(Object.entries(raw.tabThreads).filter((e): e is [string, string] => typeof e[1] === "string" && e[1].length > 0)) : {},
     recent: Array.isArray(raw.recent) ? raw.recent.filter((dir): dir is string => typeof dir === "string") : [],
@@ -52,12 +53,13 @@ export function parseWindowState(raw: unknown): WindowState {
     closed: Array.isArray(raw.closed)
       ? raw.closed
           .filter((e): e is Record<string, unknown> & { tab: TabInfo; index: number } => isRecord(e) && isTab(e.tab) && Number.isInteger(e.index))
-          .map((e) => ({ tab: withAgent(e.tab), index: e.index, ...(typeof e.threadId === "string" && e.threadId ? { threadId: e.threadId } : {}), ...(e.layout ? { layout: e.layout as PluginLayout } : {}) }))
+          .map((e) => ({ tab: readTab(e.tab), index: e.index, ...(typeof e.threadId === "string" && e.threadId ? { threadId: e.threadId } : {}), ...(e.layout ? { layout: e.layout as PluginLayout } : {}) }))
       : [],
     widths: paneWidths(raw.widths),
   }
 }
 
 export const loadWindowState = (path: string): WindowState => parseWindowState(readJsonFile(path))
-export const saveWindowState = (path: string, state: WindowState) => writeJsonFile(path, state)
-export const saveWindowStateAsync = (path: string, state: WindowState): Promise<void> => writeJsonFileAsync(path, state)
+const toFile = (state: WindowState) => ({ ...state, tabs: state.tabs.map(modeToFile), closed: state.closed.map((entry) => ({ ...entry, tab: modeToFile(entry.tab) })) })
+export const saveWindowState = (path: string, state: WindowState) => writeJsonFile(path, toFile(state))
+export const saveWindowStateAsync = (path: string, state: WindowState): Promise<void> => writeJsonFileAsync(path, toFile(state))

@@ -362,12 +362,14 @@ export class Sessions {
     if (!this.store.shownElsewhere(from, tabId)) this.store.loopStore.moveQueue(from, to)
     this.store.bindThread(tabId, to)
   }
+  private failed = (message: string) => (e: unknown) => this.hooks.broadcast({ type: "error", message, detail: errorMessage(e) })
+  private followMode(live: Live) { live.handoffs.followMode().catch(this.failed("Comet could not change how the thread’s subagents run")) }
   configure(tab: TabInfo) {
-    const live = this.liveOf(tab.id), failed = (message: string) => (e: unknown) => this.hooks.broadcast({ type: "error", message, detail: errorMessage(e) })
+    const live = this.liveOf(tab.id)
     if (live) {
       live.settings = tab
-      live.session.configure(tab).catch(failed("Comet could not change how the thread runs"))
-      live.handoffs.followMode().catch(failed("Comet could not change how the thread’s subagents run"))
+      live.session.configure(tab).catch(this.failed("Comet could not change how the thread runs"))
+      this.followMode(live)
     }
     const row = this.store.threadRow(tab.id)
     if (row?.handoff && !publicSessionId(row)) void this.showAgain(tab.id)
@@ -478,6 +480,7 @@ export class Sessions {
       onRenamed: (title) => onceReady(() => eachTab((tabId) => { this.store.patchTab(tabId, { title }); this.hooks.broadcast({ type: "tab.title", tabId, title }) })),
       onModeChanged: (permissionMode) => onceReady((live) => {
         live.settings = { ...live.settings, permissionMode }
+        this.followMode(live)
         eachTab((tabId) => { this.store.patchTab(tabId, { permissionMode }); this.hooks.broadcast({ type: "tab.mode", tabId, permissionMode }) })
       }),
       ...(movable(agent, key) ? { onMoved: (dir: string) => onceReady((live) => void (current() && this.askMove(live, dir))) } : {}),

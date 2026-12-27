@@ -12,7 +12,8 @@ const COMMAND_TOOLS = new Set(["agent", "bash", "monitor", "sendmessage", "task"
 const FILE_CHANGE_TOOLS = new Set(["edit", "multiedit", "notebookedit", "write"])
 const FILE_READ_TOOLS = new Set(["glob", "grep", "ls", "read"])
 const SUMMARY_LENGTH = 400
-const blocksSession = (tool: string, tools: ToolPolicyScope) => { const p = cometTool(tool, tools.name); return p !== undefined && cometToolPolicy(tools, p || undefined) === "prompt-once" }
+// An allow rule for ExitPlanMode would pass every later plan.
+const blocksSession = (tool: string, tools: ToolPolicyScope) => { if (tool === EXIT_PLAN_MODE) return true; const p = cometTool(tool, tools.name); return p !== undefined && cometToolPolicy(tools, p || undefined) === "prompt-once" }
 
 export function permissionItem(tool: string, input: Record<string, unknown>, options: Parameters<CanUseTool>[2], tools?: ToolPolicyScope | string): Extract<ThreadItem, { type: "permission" }> {
   const server = cometToolScope(tools), key = tool.toLowerCase(), comet = cometTool(tool, server.name)
@@ -31,7 +32,8 @@ export function permissionItem(tool: string, input: Record<string, unknown>, opt
 
 export function permissionResult(answer: PermissionAnswer, tool: string, input: Record<string, unknown>, suggestions: readonly PermissionUpdate[] | undefined, tools?: ToolPolicyScope | string): PermissionResult {
   const effective = clampCometAnswer(blocksSession(tool, cometToolScope(tools)), answer)
-  if (effective === "allow") return { behavior: "allow", updatedInput: input }
+  // Without the mode, Claude Code carries out the plan in the mode the session had before plan, which may be Auto or Full access.
+  if (effective === "allow") return { behavior: "allow", updatedInput: input, ...(tool === EXIT_PLAN_MODE ? { updatedPermissions: [{ type: "setMode", mode: "default", destination: "session" }] } : {}) }
   if (effective === "allow-session") {
     const rules = (suggestions ?? []).map((s) => ({ ...s, destination: "session" as const }))
     return { behavior: "allow", updatedInput: input, updatedPermissions: rules.length ? rules : [{ type: "addRules", rules: [{ toolName: tool }], behavior: "allow", destination: "session" }] }

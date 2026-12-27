@@ -64,8 +64,9 @@ struct CometStoreThreadTests {
     }
 
     @Test func `the permission modes read as the Mac app names them`() {
-        #expect(PermissionMode.allCases.map(\.displayName) == ["Supervised", "Auto-accept edits", "Auto", "Full access"])
+        #expect(PermissionMode.allCases.map(\.displayName) == ["Plan", "Supervised", "Auto-accept edits", "Auto", "Full access"])
         #expect(PermissionMode.allCases.map(\.summary) == [
+            "Plans first, and asks before it runs commands or changes files.",
             "Asks before commands and file changes.",
             "Makes edits, and asks before anything else.",
             "Approves routine actions, asks about the rest.",
@@ -329,6 +330,20 @@ struct CometStoreThreadTests {
         store.setFast(tabId: "t1", false)
         #expect(store.tabs[0].fast == false)
         #expect(!store.isFast(for: store.tabs[0]))
+    }
+
+    @Test func `a mode this app does not know reads as Supervised, and the agents and tabs still load`() throws {
+        let store = try store()
+        store.handleIncoming(try decode(#"{"type": "agents", "agents": [{"id": "claude", "name": "Claude Code", "state": "ready", "features": [], "models": [{"value": "opus", "label": "Opus", "description": "", "efforts": [], "fast": false, "permissionModes": ["plan", "default", "someday"]}]}]}"#))
+        #expect(ModelChoice.modes(for: store.agent(.claude)?.model("opus")) == [.plan, .default])
+        #expect(ModelChoice.modes(for: nil) == [.default, .acceptEdits, .bypassPermissions], "only a model that lists plan mode has it")
+        store.handleIncoming(try decode(#"{"type": "tab.mode", "tabId": "t1", "permissionMode": "plan"}"#))
+        store.handleIncoming(try decode(#"{"type": "tab.mode", "tabId": "t2", "permissionMode": "someday"}"#))
+        #expect(store.tabs.prefix(2).map(\.permissionMode) == [.plan, .default])
+    }
+
+    @Test func `the hello says that this app knows plan mode`() throws {
+        #expect(try OutboundMessage.hello().contains(#""plan-mode""#))
     }
 
     @Test func `the permission modes have the names the core uses`() throws {

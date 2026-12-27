@@ -1,4 +1,4 @@
-import { decodePtyFrame, encodePtyOutput, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, HISTORY_ON_REQUEST, PARTIAL_LAYOUTS, REQUEST_DONE, TERMINAL_ANSWERS, type AgentId, type ClientMessage, type CoreMessage, type CoreUpdate, type ProjectPart, type ProjectParts } from "@comet/protocol"
+import { decodePtyFrame, encodePtyOutput, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, HISTORY_ON_REQUEST, PARTIAL_LAYOUTS, PLAN_MODE, REQUEST_DONE, TERMINAL_ANSWERS, type AgentId, type ClientMessage, type CoreMessage, type CoreUpdate, type ProjectPart, type ProjectParts } from "@comet/protocol"
 import { join } from "node:path"
 import cargo from "../../native/Cargo.toml"
 import { Delegations } from "./delegate/delegations"
@@ -201,6 +201,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     threadShown: (tabId, threadKey) => ui?.plugins.threadShown(tabId, threadKey),
     binaryFor: (reply) => binaryReplies.get(reply),
     readsSnapshots: (reply) => snapshotReaders.has(reply),
+    knowsPlanMode: (reply) => { const socket = replyToSocket.get(reply); return !socket || clients.knowsPlanMode(socket) },
     seedRows: (reply, tabId, items) => { const socket = replyToSocket.get(reply); return socket && clients.seedRows(socket, tabId, items) },
     terminalOpened: (reply, id) => {
       const socket = replyToSocket.get(reply)
@@ -385,7 +386,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
       const { welcome, close, features = [], appVersion = "" } = answerHello(typeof raw === "string" ? raw : undefined, versions)
       ws.send(JSON.stringify(welcome))
       if (close) return ws.close(close.code, close.reason)
-      clients.add(ws)
+      clients.add(ws, { planMode: features.includes(PLAN_MODE) })
       const reply = clients.replyTo(ws)
       replyToSocket.set(reply, ws)
       binaryReplies.set(reply, clients.replyBinaryTo(ws))

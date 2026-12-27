@@ -69,7 +69,12 @@ export class DelegatedTask implements LiveTask {
   // What ends each wait, and whether it takes the result or the question, so that no message about it goes out.
   private readonly waits = new Map<() => void, () => boolean>()
   private run: number
+  /** Its mode is the one the agent runs in now. */
   settings: RunSettings
+  // The most Comet last let it have. Unknown after the agent refused to go down to it.
+  private ceiling?: PermissionMode
+  // It carries out a plan the user approved. It may then run in Supervised under a thread in plan mode.
+  private planApproved = false
   // Outlives the run it stopped, until the next message to the task. Meanwhile a turn the agent starts by itself is stopped, and is no run.
   private stopped?: { readonly status: "cancelled" | "interrupted"; readonly cause?: StopCause }
   // The data the open run was asked for, and what it submitted.
@@ -87,9 +92,10 @@ export class DelegatedTask implements LiveTask {
     const { id, driver, project, settings, resume, tools } = spec
     this.run = spec.run
     this.settings = settings
+    this.ceiling = settings.permissionMode
     this.runs = new SessionRuns(driver, project, {
       threadId: id, settings, reportsIdle: true, ...(resume ? { resume } : {}), ...(tools ? { tools } : {}), onSessionId: () => {}, onSessionLost: () => this.lost(),
-      onModeChanged: (permissionMode) => { this.settings = { ...this.settings, permissionMode } },
+      onModeChanged: (permissionMode, planApproved) => this.modeReported(permissionMode, planApproved),
     }, {
       held: () => this.tasks.running(), began: () => this.began(), background: () => this.waitIdle(), ended: (outcome, unread) => this.ended(outcome, unread),
       item: (item) => this.show(unwrapUserItem(item)), removeItems: (ids) => { if (this.first && ids.includes(this.first)) this.first = undefined; tracker.removeItems(id, ids) },
@@ -164,20 +170,38 @@ export class DelegatedTask implements LiveTask {
     const { ask } = this.owed
     this.owed = { ask, output: readOutput(json, ask) }
   }
-  /** Waits for a change that is under way, so a message never goes ahead of it. */
-  followParent(): Promise<void> {
+  /** Takes the mode of the thread above it, if that changed. `message` says that one follows, which ends an approved plan. Waits for a change that is under way, so a message never goes ahead of it. */
+  followParent({ message = false } = {}): Promise<void> {
     // The message that follows must not find the session closed.
     this.waitIdle()
-    return (this.following = this.following.catch(() => undefined).then(() => this.takeParentMode()))
+    return this.takeMode(() => {
+      const next = this.hooks.permissionMode()
+      if (next === this.ceiling && !message) return undefined
+      this.planApproved = false
+      return (this.ceiling = next)
+    })
   }
-  private async takeParentMode() {
-    const { permissionMode: now } = this.settings, next = this.hooks.permissionMode()
-    if (this.over || now === next) return
-    const settings = { ...this.settings, permissionMode: next }
-    try { await this.runs.session.configure(settings); this.settings = settings } catch (error) {
-      // An agent may refuse to go up to the parent's mode. The task then goes on with less.
-      if (!this.over && PERMISSION_MODES.indexOf(now) > PERMISSION_MODES.indexOf(next)) throw error
-    }
+  /** A mode the agent went to by itself. One that is wider than the task may have is taken back. */
+  private modeReported(permissionMode: PermissionMode, planApproved = false) {
+    this.settings = { ...this.settings, permissionMode }
+    this.planApproved ||= planApproved
+    const most = () => { const ceiling = this.hooks.permissionMode(); return this.planApproved && ceiling === "plan" ? "default" : ceiling }
+    // An agent or a task under it that refuses the mode refuses again at its next message, which then fails.
+    if (isWider(permissionMode, most())) void this.takeMode(() => (isWider(this.settings.permissionMode, most()) ? most() : undefined)).catch(() => undefined)
+    void this.tasks.followMode().catch(() => undefined)
+  }
+  private takeMode(wanted: () => PermissionMode | undefined): Promise<void> {
+    return (this.following = this.following.catch(() => undefined).then(async () => {
+      const { permissionMode: now } = this.settings, next = this.over ? undefined : wanted()
+      if (!next || now === next) return
+      const settings = { ...this.settings, permissionMode: next }
+      try { await this.runs.session.configure(settings); this.settings = settings } catch (error) {
+        // An agent may refuse to go up to the parent's mode. The task then goes on with less.
+        if (this.over || !isWider(now, next)) return
+        this.ceiling = undefined
+        throw error
+      }
+    }))
   }
   /** Takes news of a task it delegated. News must not start a task again that was stopped, unless a message to go on already waits. */
   wake({ id, text }: TaskNews) {
@@ -273,6 +297,7 @@ export class DelegatedTask implements LiveTask {
   private waitIdle() { clearTimeout(this.idleTimer); if (!this.over && this.sessionIdle) this.idleTimer = setTimeout(() => (this.idle ? this.close() : this.waitIdle()), this.spec.idleMs) }
 }
 
+const isWider = (one: PermissionMode, other: PermissionMode) => PERMISSION_MODES.indexOf(one) > PERMISSION_MODES.indexOf(other)
 const askedBy = ([asked]: readonly RunRequest[]) => (asked?.type === "question" ? asked.questions[0]?.question : asked?.tool)
 
 const NO_OUTPUT = "The task did not submit the output it was asked for."

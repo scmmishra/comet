@@ -1,7 +1,7 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import { chmodSync, existsSync, rmSync } from "node:fs"
 import { join } from "node:path"
-import type { AgentFeature, AgentId, AgentInfo, PermissionMode, RunSettings, Subagent, ThreadEvent, ThreadItem } from "@comet/protocol"
+import { PERMISSION_MODES, type AgentFeature, type AgentId, type AgentInfo, type PermissionMode, type RunSettings, type Subagent, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import type { Driver, DriverHost } from "../engine/driver"
 import { removeWorktree, requireRemovable } from "../engine/git/worktrees"
 import { taskReportPrompt } from "../engine/handoff"
@@ -183,6 +183,8 @@ test("a task never runs with more than the thread that started it", async () => 
   expect(narrowed("bypassPermissions", ["default", "acceptEdits"])).toBe("acceptEdits")
   expect(narrowed("auto", ["default", "bypassPermissions"])).toBe("default")
   expect(narrowed("default", ["acceptEdits", "bypassPermissions"])).toBe("default")
+  expect(narrowed("plan", ["plan", ...MODES])).toBe("plan")
+  expect(narrowed("plan", MODES)).toBe("default")
   const { codex, call } = await delegations("default")
   void call({ agent: "codex", task: "Fix it." })
   expect(codex.sessions[0]!.options.settings.permissionMode).toBe("default")
@@ -2069,6 +2071,73 @@ test("a change of the thread's permission mode reaches running tasks at every de
   expect(modes).toEqual(Array(5).fill("acceptEdits"))
 })
 
+test("a plan thread's task plans if its agent can, also under one whose agent runs Supervised instead", async () => {
+  const models = [{ value: "default", label: "Default", description: "", efforts: [], fast: false, permissionModes: ["plan", ...MODES] as PermissionMode[] }]
+  const made = await delegations("plan", { models }, { options: { tools: new ToolSessions(() => "http://127.0.0.1:0/mcp") } }), { codex, claude, detached, service } = made
+  const modeOf = ({ sessions }: typeof codex, at: number) => sessions[at]!.options.settings.permissionMode
+  await detached({ agent: "codex", task: "A." })
+  await detached({ agent: "claude", task: "B." })
+  await (service["options"].tools as ToolSessions).toolsFor(claude.sessions[0]!.options.tools!.authorization)!.call("delegate", { agent: "codex", task: "Under." }, new AbortController().signal)
+  expect([modeOf(codex, 0), modeOf(claude, 0), modeOf(codex, 1)]).toEqual(["plan", "default", "plan"])
+})
+
+/** A plan thread with a Claude Code task, and one under it. `report` is a mode an agent reports, and `modes` what each has now. */
+async function planned(mode: PermissionMode) {
+  const models = [{ value: "default", label: "Default", description: "", efforts: [], fast: false, permissionModes: PERMISSION_MODES }], tools = new ToolSessions(() => "http://127.0.0.1:0/mcp")
+  const made = await delegations(mode, { models }, { features: ["steer"], options: { tools } }), modes = watchModes(made), { codex } = made
+  const { id } = await made.detached({ agent: "codex", task: "Upper." })
+  await tools.toolsFor(codex.sessions[0]!.options.tools!.authorization)!.call("delegate", { task: "Lower." }, new AbortController().signal)
+  const report = async (at: number, reported: PermissionMode, planApproved?: boolean) => { modes[at] = reported; codex.sessions[at]!.options.onModeChanged!(reported, planApproved); await Bun.sleep(5) }
+  const change = async (next?: PermissionMode) => { if (next) made.own.permissionMode = next; await made.handoffs.followMode() }
+  return { ...made, id, modes, report, change }
+}
+
+test("a task whose plan is approved never runs wider than Supervised under a plan thread, whatever mode its agent goes back to", async () => {
+  const { modes, report, change } = await planned("auto")
+  expect(modes).toEqual(["auto", "auto"])
+  await change("plan")
+  expect(modes).toEqual(["plan", "plan"])
+  for (const wide of ["auto", "bypassPermissions"] as const) {
+    await report(0, wide, true)
+    expect(modes).toEqual(["default", "plan"])
+  }
+  await report(1, "acceptEdits")
+  expect(modes).toEqual(["default", "plan"])
+})
+
+test("a task that widens itself without an approved plan goes back to what its thread has, and one that narrows itself stays", async () => {
+  const { modes, report } = await planned("acceptEdits")
+  await report(0, "bypassPermissions")
+  expect(modes).toEqual(["acceptEdits", "acceptEdits"])
+  await report(0, "default")
+  expect(modes).toEqual(["default", "default"])
+  const strict = await planned("plan")
+  await strict.report(0, "default")
+  expect(strict.modes).toEqual(["plan", "plan"])
+})
+
+test("a task that carries out its approved plan stays in Supervised until its next message or a change of the thread's mode", async () => {
+  const { id, use, modes, report, change } = await planned("plan")
+  await report(1, "default", true)
+  await report(0, "default", true)
+  expect(modes).toEqual(["default", "default"])
+  await change()
+  expect(modes).toEqual(["default", "default"])
+  await use("task_send", { task: id, message: "And this." })
+  expect(modes).toEqual(["plan", "default"])
+  await change("auto")
+  await change("plan")
+  expect(modes).toEqual(["plan", "plan"])
+})
+
+test("the tasks under a task follow it when its agent changes its own mode", async () => {
+  const made = await nested(1, { mode: "auto" }), modes = watchModes(made)
+  await made.useIn(0, "delegate", { task: "Under." })
+  made.session(0).options.onModeChanged!("default")
+  await Bun.sleep(5)
+  expect(modes).toEqual(["default"])
+})
+
 test("a task under a task that widened itself still gets no more than the thread has", async () => {
   const made = await nested(1, { mode: "acceptEdits" }), modes = watchModes(made)
   made.session(0).options.onModeChanged!("bypassPermissions")
@@ -2191,12 +2260,14 @@ test("a worktree task and the tasks under it use the MCP settings of the thread 
   expect(new Set(released)).toEqual(new Set(users))
 })
 
-test("a worktree is refused while the thread or task that asks is in `default` mode, and nothing is made", async () => {
+test("a worktree is refused while the thread or task that asks is in `plan` or `default` mode, and nothing is made", async () => {
   const sessions = new ToolSessions(() => "http://127.0.0.1:0/mcp"), { repo, own, codex, use, refusal, handoffs } = await inRepo({ options: { tools: sessions } })
   const refused = `Comet did not make a worktree: this thread asks the user before every change, and making one creates a branch and runs the repo's checkout hook. Delegate with isolation "shared", or ask the user to change the permission mode.`
   const nothingMade = () => { expect(repo.git("worktree", "list").split("\n")).toHaveLength(1); expect(repo.git("branch", "--list", "comet/*")).toBe("") }
-  own.permissionMode = "default"
-  expect(await refusal("delegate", apart)).toBe(refused)
+  for (const mode of ["plan", "default"] as const) {
+    own.permissionMode = mode
+    expect(await refusal("delegate", apart)).toBe(refused)
+  }
   expect(codex.sessions).toEqual([])
   await use("delegate", { agent: "codex", task: "Look." })
   await expect(sessions.toolsFor(codex.sessions[0]!.options.tools!.authorization)!.call("delegate", apart, new AbortController().signal)).rejects.toThrow(refused)
