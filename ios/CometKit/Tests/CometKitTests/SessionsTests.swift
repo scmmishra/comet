@@ -61,6 +61,23 @@ struct SessionsTests {
 }
 
 @MainActor
+struct CodeBlockCacheTests {
+    @Test func `a block drawn again is not coloured again, and only the last ones are kept`() {
+        let cache = CodeBlockCache<String>()
+        var coloured: [String] = []
+        func draw(_ code: String, _ language: String? = "swift") { _ = cache.block(code, language: language) { coloured.append(code); return code } }
+        for code in ["a", "b", "a"] { draw(code) }
+        #expect(coloured == ["a", "b"])
+        draw("a", "ruby")
+        #expect(coloured == ["a", "b", "a"], "another language colours it anew")
+        for n in 0..<62 { draw("\(n)") }
+        coloured = []
+        for code in ["b", "a"] { draw(code) }
+        #expect(coloured == ["a"])
+    }
+}
+
+@MainActor
 struct ParsedMarkdownTests {
     @Test func `a reply keeps one entry, parsed again only when its text changes`() {
         let cache = ParsedMarkdown()

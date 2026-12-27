@@ -69,7 +69,7 @@ struct ReviewFileSection: View {
         } else if file.hunks.isEmpty {
             note(file.oldPath.map { "Renamed from \($0)" } ?? "No line changes")
         } else {
-            let lines = file.lineCount
+            let lines = file.lineCount, numberWidth = DiffLineRow.numberWidth(for: file.hunks.lazy.flatMap(\.lines))
             let spans = coloured.flatMap { $0.hunks == file.hunks ? $0.spans : nil }
             OverflowFade {
                 VStack(alignment: .leading, spacing: 0) {
@@ -122,11 +122,6 @@ struct ReviewFileSection: View {
         let spans = await Task.detached { Highlighter(path: path).map { highlighter in hunks.map { highlighter.spans(of: $0.lines) } } }.value
         guard !Task.isCancelled else { return }
         coloured = spans.map { (hunks, $0) }
-    }
-
-    private var numberWidth: CGFloat {
-        let largest = file.hunks.flatMap(\.lines).compactMap(\.number).max() ?? 0
-        return CGFloat(String(largest).count) * 7.6
     }
 
     private func note(_ text: String) -> some View {
