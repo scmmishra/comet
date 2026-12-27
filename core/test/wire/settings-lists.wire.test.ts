@@ -77,3 +77,13 @@ test("a refused change to a settings list answers only the client that asked, on
   expect(answersOf(asker)).toHaveLength(refused.length)
   expect(errorsOf(other)).toEqual([])
 }, 60_000)
+
+test("a saved MCP server answers the form that asked, with its request, and so does a refused one", async () => {
+  await startWorld()
+  const [asker, other] = [await world!.connect(), await world!.connect()]
+  const save = (command: string) => asker.request({ type: "mcp.server.save", name: "gh", form: { kind: "command", command, env: "TOKEN=1" } })
+  expect(await save("comet-no-such-server")).toEqual({ type: "mcp.server.saved", reqId: "req-1" })
+  await other.waitFor(() => other.received.some((m) => m.type === "mcp.servers" && m.servers[0]?.name === "gh"), 5000, "the new server")
+  expect(await save("")).toEqual({ type: "mcp.server.saved", error: "Type the command that starts the server.", reqId: "req-2" })
+  expect([answersOf(asker).length, answersOf(other).length]).toEqual([2, 0])
+}, 30_000)

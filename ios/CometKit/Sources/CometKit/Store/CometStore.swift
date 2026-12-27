@@ -389,6 +389,10 @@ public final class CometStore {
     public private(set) var projectCommands: [String: [CommandInfo]] = [:]
     // By the project's folder, with the request that looks now.
     var iconSearches: [String: (reqId: String, state: IconSearch)] = [:]
+    public internal(set) var mcpServers = ManagedList<McpServerListing>()
+    // The server the form shows. Nil while no form is open.
+    public var mcpDraft: McpServerDraft?
+    public internal(set) var mcpSignIn: McpSignIn?
     public private(set) var reviews: [String: ReviewState] = [:]
     public private(set) var reviewScopes: [String: ReviewScope] = [:]
     // Comments on lines of a review, by tab, until the next message takes them.
@@ -996,6 +1000,10 @@ public final class CometStore {
         return true
     }
 
+    func inform(_ message: String) {
+        notice = StoreNotice(id: UUID(), kind: .info, message: message)
+    }
+
     func report(_ message: String, detail: String? = nil) {
         notice = StoreNotice(id: UUID(), kind: .error, message: message, detail: detail)
     }
@@ -1244,7 +1252,7 @@ public final class CometStore {
             interrupt(tabId: tabId)
         } else {
             escaped = (tabId, now)
-            notice = StoreNotice(id: UUID(), kind: .info, message: "Press Esc again to stop \(session.busy ? tab.agent.displayName : "the subagents").")
+            inform("Press Esc again to stop \(session.busy ? tab.agent.displayName : "the subagents").")
         }
         return true
     }
@@ -2098,6 +2106,7 @@ public final class CometStore {
         sessions.replace(with: demo.sessions)
         agents = demo.agents
         settings = demo.settings
+        mcpServers.take(DemoSettings.mcpServers)
         projectSkills = demo.skills
         projectCommands = demo.commands
         demoReviews = demo.reviews
@@ -2368,6 +2377,7 @@ public final class CometStore {
         case .error(let message, let detail, let reqId):
             if let reqId, fileSearch.fail(reqId: reqId) { break }
             if let reqId, failIconSearch(reqId: reqId, message: message) { break }
+            if let reqId, settleList(reqId: reqId, message: message, detail: detail) { break }
             // The core holds no such part of the thread any more, so the phone stops asking and keeps what it has.
             if let reqId, let tabId = sessions.id(where: { $0.olderRequest?.reqId == reqId }) {
                 sessions.mutate(tabId) { s in
@@ -2401,6 +2411,15 @@ public final class CometStore {
                 break
             }
             report(message, detail: detail)
+
+        case .done(let reqId):
+            _ = settleList(reqId: reqId)
+
+        case .mcpServers(let servers, let problem):
+            takeMcpServers(servers, problem: problem)
+
+        case .mcpServerSaved(let error, let reqId):
+            mcpServerSaved(error: error, reqId: reqId)
 
         case .notice(let message):
             notice = StoreNotice(id: UUID(), kind: .success, message: message)
@@ -2509,6 +2528,10 @@ public final class CometStore {
 
     func handleConnectionEvent(_ event: ConnectionEvent) {
         guard !demoMode else { return }
+        switch event {
+        case .connecting, .connected, .reconnecting, .disconnected: clearSettingsLists()
+        case .pairingPending, .message, .unreadable: break
+        }
         switch event {
         case .connecting(let host):
             if case .connectingToMac = connectionState {
@@ -2712,6 +2735,7 @@ public final class CometStore {
         projectModels = [:]
         projectCommands = [:]
         iconSearches = [:]
+        clearSettingsLists()
         reviews = [:]
         diffComments = [:]
         files = []

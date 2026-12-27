@@ -6,6 +6,8 @@ enum SettingsPage: Hashable {
     case agent(AgentId)
     case projects
     case project(String)
+    case mcpServers
+    case mcpServer(String)
     case appearance
     case dock
     case usage
@@ -52,6 +54,9 @@ struct SettingsSheet: View {
                             }
                             NavigationLink(value: SettingsPage.projects) {
                                 IconRowLabel(systemImage: "folder", tint: Color(hex: 0x3250DF), title: "Projects")
+                            }
+                            NavigationLink(value: SettingsPage.mcpServers) {
+                                IconRowLabel(systemImage: "server.rack", tint: Color(hex: 0x2E9E6A), title: "MCP Servers")
                             }
                         }
                     }
@@ -105,6 +110,10 @@ struct SettingsSheet: View {
                     ProjectsView(store: store)
                 case .project(let dir):
                     ProjectSettingsView(store: store, dir: dir)
+                case .mcpServers:
+                    McpServersView(store: store)
+                case .mcpServer(let name):
+                    McpServerView(store: store, name: name)
                 case .appearance:
                     AppearanceView(appearance: $appearance)
                 case .dock:
@@ -121,8 +130,12 @@ struct SettingsSheet: View {
                     .padding(.bottom, 8)
             }
         }
+        .modifier(McpSignInPage(store: store))
         .sheet(isPresented: $showingMac) {
             MacSheet(store: store)
+        }
+        .sheet(item: $store.mcpDraft) { _ in
+            McpServerForm(store: store)
         }
     }
 

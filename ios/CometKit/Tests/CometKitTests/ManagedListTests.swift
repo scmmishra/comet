@@ -5,7 +5,7 @@ struct ManagedListTests {
     private let refused = ManagedList<String>.Failure(message: "Comet could not install ghost", detail: "No repo named ghost.")
 
     // `#expect` cannot hold a mutating call.
-    private func start(_ list: inout ManagedList<String>, _ name: String) -> String? { list.start(name) }
+    private func start(_ list: inout ManagedList<String>, _ name: String) -> String? { list.start(name, doing: "Installing \(name)…") }
     private func settles(_ list: inout ManagedList<String>, _ reqId: String?, _ failure: ManagedList<String>.Failure? = nil) -> Bool {
         list.settle(reqId: reqId ?? "", failure: failure)
     }
@@ -15,7 +15,7 @@ struct ManagedListTests {
         #expect(list.items == nil)
         let first = start(&list, "owner/repo"), refusedStart = start(&list, "another")
         #expect(first != nil && refusedStart == nil)
-        #expect(list.job?.name == "owner/repo")
+        #expect(list.job?.name == "owner/repo" && list.job?.doing == "Installing owner/repo…")
 
         // The core sends the list for any client's change, so a list alone ends no job.
         list.take(["pdf"])
@@ -39,6 +39,13 @@ struct ManagedListTests {
         #expect(list.failure == refused, "the list the core sends after a refusal does not clear it")
         let next = start(&list, "owner/repo")
         #expect(next != nil && list.failure == nil)
+    }
+
+    @Test func `with a core that sends no done, the list itself ends the job`() {
+        var list = ManagedList<String>()
+        _ = start(&list, "owner/repo")
+        list.take(["pdf"], endsJob: true)
+        #expect(list.items == ["pdf"] && list.job == nil)
     }
 
     @Test func `a list that could not be read says why, until one that could comes`() {

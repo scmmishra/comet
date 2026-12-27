@@ -40,6 +40,10 @@ enum DebugScene: String, CaseIterable {
     case projects
     case project
     case projectIcons = "project-icons"
+    case mcpServers = "mcp-servers"
+    case mcpServer = "mcp-server"
+    case mcpServerFailed = "mcp-server-failed"
+    case mcpForm = "mcp-form"
     case appearance
     case usage
     case thread
@@ -234,6 +238,9 @@ enum DebugScene: String, CaseIterable {
         case .agentCodex: .settings(page: .agent(.codex))
         case .agentSignedOut: .settings(page: .agent(.antigravity))
         case .projects: .settings(page: .projects)
+        case .mcpServers, .mcpForm: .settings(page: .mcpServers)
+        case .mcpServer: .settings(page: .mcpServer("linear"))
+        case .mcpServerFailed: .settings(page: .mcpServer("postgres"))
         case .project, .projectIcons: .settings(page: .project(Self.demoProject))
         case .appearance: .settings(page: .appearance)
         case .usage: .settings(page: .usage)
@@ -464,6 +471,8 @@ enum DebugScene: String, CaseIterable {
                 "Plugin “linear” failed to load.",
                 "Plugin “linear” failed to load: Cannot find module '@linear/sdk' imported from ~/.comet/plugins/linear/index.tsx"
             ), detail: nil, reqId: nil))
+        case .mcpForm:
+            if let server = store.mcpServer("github") { store.editMcpServer(server) }
         case .projectIcons:
             let icons = ["favicon.png", "assets/logo.svg", "ios/icon.png"]
             store.findIcons(in: Self.demoProject)
@@ -589,7 +598,7 @@ enum DebugScene: String, CaseIterable {
         case .threadRefreshError:
             store.sessions[tabId]?.history = .stale
             store.sessions[tabId]?.historyError = "Comet could not read this thread from your Mac."
-        case .agents, .agentClaude, .agentCodex, .agentSignedOut, .projects, .project, .home, .homeWorkspace, .homeWorkspaceSearch, .homeWorkspaceSearchEmpty, .ipadWorkspace, .ipadWorkspaceSearch, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .usage, .thread, .threadRich, .threadWorking, .threadPermission, .threadApproveSlide, .threadApproveArmed, .threadQuestion,
+        case .agents, .agentClaude, .agentCodex, .agentSignedOut, .projects, .project, .mcpServers, .mcpServer, .mcpServerFailed, .home, .homeWorkspace, .homeWorkspaceSearch, .homeWorkspaceSearchEmpty, .ipadWorkspace, .ipadWorkspaceSearch, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .usage, .thread, .threadRich, .threadWorking, .threadPermission, .threadApproveSlide, .threadApproveArmed, .threadQuestion,
              .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadRunning, .threadSelfStarted, .threadForked, .reviewAtFile, .file, .spaceRunning, .subagent, .subagentDone, .subagentWaiting, .subagentWorktree, .subagentDeep, .subagentEarlier, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
              .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts, .spaceSheet, .spaceSheetEmpty,
              .review, .reviewLoading, .reviewEmpty, .reviewError, .ipadThread, .ipadNoThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSplit, .ipadResize, .ipadResizeSheet,

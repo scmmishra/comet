@@ -7,6 +7,8 @@ public struct ManagedList<Item: Sendable & Equatable>: Sendable, Equatable {
         public let reqId: String
         // What the change is on, such as an item's name, so its row can say it works.
         public let name: String
+        // The change in words, such as “Removing pdf…”.
+        public let doing: String
     }
 
     public struct Failure: Sendable, Equatable {
@@ -29,16 +31,18 @@ public struct ManagedList<Item: Sendable & Equatable>: Sendable, Equatable {
 
     public init() {}
 
-    mutating func take(_ items: [Item], problem: String? = nil) {
+    // The core sends the list for any client's change, so it ends this one's job only with a core that sends no `done`.
+    mutating func take(_ items: [Item], problem: String? = nil, endsJob: Bool = false) {
         self.items = items
         self.problem = problem
+        if endsJob { job = nil }
     }
 
     // The request id to send the change with. Nil while another change runs.
-    mutating func start(_ name: String) -> String? {
+    mutating func start(_ name: String, doing: String) -> String? {
         guard job == nil else { return nil }
         let reqId = UUID().uuidString.lowercased()
-        job = Job(reqId: reqId, name: name)
+        job = Job(reqId: reqId, name: name, doing: doing)
         failure = nil
         return reqId
     }

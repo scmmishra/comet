@@ -897,7 +897,7 @@ export type ClientMessage =
   | { readonly type: "skills.update"; readonly source?: string; readonly reqId?: string }
   | { readonly type: "mcp.servers.get" }
   /** Adds a server, or changes the one named `previous`. The core answers with `mcp.server.saved`. */
-  | { readonly type: "mcp.server.save"; readonly previous?: string; readonly name: string; readonly form: McpServerForm }
+  | { readonly type: "mcp.server.save"; readonly previous?: string; readonly name: string; readonly form: McpServerForm; readonly reqId?: string }
   | { readonly type: "mcp.server.remove"; readonly name: string; readonly reqId?: string }
   | { readonly type: "mcp.server.enable"; readonly name: string; readonly enabled: boolean; readonly reqId?: string }
   /** With `redirectUri`, the client opens the browser and catches the answer, then sends `mcp.server.signInComplete`. */
@@ -1101,7 +1101,7 @@ export type CoreMessage =
   /** `problem` says why Comet could not read `~/.comet/mcp.json`. */
   | { readonly type: "mcp.servers"; readonly servers: readonly McpServerListing[]; readonly problem?: string }
   /** `error` says why Comet did not save the server. */
-  | { readonly type: "mcp.server.saved"; readonly error?: string }
+  | { readonly type: "mcp.server.saved"; readonly error?: string; readonly reqId?: string }
   | { readonly type: "devices.state"; readonly state: DevicesState; readonly reqId?: string }
 
 export { PTY_INPUT, PTY_OUTPUT, PTY_REPLAY, PTY_TAKEN, decodePtyFrame, encodePtyInput, encodePtyOutput, encodePtyReplay, encodePtyTaken, type PtyFrame } from "./pty-frame"
