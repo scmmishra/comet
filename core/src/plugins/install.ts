@@ -2,7 +2,7 @@ import { PLUGIN_NAME } from "@comet/protocol"
 import { existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, symlinkSync } from "node:fs"
 import { access, lstat, mkdir, readFile, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises"
 import { basename, join, relative, resolve } from "node:path"
-import { cometHome, readJsonFile, writeJsonFileAsync } from "../platform/data-files"
+import { cometHome, readJsonFile, writeFileAtomic, writeJsonFileAsync } from "../platform/data-files"
 import { execOutput } from "../platform/environment"
 import { forgetPlugin, requirePluginName } from "./config"
 import { checkPlugin, readManifest, type Manifest } from "./manifest"
@@ -14,6 +14,8 @@ export interface Updated { readonly name: string; readonly from?: string; readon
 
 const pluginsFolder = () => join(cometHome(), "plugins"), pluginPath = (name: string) => join(pluginsFolder(), name)
 export const packagesFolder = () => join(cometHome(), "packages")
+// Bun writes bun.lock before an update has passed its checks, and not at all when it only copies a folder again. So Comet marks each update itself.
+export const UPDATE_STAMP = "updated"
 const modulesFolder = () => join(packagesFolder(), "node_modules"), packageFile = () => join(packagesFolder(), "package.json")
 const isRange = (spec: string) => /^(?:[\^~]|[<>]=?|=)?\s*\d|^\*$|^latest$/.test(spec.trim())
 const dependencies = (): Record<string, string> => readJsonFile<{ dependencies?: Record<string, string> }>(packageFile())?.dependencies ?? {}
@@ -135,5 +137,6 @@ export async function updatePlugins(names?: readonly string[]): Promise<Updated[
   const chosen = names ? installed.filter((p) => named.some((f) => f.name === p.name)) : installed
   if (!chosen.length) return []
   await withRollback(async () => { await bun(["update", "--ignore-scripts", ...chosen.map((p) => p.package!)]); for (const p of chosen) checkPlugin(join(modulesFolder(), p.package!), p.name) })
+  writeFileAtomic(join(packagesFolder(), UPDATE_STAMP), new Date().toISOString())
   return chosen.map((p) => { const now = info(p.name).manifest?.version; return { name: p.name, ...(p.manifest?.version ? { from: p.manifest.version } : {}), ...(now ? { to: now } : {}) } })
 }

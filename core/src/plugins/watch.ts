@@ -2,7 +2,7 @@ import { PLUGIN_NAME } from "@comet/protocol"
 import { mkdirSync, watch } from "node:fs"
 import { join } from "node:path"
 import { cometHome } from "../platform/data-files"
-import { packagesFolder } from "./install"
+import { packagesFolder, UPDATE_STAMP } from "./install"
 import { pluginSettingsFolder } from "./settings"
 
 export type InstallChange = "install" | "config"
@@ -21,7 +21,7 @@ export function watchInstalls(changed: (reason: InstallChange) => void): () => v
   }
   const watchers = [
     watchDir(join(cometHome(), "plugins"), (f) => (!f || PLUGIN_NAME.test(f)) && settle("install")),
-    watchDir(packagesFolder(), (f) => f === "bun.lock" && settle("install")),
+    watchDir(packagesFolder(), (f) => f === UPDATE_STAMP && settle("install")),
     watchDir(cometHome(), (f) => f === "plugins.json" && settle("config")),
   ]
   return () => { clearTimeout(timer); watchers.forEach((w) => w.close()) }

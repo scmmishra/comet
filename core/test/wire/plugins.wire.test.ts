@@ -59,10 +59,10 @@ test("an open view keeps what it holds while another plugin is installed, change
 
   expect(await c.request({ type: "plugin.add", source: other }, 10_000)).toMatchObject({ type: "done" })
   await c.waitFor(() => cards() === "where.main", 10_000, "the installed plugin's card")
-  // What `bun update` leaves behind: a new package, and its lock file written again.
-  const lock = join(world.cometHome, "packages", "bun.lock"), installed = join(world.cometHome, "packages", "node_modules", "comet-where", "package.json")
-  writeFileSync(installed, readFileSync(installed, "utf8").replace("1.0.0", "1.0.1"))
-  writeFileSync(lock, readFileSync(lock))
+  // A new file in place of the old: Bun may install files as hard links.
+  writeFileSync(join(other, "package.json.new"), readFileSync(join(other, "package.json"), "utf8").replace("1.0.0", "1.0.1"))
+  renameSync(join(other, "package.json.new"), join(other, "package.json"))
+  expect(await c.request({ type: "plugins.update", names: ["where"] }, 10_000)).toMatchObject({ type: "done" })
   await c.waitFor(() => resets("where") > 0, 10_000, "the changed plugin's restart")
   await c.waitFor(() => cards() === "where.main", 10_000, "its card again")
   expect(await c.request({ type: "plugin.remove", name: "where" }, 10_000)).toMatchObject({ type: "done" })

@@ -8,6 +8,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 - When a command of an Antigravity subagent needs your approval, it no longer shows a second time as a step of the thread. It shows only in the subagent, and the request still reaches you.
 - When Antigravity stops waiting for your approval, the request now closes and the thread names what it skipped. Before, the request stayed open and an answer did nothing.
+- `comet plugin update`, and Update in Settings, now restart a plugin that was installed from a folder. Before, the old code ran on until you reloaded the plugins.
 
 ## 0.8.0
 
