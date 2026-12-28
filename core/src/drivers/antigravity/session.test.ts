@@ -1448,6 +1448,136 @@ test("an answered request in a turn the agent started waits for the reply, and e
   expect(run.last("result")).toMatchObject({ isError: false })
 })
 
+const ASKED_CALL = "3c0da282-a0aa-4590-9f31-45ea724f1d5a:call_7", CHILD_COMMAND = "echo comet-out"
+const childCall = (status: "pending" | "failed" | "completed"): SessionUpdate => ({ sessionUpdate: status === "pending" ? "tool_call" : "tool_call_update", toolCallId: ASKED_CALL, title: CHILD_COMMAND, kind: "execute", status, rawInput: { command: CHILD_COMMAND } })
+const askFor = (run: ReturnType<typeof start>, toolCallId: string, detail = CHILD_COMMAND) =>
+  run.agent().request("session/request_permission", { sessionId: "s1", toolCall: { toolCallId, title: detail, kind: "execute", rawInput: { command: detail } }, options: [{ optionId: "ok", name: "Allow", kind: "allow_once" }] })
+const childAsks = (run: ReturnType<typeof start>) => { run.agent().update(childCall("pending")); return askFor(run, ASKED_CALL) }
+const NOTICE = { type: "notice", id: `expired:${ASKED_CALL}`, text: `Antigravity stopped waiting for your approval, so it skipped this: ${CHILD_COMMAND}`, warning: true } as const
+
+test("a subagent's call that asks for approval shows its request and no step, and a stop leaves no failed step for it", async () => {
+  const run = await heldTurn()
+  const asked = childAsks(run)
+  await until(() => run.last("permission") !== undefined)
+  expect(run.last("permission")).toMatchObject({ requestId: ASKED_CALL, detail: CHILD_COMMAND })
+  await run.session.interrupt()
+  expect(await asked).toEqual({ outcome: { outcome: "cancelled" } })
+  run.agent().update(childCall("failed"))
+  await until(() => !run.session.busy, SETTLE_MS * 2)
+  expect(run.items().flatMap((item) => (item.type === "tool" ? [item.id] : []))).toEqual(["t1", "t1"])
+  expect(run.last("notice")).toBeUndefined()
+})
+
+test("a subagent's call opens no turn, is no command of the thread, and leaves the reply and a waiting steer as they were", async () => {
+  const run = start({}, {}, undefined, { ...BACKGROUND, runsOn: (call) => call.kind === "execute" })
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update(text("One "))
+  await until(() => run.last("text") !== undefined)
+  run.session.steer!("And this")
+  await until(() => run.agent().sent("session/prompt").length === 2)
+  run.agent().update(USAGE)
+  void childAsks(run)
+  await until(() => run.last("permission") !== undefined)
+  run.session.answerPermission(ASKED_CALL, "allow")
+  run.agent().update({ ...childCall("pending"), status: "in_progress" } as SessionUpdate)
+  await land()
+  expect(userMessages(run.items()).at(-1)?.waiting).toBe(true)
+  run.agent().update(text("reply"))
+  await until(() => !userMessages(run.items()).at(-1)?.waiting)
+  run.agent().endTurn("end_turn", 0)
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+  const before = run.events.length
+  run.agent().update(childCall("pending"))
+  run.agent().update({ ...childCall("pending"), status: "in_progress" } as SessionUpdate)
+  await land()
+  expect(run.events.slice(before)).toEqual([])
+  expect(run.events.some((event) => event.kind === "background")).toBe(false)
+})
+
+test("a request ends when agy ends its call, says so when the call failed, and a late answer changes nothing", async () => {
+  const run = await heldTurn(undefined, false)
+  const asked = childAsks(run)
+  await until(() => run.last("permission") !== undefined)
+  run.agent().update(childCall("failed"))
+  await until(() => run.last("notice") !== undefined)
+  expect(run.last("permission")).toMatchObject({ requestId: ASKED_CALL, answered: true })
+  expect(run.last("notice")).toEqual(NOTICE)
+  expect(run.session.refusesSteers).toBe(false)
+  const { length } = run.events, replies = run.agent().written.length
+  run.session.answerPermission(ASKED_CALL, "cancel")
+  await land()
+  expect([run.events.length, run.agent().written.length, run.session.busy]).toEqual([length, replies, true])
+  expect(await asked).toEqual({ outcome: { outcome: "cancelled" } })
+
+  const own = askFor(run, "t2")
+  await until(() => run.last("permission")?.requestId === "t2")
+  run.agent().update(command("t2-update", "completed"))
+  expect(await own).toEqual({ outcome: { outcome: "cancelled" } })
+  void run.agent().request("session/request_permission", { sessionId: "s1", toolCall: { toolCallId: "question_1", title: "Which one?" }, options: [{ optionId: "a", name: "A", kind: "allow_once" }] })
+  await until(() => run.last("question") !== undefined)
+  run.agent().update({ sessionUpdate: "tool_call_update", toolCallId: "question_1", status: "failed" })
+  await until(() => run.last("question")?.answered === true)
+  expect(run.items().flatMap((item) => (item.type === "notice" ? [item.text] : []))).toEqual([NOTICE.text, "Antigravity stopped waiting for your answer to its question."])
+  run.session.close()
+})
+
+test("a request that runs out in a held turn lets the turn end", async () => {
+  const run = await heldTurn()
+  await fakeTime(async () => {
+    run.agent().update(command("t1-update", "completed"))
+    run.agent().update(text("Waiting."))
+    run.agent().update(USAGE)
+    void childAsks(run)
+    await flush()
+    jest.advanceTimersByTime(HOLD_LIMIT_MS)
+    expect(run.session.busy).toBe(true)
+    run.agent().update(childCall("failed"))
+    run.agent().update(text("It timed out."))
+    run.agent().update(USAGE)
+    await flush()
+    jest.advanceTimersByTime(SETTLE_MS)
+  })
+  expect(run.session.busy).toBe(false)
+})
+
+test("a subagent's open request holds the turn when the prompt answers, also when Comet knows of no subagent at work", async () => {
+  const run = start({}, {}, undefined, BACKGROUND)
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  const asked = childAsks(run)
+  await until(() => run.last("permission") !== undefined)
+  await fakeTime(async () => {
+    run.agent().endTurn()
+    await flush()
+    jest.advanceTimersByTime(HOLD_LIMIT_MS)
+    expect(run.session.busy).toBe(true)
+    run.session.answerPermission(ASKED_CALL, "allow")
+    run.agent().update(text("Done."))
+    run.agent().update(USAGE)
+    await flush()
+    jest.advanceTimersByTime(SETTLE_MS)
+  })
+  expect(await asked).toEqual({ outcome: { outcome: "selected", optionId: "ok" } })
+  expect(run.session.busy).toBe(false)
+})
+
+test("a prompt is not silent while a subagent's call runs, and the wait starts once it ends", async () => {
+  await silentPrompt(false, async (run, wait) => {
+    run.agent().update({ ...childCall("pending"), status: "in_progress" } as SessionUpdate)
+    await land()
+    await wait(4 * SILENCE_MS + MINUTE_MS / 2)
+    expect(run.session.busy).toBe(true)
+    run.agent().update(childCall("completed"))
+    await land()
+    await wait(SILENCE_MS - 1)
+    expect(run.session.busy).toBe(true)
+    await wait(1)
+    expect(run.session.busy).toBe(false)
+  })
+})
+
 test.each([
   ["the check finds a failure", "end_turn", "Quota reached."],
   ["the turn stopped on refusal", "refusal", "The agent refused this request. Its next turn won't include this message or its reply."],

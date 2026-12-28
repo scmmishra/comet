@@ -2,6 +2,13 @@
 
 All notable changes to Comet are listed here. Changes go under `## Unreleased` until they ship. The release workflow publishes the section for the version in `native/Cargo.toml` as that release's notes.
 
+## Unreleased
+
+### Fixed
+
+- When a command of an Antigravity subagent needs your approval, it no longer shows a second time as a step of the thread. It shows only in the subagent, and the request still reaches you.
+- When Antigravity stops waiting for your approval, the request now closes and the thread names what it skipped. Before, the request stayed open and an answer did nothing.
+
 ## 0.8.0
 
 ### New

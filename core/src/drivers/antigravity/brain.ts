@@ -14,6 +14,7 @@ const recordCache = new Map<string, { readonly stamp: string; readonly value: ob
 export const PLANNER_RESPONSE = "PLANNER_RESPONSE"
 export const READ_RECEIPTS = "read.json"
 export const isSessionId = (id: string) => SESSION_ID.test(id)
+export const isUuid = (id: string) => UUID.test(id)
 export const recordsOf = (sessionId: string) => (SESSION_ID.test(sessionId) ? join(brainFolder(sessionId), ".system_generated") : undefined)
 export const present = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined
 export interface InboxMessage { readonly id?: unknown; readonly sender: string; readonly timestamp?: unknown; readonly priority?: unknown; readonly content?: unknown; readonly sourceMetadata?: { readonly conversationId?: unknown } | null }
@@ -110,7 +111,7 @@ export async function childrenOfAsync(sessionId: string): Promise<Children | und
 }
 
 export async function removeSessionFiles(sessionId: string) {
-  if (!UUID.test(sessionId)) return
+  if (!isUuid(sessionId)) return
   const app = await realpath(join(geminiHome(), APP_DATA)).catch(() => undefined)
   if (!app) return
   // agy keeps each subagent as a conversation of its own, and only its parent's folder names it. The loop also goes over the ones it adds.
@@ -119,7 +120,7 @@ export async function removeSessionFiles(sessionId: string) {
     // Records behind a link are not agy's, so they name nothing to remove.
     const records = join("brain", id, ".system_generated"), own = (await realpath(join(app, records)).catch(() => undefined)) === join(app, records)
     const children = own ? await childrenOfAsync(id) : undefined
-    for (const child of [...(children?.subagents ?? []), ...(children?.workers?.keys() ?? [])]) if (UUID.test(child)) ids.add(child)
+    for (const child of [...(children?.subagents ?? []), ...(children?.workers?.keys() ?? [])]) if (isUuid(child)) ids.add(child)
   }
   const names = [...ids].flatMap((id) => [...LOG_SUFFIXES.map((s) => `conversations/${id}${s}`), `brain/${id}`, `annotations/${id}.pbtxt`])
   await Promise.all(names.map(async (name) => {

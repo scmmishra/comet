@@ -43,7 +43,7 @@ function session(dir: string, idleMs?: number) {
   return { seen, events, said, turn: async (text: string) => { agent.send(text); await until(() => !agent.busy, 120_000) } }
 }
 
-/** The subagents' own steps, each as it was last. agy also sends the thread each command of a subagent that asks the user. */
+/** The subagents' own steps, each as it was last. */
 const subagentSteps = (events: readonly ThreadEvent[]) => [...new Map(events.flatMap((event): readonly ThreadItem[] => (event.kind === "subagent.items" ? event.items : event.kind === "subagent" ? event.subagent.items : [])).map((item) => [item.id, item])).values()]
 
 live("agy's skills come from the files Comet names", async () => {
@@ -65,6 +65,8 @@ live("each command of a subagent shows how it ended, also one it put in the back
   await agy.turn("Call invoke_subagent once, with a subagent that can run shell commands. Its task, word for word: \"Use run_command three times, one call after another: `echo comet-out`, then `ls /comet-none`, then `sleep 6; echo comet-late; exit 3` with WaitMsBeforeAsync 500. When the last command has finished, reply DONE.\" Run no command yourself. When it reports, reply OK.")
   const ended = subagentSteps(agy.events).flatMap((item) => (item.type === "tool" && item.name === "Bash" ? [[item.summary, item.result?.isError, item.result?.output.includes("comet-")]] : []))
   expect(ended).toEqual([["echo comet-out", false, true], ["ls /comet-none", true, true], ["sleep 6; echo comet-late; exit 3", true, true]])
+  // agy also sends the thread each command of a subagent that asks the user.
+  expect(agy.events.flatMap((event) => (event.kind === "item" && event.item.type === "tool" && event.item.name === "Bash" ? [event.item.summary] : []))).toEqual([])
 }, 180_000)
 
 live("an idle agy closes and its conversation goes on, a command holds it, and its files go when it is deleted", async () => {

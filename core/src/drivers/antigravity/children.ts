@@ -7,7 +7,7 @@ import { SubagentTracker } from "../../engine/subagents"
 import { parseJson, readNewJsonlLines, readNewJsonlLinesAsync, type JsonlCursor } from "../../platform/data-files"
 import { firstLine, isRecord, stringField, trimString } from "../../platform/text"
 import type { ToolCall } from "./protocol"
-import { childrenOf, childrenOfAsync, inbox, inboxAsync, isSessionId, PLANNER_RESPONSE, record, recordAsync, recordsOf, type InboxMessage, type SwarmWorker } from "./brain"
+import { childrenOf, childrenOfAsync, inbox, inboxAsync, isSessionId, isUuid, PLANNER_RESPONSE, record, recordAsync, recordsOf, type InboxMessage, type SwarmWorker } from "./brain"
 
 const SUBAGENT_TITLES = new Set(["Running start_subagent", "Run start_subagent?", "Running invoke_subagent", "Run invoke_subagent?", "Run invoke_subagent"])
 const SWARM_TITLES = new Set(["Running swarm", "Run swarm?", "Run swarm"]), STOPPED_STATES = new Set(["KILLED", "STOPPED"])
@@ -36,6 +36,8 @@ function childCall(call: ToolCall): { readonly tool: "subagent" } | { readonly t
   return { tool: kind, ...(action ? { action } : {}) }
 }
 export const startsChildren = (call: ToolCall) => { const c = childCall(call); return c?.tool === "subagent" || c?.action?.toLowerCase() === "add" }
+// agy also sends the parent the calls of a subagent, at any depth, that ask the user. Such an id is `<the subagent's id>:<the call's own>`.
+export const isChildToolCall = (toolCallId: string) => toolCallId[36] === ":" && isUuid(toolCallId.slice(0, 36))
 export const argument = (raw: unknown, key: string) => { const v = stringField(raw, key); if (!v?.startsWith('"')) return v; const p = parseJson(v); return p === undefined ? v : trimString(p) }
 
 const SWARM_ACTIONS: Record<string, (i: Record<string, unknown>, n: string) => string> = {

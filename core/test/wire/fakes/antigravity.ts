@@ -129,6 +129,15 @@ function runSubagent(session: AgySessionRecord) {
   notifyUpdate(session.id, { sessionUpdate: "tool_call", toolCallId: `${child}-call`, title: "Run invoke_subagent", kind: "other", status: "completed", rawInput: { Role: "Tester", Prompt: "Check the tests" }, rawOutput: { conversationId: child } })
 }
 
+// A subagent's command that asks the user. agy gives up on the request after a while, and only the end of the call says so.
+async function askForSubagent(session: AgySessionRecord) {
+  const toolCallId = `${crypto.randomUUID()}:call_1`, call = { toolCallId, title: "echo hi", kind: "execute", rawInput: { CommandLine: "echo hi" } }
+  notifyUpdate(session.id, { sessionUpdate: "tool_call", status: "pending", ...call })
+  writeLine({ jsonrpc: "2.0", id: "ask", method: "session/request_permission", params: { sessionId: session.id, toolCall: call, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] } })
+  await Bun.sleep(300)
+  notifyUpdate(session.id, { sessionUpdate: "tool_call_update", toolCallId, status: "failed" })
+}
+
 async function runPrompt(id: number | string, session: AgySessionRecord, rawText: string) {
   const parsed = parsePromptInput(rawText)
   const directive = parsed.directive
@@ -192,6 +201,7 @@ async function runPrompt(id: number | string, session: AgySessionRecord, rawText
   }
 
   if (directive.kind === "subagent") runSubagent(session)
+  if (directive.kind === "ask-permission") await askForSubagent(session)
   // A dev server that outlives its turn, and ends with the next prompt.
   if (session.server) notifyUpdate(session.id, { sessionUpdate: "tool_call_update", toolCallId: session.server, status: "completed" })
   session.server = directive.kind === "serve" ? "server" : undefined

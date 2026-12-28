@@ -468,6 +468,20 @@ describe("Wire Protocol v2 black-box suite", () => {
     expect(subagent.items.flatMap((item) => (item.type === "text" ? [item.text] : []))).toEqual(["One test fails."])
   }, 15_000)
 
+  test("Journey 7j: a subagent's command that asks the user is no step of the thread, and the thread says when its request ran out", async () => {
+    world = await startWireWorld()
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir, agent: "antigravity" })], active: "t1" })
+    await client.runTurn("t1", "[ask-permission]")
+    const requests = client.received.flatMap((m) => (m.type === "session.event" && m.event.kind === "item" && m.event.item.type === "permission" ? [[m.event.item.detail, m.event.item.answered]] : []))
+    expect(requests).toEqual([["echo hi", undefined], ["echo hi", true]])
+    const { items, rows } = client.tab("t1"), notice = items.find((item) => item.type === "notice")
+    expect(notice).toMatchObject({ text: "Antigravity stopped waiting for your approval, so it skipped this: echo hi", warning: true })
+    expect(rows).toContainEqual({ type: "item", id: notice!.id })
+    expect(items.filter((item) => item.type === "tool")).toEqual([])
+  }, 15_000)
+
   test("Journey 7i: rewinding an Antigravity thread removes the files of the conversation it replaced, and no others", async () => {
     world = await startWireWorld()
     const client = await world.connect()
