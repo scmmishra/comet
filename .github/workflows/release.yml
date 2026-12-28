@@ -51,7 +51,12 @@ jobs:
 
       - run: bun run typecheck
 
+      # Avrea's runners send npm through their own mirror and stop Bun from writing its lockfile. The plugin tests
+      # install real packages and read bun.lock, so they need the real registry and the lockfile.
       - run: bun test core protocol
+        env:
+          npm_config_registry: https://registry.npmjs.org
+          BUN_CONFIG_SKIP_SAVE_LOCKFILE: "0"
 
       - run: cargo test --manifest-path native/Cargo.toml
 
