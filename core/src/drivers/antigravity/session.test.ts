@@ -1563,6 +1563,64 @@ test("a subagent's open request holds the turn when the prompt answers, also whe
   expect(run.session.busy).toBe(false)
 })
 
+const settledBy = [
+  ["the user answers", (run: ReturnType<typeof start>) => run.session.answerPermission(ASKED_CALL, "allow")],
+  ["agy ends", (run: ReturnType<typeof start>) => run.agent().update(childCall("failed"))],
+] as const
+
+test.each(settledBy)("a subagent's request that %s opens no reply of the parent: the turn ends once it settles when no subagent is known to work", async (_, settle) => {
+  const run = start({}, {}, undefined, BACKGROUND)
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update(USAGE)
+  void childAsks(run)
+  await until(() => run.last("permission") !== undefined)
+  await fakeTime(async () => {
+    run.agent().endTurn()
+    await flush()
+    jest.advanceTimersByTime(HOLD_LIMIT_MS)
+    expect(run.session.busy).toBe(true)
+    settle(run)
+    await flush()
+    jest.advanceTimersByTime(SETTLE_MS - 1)
+    expect(run.session.busy).toBe(true)
+    jest.advanceTimersByTime(1)
+  })
+  expect(run.session.busy).toBe(false)
+  expect(run.last("result")).toMatchObject({ isError: false })
+})
+
+test.each(settledBy)("after a subagent's request that %s, the turn waits on while a subagent works, and a new message starts a turn of its own", async (_, settle) => {
+  let atWork = true
+  const run = start({}, {}, undefined, { ...BACKGROUND, startsChildren: (call) => call.title === "Run invoke_subagent", childrenAtWork: () => atWork })
+  run.session.send("Ask a subagent")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update({ sessionUpdate: "tool_call", toolCallId: "sub1", title: "Run invoke_subagent", kind: "other", status: "completed" })
+  run.agent().update(USAGE)
+  void childAsks(run)
+  await until(() => run.last("permission") !== undefined)
+  const results = () => run.items().filter((item) => item.type === "result").length
+  await fakeTime(async () => {
+    run.agent().endTurn()
+    await flush()
+    settle(run)
+    await flush()
+    jest.advanceTimersByTime(SETTLE_MS + CHILD_POLL_MS)
+    expect([run.session.busy, results()]).toEqual([true, 0])
+    run.session.steer!("And now?")
+    await flush()
+    expect([run.agent().sent("session/prompt").length, results()]).toEqual([2, 1])
+    expect(userMessages(run.items()).map((message) => message?.steered)).toEqual([false, false])
+    run.agent().update(text("Still working."))
+    run.agent().update(USAGE)
+    run.agent().endTurn()
+    await flush()
+    atWork = false
+    jest.advanceTimersByTime(CHILD_POLL_MS + SETTLE_MS)
+  })
+  expect(run.session.busy).toBe(false)
+})
+
 test("a prompt is not silent while a subagent's call runs, and the wait starts once it ends", async () => {
   await silentPrompt(false, async (run, wait) => {
     run.agent().update({ ...childCall("pending"), status: "in_progress" } as SessionUpdate)

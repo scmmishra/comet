@@ -123,8 +123,8 @@ export class AntigravitySession implements DriverSession {
     this.requests.settleAll((r) => r.cancelled); this.endTurn(this.turn, { isError: false, stopped: true }); return true
   }
   async configure(settings: RunSettings) { this.settings = settings; this.applyDirty = true; if (this.live) await this.syncSettings(this.live) }
-  answerPermission(id: string, answer: PermissionAnswer) { this.requests.answerPermission(id, answer, (o, a) => o.permit?.(a), () => { if (answer === "cancel") void this.interrupt().catch(() => undefined); else this.answered() }) }
-  answerQuestion(id: string, answers: Readonly<Record<string, string>> | undefined) { this.requests.answerQuestion(id, answers, (o, a) => o.reply?.(a), () => this.answered()) }
+  answerPermission(id: string, answer: PermissionAnswer) { this.requests.answerPermission(id, answer, (o, a) => o.permit?.(a), (o) => { if (answer === "cancel") void this.interrupt().catch(() => undefined); else this.answered(o) }) }
+  answerQuestion(id: string, answers: Readonly<Record<string, string>> | undefined) { this.requests.answerQuestion(id, answers, (o, a) => o.reply?.(a), (o) => this.answered(o)) }
   close() {
     if (this.closed) return
     this.closed = true; clearTimeout(this.idleTimer)
@@ -400,7 +400,7 @@ export class AntigravitySession implements DriverSession {
     if (!open) return
     this.requests.settle(open, open.cancelled)
     if (call.status === "failed") this.emitItem({ type: "notice", id: `expired:${call.toolCallId}`, text: open.item.type === "permission" ? `Antigravity stopped waiting for your approval, so it skipped this: ${cutSummary(firstLine(open.item.detail))}` : "Antigravity stopped waiting for your answer to its question.", warning: true })
-    this.answered()
+    this.answered(open)
   }
 
   private ask = (request: PermissionRequest): Promise<PermissionResponse> => {
@@ -421,7 +421,8 @@ export class AntigravitySession implements DriverSession {
     if (this.turn) this.wait(this.turn)
     return pending
   }
-  private answered() { if (!this.turn) return; this.turn.after?.answered(); if (this.turn.prompting) this.turn.silence?.restart(); this.wait(this.turn) }
+  // The agent replies after a request of its own. A subagent's request says nothing about that reply.
+  private answered({ item }: AcpRequest) { if (!this.turn) return; if (!isChildToolCall(item.requestId)) this.turn.after?.answered(); if (this.turn.prompting) this.turn.silence?.restart(); this.wait(this.turn) }
   // A request that waits for the user holds the turn with no limit.
   private wait(turn: Turn) {
     if (this.turn !== turn || turn.prompting || !turn.after) return
