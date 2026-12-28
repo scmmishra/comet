@@ -1,4 +1,6 @@
 import { encodePtyReplay } from "@comet/protocol"
+import { isBeingRemoved } from "../engine/git/worktrees"
+import { cannotOpen } from "../engine/project/project-path"
 import { readHost } from "../engine/terminal/vt"
 import type { Terminals } from "../engine/terminal/terminals"
 import type { Handlers, Send } from "../platform/handlers"
@@ -28,6 +30,7 @@ export function openDesktop(hooks: DesktopHooks) {
     "terminal.open": ({ id, cols, rows }, reply) => {
       const tab = store.saved.tabs.find((t) => t.terminals.some((term) => term.id === id))
       if (!tab) throw new Error("Comet could not find the tab this terminal belongs to.")
+      if (isBeingRemoved(tab.project)) throw cannotOpen(tab.project)
       const binary = hooks.binaryFor?.(reply)
       const replay = binary && { snapshots: hooks.readsSnapshots?.(reply) ?? false, send: (data: Uint8Array) => binary(encodePtyReplay(id, data)) }
       hooks.terminalOpened?.(reply, id)

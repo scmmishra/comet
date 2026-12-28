@@ -4,6 +4,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import QuickLRU from "quick-lru"
 import { z } from "zod"
+import { mainCheckout, samePath, sameProject } from "../../platform/checkouts"
 import { cometHome, deepFreeze, fileStamp, readJsonFile, writeJsonFile } from "../../platform/data-files"
 import { errorMessage } from "../../platform/errors"
 import { isRecord, trimString } from "../../platform/text"
@@ -83,9 +84,14 @@ export function loadMcpConfig(): McpConfigFile {
   return (cachedConfig = { path, stamp, value }).value
 }
 
+// A project's choices are saved under its main checkout. Git names that by its real path, and the user may have opened it through a link.
+const savedUnder = (projects: Readonly<Record<string, unknown>>, dir: string) => { const main = mainCheckout(dir); return Object.hasOwn(projects, main) ? main : (Object.keys(projects).find((k) => samePath(k, main)) ?? main) }
+
 export function loadMcpServers(dir: string): ResolvedMcpServer[] {
-  const config = loadMcpConfig(), proj = config.projects?.[dir]
-  const disabled = new Set(proj?.disabled), enabledSet = new Set(proj?.enabled), approved = proj?.approved ?? {}
+  const config = loadMcpConfig(), projects = config.projects ?? {}, key = savedUnder(projects, dir), proj = projects[key]
+  // An earlier Comet saved a worktree's choices under its own path. A server the user turned off there must not come back on.
+  const disabled = new Set(Object.entries(projects).flatMap(([k, p]) => (p.disabled && (samePath(k, key) || samePath(k, dir)) ? p.disabled : [])))
+  const enabledSet = new Set(proj?.enabled), approved = proj?.approved ?? {}
   const merged = new Map<string, ResolvedMcpServer>()
   for (const [map, scope, ownProject, source] of [[config.mcpServers, "user", false, "global"], [loadProjectFileServers(dir), "project", true, "project-file"], [proj?.mcpServers, "project", true, "project-override"]] as const) {
     for (const [name, entry] of Object.entries(map ?? {})) {
@@ -110,9 +116,9 @@ export function toggleMcpServer(dir: string, name: string, enabled: boolean, fin
   updateConfig((root) => {
     if (!loadMcpServers(dir).some((s) => s.name === name)) throw new Error(`Comet has no MCP server named "${name}".`)
     const config = loadMcpConfig(), local = loadProjectFileServers(dir)
-    const rawProjects = requireObject(root, "projects", '"projects"'), nextProject = requireObject(rawProjects, dir, `project entry for "${dir}"`)
+    const rawProjects = requireObject(root, "projects", '"projects"'), key = savedUnder(config.projects ?? {}, dir), nextProject = requireObject(rawProjects, key, `project entry for "${key}"`)
     const nextApproved: Record<string, unknown> = isRecord(nextProject.approved) ? { ...nextProject.approved } : {}
-    const hasOverride = Object.hasOwn(config.projects?.[dir]?.mcpServers ?? {}, name)
+    const hasOverride = Object.hasOwn(config.projects?.[key]?.mcpServers ?? {}, name)
     let disabled = StringList.safeParse(nextProject.disabled).data ?? []
     if (enabled || !hasOverride) disabled = disabled.filter((s) => s !== name)
     const enabledList = (StringList.safeParse(nextProject.enabled).data ?? []).filter((s) => s !== name)
@@ -133,7 +139,13 @@ export function toggleMcpServer(dir: string, name: string, enabled: boolean, fin
       else if (!enabled && globalEntry.enabled !== false) disabled.push(name)
     }
     for (const [k, v] of [["disabled", disabled], ["enabled", enabledList], ["approved", nextApproved]] as const) setOrDelete(nextProject, k, v)
-    setOrDelete(rawProjects, dir, nextProject)
+    setOrDelete(rawProjects, key, nextProject)
+    // An old entry of a single checkout must not keep off what the project turned on. What it turned off stays in there, since an earlier Comet that shares the file reads only that entry.
+    if (enabled) for (const [k, old] of Object.entries(rawProjects)) {
+      if (k === key || !isRecord(old) || !Array.isArray(old.disabled) || !old.disabled.includes(name) || !sameProject(k, dir)) continue
+      const next = { ...old }
+      setOrDelete(next, "disabled", old.disabled.filter((s) => s !== name)); setOrDelete(rawProjects, k, next)
+    }
     setOrDelete(root, "projects", rawProjects)
   })
 }
@@ -191,7 +203,9 @@ export function importHarnessMcpConfigs(sources?: ImportSources): McpConfigFile 
   addGlobal(sanitizeServers(claude?.mcpServers, { allowDisabled: true }))
   if (isRecord(claude?.projects)) for (const [dir, val] of Object.entries(claude.projects)) {
     const servers = isRecord(val) ? nonEmpty(sanitizeServers(val.mcpServers, { allowDisabled: true })) : undefined
-    if (servers) projects[dir] = { mcpServers: servers }
+    if (!servers) continue
+    const key = savedUnder(projects, dir), others = projects[key]?.mcpServers
+    projects[key] = { mcpServers: samePath(key, dir) ? { ...others, ...servers } : { ...servers, ...others } }
   }
   if (resolved.codexToml) try { const codex: unknown = Bun.TOML.parse(readFileSync(resolved.codexToml, "utf8")); if (isRecord(codex)) addGlobal(sanitizeServers(codex.mcp_servers, { allowHttpHeaders: true })) } catch {}
   for (const path of resolved.geminiConfigs ?? []) addGlobal(sanitizeServers(readRecordFile(path)?.mcpServers, { allowServerUrl: true, allowDisabled: true }))

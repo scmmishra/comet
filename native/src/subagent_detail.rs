@@ -38,6 +38,7 @@ impl Detail {
 impl Comet {
     pub fn open_subagent(&mut self, tab: &str, id: &str, from: From) {
         self.detail = Some(Detail { tab: tab.to_owned(), id: id.to_owned(), from, whole_task: false, asked: None, loaded: None });
+        self.cards.close_chip();
         self.sync_subagent();
     }
 

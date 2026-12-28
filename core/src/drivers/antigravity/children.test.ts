@@ -126,6 +126,13 @@ test("swarm workers work as the swarm's roster says, whatever they posted to the
   }
 })
 
+test("a session that works in another's swarm has none of its workers", async () => {
+  const [lead, worker] = [nextChild(), nextChild()]
+  write(worker, "swarm/members.json", { members: { coordinator: { conversation_id: lead, role: "coordinator" }, "coder-1": { conversation_id: worker, role: "worker", phase: "RUNNING" }, "coder-2": { conversation_id: nextChild(), role: "worker", phase: "RUNNING" } } })
+  expect(readChildren(worker)).toEqual([])
+  expect(await readChildrenAsync(worker)).toEqual([])
+})
+
 test("says no work when it cannot tell: records in a shape it does not know, files it cannot read, links, or an id that is not agy's", () => {
   expect(childrenAtWork("../../etc")).toBe(false)
 
@@ -267,12 +274,12 @@ test("gives each step of a subagent its own result, as it comes in", () => {
 test("keeps a subagent's background command running until agy says it finished", () => {
   const { read, state } = transcriptReader()
   const labels = (items: readonly ThreadItem[]) => items.flatMap((item) => (item.type === "tool" ? [item.label] : []))
-  const started = (step: number, task: string) => result(step, `Tool is running as a background task with task id: ${task}`, { type: "RUN_COMMAND", status: "RUNNING" })
+  const started = (step: number, task: string) => result(step, `Created At: 2026-12-27T20:12:34+05:30\nTool is running as a background task with task id: ${task}\nTask Description: jest\nTask logs are available at: file:///brain/w/.system_generated/tasks/task-1.log`, { status: "RUNNING" })
   read(answer(1, [command("jest")]), started(2, "w/task-1"), answer(3, [command("vite")]), started(4, "w/task-2"), answer(5, [command("eslint")]))
   expect(labels(read(result(6, "clean")))).toEqual(["Running jest", "Running vite", "Ran eslint"])
-  const done = read({ step_index: 7, type: "SYSTEM_MESSAGE", content: 'The following is a <SYSTEM_MESSAGE>\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-06T06:00:00Z sender=w/task-1 priority=MESSAGE_PRIORITY_HIGH content=Task id "w/task-1" finished with result:\nCommand exited with code 1.\n</SYSTEM_MESSAGE>' })
+  const done = read({ step_index: 7, type: "SYSTEM_MESSAGE", content: 'The following is a <SYSTEM_MESSAGE>\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-06T06:00:00Z sender=w/task-1 priority=MESSAGE_PRIORITY_HIGH content=Task id "w/task-1" finished with result:\nDuration: 6s\nCommand exited with code 1.\n\nCommand output:\n1 fail\r\n\nLog: file:///brain/w/.system_generated/tasks/task-1.log\n</SYSTEM_MESSAGE>' })
   expect(labels(done)).toEqual(["Failed jest", "Running vite", "Ran eslint"])
-  expect(done[0]).toMatchObject({ result: { output: "Command exited with code 1.", isError: true } })
+  expect(done[0]).toMatchObject({ result: { output: "Duration: 6s\nCommand exited with code 1.\n\nCommand output:\n1 fail", isError: true } })
   const cancelled = read(answer(8, [{ name: "manage_task" }]), result(9, 'Created At: 2026-12-06T11:24:12+05:30\nTask "w/task-2" cancelled.'))
   expect(labels(cancelled)).toEqual(["Failed jest", "Stopped vite", "Ran eslint", "manage_task"])
   expect(state.running).toEqual([])

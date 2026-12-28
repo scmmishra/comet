@@ -1,5 +1,4 @@
 import { DEFAULT_AGENT, type AgentId, type PaneWidths, type PluginLayout, type RunSettings, type TabInfo } from "@comet/protocol"
-import { realpathSync } from "node:fs"
 import { join } from "node:path"
 import type { MirroredThreadMeta, StoredHandoff, StoredQueueMessage } from "../engine/store"
 import { instanceHome, readJsonFile, writeJsonFile, writeJsonFileAsync } from "../platform/data-files"
@@ -32,7 +31,6 @@ export const isRecord = (v: unknown): v is Record<string, unknown> => typeof v =
 export const withAgent = (tab: TabInfo): TabInfo => (tab.agent ? tab : { ...tab, agent: DEFAULT_AGENT })
 export const isTab = (v: unknown): v is TabInfo =>
   isRecord(v) && ["id", "title", "project", "model", "permissionMode"].every((k) => typeof v[k] === "string") && Array.isArray(v.terminals)
-export const realPath = (dir: string): string => { try { return realpathSync(dir) } catch { return dir } }
 
 export function paneWidths(value: unknown): PaneWidths {
   if (!isRecord(value)) return {}

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { panelInstanceId, type CoreMessage, type TabInfo } from "@comet/protocol"
-import { until, useTempHome } from "../test-support"
+import { tempFolder, until, useTempHome } from "../test-support"
 import { harness, installPlugin, turnOn } from "./test-plugins"
 
 useTempHome()
@@ -163,6 +163,76 @@ test("a reload lays out again each tab still open, and gives a card that failed 
   await reload()
   expect(sent.flatMap((message) => (message.type === "layout" ? [message.tabId] : []))).toEqual(["tab-1"])
   expect(errors().filter((error) => error.includes("support.faulty"))).toHaveLength(1)
+  plugins.stop()
+}, 20_000)
+
+const MOVER = `
+import { definePlugin, Text } from "@comet/plugin"
+
+export default definePlugin((comet) => {
+  comet.sidebar("side", { title: "Side", view: (ctx) => <Text>{ctx.project.path}</Text> })
+  comet.panel("page", { title: "Page", view: (ctx) => <Text>{ctx.project.path}</Text> })
+  comet.setup("mover", { title: "Mover", sidebar: "mover.side", panels: ["mover.page"] })
+})
+`
+
+test("a tab that moves draws its views again in its new folder, and keeps them while it stays", async () => {
+  installPlugin("mover", MOVER)
+  turnOn({ everywhere: ["mover"] })
+  const { plugins, layouts, project, folders, sent, nodes, layout, textOf } = harness()
+  const shown = () => { const { sidebar, panels } = layout("tab-1")!; return [sidebar!, ...panels].map((view) => textOf("mover", view.root)) }
+  await layouts.openSetup("tab-1", "mover.mover")
+  await layouts.openSetup("tab-2", "mover.mover")
+  await until(() => shown().every((text) => text === project))
+  const before = layout("tab-1"), stays = layout("tab-2")
+  await layouts.resend("tab-1")
+  expect(layout("tab-1")).toEqual(before!)
+  folders["tab-1"] = "/work/side"
+  await layouts.resend("tab-1")
+  await until(() => shown().every((text) => text === "/work/side"))
+  sent.length = 0
+  plugins.resend()
+  await until(() => sent.some((message) => message.type === "plugin.ops" && message.reset === true))
+  expect(Object.values(nodes.mover!).filter((node) => node.text === project), "only the other tab's views are left there").toHaveLength(2)
+  await layouts.resend("tab-2")
+  expect(layout("tab-2")).toEqual(stays!)
+  sent.length = 0
+  await layouts.resend("tab-3")
+  expect(sent).toEqual([])
+  plugins.stop()
+}, 20_000)
+
+test("a tab that moves while a plugin of its old folder still starts keeps the views of its new one", async () => {
+  installPlugin("mover", MOVER)
+  installPlugin("slow", `import { definePlugin } from "@comet/plugin"\nawait Bun.sleep(400)\nexport default definePlugin(() => {})\n`)
+  const { plugins, layouts, project, folders, saved, sent, nodes, layout, textOf } = harness(), side = tempFolder("side")
+  turnOn({ everywhere: ["mover"], projects: { [project]: ["slow"] } })
+  folders["tab-2"] = side
+  await layouts.openSetup("tab-2", "mover.mover")
+  saved["tab-1"] = saved["tab-2"]!
+  const before = layouts.send("tab-1")
+  folders["tab-1"] = side
+  await layouts.send("tab-1")
+  await before
+  const { sidebar, panels } = layout("tab-1")!
+  sent.length = 0
+  plugins.resend()
+  await until(() => sent.some((message) => message.type === "plugin.ops" && message.plugin === "mover" && message.reset === true))
+  expect([sidebar!, ...panels].map((view) => textOf("mover", view.root))).toEqual([side, side])
+  expect(Object.values(nodes.mover!).filter((node) => node.text === project)).toEqual([])
+  plugins.stop()
+}, 20_000)
+
+test("a plugin that still starts draws only what the tab's last send asks for", async () => {
+  installPlugin("mover", MOVER)
+  turnOn({ everywhere: ["mover"] })
+  const { plugins, project } = harness(), view = { key: "mover.side", kind: "sidebar" as const, name: "side" }
+  const offers = plugins.offers(project), sends = [project, "/work/side"].map((dir) => plugins.show("tab-1", dir, [view], []))
+  await offers
+  expect((await Promise.all(sends)).map((views) => views.size)).toEqual([0, 1])
+  const dropped = plugins.show("tab-1", project, [view], [])
+  plugins.dropTab("tab-1")
+  expect((await dropped).size).toBe(0)
   plugins.stop()
 }, 20_000)
 

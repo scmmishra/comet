@@ -23,9 +23,9 @@ const user = (name: string, path: string) => ({ name, description: `Does ${name}
 test("gives each skill its file and its scope, and leaves agy's own commands as built in", async () => {
   const project = tempFolder("project"), elsewhere = tempFolder("elsewhere")
   const lint = skill(join(geminiHome(), "config", "skills", "lint")), plan = skill(join(geminiHome(), "antigravity-acp", "skills", "planning"), "plan")
-  const ship = skill(join(project, ".agents", "skills", "ship")), test = skill(join(project, ".gemini", "skills", "test"))
+  const ship = skill(join(project, ".agents", "skills", "ship")), test = skill(join(project, ".agent", "skills", "test"))
   const shared = skill(join(elsewhere, "shared")), one = skill(join(elsewhere, "one"))
-  writeFileSync(join(geminiHome(), "config", "skills.json"), JSON.stringify({ inherits: [{ path: "more/list.json" }, { path: "skills.json" }], entries: [{ path: one.slice(0, -"/SKILL.md".length) }, 7, { path: "gone" }] }))
+  writeFileSync(join(geminiHome(), "config", "skills.json"), JSON.stringify({ inherits: [{ path: join(geminiHome(), "config", "more", "list.json") }, { path: join(geminiHome(), "config", "skills.json") }], entries: [{ path: one.slice(0, -"/SKILL.md".length) }, 7, { path: "gone" }] }))
   mkdirSync(join(geminiHome(), "config", "more"), { recursive: true })
   writeFileSync(join(geminiHome(), "config", "more", "list.json"), JSON.stringify({ entries: [{ path: dirname(dirname(shared)) }] }))
 
@@ -39,6 +39,30 @@ test("gives each skill its file and its scope, and leaves agy's own commands as 
   ])
 })
 
+// As agy 1.6.4 listed the same skills on a Mac.
+test("takes a skill that is in several folders from the one agy takes it from, the repo's root first", async () => {
+  const repo = tempFolder("project"), project = join(repo, "app"), home = geminiHome(), listed = tempFolder("listed")
+  mkdirSync(join(repo, ".git"))
+  const at = (level: string) => [".agent", ".agents", "_agent", "_agents"].map((name) => join(level, name, "skills"))
+  const folders = [...at(repo), join(repo, "root"), ...at(project), join(project, "one"), join(project, "inherited"), join(project, "two"), join(home, "antigravity-acp", "skills"), join(home, "config", "skills"), listed]
+  const pairs = folders.slice(1).map((folder, i) => { const name = `pair-${i}`, first = skill(join(folders[i]!, name)); skill(join(folder, name)); return { name, path: first } })
+  const lists = { [join(repo, "_agent", "skills.json")]: { entries: [{ path: "root" }] }, [join(project, ".agents", "skills.json")]: { inherits: [{ path: "lists/more.json" }], entries: [{ path: "one" }] }, [join(project, "lists", "more.json")]: { entries: [{ path: "../inherited" }] }, [join(project, ".agent", "skills.json")]: { entries: [{ path: "two" }] }, [join(home, "config", "skills.json")]: { entries: [{ path: listed }] } }
+  for (const [file, list] of Object.entries(lists)) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, JSON.stringify(list)) }
+  const cache = new CommandCache(commandsPath)
+  await cache.learn(project, offered(...pairs.map((pair) => pair.name)))
+  expect((await cache.of(project)).flatMap(({ name, path }) => (path ? [{ name, path }] : []))).toEqual(pairs)
+})
+
+test("lists for a project no skill that agy leaves out: in .gemini, behind a link out of the project, with no header, or beside a list that names it", async () => {
+  const project = tempFolder("project"), outside = skill(join(tempFolder("outside"), "secret")), kept = skill(join(project, "lists", "kept"))
+  skill(join(project, ".gemini", "skills", "gem")); skill(join(project, ".agents", "tools", "near"))
+  mkdirSync(join(project, ".agents", "skills", "bare"), { recursive: true })
+  writeFileSync(join(project, ".agents", "skills", "bare", "SKILL.md"), "Only text.\n")
+  symlinkSync(dirname(outside), join(project, ".agents", "skills", "linked"))
+  writeFileSync(join(project, ".agents", "skills.json"), JSON.stringify({ entries: [{ path: "tools" }, { path: "./lists" }] }))
+  expect(await new CommandCache(commandsPath).of(project)).toEqual([own("kept", kept)])
+})
+
 test("shows a project's skills only in that project, also after a restart", async () => {
   const a = tempFolder("a"), b = tempFolder("b"), c = tempFolder("c")
   const lint = skill(join(geminiHome(), "config", "skills", "lint")), ship = skill(join(a, ".agents", "skills", "ship")), deploy = skill(join(b, ".agent", "skills", "deploy"))
@@ -50,6 +74,25 @@ test("shows a project's skills only in that project, also after a restart", asyn
     expect(await known.of(b)).toEqual([GOAL, own("deploy", deploy), user("lint", lint)])
     expect(await known.of(c)).toEqual([GOAL, user("lint", lint)])
   }
+})
+
+test("keeps a user's skill for the other projects when one project has a skill of that name", async () => {
+  const a = tempFolder("a"), b = tempFolder("b"), file = skill(join(geminiHome(), "config", "skills", "review")), shadow = skill(join(a, ".agents", "skills", "review"))
+  writeFileSync(file, "---\nname: review\ndescription: The user's own\n---\n")
+  const cache = new CommandCache(commandsPath), [goal, review] = offered("review")
+  await cache.learn(a, [goal!, { ...review!, input: { hint: "<file>" } }])
+  for (const known of [cache, new CommandCache(commandsPath)]) expect(await known.of(b)).toEqual([GOAL, { ...user("review", file), description: "The user's own" }])
+  expect(await cache.of(a)).toEqual([GOAL, { ...own("review", shadow), argumentHint: "<file>" }])
+  expect(await new CommandCache(commandsPath).of(a)).toEqual([GOAL, own("review", shadow)])
+})
+
+test("keeps the user's skills for the other projects when a project links to their folder", async () => {
+  const project = tempFolder("project"), folder = join(geminiHome(), "config", "skills"), review = skill(join(folder, "review"))
+  mkdirSync(join(project, ".agents"))
+  symlinkSync(folder, join(project, ".agents", "skills"))
+  const cache = new CommandCache(commandsPath)
+  await cache.learn(project, offered("review"))
+  for (const dir of [project, tempFolder("other")]) expect(await new CommandCache(commandsPath).of(dir)).toEqual([GOAL, user("review", review)])
 })
 
 test("leaves the list of an older Comet to it, and does not read it, since it holds the skills of its last project too", async () => {
@@ -102,7 +145,7 @@ test("stops at a limit of folders, lists and files that a project names", async 
   const stats = spyOn(files, "stat"), read = (part: string) => new Set(stats.mock.calls.flatMap(([path]) => (`${path}`.includes(part) ? [path] : []))).size
   expect(await new CommandCache(commandsPath).of(project)).toHaveLength(49)
   expect(read("/folders/0/")).toBe(5_001)
-  expect(read(".json")).toBe(52)
+  expect(read(".json")).toBe(54)
 })
 
 test("drops a skill whose file is gone, not list it as one of agy's commands", async () => {

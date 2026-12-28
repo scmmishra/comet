@@ -6,6 +6,6 @@
     "types": ["bun"]
   },
   "include": ["src", "test"],
-  // A plugin the wire tests install. Comet builds it, as it does any plugin.
-  "exclude": ["test/wire/fakes/counter-plugin"]
+  // The plugins the wire tests install. Comet builds them, as it does any plugin.
+  "exclude": ["test/wire/fakes/*-plugin"]
 }

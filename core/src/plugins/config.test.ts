@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { useTempHome } from "../test-support"
+import { repoWithWorktree, tempFolder, useTempHome } from "../test-support"
 import { forgetPlugin, pluginProjects, pluginsOn, setPluginOn, whereOn } from "./config"
 import { turnOn } from "./test-plugins"
 
@@ -68,6 +68,29 @@ test("turns a plugin on in a project under the key it is saved under, or under ~
   setPluginOn("support", false, chatwoot)
   setPluginOn("support", false, "/work/outside")
   expect(readConfig().projects).toEqual({ "~/work/chatwoot/": ["other"], "~/work/new": ["support"], "~": ["support"] })
+})
+
+test("a worktree has the plugins of its project, however the project was opened, and a change there is the project's", () => {
+  const { repo, worktree } = repoWithWorktree(), link = join(tempFolder("link"), "web")
+  symlinkSync(realpathSync(repo.dir), link)
+  turnOn({ projects: { [link]: ["support"], [join(link, "app")]: ["notes"] } })
+  expect(pluginsOn(worktree)).toEqual(["support"])
+  expect(pluginsOn(join(worktree, "app"))).toEqual(["notes"])
+  setPluginOn("newrelic", true, worktree)
+  setPluginOn("support", false, worktree)
+  expect(readConfig().projects).toEqual({ [link]: ["newrelic"], [join(link, "app")]: ["notes"] })
+  const other = repoWithWorktree()
+  setPluginOn("support", true, other.worktree)
+  expect(whereOn("support").projects.map((dir) => realpathSync(dir))).toEqual([realpathSync(other.repo.dir)])
+})
+
+test("a plugin turned on in a worktree by an earlier Comet stays on there, until it is turned off there", () => {
+  const { repo, worktree } = repoWithWorktree()
+  turnOn({ projects: { [worktree]: ["support", "notes"] } })
+  expect(pluginsOn(worktree)).toEqual(["support", "notes"])
+  expect(pluginsOn(repo.dir)).toEqual([])
+  setPluginOn("support", false, worktree)
+  expect(readConfig().projects).toEqual({ [worktree]: ["notes"] })
 })
 
 test("forgets a plugin everywhere it is on, and writes no file when there is none", () => {

@@ -1,7 +1,7 @@
 import type { ThreadPullRequest, ThreadSummary } from "@comet/protocol"
 import { InFlight } from "../../platform/abort"
+import { mainCheckout } from "../../platform/checkouts"
 import { runGh } from "./gh"
-import { mainCheckout } from "./worktrees"
 
 const known = new Map<string, { readonly pr?: ThreadPullRequest; readonly at: number }>()
 const failed = new Map<string, number>()

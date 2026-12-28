@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import type { TabInfo, ThreadItem } from "@comet/protocol"
+import { existsSync } from "node:fs"
+import { join } from "node:path"
 import { startWireWorld, type WireTestWorld } from "./harness"
 
 let world: WireTestWorld | undefined
@@ -126,6 +128,24 @@ describe("delegate over the wire", () => {
     client.send({ type: "permission.answer", tabId: "t1", requestId: asked.requestId, answer: "allow" })
     await client.waitFor(() => doneTexts(client.tab("t1").items).some((t) => t.includes('Elicitation:{"action":"accept"')), 10_000, "the task goes on with the answer")
   }, 20_000)
+
+  test("a worktree stays while another thread's task works in it, and goes once that has ended", async () => {
+    world = await startWireWorld()
+    const client = await world.connect(), main = tab({ id: "t1", title: "Fix the login", project: world.repoDir, permissionMode: "acceptEdits" })
+    client.send({ type: "tabs.save", tabs: [main], active: "t1" })
+    client.send({ type: "session.send", tabId: "t1", text: '[call-mcp delegate {"agent":"codex","task":"[slow]","title":"Look","mode":"async","isolation":"worktree"}]' })
+    const { id, dir } = await client.waitFor(() => [...client.tab("t1").subagents.values()].find((s) => s.status === "running" && s.dir), 8000, "the task in its worktree")
+    client.send({ type: "tabs.save", tabs: [main, tab({ id: "t2", project: dir! })], active: "t2" })
+    await expect(client.request({ type: "worktree.check", tabId: "t2" })).rejects.toThrow("The subagent “Look” of the thread “Fix the login” still works in this worktree.")
+    await expect(client.request({ type: "worktree.remove", tabId: "t2" })).rejects.toThrow("still works in this worktree")
+    expect(existsSync(join(dir!, "README.md"))).toBe(true)
+
+    client.send({ type: "tasks.stop", tabId: "t1", ids: [id] })
+    await client.waitFor(() => client.tab("t1").subagents.get(id)?.status === "stopped", 8000, "the task stops")
+    client.send({ type: "worktree.remove", tabId: "t2" })
+    await client.waitFor(() => client.received.some((m) => m.type === "worktree.removed"), 8000, "the removal")
+    expect(existsSync(dir!)).toBe(false)
+  }, 30_000)
 
   test("a task leaves the list on the next turn for the earlier record, whose items load on request, and a client hears it with no session open, also after the core restarts", async () => {
     world = await startWireWorld()

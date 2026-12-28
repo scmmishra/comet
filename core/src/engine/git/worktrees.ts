@@ -1,7 +1,8 @@
 import type { Worktree, WorktreeLosses } from "@comet/protocol"
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync } from "node:fs"
 import { readdir, rm, rmdir, writeFile } from "node:fs/promises"
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { basename, join, relative } from "node:path"
+import { checkoutRoot, isInside, linkedGitDir, mainCheckout, samePath } from "../../platform/checkouts"
 import { cometHome } from "../../platform/data-files"
 import { errorMessage } from "../../platform/errors"
 import { uncommittedWork } from "./checkpoints"
@@ -11,28 +12,6 @@ import { CHECKOUT_TIMEOUT_MS, git } from "./git"
 const worktreesHome = () => join(cometHome(), "worktrees")
 const STARTED_FROM = ["BISECT_START", "rebase-merge/orig-head", "rebase-apply/orig-head"], SET_ASIDE = ["rebase-merge/autostash", "rebase-apply/autostash", "MERGE_AUTOSTASH"]
 const gitTrim = (dir: string, args: readonly string[]) => git(dir, args).then((o) => o.trim())
-const real = (dir: string) => { try { return realpathSync(dir) } catch { return dir } }
-export const samePath = (a: string, b: string) => a === b || real(a) === real(b)
-export const isInside = (folder: string, dir: string) => { const rel = relative(real(resolve(folder)), real(resolve(dir))); return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) }
-export function checkoutRoot(dir: string): string | undefined { for (let at = resolve(dir); ; at = dirname(at)) { if (existsSync(join(at, ".git"))) return at; if (dirname(at) === at) return undefined } }
-
-function linkedGitDir(root: string): { readonly isFile: boolean; readonly gitDir?: string } {
-  const dotGit = join(root, ".git")
-  if (!statSync(dotGit).isFile()) return { isFile: false }
-  const target = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"))?.[1]?.trim()
-  return { isFile: true, ...(target ? { gitDir: resolve(root, target) } : {}) }
-}
-
-export function mainCheckout(dir: string): string {
-  const root = checkoutRoot(dir), gitDir = root ? linkedGitDir(root).gitDir : undefined, commonFile = gitDir ? join(gitDir, "commondir") : undefined
-  if (!root || !gitDir || !commonFile || !existsSync(commonFile)) return dir
-  const common = resolve(gitDir, readFileSync(commonFile, "utf8").trim())
-  return basename(common) === ".git" ? join(dirname(common), relative(root, dir)) : dir
-}
-export function matchingFolder(project: string, checkout: string): string | undefined {
-  const [from, to] = [checkoutRoot(project), checkoutRoot(checkout)]
-  return from && to && samePath(mainCheckout(from), mainCheckout(to)) ? join(to, relative(from, project)) : undefined
-}
 async function checkouts(root: string) {
   return (await git(root, ["worktree", "list", "--porcelain", "-z"])).split("\0\0").filter(Boolean).map((entry) => {
     const fields = new Map(entry.split("\0").map((f) => [f.split(" ", 1)[0]!, f.slice(f.indexOf(" ") + 1)])), branch = fields.get("branch")?.replace(/^refs\/heads\//, "")
@@ -85,7 +64,8 @@ export async function worktreeLosses(dir: string): Promise<WorktreeLosses> {
   return { ...(work ?? { ignored: false }), ...(branch !== undefined ? { branch } : {}), ...(commits !== undefined ? { commits } : {}) }
 }
 
-export async function requireRemovable(dir: string): Promise<{ readonly root: string; readonly main: string }> {
+interface Removable { readonly root: string; readonly main: string }
+export async function requireRemovable(dir: string): Promise<Removable> {
   const root = checkoutRoot(dir), link = root ? linkedGitDir(root) : undefined
   if (!root || (link?.isFile && (!link.gitDir || !existsSync(link.gitDir)))) throw new Error(`Git no longer knows ${root ?? dir} as a worktree, so Comet cannot say what is in it. Look through the folder, then delete it yourself.`)
   if (mainCheckout(root) === root) throw new Error("This is the repo's main checkout, not a worktree.")
@@ -97,14 +77,24 @@ export async function requireRemovable(dir: string): Promise<{ readonly root: st
   return { root: realpathSync(root), main: main.path }
 }
 
-export async function removeWorktree(dir: string) {
-  const { root, main } = await requireRemovable(dir), dotGit = join(root, ".git"), gitFile = readFileSync(dotGit)
+const removing = new Set<string>()
+/** Whether a folder is in a worktree whose files go now, so no work may start there. */
+export const isBeingRemoved = (dir: string) => [...removing].some((root) => isInside(root, dir))
+export async function removeWorktree({ root, main }: Removable) {
+  if (removing.has(root)) throw new Error(`Comet is already removing the worktree at ${root}.`)
+  removing.add(root)
+  try {
+    await deleteCheckout(root)
+    await git(main, ["worktree", "remove", "--force", root]).catch(() => undefined)
+  } finally { removing.delete(root) }
+}
+async function deleteCheckout(root: string) {
+  const dotGit = join(root, ".git"), gitFile = readFileSync(dotGit)
   try {
     // Git forgets a worktree even when it cannot delete its folder, so Comet deletes it. The `.git` file goes last so a partial removal can be retried.
     for (const name of await readdir(root)) if (name !== ".git") await rm(join(root, name), { recursive: true, force: true })
     await rm(dotGit); await rmdir(root).catch(async (error) => { await writeFile(dotGit, gitFile); throw error })
   } catch (error) { throw new Error(`Comet could not delete all of ${root}. Git still knows the worktree, so you can remove it again. ${errorMessage(error)}`) }
-  await git(main, ["worktree", "remove", "--force", root]).catch(() => undefined)
 }
 
 export function slug(text: string): string {

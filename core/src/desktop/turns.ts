@@ -1,11 +1,11 @@
 import { REVIEW_SCOPES, type ChangedFile, type ReviewScope, type ThreadItem } from "@comet/protocol"
 import { resultMessage } from "../engine/turn-items"
 import { branchBase, capture, captureWithin, changesSinceWithRev, checkpointChanges, checkpointSummary, headTree, releaseCheckpoints, type ChangesWithRev } from "../engine/git/checkpoints"
+import { checkoutRoot, realPath } from "../platform/checkouts"
 import { errorMessage } from "../platform/errors"
 import type { Handlers, Send } from "../platform/handlers"
 import { currentBranch } from "../engine/git/space"
-import { checkoutRoot } from "../engine/git/worktrees"
-import { realPath, type TabThread } from "./state"
+import type { TabThread } from "./state"
 import type { Store } from "./store"
 
 const reviewAborted = () => Object.assign(new Error("Review was aborted."), { name: "AbortError" })

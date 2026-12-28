@@ -23,6 +23,7 @@ export function harness(options: { readonly startTimeoutMs?: number; readonly sh
   const runs: { tabId: string; prompt: string; options: RunOptions; stopped: boolean; closed: boolean; answer: (reply: unknown) => void; fail: (error: Error) => void }[] = []
   const screen: { active?: TabInfo } = {}
   const shownThreads: Record<string, string | undefined> = {}
+  const folders: Record<string, string> = {}
   const broadcast = (message: CoreMessage) => {
     sent.push(message)
     if (message.type !== "plugin.ops") return
@@ -37,15 +38,19 @@ export function harness(options: { readonly startTimeoutMs?: number; readonly sh
       const run = { tabId, prompt, options, stopped: false, closed: false, answer: resolve, fail: reject }
       runs.push(run)
       return {
+        dir: folders[tabId] ?? project,
         done: promise,
         stop: () => {
           run.stopped = true
           reject(new Error("The run was stopped before it finished."))
         },
-        close: () => void (run.closed = true),
+        close: () => {
+          run.closed = true
+          reject(new Error("The run was stopped before it finished."))
+        },
       }
     },
-    store: { projectOf: () => project, layout: (tabId) => saved[tabId], setLayout: (tabId, layout) => (saved[tabId] = layout), activeTab: () => screen.active, threadKeyOf: (tabId) => shownThreads[tabId] },
+    store: { projectOf: (tabId) => folders[tabId] ?? project, layout: (tabId) => saved[tabId], setLayout: (tabId, layout) => (saved[tabId] = layout), activeTab: () => screen.active, threadKeyOf: (tabId) => shownThreads[tabId] },
     report: () => {},
     ...options,
   })
@@ -67,5 +72,5 @@ export function harness(options: { readonly startTimeoutMs?: number; readonly sh
   const errors = () => sent.flatMap((message) => (message.type === "error" ? [[message.message, message.detail].filter(Boolean).join(": ")] : []))
   const ids = (found: TabLayout | undefined) => ({ sidebar: found?.sidebar?.id, panels: found?.panels.map((panel) => panel.id), cards: found?.cards.map((card) => card.id) })
 
-  return { project, plugins, layouts, reload: ui.reload, configChanged: ui.configChanged, settingsChanged: ui.settingsChanged, saved, sent, threads, runs, nodes, screen, showThread, layout, textOf, handler, errors, ids }
+  return { project, folders, plugins, layouts, reload: ui.reload, configChanged: ui.configChanged, settingsChanged: ui.settingsChanged, saved, sent, threads, runs, nodes, screen, showThread, layout, textOf, handler, errors, ids }
 }

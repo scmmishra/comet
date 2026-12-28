@@ -2,6 +2,7 @@ import { PLUGIN_NAME } from "@comet/protocol"
 import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { mainCheckout, samePath } from "../platform/checkouts"
 import { cometHome, deepFreeze, fileStamp, writeJsonFile } from "../platform/data-files"
 import { isRecord } from "../platform/text"
 
@@ -10,6 +11,7 @@ type MutableConfig = { everywhere: string[]; projects: Record<string, string[]> 
 const configFile = () => join(cometHome(), "plugins.json")
 const abbreviateHome = (d: string) => (d === homedir() || d.startsWith(`${homedir()}/`) ? `~${d.slice(homedir().length)}` : d)
 const expandHome = (d: string) => (d === "~" || d.startsWith("~/") ? join(homedir(), d.slice(1)) : d).replace(/(.)\/+$/, "$1")
+const isAt = (saved: string, dir: string) => samePath(expandHome(saved), dir)
 let cached: { readonly file: string; readonly stamp: string; readonly value: Config } | undefined
 
 function readConfig(): Config {
@@ -44,11 +46,16 @@ export function requirePluginName(name: string) {
   }
 }
 
-export const pluginsOn = (project: string): string[] => { const s = readConfig(); return [...new Set([...s.everywhere, ...Object.entries(s.projects).flatMap(([f, l]) => (expandHome(f) === project ? l : []))])] }
+/** A worktree has the plugins of its main checkout. An earlier Comet turned plugins on under the worktree's own path, which still counts there. */
+export const pluginsOn = (project: string): string[] => { const s = readConfig(), main = mainCheckout(project); return [...new Set([...s.everywhere, ...Object.entries(s.projects).flatMap(([f, l]) => (isAt(f, main) || isAt(f, project) ? l : []))])] }
 export function setPluginOn(plugin: string, on: boolean, project?: string) {
   requirePluginName(plugin)
   const change = (list: string[]) => (on ? [...new Set([...list, plugin])] : list.filter((n) => n !== plugin))
-  mutateConfig((s) => { if (project === undefined) s.everywhere = change(s.everywhere); else { const k = Object.keys(s.projects).find((f) => expandHome(f) === project) ?? abbreviateHome(project); s.projects[k] = change(s.projects[k] ?? []) } })
+  mutateConfig((s) => {
+    if (project === undefined) return void (s.everywhere = change(s.everywhere))
+    const main = mainCheckout(project), saved = Object.keys(s.projects), key = saved.find((f) => isAt(f, main)) ?? abbreviateHome(main)
+    for (const k of on ? [key] : saved.filter((f) => isAt(f, main) || isAt(f, project))) s.projects[k] = change(s.projects[k] ?? [])
+  })
 }
 export function forgetPlugin(plugin: string) {
   requirePluginName(plugin)

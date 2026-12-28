@@ -1,14 +1,18 @@
 import { AGENTS, type AgentId, type RunSettings, type TabInfo } from "@comet/protocol"
 import { requireFeature } from "../engine/driver"
+import { isBeingRemoved } from "../engine/git/worktrees"
+import { cannotOpen } from "../engine/project/project-path"
 import type { Agents } from "../engine/registry"
 import { notReady, resolveRunAgent, startRun } from "../engine/run"
 import { isRecord } from "../platform/text"
 
 export interface RunOptions { readonly agent?: unknown; readonly model?: unknown; readonly effort?: unknown; readonly schema?: unknown }
-export interface PluginRun { readonly done: Promise<unknown>; stop(): void; close(): void }
+/** `dir` is the folder it works in, which the tab may leave. */
+export interface PluginRun { readonly dir: string; readonly done: Promise<unknown>; stop(): void; close(): void }
 
 export function runForPlugin(agents: Pick<Agents, "get" | "info">, tab: TabInfo, prompt: string, options: RunOptions = {}): PluginRun {
   if (!prompt.trim()) throw new Error("A plugin's run needs a prompt. It cannot be empty.")
+  if (isBeingRemoved(tab.project)) throw cannotOpen(tab.project)
   const { agent: named, model: asked, effort: askedEffort, schema } = options
   if (named !== undefined && !AGENTS.includes(named as AgentId)) throw new Error(`Comet runs no agent called "${String(named)}". Its agents are: ${AGENTS.join(", ")}.`)
   if (asked !== undefined && named === undefined) throw new Error("A run names a model only with its agent, since each agent names its models its own way.")
@@ -28,7 +32,7 @@ export function runForPlugin(agents: Pick<Agents, "get" | "info">, tab: TabInfo,
     request: (item, s) => { if (!item.answered) item.type === "permission" ? s.answerPermission(item.requestId, "decline") : s.answerQuestion(item.requestId, undefined) },
   })
   return {
-    stop: run.stop, close: run.close,
+    dir: tab.project, stop: run.stop, close: run.close,
     done: run.done.then((o) => {
       if (o.status === "stopped") throw new Error("The run was stopped before it finished.")
       if (o.status === "failed") throw new Error(o.error ? `The run failed: ${o.error}` : "The run ended without an answer.")

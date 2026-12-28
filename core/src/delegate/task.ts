@@ -101,6 +101,8 @@ export class DelegatedTask implements LiveTask {
     })
   }
 
+  get id() { return this.spec.id }
+  get project() { return this.spec.project }
   get running() { return (this.runs.running && !this.quiet) || this.runs.holdsNextRun }
   get working() { return this.running && this.runs.session.busy }
   get stopping() { return this.running && this.stopped !== undefined && !this.runs.holdsNextRun }

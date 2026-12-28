@@ -8,9 +8,8 @@ import { RpcError } from "../../platform/json-rpc"
 import type { Process } from "../../platform/process"
 import { isRecord } from "../../platform/text"
 import { AfterPrompt, HOLD_LIMIT_MS, isOutput, opensTurn, PromptSilence, REPLY_LIMIT_MS, type BackgroundWork, type SilenceWatch } from "./after-prompt"
-import { pendingReply, TranscriptUsageReader } from "./brain"
+import { pendingReply, removeSessionFiles, TranscriptUsageReader } from "./brain"
 import { AntigravitySubagents, childrenAtWork, readChildrenAsync, readChildTranscriptAsync, startsChildren, type ChildSnapshot, type ChildTranscriptDelta, type ChildTranscriptState, type MaybePromise } from "./children"
-import { removeSessionFiles } from "./home"
 import { choices, currentName, modeId, modelOption, resolvedMode, thoughtOption, type ModelCache, type ResolvedMode } from "./models"
 import { CANCELLED, permissionItem, permissionResponse, questionItem, questionResponse, readForm, type FormQuestions } from "./permissions"
 import { watchCompaction, watchPrompt, watchReply, type CompactionCheck, type PromptCheck, type PromptFailure } from "./prompt-outcome"
@@ -28,7 +27,7 @@ export interface AntigravityHooks {
   needsSignIn?(line: string): boolean; watchPrompt?(sessionId: string, turn?: PromptCheck): PromptCheck | undefined
   watchCompaction?(sessionId: string): CompactionCheck | undefined; readonly silence?: SilenceWatch; readonly background?: BackgroundWork
   signedOut(): string; learn(options: readonly ConfigOption[], opened: boolean): void; modelName?(id: string): string; learnModes?(modes: readonly string[]): void
-  learnCommands?(dir: string, commands: readonly AvailableCommand[]): void; readonly childPollMs?: number
+  learnCommands?(dir: string, commands: readonly AvailableCommand[]): void; readonly childPollMs?: number; readonly idleMs?: number
   readonly readChildren?: (sessionId: string) => MaybePromise<readonly ChildSnapshot[] | undefined>
   readonly readChildTranscript?: (childId: string, state: ChildTranscriptState) => MaybePromise<ChildTranscriptDelta>
 }
@@ -132,7 +131,8 @@ export class AntigravitySession implements DriverSession {
 
   private get idle() { return !!this.live && !this.turn && !this.subagents.running }
   private waitIdle() { this.claims.clear(); this.countIdle() }
-  private countIdle() { clearTimeout(this.idleTimer); if (this.idle) this.idleTimer = setTimeout(() => { if (this.idle) void this.closeIdle(this.live!) }, IDLE_CLOSE_MS) }
+  private get idleMs() { return this.hooks.idleMs ?? IDLE_CLOSE_MS }
+  private countIdle() { clearTimeout(this.idleTimer); if (this.idle) this.idleTimer = setTimeout(() => { if (this.idle) void this.closeIdle(this.live!) }, this.idleMs) }
   private async closeIdle(live: Live) {
     if (await this.worksOn(live).catch(() => true)) return this.countIdle()
     if (this.live !== live || !this.idle) return
@@ -143,7 +143,7 @@ export class AntigravitySession implements DriverSession {
   private claimed(claim: "reply" | "children", says: boolean, limitMs: number) {
     if (!says) { this.claims.delete(claim); return false }
     const heldMs = this.claims.get(claim) ?? 0
-    this.claims.set(claim, heldMs + IDLE_CLOSE_MS)
+    this.claims.set(claim, heldMs + this.idleMs)
     return heldMs < limitMs
   }
   // What agy still has to do with no turn open. A command that Comet saw start holds agy until it ends.

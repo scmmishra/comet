@@ -20,7 +20,8 @@ import { moveTools } from "../engine/git/move-tool"
 import type { SessionTools, ToolSessions } from "../engine/mcp/sessions"
 import type { ToolGroup } from "../engine/mcp/tool"
 import { SHOW_TOOLS } from "../visuals/show"
-import { createWorktree, isInside, matchingFolder, samePath } from "../engine/git/worktrees"
+import { createWorktree } from "../engine/git/worktrees"
+import { isInside, matchingFolder, samePath } from "../platform/checkouts"
 import { DeltaCoalescer } from "./coalescer"
 import { LiveState } from "./live-state"
 import { SubagentList } from "./subagent-list"
@@ -47,7 +48,7 @@ interface Starting extends Message { newWorktree?: boolean; settled?: "removed" 
 class Unsent extends Error { constructor(override readonly cause: unknown, readonly settled?: "waits" | Starting["settled"]) { super(errorMessage(cause)) } }
 export interface SessionHooks {
   readonly broadcast: Send; readonly agents: Pick<Agents, "get" | "all"> & { readonly store?: LoopStore }
-  readonly delegations: Pick<Delegations, "open" | "closeUnder">; readonly tools: Pick<ToolSessions, "open">; readonly mcpGateway?: McpGateway
+  readonly delegations: Pick<Delegations, "open" | "closeUnder" | "workingIn" | "closeIn">; readonly tools: Pick<ToolSessions, "open">; readonly mcpGateway?: McpGateway
   readonly stale: (project: string, part: ProjectPart) => void; readonly turnEnded: (tabId: string, threadKey: string, outcome: TurnOutcome) => void
   readonly projectClosed?: (project: string) => void
   readonly onActiveTurnsChanged?: () => void
@@ -199,7 +200,24 @@ export class Sessions {
     if (!this.store.saved.tabs.some((t) => t.project === project) && ![...this.sessions.values()].some((l) => l.project === project)) this.hooks.projectClosed?.(project)
   }
   private closeIfUnshown(live: Live) { if (!busy(live) && !this.store.tabsShowing(live.threadId).length) this.end(live) }
-  closeUnshownFor(project: string) { for (const l of [...this.sessions.values()]) if (l.project === project && !this.store.tabsShowing(l.threadId).length) this.end(l) }
+  /** Refuses while a thread or a subagent of a thread that the tab does not show works in the worktree or is about to. */
+  requireFree(tabId: string, root: string) {
+    const own = this.store.threadIdOf(tabId), then = "Wait for it to finish or stop it, then remove the worktree."
+    // The tab's own thread goes with the worktree, and so does a plugin's that no tab shows. Their tasks go too.
+    const titleOf = (threadId: string) => (threadId === own ? undefined : this.store.primaryTab(threadId)?.title)
+    for (const task of this.hooks.delegations.workingIn(root)) {
+      const title = titleOf(task.threadId)
+      if (title !== undefined) throw new Error(`The subagent “${task.title}” of the thread “${title}” still works in this worktree. ${then}`)
+    }
+    for (const l of this.sessions.values()) {
+      const title = titleOf(l.threadId)
+      if (title === undefined) continue
+      if (l.move && isInside(root, l.move)) throw new Error(`The thread “${title}” is about to move into this worktree. ${then}`)
+      if ((busy(l) || l.liveState.subagents.running) && isInside(root, l.project)) throw new Error(`The thread “${title}” still works in this worktree. ${then}`)
+    }
+  }
+  /** Ends every session and task that is left in the worktree. */
+  closeIn(root: string) { for (const l of [...this.sessions.values()]) if (isInside(root, l.project)) this.end(l); this.hooks.delegations.closeIn(root) }
   private started(tabId: string) { const r = this.store.threadRow(tabId); return !!(r && (publicSessionId(r) || r.handoff)) || !!this.liveOf(tabId)?.session.busy }
   private requireWorktreeAhead(tabId: string) { if (this.started(tabId)) throw new Error("The message was to start a thread in a new worktree, but the tab’s thread has already started. Edit the message to send it here.") }
   private requireUnstarted(tabId: string) {

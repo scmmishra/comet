@@ -1,7 +1,7 @@
 import type { AgentId, CoreMessage, ImageAttachment, PluginLayout, TabInfo } from "@comet/protocol"
 import { LoopStore, type MirroredThreadMeta, type UpdateThreadPatch } from "../engine/store"
 import { isTaskMessage, stripPromptWrappers } from "../engine/handoff"
-import { checkoutRoot, mainCheckout, samePath } from "../engine/git/worktrees"
+import { checkoutRoot, mainCheckout, samePath } from "../platform/checkouts"
 import { isProjectFolder, requireProjectFolder } from "../engine/project/project-path"
 import type { Send } from "../platform/handlers"
 import { loadAndMigrateWindowState } from "./migrate"
@@ -12,6 +12,7 @@ const NO_QUEUE = { messages: [], held: false }
 export interface StoreHooks {
   readonly broadcast: Send; readonly loopStore: LoopStore; readonly tabsChanged: () => void
   readonly threadShown: (tabId: string, threadKey: string | undefined) => void
+  readonly tabMoved?: (tabId: string) => void
   readonly projectsLeft?: (projects: readonly string[]) => void
 }
 export const publicSessionId = (row: Pick<MirroredThreadMeta, "id" | "nativeSessionId" | "replayReason">): string | undefined =>
@@ -101,7 +102,7 @@ export class Store {
     requireProjectFolder(project)
     const row = this.threadRow(tabId)
     if (row && !publicSessionId(row)) this.loopStore.updateThreadById(row.id, { project, originProject: project })
-    this.patchTab(tabId, { project }); this.hooks.broadcast({ type: "tab.moved", tabId, project }); this.remember([project])
+    this.patchTab(tabId, { project }); this.hooks.broadcast({ type: "tab.moved", tabId, project }); this.remember([project]); this.hooks.tabMoved?.(tabId)
   }
   remember(projects: readonly string[]) { this.update({ recent: [...new Set([...projects.map(mainCheckout), ...this.recent()])].slice(0, 20) }); this.hooks.broadcast({ type: "recent", projects: this.state.recent }) }
 

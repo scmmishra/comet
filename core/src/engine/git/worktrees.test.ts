@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
-import { gitRepo, tempFolder, useTempHome } from "../../test-support"
-import { createWorktree, listWorktrees, mainCheckout, matchingFolder, removeWorktree, samePath, slug, worktreeLosses } from "./worktrees"
+import { gitRepo, repoWithWorktree, tempFolder, useTempHome } from "../../test-support"
+import { mainCheckout, samePath } from "../../platform/checkouts"
+import { createWorktree, listWorktrees, removeWorktree, requireRemovable, slug, worktreeLosses } from "./worktrees"
 
 useTempHome()
 
@@ -10,28 +11,10 @@ const home = process.env.HOME
 beforeAll(() => void (process.env.HOME = tempFolder("user")))
 afterAll(() => void (process.env.HOME = home))
 
+const remove = async (dir: string) => removeWorktree(await requireRemovable(dir))
 const noHook = (detail: string) => {
   throw new Error(detail)
 }
-
-function repoWithWorktree() {
-  const repo = gitRepo({ "app/a.ts": "one\n" })
-  const worktree = join(tempFolder("worktree"), "side")
-  repo.git("worktree", "add", "-q", "-b", "side", worktree)
-  return { repo, worktree }
-}
-
-test("finds the main checkout of a worktree and of a folder in it, and leaves other folders as they are", () => {
-  const { repo, worktree } = repoWithWorktree()
-  expect(mainCheckout(repo.dir)).toBe(repo.dir)
-  expect(samePath(mainCheckout(worktree), repo.dir)).toBe(true)
-  expect(samePath(mainCheckout(join(worktree, "app")), join(repo.dir, "app"))).toBe(true)
-  const plain = tempFolder("plain")
-  expect(mainCheckout(plain)).toBe(plain)
-  const broken = tempFolder("broken")
-  writeFileSync(join(broken, ".git"), "not a link\n")
-  expect(mainCheckout(broken)).toBe(broken)
-})
 
 test("a worktree of a bare repo is its own main checkout, and is listed as the only checkout", async () => {
   const bare = join(tempFolder("bare"), "repo.git")
@@ -40,16 +23,6 @@ test("a worktree of a bare repo is its own main checkout, and is listed as the o
   Bun.spawnSync(["git", "worktree", "add", "-q", "-b", "side", worktree], { cwd: bare })
   expect(mainCheckout(worktree)).toBe(worktree)
   expect(await listWorktrees(worktree)).toEqual([{ path: worktree, main: false, branch: "side" }])
-})
-
-test("matches a folder across checkouts of one repo, and not across repos", () => {
-  const { repo, worktree } = repoWithWorktree()
-  expect(matchingFolder(join(repo.dir, "app"), worktree)).toBe(join(worktree, "app"))
-  expect(samePath(matchingFolder(join(worktree, "app"), repo.dir)!, join(repo.dir, "app"))).toBe(true)
-  expect(matchingFolder(repo.dir, gitRepo({ "b.txt": "b\n" }).dir)).toBeUndefined()
-  const plain = tempFolder("plain")
-  expect(matchingFolder(plain, worktree)).toBeUndefined()
-  expect(matchingFolder(repo.dir, plain)).toBeUndefined()
 })
 
 test("lists the repo's checkouts, the main one first, each at the project's folder", async () => {
@@ -92,7 +65,7 @@ test("makes a worktree under Comet's folder on a branch named from the words, an
 
 test("names a new worktree past a branch that stays from a removed one, and past a folder someone else made", async () => {
   const repo = gitRepo({ "a.txt": "one\n" })
-  await removeWorktree(await createWorktree(repo.dir, "Try it", noHook))
+  await remove(await createWorktree(repo.dir, "Try it", noHook))
   expect(basename(await createWorktree(repo.dir, "Try it", noHook))).toBe("try-it-2")
   const taken = join(process.env.COMET_HOME!, "worktrees", basename(repo.dir), "try-it-3")
   mkdirSync(taken)
@@ -161,10 +134,10 @@ test("removes a worktree and keeps its branch, but never the main checkout", asy
   const repo = gitRepo({ "a.txt": "one\n" })
   const made = await createWorktree(repo.dir, "Try it", noHook)
   await Bun.write(join(made, "draft.txt"), "uncommitted\n")
-  await removeWorktree(made)
+  await remove(made)
   expect(existsSync(made)).toBe(false)
   expect(repo.git("branch", "--list", "comet/try-it")).toContain("comet/try-it")
-  await expect(removeWorktree(repo.dir)).rejects.toThrow("main checkout")
+  await expect(remove(repo.dir)).rejects.toThrow("main checkout")
 })
 
 test("a removal that stops partway leaves a worktree Git knows, and a retry removes it", async () => {
@@ -174,13 +147,13 @@ test("a removal that stops partway leaves a worktree Git knows, and a retry remo
   writeFileSync(join(stuck, "a.txt"), "one\n")
   chmodSync(stuck, 0o555)
   try {
-    await expect(removeWorktree(join(worktree, "app"))).rejects.toThrow("Git still knows the worktree")
+    await expect(remove(join(worktree, "app"))).rejects.toThrow("Git still knows the worktree")
     expect((await listWorktrees(repo.dir)).map((found) => found.branch)).toEqual(["main", "side"])
     expect(existsSync(join(worktree, ".git"))).toBe(true)
   } finally {
     chmodSync(stuck, 0o755)
   }
-  await removeWorktree(join(worktree, "app"))
+  await remove(join(worktree, "app"))
   expect(existsSync(worktree)).toBe(false)
   expect(repo.git("worktree", "list", "--porcelain")).not.toContain("side")
 })
@@ -189,12 +162,12 @@ test("a removal that cannot delete the worktree's own folder puts its link back"
   const { repo, worktree } = repoWithWorktree()
   chmodSync(dirname(worktree), 0o555)
   try {
-    await expect(removeWorktree(worktree)).rejects.toThrow("Git still knows the worktree")
+    await expect(remove(worktree)).rejects.toThrow("Git still knows the worktree")
     expect(repo.git("-C", worktree, "rev-parse", "--abbrev-ref", "HEAD")).toBe("side")
   } finally {
     chmodSync(dirname(worktree), 0o755)
   }
-  await removeWorktree(worktree)
+  await remove(worktree)
   expect(existsSync(worktree)).toBe(false)
 })
 
@@ -206,7 +179,7 @@ test("a removal deletes links, never what they lead to", async () => {
   symlinkSync(outside, join(worktree, "app", "link"))
   const alias = join(tempFolder("alias"), "alias")
   symlinkSync(worktree, alias)
-  await removeWorktree(alias)
+  await remove(alias)
   expect(existsSync(worktree)).toBe(false)
   expect(readFileSync(join(outside, "keep.txt"), "utf8")).toBe("keep\n")
 })
@@ -325,10 +298,10 @@ test("removes no worktree that holds another checkout", async () => {
   writeFileSync(join(repo.dir, ".git", "info", "exclude"), ".claude\n")
   const inner = join(worktree, ".claude", "worktrees", "in")
   repo.git("worktree", "add", "-q", "-b", "in", inner)
-  await expect(removeWorktree(worktree)).rejects.toThrow(inner)
+  await expect(remove(worktree)).rejects.toThrow(inner)
   expect(existsSync(join(inner, "app", "a.ts"))).toBe(true)
   repo.git("worktree", "remove", inner)
-  await removeWorktree(worktree)
+  await remove(worktree)
   expect(existsSync(worktree)).toBe(false)
 })
 
@@ -336,10 +309,10 @@ test("removes no locked worktree, no copy of one and no folder Git does not list
   const { repo, worktree } = repoWithWorktree()
   const copy = join(tempFolder("copy"), "copy")
   cpSync(worktree, copy, { recursive: true })
-  await expect(removeWorktree(copy)).rejects.toThrow("does not list")
+  await expect(remove(copy)).rejects.toThrow("does not list")
   expect(existsSync(join(copy, "app", "a.ts"))).toBe(true)
   repo.git("worktree", "lock", worktree)
-  await expect(removeWorktree(worktree)).rejects.toThrow("locked")
+  await expect(remove(worktree)).rejects.toThrow("locked")
   expect(existsSync(join(worktree, "app", "a.ts"))).toBe(true)
 })
 
@@ -391,12 +364,12 @@ test("names the repos inside the worktree that go with it, and a submodule only 
 test("says a worktree Git no longer knows is not one it can remove", async () => {
   const { repo, worktree } = repoWithWorktree()
   rmSync(join(repo.dir, ".git", "worktrees", "side"), { recursive: true })
-  await expect(removeWorktree(join(worktree, "app"))).rejects.toThrow(`Git no longer knows ${worktree} as a worktree`)
+  await expect(remove(join(worktree, "app"))).rejects.toThrow(`Git no longer knows ${worktree} as a worktree`)
   expect(existsSync(join(worktree, "app", "a.ts"))).toBe(true)
-  await expect(removeWorktree(repo.dir)).rejects.toThrow("main checkout")
+  await expect(remove(repo.dir)).rejects.toThrow("main checkout")
   const plain = tempFolder("plain")
-  await expect(removeWorktree(plain)).rejects.toThrow(`Git no longer knows ${plain} as a worktree`)
+  await expect(remove(plain)).rejects.toThrow(`Git no longer knows ${plain} as a worktree`)
   const broken = tempFolder("broken")
   writeFileSync(join(broken, ".git"), "not a link\n")
-  await expect(removeWorktree(broken)).rejects.toThrow(`Git no longer knows ${broken} as a worktree`)
+  await expect(remove(broken)).rejects.toThrow(`Git no longer knows ${broken} as a worktree`)
 })

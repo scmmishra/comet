@@ -3,11 +3,12 @@ import { chmodSync, existsSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import type { AgentFeature, AgentId, AgentInfo, PermissionMode, RunSettings, Subagent, ThreadEvent, ThreadItem } from "@comet/protocol"
 import type { Driver, DriverHost } from "../engine/driver"
+import { removeWorktree, requireRemovable } from "../engine/git/worktrees"
 import { McpGateway, type McpUser } from "../engine/mcp/gateway"
 import { ToolSessions } from "../engine/mcp/sessions"
 import { Agents } from "../engine/registry"
 import { LoopStore, type StoredTask, type StoredTaskResult } from "../engine/store"
-import { fakeAgent, gitRepo, tempFolder, useTempHome } from "../test-support"
+import { fakeAgent, gitRepo, holdRemoval, tempFolder, useTempHome } from "../test-support"
 import { Delegations, narrowed, type Handoffs } from "./delegations"
 import type { TaskNews } from "./news"
 import { savedInFull, savedSubagents } from "./subagent"
@@ -1620,6 +1621,20 @@ test("background_wait clears a mark, says when no id matches, and refuses bad in
   expect(wakes[0]).toContain("They run.\n\nStill running in the task: bun run dev, bun run watch.\n")
 })
 
+test("a task works in its folder until its run ends, also with a command it left there, and closes with the folder", async () => {
+  const { service, codex, session, wait } = await withWait(), works = () => service.workingIn(APP).map(({ title }) => title)
+  session.emit(running("bun test", "bun run dev"))
+  await wait({ taskIds: ["b1"] })
+  answered(session, "The tests run.")
+  expect(works()).toEqual(["Tests"])
+  session.emit({ kind: "background", tasks: [{ id: "b2", label: "bun run dev", startedAt: 1 }] })
+  expect(works()).toEqual([])
+  service.closeIn(OTHER)
+  expect(codex.calls).not.toContain("close")
+  service.closeIn(APP)
+  expect(codex.calls.at(-1)).toBe("close")
+})
+
 test("a status lists no background commands when none run or the task has no open session", async () => {
   const { codex, handoffs, detached, use } = await delegations()
   const { id, answer } = await detached({ agent: "codex", task: "Start it." })
@@ -2151,6 +2166,20 @@ test("a worktree is refused while the thread or task that asks is in `default` m
     expect(repo.git("worktree", "list").split("\n")).toHaveLength(at + 2)
   }
   handoffs.close()
+})
+
+test("a task starts no new run in its worktree while that is removed", async () => {
+  const { service, codex, detached, refusal, last } = await delegations("acceptEdits", {}, { project: gitRepo({ "a.txt": "one\n" }).dir })
+  const { id } = await detached(apart), dir = last().dir!
+  answered(codex.sessions[0]!, "Fixed.")
+  service.closeIn(dir)
+  const removal = holdRemoval(), removed = removeWorktree(await requireRemovable(dir))
+  await removal.started
+  expect(await refusal("task_send", { task: id, message: "More" })).toContain("The message was not sent")
+  expect(codex.sessions).toHaveLength(1)
+  removal.finish()
+  await removed
+  expect(existsSync(dir)).toBe(false)
 })
 
 test("two calls with one `clientRequestId` make one worktree and one task", async () => {

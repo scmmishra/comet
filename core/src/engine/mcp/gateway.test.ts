@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import type { McpServer } from "@comet/protocol"
-import { fakeMcpServer, tempFolder, until, useTempHome } from "../../test-support"
+import { fakeMcpServer, repoWithWorktree, tempFolder, until, useTempHome } from "../../test-support"
 import { connectHttpMcp, connectStdioMcp, McpAuthError, type UpstreamClient } from "./client"
 import { isHttpServer, loadMcpServers, McpConfigError, mcpConfigPath, targetOf, type McpServerEntry } from "./config"
 import { McpGateway, RETRY_WAIT_MS } from "./gateway"
@@ -207,6 +207,45 @@ test("toggling a global server off in one project keeps it active in other proje
 
     await gateway.toggle(dirA, "docs", true, () => {})
     expect(await gateway.call(dirA, "docs", "ping", {}, new AbortController().signal)).toEqual({ text: "pong" })
+  } finally {
+    gateway.close()
+  }
+})
+
+test("turning a server off closes it in every checkout of the project, and in no other project", async () => {
+  const { repo, worktree } = repoWithWorktree(), other = tempFolder("gw-other"), closed: string[] = []
+  writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { local: { command: "local-mcp" } } }))
+  const gateway = new McpGateway({ autoImport: false, connect: async (_, dir) => fakeClient([{ name: "ping", description: "Ping." }], { close: () => void closed.push(dir) }) })
+  try {
+    for (const dir of [repo.dir, worktree, other]) await gateway.read(dir, () => {})
+    await gateway.toggle(worktree, "local", false, () => {})
+    expect(closed.sort()).toEqual([repo.dir, worktree].sort())
+    expect(gateway.enabledNames(repo.dir)).toEqual([])
+    expect(gateway.enabledNames(other)).toEqual(["local"])
+  } finally {
+    gateway.close()
+  }
+})
+
+test("approving a server's config in one checkout closes the config it replaces in the others, and no server they still have on", async () => {
+  const { repo, worktree } = repoWithWorktree(), open: string[] = []
+  const file = (dir: string, servers: Record<string, string>) => writeFileSync(join(dir, ".mcp.json"), JSON.stringify({ mcpServers: Object.fromEntries(Object.entries(servers).map(([name, command]) => [name, { command }])) }))
+  file(repo.dir, { db: "old-db" })
+  file(worktree, { db: "new-db", gh: "own-gh" })
+  writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { gh: { command: "user-gh" } } }))
+  const gateway = new McpGateway({ autoImport: false, connect: async (entry) => { const name = targetOf(entry); open.push(name); return fakeClient([], { close: () => void open.splice(open.indexOf(name), 1) }) } })
+  const approve = (dir: string, name: string) => gateway.toggle(dir, name, true, () => {}, loadMcpServers(dir).find((s) => s.name === name)!.fingerprint)
+  try {
+    await gateway.read(repo.dir, () => {})
+    await approve(repo.dir, "db")
+    expect(open.sort()).toEqual(["old-db", "user-gh"])
+    await approve(worktree, "db")
+    expect(open.sort()).toEqual(["new-db", "user-gh"])
+    await approve(worktree, "gh")
+    expect(open.sort()).toEqual(["new-db", "own-gh", "user-gh"])
+    expect(gateway.enabledNames(repo.dir)).toEqual(["gh"])
+    await gateway.toggle(worktree, "gh", false, () => {})
+    expect(open.sort()).toEqual(["new-db", "user-gh"])
   } finally {
     gateway.close()
   }

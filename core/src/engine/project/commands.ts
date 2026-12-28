@@ -1,8 +1,8 @@
 import type { CommandInfo, CommandProcess, CommandRun, SpaceCommand } from "@comet/protocol"
+import { isInside, mainCheckout } from "../../platform/checkouts"
 import { projectDataPath, readJsonFile, writeJsonFile } from "../../platform/data-files"
 import { interactiveShell } from "../../platform/shell"
 import { isRecord } from "../../platform/text"
-import { isInside, mainCheckout } from "../git/worktrees"
 import type { Terminals } from "../terminal/terminals"
 
 const IDLE: CommandRun = { state: "idle" }

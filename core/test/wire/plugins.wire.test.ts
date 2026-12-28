@@ -1,13 +1,13 @@
 import { afterEach, expect, test } from "bun:test"
 import { applyOps, PROTOCOL_FEATURES, REQUEST_DONE, type CoreMessage, type TabInfo, type UiNode } from "@comet/protocol"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { startWireWorld, type WireTestWorld } from "./harness"
 
 let world: WireTestWorld | undefined
 afterEach(async () => { await world?.stop(); world = undefined })
 
-const COUNTER_PLUGIN = join(import.meta.dir, "fakes", "counter-plugin")
+const COUNTER_PLUGIN = join(import.meta.dir, "fakes", "counter-plugin"), WHERE_PLUGIN = join(import.meta.dir, "fakes", "where-plugin")
 
 test("a plugin installed from a folder is built, drawn and clicked after a restart", async () => {
   world = await startWireWorld()
@@ -105,6 +105,28 @@ export default definePlugin((comet) => {
   await c.waitFor(() => c.errors.some((m) => m.detail === "Needs a repository"), 10_000, "the failed start")
   c.send({ type: "plugin.setting", name: "needy", key: "repo", value: "web" })
   await c.waitFor(() => c.received.some((m) => m.type === "layout" && m.layout.cards.some((card) => card.id === "needy.main")), 10_000, "the plugin's card")
+}, 30_000)
+
+test("a plugin on in a project is on in its worktree too, and its views follow the tab there", async () => {
+  world = await startWireWorld()
+  const side = join(world.home, "side")
+  world.git("worktree", "add", "-q", side)
+  cpSync(WHERE_PLUGIN, join(world.cometHome, "plugins", "where"), { recursive: true })
+  writeFileSync(join(world.cometHome, "plugins.json"), JSON.stringify({ projects: { [world.repoDir]: ["where"] } }))
+  await world.restart()
+  const c = await world.connect()
+  c.send({ type: "tabs.save", tabs: [{ id: "t1", title: "New session", project: world.repoDir, terminals: [], agent: "codex", model: "default", permissionMode: "default" }], active: "t1" })
+  c.send({ type: "layout.get", tabId: "t1" })
+  const layouts = () => c.received.flatMap((m) => (m.type === "layout" ? [m.layout.cards.map((card) => card.id)] : []))
+  await c.waitFor(() => layouts().length === 1, 10_000, "the card")
+  c.send({ type: "tab.move", tabId: "t1", project: side })
+  await c.waitFor(() => layouts().length === 2, 10_000, "the card in the worktree")
+  expect(layouts()).toEqual([["where.main"], ["where.main"]])
+  const handlers = () => c.received.flatMap((m) => (m.type === "plugin.ops" ? m.ops : [])).flatMap((op) => (op.op === "set" && op.key === "onClick" ? [(op.value as { handler: number }).handler] : []))
+  await c.waitFor(() => handlers().length === 2, 5000, "the button drawn again")
+  const handler = handlers().at(-1)!
+  c.send({ type: "plugin.event", plugin: "where", handler, args: [] })
+  await c.waitFor(() => c.received.some((m) => m.type === "notice" && m.message === side), 5000, "the click in the worktree")
 }, 30_000)
 
 test("a broken plugins.json answers the plugin list with what is wrong, and stays as it is", async () => {
