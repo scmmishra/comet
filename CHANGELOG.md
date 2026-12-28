@@ -20,6 +20,11 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - The plus button of the view pane shows the start page. Before, it opened a terminal. ⌃` still opens one.
 - The source of an open file scrolls sideways to the end of a long line. Before, the line was cut off.
 
+### Fixed
+
+- What an agent opens in the view pane no longer covers a comment while you write it. Before, the keys you typed next went to the message.
+- A search for a file no longer offers files you deleted.
+
 ## 0.8.2
 
 ### Fixed

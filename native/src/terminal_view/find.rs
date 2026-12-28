@@ -20,10 +20,6 @@ pub struct FindBar {
 }
 
 impl Comet {
-    pub fn finds_in_terminal(&self) -> bool {
-        self.terminals.find.is_some()
-    }
-
     pub(super) fn find_bar_with_keyboard(&self, tx: &Tx) -> Option<&str> {
         self.terminals.find.as_ref().filter(|_| tx.focus_within(BAR)).map(|find| find.id.as_str())
     }

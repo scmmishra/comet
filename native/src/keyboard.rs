@@ -17,6 +17,8 @@ pub struct Keyboard {
     wanted: Option<String>,
     types_in: Option<String>,
     typed: Option<Instant>,
+    /// Whether the last key went to a web page of the pane. Rune does not know that the page has the keyboard.
+    typed_in_page: bool,
     let_go: bool,
     asked: bool,
     answers_with: Option<Mods>,
@@ -49,6 +51,12 @@ impl Comet {
 
     pub fn typed_in_pane(&mut self) {
         self.keyboard.typed = Some(Instant::now());
+        self.keyboard.typed_in_page = false;
+    }
+
+    pub fn typed_in_page(&mut self) {
+        self.typed_in_pane();
+        self.keyboard.typed_in_page = true;
     }
 
     pub fn edit_for_plugin(&mut self, tab: &str, change: impl FnOnce(&mut Workspace)) {
@@ -180,8 +188,9 @@ pub fn poll(s: &mut Comet, tx: &mut Tx) {
     let started = s.threads.shown(&tab);
     let before = s.keyboard.at.replace((tab.clone(), started));
     let stayed = before.as_ref().is_some_and(|(was, _)| *was == tab);
-    let in_field = tx.focus_within("panel") && (s.types_in_plugin() || s.finds_in_terminal() || tx.focus_within(crate::panel::find::BAR) || tx.focus_within(crate::panel::browser::BAR));
-    s.keyboard.types_in = (in_field || s.keyboard.terminal.is_some()).then_some(tab);
+    let in_field = tx.focus_within("panel") && tx.text_focused();
+    let in_page = s.keyboard.typed_in_page && s.front_web_view().is_some();
+    s.keyboard.types_in = (in_field || in_page || s.keyboard.terminal.is_some()).then_some(tab);
     if let Some(id) = wanted {
         tx.focus(terminal_view::key(&id), false);
     } else if !stayed {
@@ -764,7 +773,7 @@ pub mod tests {
         let key = terminals(&rt).remove(0);
         rt.key(KeyEvent { key: Key::Command('f'), mods: Mods { cmd: true, ..Mods::default() } });
         settle(&mut rt);
-        assert!(rt.state.finds_in_terminal());
+        assert!(rt.find("find-bar").is_some());
         (rt, key)
     }
 
@@ -785,7 +794,7 @@ pub mod tests {
         let (mut rt, key) = finding_in_a_terminal();
         type_words(&mut rt, "l");
         click(&mut rt, "composer-input");
-        assert!(rt.state.finds_in_terminal(), "the find bar stays open");
+        assert!(rt.find("find-bar").is_some(), "the find bar stays open");
         get(&mut rt, message(json!({ "type": "file.show", "tabId": "t", "path": "/code/x/a.rs" })));
         assert!(rt.find(&key).is_none());
     }

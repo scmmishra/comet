@@ -12,6 +12,7 @@ typedef enum {
   COMET_WEBVIEW_TITLE,
   COMET_WEBVIEW_STATE,
   COMET_WEBVIEW_FAILED,
+  COMET_WEBVIEW_TYPED,
 } CometWebViewEvent;
 
 typedef enum {

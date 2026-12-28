@@ -278,10 +278,6 @@ impl Comet {
         });
     }
 
-    pub fn types_in_plugin(&self) -> bool {
-        self.plugins.inputs.values().any(|field| field.edit.focused)
-    }
-
     pub fn sync_plugin_inputs(&mut self) {
         let mut events = Vec::new();
         for ((plugin, id), field) in &mut self.plugins.inputs {

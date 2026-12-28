@@ -227,6 +227,7 @@ fn draft(tab: &str, c: &Comment, edit: &TextEdit, k: &Kit) -> El {
         .width(None)
         .auto_grow(2, 8)
         .on_edit(move |s: &mut Comet| s.panel.comments.draft_mut(&edited.0, &edited.1))
+        .on_change(|s: &mut Comet, _| s.typed_in_pane())
         .on_submit(move |s: &mut Comet, _| s.save_comment(&submitted.0, &submitted.1))
         .on_key(move |s: &mut Comet, event, _| {
             let escape = event.key == Key::Escape;
@@ -318,6 +319,29 @@ mod tests {
         assert_eq!(rt.state.panel.comments.count("t"), 0, "a comment goes once");
         assert!(!shows_text(&rt, "Name it better"), "a comment that went leaves Review");
         assert!(!shows_text(&rt, "1 comment"));
+    }
+
+    #[test]
+    fn what_an_agent_opens_waits_behind_a_comment_while_the_user_writes_it() {
+        let show = || message(serde_json::json!({ "type": "file.show", "tabId": "t", "path": "/code/x/a.rs" }));
+        for input_method in [false, true] {
+            let mut rt = review();
+            comment_on(&mut rt, "added line 2: two");
+            if input_method {
+                rt.ime(rune::Ime::Commit("你".into()));
+                settle(&mut rt);
+            } else {
+                type_words(&mut rt, "Name");
+            }
+            get(&mut rt, show());
+            assert_eq!(rt.state.workspace.tabs[0].panel_active.as_deref(), Some(crate::pane_tabs::REVIEW), "input method: {input_method}");
+            type_words(&mut rt, "x");
+            assert_eq!(rt.state.drafts.text("t"), "", "the keys stay in the comment");
+        }
+        let mut rt = review();
+        comment_on(&mut rt, "added line 2: two");
+        get(&mut rt, show());
+        assert_ne!(rt.state.workspace.tabs[0].panel_active.as_deref(), Some(crate::pane_tabs::REVIEW), "nothing is typed yet");
     }
 
     #[test]

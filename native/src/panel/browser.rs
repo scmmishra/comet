@@ -9,7 +9,7 @@ use rune_kit::{IconButton, IconButtonVariant, Kit, TextInput};
 use rune_theme_opencode::icons as ic;
 
 const ADDRESS: &str = "browser-address";
-pub const BAR: &str = "browser-bar";
+const BAR: &str = "browser-bar";
 
 /// One tab of the pane's browser. Its address is saved with the thread's tab, and the rest is not.
 pub struct Browser {

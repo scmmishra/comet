@@ -19,6 +19,8 @@ pub enum WebEvent {
     Title(String),
     State(WebState),
     Failed(String),
+    /// The page got a key.
+    Typed,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -151,6 +153,7 @@ const ADDRESS: c_int = 4;
 const TITLE: c_int = 5;
 const STATE: c_int = 6;
 const FAILED: c_int = 7;
+const TYPED: c_int = 8;
 
 const CAN_GO_BACK: c_int = 1;
 const CAN_GO_FORWARD: c_int = 2;
@@ -173,6 +176,7 @@ unsafe extern "C" fn on_event(ctx: *mut c_void, event: c_int, text: *const c_cha
         TITLE => WebEvent::Title(text),
         STATE => WebEvent::State(WebState { back: value & CAN_GO_BACK != 0, forward: value & CAN_GO_FORWARD != 0, loading: value & LOADING != 0 }),
         FAILED => WebEvent::Failed(text),
+        TYPED => WebEvent::Typed,
         _ => return,
     };
     inbox.events.borrow_mut().push(event);

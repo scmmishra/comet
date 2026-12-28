@@ -125,6 +125,7 @@ static BOOL is_mail(NSURL *url) { return [url.scheme.lowercaseString isEqualToSt
 
 - (void)keyDown:(NSEvent *)event {
   self.pressedAt = event.timestamp;
+  [self.page tell:COMET_WEBVIEW_TYPED text:nil value:0];
   [super keyDown:event];
 }
 
