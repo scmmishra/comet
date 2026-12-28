@@ -1,5 +1,5 @@
 import { beforeEach, expect, test } from "bun:test"
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, until, useTempHome } from "../test-support"
 import { pluginsOn, setPluginOn, whereOn } from "./config"
@@ -131,6 +131,25 @@ test.each([
   await layouts.openPanel("tab-1", "hello.main")
   await until(() => textOf("hello", layout("tab-1")!.panels[0]!.root) === "hello")
   plugins.stop()
+}, 60_000)
+
+test("a failed update puts back every file with its time and mode, and every link as it was", async () => {
+  const source = pluginPackage("hello", "1.0.0")
+  writeFileSync(join(source, "run.js"), "#!/usr/bin/env bun\n", { mode: 0o755 })
+  const pkg = JSON.parse(readFileSync(join(source, "package.json"), "utf8"))
+  writeFileSync(join(source, "package.json"), JSON.stringify({ ...pkg, bin: { hello: "run.js" } }))
+  await addPlugin(source)
+  const modules = join(packagesFolder(), "node_modules")
+  const installed = () => readdirSync(modules, { recursive: true, encoding: "utf8" }).sort().flatMap((path) => {
+    const file = join(modules, path), stat = lstatSync(file, { bigint: true })
+    if (stat.isSymbolicLink()) return [[path, readlinkSync(file)]]
+    return stat.isFile() ? [[path, stat.mode, stat.mtimeNs]] : []
+  })
+  const before = installed()
+  expect(before).toContainEqual([join(".bin", "hello"), join("..", "comet-plugin-hello", "run.js")])
+  setVersion(source, "2.0.0", { name: "hello", api: "^9.0.0" })
+  await expect(updatePlugins()).rejects.toThrow("needs Comet's plugin API ^9.0.0")
+  expect(installed()).toEqual(before)
 }, 60_000)
 
 test("links a folder and removes only the link, and never removes a folder made by hand", async () => {

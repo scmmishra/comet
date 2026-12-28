@@ -18,6 +18,8 @@ export const packagesFolder = () => join(cometHome(), "packages")
 export const UPDATE_STAMP = "updated"
 const modulesFolder = () => join(packagesFolder(), "node_modules"), packageFile = () => join(packagesFolder(), "package.json")
 const modulesBefore = () => join(packagesFolder(), "node_modules.before")
+// On macOS, -c clones where the disk can. Other systems' cp has no -c. Bun's fs.cp cuts file times to whole milliseconds, so builds would look stale.
+const COPY_FLAGS = process.platform === "darwin" ? "-cRp" : "-Rp"
 const isRange = (spec: string) => /^(?:[\^~]|[<>]=?|=)?\s*\d|^\*$|^latest$/.test(spec.trim())
 const dependencies = (): Record<string, string> => readJsonFile<{ dependencies?: Record<string, string> }>(packageFile())?.dependencies ?? {}
 const ensurePackages = async () => { await mkdir(packagesFolder(), { recursive: true }); await access(packageFile()).catch(() => writeJsonFileAsync(packageFile(), { private: true, dependencies: {} })) }
@@ -67,9 +69,9 @@ async function withRollback<T>(change: () => Promise<T>): Promise<T> {
   await ensurePackages()
   const kept = new Map<string, Buffer>()
   for (const f of ["package.json", "bun.lock"]) { const c = await readFile(join(packagesFolder(), f)).catch(() => undefined); if (c) kept.set(f, c) }
-  // Bun installs a folder as it is now, so only a copy brings back what was there. A clone keeps the times of the files, which say whether a build is still good.
+  // Bun installs a folder as it is now, so only a copy brings back what was there. The copy keeps the times of the files, which say whether a build is still good.
   await rm(modulesBefore(), { recursive: true, force: true })
-  if (existsSync(modulesFolder())) { const { code, stderr } = await execOutput(["/bin/cp", "-cRp", modulesFolder(), modulesBefore()]); if (code !== 0) throw new Error(`Comet could not keep a copy of the installed plugins: ${stderr.trim()}`) }
+  if (existsSync(modulesFolder())) { const { code, stderr } = await execOutput(["/bin/cp", COPY_FLAGS, modulesFolder(), modulesBefore()]); if (code !== 0) throw new Error(`Comet could not keep a copy of the installed plugins: ${stderr.trim()}`) }
   try { return await change() } catch (error) {
     await rm(join(packagesFolder(), "bun.lock"), { force: true })
     for (const [f, c] of kept) await writeFile(join(packagesFolder(), f), c)
