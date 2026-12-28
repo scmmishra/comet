@@ -4,8 +4,12 @@
 
 @class CometPage;
 
+// How long after a press a page can still act on it, as a page that asks its server first does.
+static const NSTimeInterval PRESS_LASTS = 1;
+
 @interface CometWebContent : WKWebView
 @property(nonatomic, weak) CometPage *page;
+@property(nonatomic) NSTimeInterval pressedAt;
 @end
 
 @interface CometPage : NSObject <WKNavigationDelegate, WKUIDelegate>
@@ -14,6 +18,10 @@
 @property(nonatomic) void *ctx;
 @property(nonatomic) CometWebViewCallback callback;
 @end
+
+static BOOL is_web(NSURL *url) { return [@[ @"http", @"https" ] containsObject:url.scheme.lowercaseString ?: @""]; }
+
+static BOOL is_mail(NSURL *url) { return [url.scheme.lowercaseString isEqualToString:@"mailto"]; }
 
 @implementation CometPage
 
@@ -30,39 +38,45 @@
 - (void)open:(NSURL *)url {
   if (url.fileURL) {
     [self tell:COMET_WEBVIEW_OPEN_FILE text:url.path value:0];
-  } else if ([@[ @"http", @"https", @"mailto" ] containsObject:url.scheme.lowercaseString ?: @""]) {
+  } else if (is_web(url) || is_mail(url)) {
     [self tell:COMET_WEBVIEW_OPEN_URL text:url.absoluteString value:0];
   }
+}
+
+// WebKit reports a script's `click()` on a link as if the user pressed it.
+- (BOOL)follows:(WKNavigationAction *)action {
+  return action.navigationType == WKNavigationTypeLinkActivated && NSProcessInfo.processInfo.systemUptime - self.view.pressedAt < PRESS_LASTS;
 }
 
 // A page can send its view anywhere without a press, so no other scheme gets through: `comet:` would open a folder or
 // install a plugin, and `file:` would read the disk.
 - (BOOL)browses:(NSURL *)url inFrame:(BOOL)frame {
-  NSString *scheme = url.scheme.lowercaseString ?: @"";
-  if ([@[ @"http", @"https" ] containsObject:scheme] || [url.absoluteString isEqualToString:@"about:blank"]) return YES;
-  return frame && [@[ @"about", @"blob", @"data" ] containsObject:scheme];
+  if (is_web(url) || [url.absoluteString isEqualToString:@"about:blank"]) return YES;
+  return frame && [@[ @"about", @"blob", @"data" ] containsObject:url.scheme.lowercaseString ?: @""];
 }
 
 - (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
   NSURL *url = action.request.URL;
   WKFrameInfo *target = action.targetFrame;
-  BOOL link = action.navigationType == WKNavigationTypeLinkActivated;
   if (self.browser) {
     decide([self browses:url inFrame:target && !target.mainFrame] ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
-    if (link && [url.scheme.lowercaseString isEqualToString:@"mailto"]) [self open:url];
+    if (is_mail(url) && [self follows:action]) [self open:url];
     return;
   }
+  BOOL link = action.navigationType == WKNavigationTypeLinkActivated;
   // A new window has no target, and `createWebViewWithConfiguration` answers it. A frame in the page loads as in a
   // browser. The page itself goes to another file only by a redirect, never to the web.
   if (!target || !target.mainFrame || (url.fileURL && (!link || [self showsFile:url]))) return decide(WKNavigationActionPolicyAllow);
   decide(WKNavigationActionPolicyCancel);
-  if (link) [self open:url];
+  if ([self follows:action]) [self open:url];
 }
 
+// WebKit stops a script's `window.open` that follows no press, but not its `click()` on a link that opens a window.
 - (WKWebView *)webView:(WKWebView *)view createWebViewWithConfiguration:(WKWebViewConfiguration *)config forNavigationAction:(WKNavigationAction *)action windowFeatures:(WKWindowFeatures *)features {
+  if (action.navigationType == WKNavigationTypeLinkActivated && ![self follows:action]) return nil;
   if (!self.browser) {
     [self open:action.request.URL];
-  } else if ([self browses:action.request.URL inFrame:NO]) {
+  } else if (is_web(action.request.URL)) {
     [view loadRequest:action.request];
   }
   return nil;
@@ -99,6 +113,21 @@
 
 @implementation CometWebContent
 
+- (void)mouseUp:(NSEvent *)event {
+  self.pressedAt = event.timestamp;
+  [super mouseUp:event];
+}
+
+- (void)otherMouseUp:(NSEvent *)event {
+  self.pressedAt = event.timestamp;
+  [super otherMouseUp:event];
+}
+
+- (void)keyDown:(NSEvent *)event {
+  self.pressedAt = event.timestamp;
+  [super keyDown:event];
+}
+
 // The page has the keyboard, so Rune never hears these keys.
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
   NSEventModifierFlags mods = event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift);
@@ -121,6 +150,7 @@ static NSArray<NSString *> *observed(void) { return @[ @"URL", @"title", @"canGo
 CometWebView *comet_webview_new(void *parent, bool browser, void *ctx, CometWebViewCallback callback) {
   NSView *container = (__bridge NSView *)parent;
   WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+  config.preferences.javaScriptCanOpenWindowsAutomatically = NO;
   if (!browser) config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
   CometPage *page = [CometPage new];
   page.browser = browser;
