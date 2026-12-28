@@ -39,12 +39,9 @@ jobs:
         with:
           workspaces: native
 
-      # Zig builds Ghostty's terminal library, which the core and the app both run.
-      - uses: jdx/mise-action@v2
-        with:
-          install_args: zig
-
-      - run: vt/build.sh core
+      # Zig builds Ghostty's terminal library, which the core and the app both run. The step takes the build
+      # from the cache that CI saved, since Zig cannot always fetch its dependencies from codeberg.org.
+      - uses: ./.github/actions/vt
 
       # Before the build, so a version without notes fails in seconds.
       - name: Read the release notes from CHANGELOG.md
