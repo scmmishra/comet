@@ -14,7 +14,7 @@ struct DiffLineRow: View {
     var spans: [SyntaxSpan]?
     var commented = false
 
-    static func numberWidth(for lines: some Sequence<DiffLine>) -> CGFloat {
+    nonisolated static func numberWidth(for lines: some Sequence<DiffLine>) -> CGFloat {
         CGFloat(String(lines.lazy.compactMap(\.number).max() ?? 0).count) * 7.6
     }
 

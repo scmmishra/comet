@@ -15,7 +15,7 @@ struct RouteView: View {
     let onOpenSheet: (ActiveSheet) -> Void
 
     var body: some View {
-        screen.environment(\.openTarget) { nav.show($0, tabId: route.tabId, on: store) }
+        screen.opensTargets { nav.show($0, tabId: route.tabId, on: store) }
     }
 
     @ViewBuilder

@@ -173,7 +173,7 @@ struct SpaceSheet: View {
                 .background(openSubagent == node.id ? CometTheme.fill : .clear)
                 .popover(isPresented: Binding(get: { openSubagent == node.id }, set: { if !$0 { openSubagent = nil } }), arrowEdge: .trailing) {
                     SubagentPopover(store: store, tab: tab, subagentId: node.id)
-                        .environment(\.openTarget) { target in
+                        .opensTargets { target in
                             openSubagent = nil
                             openTarget?(target)
                         }

@@ -119,7 +119,7 @@ struct RootView: View {
                         nav.sheet = nil
                         nav.show(.review(.git), tabId: tabId, on: store)
                     }
-                    .environment(\.openTarget) { target in
+                    .opensTargets { target in
                         nav.sheet = nil
                         nav.show(target, tabId: tabId, on: store)
                     }

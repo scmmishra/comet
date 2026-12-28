@@ -159,7 +159,7 @@ struct PluginSettingsView: View {
             .foregroundStyle(missing ? CometTheme.amber : CometTheme.fg2)
     }
 
-    private func toggle(_ title: String, on: Bool, enabled: Bool, set: @escaping (Bool) -> Void) -> some View {
+    private func toggle(_ title: String, on: Bool, enabled: Bool, set: @escaping @MainActor (Bool) -> Void) -> some View {
         Toggle(isOn: Binding(get: { on }, set: set)) {
             Text(title)
                 .cometFont(16)

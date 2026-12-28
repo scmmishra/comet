@@ -149,7 +149,7 @@ private struct SubagentDetail: View {
         .environment(\.stepsEnded, !subagent.isRunning)
         .environment(\.assetContext, AssetContext(store: store, project: tab.project))
         .linksOpenTargets()
-        .environment(\.openTarget) { openTarget?($0.inside(subagent.dir)) }
+        .opensTargets { openTarget?($0.inside(subagent.dir)) }
         // Follows the newest step while the subagent runs, as the Mac app's popover does, but not from a task being read.
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(wholeTask ? .top : .bottom, for: .sizeChanges)

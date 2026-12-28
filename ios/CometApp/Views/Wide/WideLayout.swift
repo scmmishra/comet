@@ -200,7 +200,7 @@ struct WideLayout: View {
             nav.show(.review(.git), tabId: tab.id, on: store)
         }
         // A file opens in the thread's column, so details that slide over it go.
-        .environment(\.openTarget) { target in
+        .opensTargets { target in
             if !spaceColumn { setSpace(false) }
             nav.show(target, tabId: tab.id, on: store)
         }
