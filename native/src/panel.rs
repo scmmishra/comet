@@ -806,7 +806,7 @@ fn file_view(s: &Comet, tab: &TabInfo, file: &FileTabInfo, k: &Kit) -> El {
     let body = match shown {
         None => unread(k, s.panel.file_reads.get(&key), "Reading the file…", "Comet could not read the file"),
         Some(_) if missing => centred(k, "No file is at this path."),
-        Some(_) if web => page::view(s, path),
+        Some(_) if web => page::view(s, path, k),
         Some(shown) if shown.file.binary => centred(k, "This is a binary file. Open it in the editor to see it."),
         Some(shown) if shown.file.image && shown.file.truncated => centred(k, "This image is too large to preview."),
         Some(shown) if shown.file.image => image_view(s, path, shown, k),

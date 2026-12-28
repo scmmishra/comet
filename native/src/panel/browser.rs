@@ -1,11 +1,11 @@
-use super::page::slot;
+use super::page::{failed, slot};
 use crate::address;
 use crate::pane_tabs::PaneTab;
 use crate::protocol::PageTabInfo;
 use crate::shell::Comet;
 use crate::web_view::{WebEvent, WebKind, WebState, WebView};
 use rune::{El, Icon, Key, KeyEvent, TextEdit, Tx, Waker, col, row};
-use rune_kit::{ButtonVariant, IconButton, IconButtonVariant, Kit, TextInput};
+use rune_kit::{IconButton, IconButtonVariant, Kit, TextInput};
 use rune_theme_opencode::icons as ic;
 
 const ADDRESS: &str = "browser-address";
@@ -64,12 +64,11 @@ impl Comet {
     }
 
     fn visit(&mut self, id: &str, url: &str) {
-        let error = (!address::is_web(url)).then(|| "Only addresses that start with http:// or https:// open here.".to_owned());
         self.edit(|w| w.move_page(id, url));
         let Some(browser) = self.panel.pages.browsers.get_mut(id) else { return };
         browser.asked = false;
         browser.address = TextEdit::new(url);
-        browser.error = error;
+        browser.error = None;
     }
 
     fn visit_typed(&mut self, id: &str, tx: &mut Tx) {
@@ -80,10 +79,10 @@ impl Comet {
 
     /// Loads the address of the tab in front, unless its web view has it.
     pub(super) fn load_browser(&mut self, waker: &Waker, tx: &mut Tx) {
-        let Some(page) = self.front_page().filter(|page| !page.url.is_empty()).cloned() else { return };
-        let Some(browser) = self.panel.pages.browsers.get_mut(&page.id).filter(|browser| !browser.asked && browser.error.is_none()) else { return };
+        let Some((id, address)) = self.front_page().and_then(|page| Some((page.id.clone(), address::loadable(&page.url)?))) else { return };
+        let Some(browser) = self.panel.pages.browsers.get_mut(&id).filter(|browser| !browser.asked && browser.error.is_none()) else { return };
         if browser.web.ready(WebKind::Browser, waker, tx) {
-            browser.web.load_address(&page.url);
+            browser.web.load_address(&address);
             browser.asked = true;
         }
     }
@@ -160,11 +159,11 @@ pub fn view(s: &Comet, page: &PageTabInfo, k: &Kit) -> El {
         let id = page.id.clone();
         IconButton::new(icon).variant(IconButtonVariant::GhostMuted).label(label).help(label).disabled(!enabled).on_press(move |s: &mut Comet| press(s, &id)).build(k).key(key)
     };
-    let visited = !page.url.is_empty();
+    let web = address::is_web(&page.url);
     let load = if browser.state.loading {
         button("browser-stop", &ic::XMARK_SMALL, "Stop", true, |s, id| s.tell_browser(id, WebView::stop))
     } else {
-        button("browser-reload", &ic::REFRESH, "Reload", visited, Comet::reload_browser)
+        button("browser-reload", &ic::REFRESH, "Reload", web, Comet::reload_browser)
     };
     let (edit_id, submit_id, url) = (page.id.clone(), page.id.clone(), page.url.clone());
     let address = TextInput::new(&browser.address)
@@ -194,19 +193,19 @@ pub fn view(s: &Comet, page: &PageTabInfo, k: &Kit) -> El {
                 .variant(IconButtonVariant::GhostMuted)
                 .label("Open in your browser")
                 .help("Open in your browser")
-                .disabled(!address::is_web(&page.url))
+                .disabled(!web)
                 .on_press(move |s: &mut Comet, tx: &mut Tx| crate::reply::open_outside(s, &url, tx))
                 .build(k)
                 .key("browser-outside"),
         );
     let body = match &browser.error {
+        _ if page.url.is_empty() => super::centred(k, "Enter the address of a page, such as your dev server."),
+        _ if !web => super::centred(k, "Only addresses that start with http:// or https:// open here."),
         Some(error) => {
             let id = page.id.clone();
-            let retry = crate::theme::small_button("Retry").variant(ButtonVariant::Contrast).on_press(move |s: &mut Comet| s.reload_browser(&id)).build(k).key("browser-retry");
-            col().w_full().grow(1.0).center().px(24.0).child(crate::ui::notice(k, "The page did not open", Some(error), retry))
+            failed(error, move |s| s.reload_browser(&id), k)
         }
-        None if visited => slot(Some(&browser.web), s.browser_title(page)),
-        None => super::centred(k, "Enter the address of a page, such as your dev server."),
+        None => slot(Some(&browser.web), s.browser_title(page)),
     };
     col().w_full().grow(1.0).min_h(0.0).child(bar).child(super::searched(s, body, k))
 }
@@ -301,7 +300,7 @@ mod tests {
         hears(&mut rt, vec![loading(true), WebEvent::Address(failing.into()), WebEvent::Failed("Could not connect.".into()), WebEvent::Address("http://localhost:3000/".into()), loading(false)]);
         assert_eq!(page(&rt).url, failing);
         assert!(rt.find(super::super::page::PAGE).is_none());
-        click(&mut rt, "browser-retry");
+        click(&mut rt, "page-retry");
         assert!(browser(&rt).error.is_none() && !browser(&rt).asked);
         assert!(rt.find(super::super::page::PAGE).is_some());
         asked(&mut rt);
@@ -311,9 +310,14 @@ mod tests {
 
     #[test]
     fn an_address_of_another_kind_opens_nothing() {
-        let rt = at("file:///etc/passwd");
-        assert!(browser(&rt).error.is_some());
-        assert!(rt.find("browser-retry").is_some() && rt.find(super::super::page::PAGE).is_none());
+        let mut rt = at("file:///etc/passwd");
+        let refuses = |rt: &Runtime<Comet>| rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|words| words.starts_with("Only addresses"))) && rt.find(super::super::page::PAGE).is_none();
+        assert!(refuses(&rt) && rt.find("page-retry").is_none());
+        run(&mut rt, |s, tx| assert!(s.browser_key(&KeyEvent { key: Key::Command('r'), mods: Mods { cmd: true, ..Mods::default() } }, tx)));
+        assert!(refuses(&rt), "a reload");
+        rt.state.panel.pages.browsers.clear();
+        run(&mut rt, |s, _| s.sync_panel());
+        assert!(refuses(&rt), "the next run");
     }
 
     #[test]

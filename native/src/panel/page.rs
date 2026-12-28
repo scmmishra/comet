@@ -5,6 +5,7 @@ use crate::protocol::TabInfo;
 use crate::shell::Comet;
 use crate::web_view::{WebEvent, WebKind, WebView};
 use rune::{El, KeyEvent, Tx, Waker, col};
+use rune_kit::{ButtonVariant, Kit};
 use std::collections::HashMap;
 
 pub const PAGE: &str = "pane-page";
@@ -21,6 +22,7 @@ struct Page {
 struct FilePage {
     web: WebView,
     shown: Option<Page>,
+    error: Option<String>,
 }
 
 /// The web views of the pane. Every file shares one, which keeps its page until that file closes. Each browser tab has
@@ -72,13 +74,14 @@ impl Comet {
         let mut changed = self.take_page_events(tx);
         if let Some(page) = self.page_in_front() {
             changed |= self.panel.pages.file.is_none();
-            let file = self.panel.pages.file.get_or_insert_with(|| FilePage { web: WebView::new(), shown: None });
+            let file = self.panel.pages.file.get_or_insert_with(|| FilePage { web: WebView::new(), shown: None, error: None });
             if file.web.ready(WebKind::File, &waker, tx) && file.shown.as_ref() != Some(&page) {
                 match &file.shown {
                     Some(shown) if (&shown.path, &shown.folder) == (&page.path, &page.folder) => file.web.reload(),
                     _ => file.web.load_file(&page.path, &page.folder),
                 }
                 file.shown = Some(page);
+                file.error = None;
             }
         }
         self.load_browser(&waker, tx);
@@ -92,18 +95,27 @@ impl Comet {
         }
         let changed = !events.is_empty();
         for (browser, event) in events {
-            // A page behind another one may change, but it opens nothing and takes no key.
-            let front = match &browser {
-                Some(id) => self.pane_shows(id),
-                None => self.page_in_front().is_some(),
-            };
-            match (event, browser) {
-                (event @ (WebEvent::Address(_) | WebEvent::Title(_) | WebEvent::State(_) | WebEvent::Failed(_)), Some(id)) => self.take_browser_event(&id, event),
-                (event, _) if front => self.take_page_event(event, tx),
-                _ => {}
-            }
+            self.hear_page(browser, event, tx);
         }
         changed
+    }
+
+    fn hear_page(&mut self, browser: Option<String>, event: WebEvent, tx: &mut Tx) {
+        // A page behind another one may change, but it opens nothing and takes no key.
+        let front = match &browser {
+            Some(id) => self.pane_shows(id),
+            None => self.page_in_front().is_some(),
+        };
+        match (event, browser) {
+            (event @ (WebEvent::Address(_) | WebEvent::Title(_) | WebEvent::State(_) | WebEvent::Failed(_)), Some(id)) => self.take_browser_event(&id, event),
+            (WebEvent::Failed(words), None) => {
+                if let Some(file) = &mut self.panel.pages.file {
+                    file.error = Some(words);
+                }
+            }
+            (event, _) if front => self.take_page_event(event, tx),
+            _ => {}
+        }
     }
 
     fn take_page_event(&mut self, event: WebEvent, tx: &mut Tx) {
@@ -127,15 +139,25 @@ impl Comet {
         self.pane_find_key(event, tx) || self.browser_key(event, tx)
     }
 
-    pub fn reload_file_page(&self) {
-        if let Some(file) = &self.panel.pages.file {
+    pub fn reload_file_page(&mut self) {
+        if let Some(file) = &mut self.panel.pages.file {
+            file.error = None;
             file.web.reload();
         }
     }
 }
 
-pub fn view(s: &Comet, path: &str) -> El {
-    slot(s.panel.pages.file.as_ref().map(|file| &file.web), path)
+pub fn view(s: &Comet, path: &str, k: &Kit) -> El {
+    let file = s.panel.pages.file.as_ref();
+    match file.and_then(|file| file.error.as_deref()) {
+        Some(error) => failed(error, |s| s.reload_file_page(), k),
+        None => slot(file.map(|file| &file.web), path),
+    }
+}
+
+pub(super) fn failed(error: &str, retry: impl Fn(&mut Comet) + 'static, k: &Kit) -> El {
+    let retry = crate::theme::small_button("Retry").variant(ButtonVariant::Contrast).on_press(retry).build(k).key("page-retry");
+    col().w_full().grow(1.0).center().px(24.0).child(crate::ui::notice(k, "The page did not open", Some(error), retry))
 }
 
 pub(super) fn slot(web: Option<&WebView>, label: &str) -> El {
@@ -219,6 +241,16 @@ mod tests {
             assert_eq!(answer(&mut rt, "/code/x/a.html", file), "1");
             assert_eq!(stamp(&rt), now);
         }
+    }
+
+    #[test]
+    fn a_page_that_stops_says_so_until_it_loads_again() {
+        let mut rt = opened("/code/x/a.html", None, json!({ "text": "<p>", "stamp": "1" }));
+        rt.state.panel.pages.file = Some(FilePage { web: WebView::new(), shown: rt.state.page_in_front(), error: None });
+        run(&mut rt, |s, tx| s.hear_page(None, WebEvent::Failed("The page stopped working.".into()), tx));
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("The page stopped working.")) && rt.find(PAGE).is_none());
+        click(&mut rt, "page-retry");
+        assert!(rt.find("page-retry").is_none() && rt.find(PAGE).is_some());
     }
 
     #[test]

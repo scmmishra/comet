@@ -1,3 +1,4 @@
+use std::fmt::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 const SCHEMES: [&str; 2] = ["http://", "https://"];
@@ -17,6 +18,29 @@ pub fn typed(words: &str) -> Option<String> {
 
 pub fn is_web(url: &str) -> bool {
     after_scheme(url).is_some()
+}
+
+/// A web address with what may not stand in one encoded, or nothing for an address of another kind. Before macOS 14,
+/// `NSURL` refuses an address with a space or an accent, which browsers take.
+pub fn loadable(url: &str) -> Option<String> {
+    let rest = after_scheme(url)?;
+    let mut loadable = url[..url.len() - rest.len()].to_owned();
+    let (mut path, mut fragment) = (true, false);
+    for (at, char) in rest.char_indices() {
+        path &= !matches!(char, '?' | '#');
+        let escape = char == '%' && rest.as_bytes().get(at + 1..at + 3).is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit));
+        match char {
+            // A browser reads it as a slash, so an encoded one would name another host.
+            '\\' if path => loadable.push('/'),
+            '%' if escape => loadable.push('%'),
+            '#' if !fragment => loadable.push('#'),
+            '#' | '%' | ' ' | '"' | '<' | '>' | '\\' | '^' | '`' | '{' | '|' | '}' => write!(loadable, "%{:02X}", char as u32).expect("a string takes it"),
+            _ if char.is_ascii_graphic() => loadable.push(char),
+            _ => char.encode_utf8(&mut [0; 4]).bytes().for_each(|byte| write!(loadable, "%{byte:02X}").expect("a string takes it")),
+        }
+        fragment |= char == '#';
+    }
+    Some(loadable)
 }
 
 /// Whether the address is of a server on this Mac.
@@ -74,6 +98,20 @@ mod tests {
             ("  ", None),
         ] {
             assert_eq!(typed(words).as_deref(), address, "{words:?}");
+        }
+    }
+
+    #[test]
+    fn a_web_address_loads_with_what_may_not_stand_in_it_encoded() {
+        for (url, loads) in [
+            ("http://localhost:3000/a?b[]=c&d=%20#e", Some("http://localhost:3000/a?b[]=c&d=%20#e")),
+            ("HTTP://localhost/a b/é?q=\"x\"|100%#one#two", Some("HTTP://localhost/a%20b/%C3%A9?q=%22x%22%7C100%25#one%23two")),
+            ("https://example.com\\@localhost?a\\b", Some("https://example.com/@localhost?a%5Cb")),
+            ("https://example.com/%é%2", Some("https://example.com/%25%C3%A9%252")),
+            ("file:///etc/passwd", None),
+            ("javascript:alert(1)", None),
+        ] {
+            assert_eq!(loadable(url).as_deref(), loads, "{url:?}");
         }
     }
 
