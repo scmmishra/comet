@@ -1,4 +1,6 @@
 import { expect, setSystemTime, test } from "bun:test"
+import { readFileSync, rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { listFiles, searchFiles } from "./project-files"
 import { gitRepo, tempFolder, useTempHome } from "../../test-support"
 
@@ -45,20 +47,38 @@ test("ranks each kind of match above the next, whatever the length of the path",
   expect(await searchFiles(dir, "log")).toEqual(["very/deep/folder/log", "a/deep/logger.ts", "x/catalog.ts", "log/a.ts", "lo/g.ts"])
 })
 
-test("sends the list of files again only once it changed", async () => {
-  const { dir, write } = gitRepo({ "a.md": "", "src/b.ts": "" }), start = Date.now()
-  try {
-    const first = await listFiles(dir)
-    expect(first).toEqual({ paths: ["a.md", "src/b.ts"], stamp: expect.any(String) })
-    expect(await listFiles(dir, first.stamp)).toEqual({ paths: [], stamp: first.stamp, unchanged: true })
-    write("c.md", "")
-    setSystemTime(new Date(start + 6_000))
-    const next = await listFiles(dir, first.stamp)
-    expect([...next.paths].sort()).toEqual(["a.md", "c.md", "src/b.ts"])
-    expect(next.stamp).not.toBe(first.stamp)
-  } finally {
-    setSystemTime()
-  }
+test("sends the list of files again only once it changed, and never an earlier one", async () => {
+  const { dir, write } = gitRepo({ "a.md": "", "src/b.ts": "" })
+  const first = await listFiles(dir)
+  expect(first).toEqual({ paths: ["a.md", "src/b.ts"], stamp: expect.any(String) })
+  expect(await listFiles(dir, first.stamp)).toEqual({ paths: [], stamp: first.stamp, unchanged: true })
+  write("c.md", "")
+  const next = await listFiles(dir, first.stamp)
+  expect([...next.paths].sort()).toEqual(["a.md", "c.md", "src/b.ts"])
+  expect(next.stamp).not.toBe(first.stamp)
+  expect((await searchFiles(dir, "c.md"))[0]).toBe("c.md")
+})
+
+test("lists only files that are there, and no submodule", async () => {
+  const { dir, git, write } = gitRepo({ "gone.md": "", "staged.md": "", "sparse.md": "", "kept.md": "" })
+  const submodule = gitRepo({ "x.md": "" })
+  git("-c", "protocol.file.allow=always", "submodule", "add", "-q", submodule.dir, "sub")
+  git("update-index", "--skip-worktree", "sparse.md", "kept.md")
+  for (const path of ["gone.md", "sparse.md"]) rmSync(join(dir, path))
+  git("rm", "-q", "staged.md")
+  write("new.md", "")
+  write("160000 a.md", "")
+  expect([...(await listFiles(dir)).paths].sort()).toEqual([".gitmodules", "160000 a.md", "kept.md", "new.md"])
+})
+
+test("says why Git could not list the files, and tries again", async () => {
+  const { dir } = gitRepo({ "a.md": "" }), index = join(dir, ".git", "index"), good = readFileSync(index)
+  writeFileSync(index, "broken")
+  await expect(listFiles(dir)).rejects.toThrow("git ls-files failed")
+  await expect(searchFiles(dir, "")).rejects.toThrow("git ls-files failed")
+  writeFileSync(index, good)
+  expect(await searchFiles(dir, "")).toEqual(["a.md"])
+  expect((await listFiles(plain)).paths).toEqual([])
 })
 
 test("lists a project's files again only after five seconds, and a folder outside Git as empty", async () => {

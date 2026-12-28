@@ -33,7 +33,7 @@ export async function findNamedFile(dir: string, path: string, signal?: AbortSig
     if (isFile(candidate)) return candidate
     break
   }
-  const matches = (await projectFiles(dir, signal)).filter((f) => `/${f}`.endsWith(`/${path}`)).map((f) => join(dir, f)).filter(isFile)
+  const matches = (await projectFiles(dir, { signal })).filter((f) => `/${f}`.endsWith(`/${path}`)).map((f) => join(dir, f)).filter(isFile)
   return matches.length === 1 ? matches[0]! : literal
 }
 
