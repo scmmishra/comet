@@ -69,7 +69,7 @@ impl Comet {
                 self.panel.files.get(&(project.clone(), file.path.clone()))?.file.text.as_ref()?;
                 Code::File(file.path.clone())
             }
-            View::Page(_) | View::Start | View::Other => return None,
+            View::Files | View::Page(_) | View::Start | View::Other => return None,
         };
         Some((tab.clone(), code))
     }

@@ -1,4 +1,4 @@
-use crate::pane_tabs::{REVIEW, START, file_name};
+use crate::pane_tabs::{FILES, REVIEW, START, file_name};
 use crate::protocol::{ClientMessage, FileTabInfo, TabInfo};
 use crate::shell::{Comet, commands};
 use rune::{El, Icon, ScrollSpec, Tx, col, icon, row, text};
@@ -46,13 +46,14 @@ pub fn button(tab: &TabInfo, k: &Kit) -> El {
 
 /// What the pane can open: the built-in views, the panels the project's plugins offer, and the files closed last.
 pub fn page(s: &Comet, tab: &TabInfo, k: &Kit) -> El {
-    let (review, browser) = (tab.id.clone(), tab.id.clone());
+    let (review, files, browser) = (tab.id.clone(), tab.id.clone(), tab.id.clone());
     let panels = s.projects.get(&tab.project).and_then(|p| p.plugins.as_ref()).map_or(&[][..], |offered| &offered.panels);
     let views = col()
         .w_full()
         .gap(8.0)
         .child(launcher("terminal", &ic::TERMINAL, "Terminal", None, k, |s, tx| s.new_terminal(tx)))
         .child(launcher("review", &ic::REVIEW, "Review", None, k, move |s, tx| s.show_pane_tab(&review, REVIEW, tx)))
+        .child(launcher("files", &ic::FILETREE, "Files", None, k, move |s, tx| s.show_pane_tab(&files, FILES, tx)))
         .child(launcher("browser", &ic::GLOBE, "Browser", None, k, move |s, tx| s.open_browser(&browser, tx)))
         .child(launcher("file", &ic::MAGNIFYING_GLASS, "Open file…", Some(commands::keys::SEARCH_FILES), k, commands::search_files))
         .children(panels.iter().map(|panel| {

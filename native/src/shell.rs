@@ -554,6 +554,7 @@ impl Comet {
             CoreMessage::File { project, path, file, req_id } => {
                 changed = self.take_file_req(project, path, file, req_id);
             }
+            CoreMessage::FilesListed { project, paths, stamp, unchanged, req_id } => changed = self.take_files(project, paths, stamp, unchanged, req_id.as_deref()),
             CoreMessage::Asset { key, data, missing, .. } => changed = self.images.take_asset(key, data, missing),
             CoreMessage::FileChecked { project, path, exists, .. } => changed = self.take_file_checked(project, path, exists),
             CoreMessage::LaunchConsumed { dir, prompt, error, .. } => match error {

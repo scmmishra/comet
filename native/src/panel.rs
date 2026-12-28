@@ -2,7 +2,7 @@
 use crate::format;
 use crate::protocol::{ClientMessage, FileChange, FileTabInfo, FileView, TabInfo};
 use crate::pane_start::ClosedFiles;
-use crate::pane_tabs::{PaneStrip, PaneTab, REVIEW};
+use crate::pane_tabs::{FILES, PaneStrip, PaneTab, REVIEW};
 use crate::shell::Comet;
 use crate::workspace::Workspace;
 use rune::{Cx, El, ScrollSpec, Tx, col, el, icon, memo, row, text};
@@ -16,6 +16,7 @@ use std::ops::Range;
 use source::{Code, Source};
 
 mod comments;
+mod files;
 pub mod find;
 pub mod browser;
 pub mod page;
@@ -103,6 +104,7 @@ enum View {
     Review { scope: String, thread: Option<String> },
     File(String),
     Page(String),
+    Files,
     Start,
     Other,
 }
@@ -115,6 +117,8 @@ pub struct Panel {
     files: HashMap<(String, String), ShownFile>,
     /// The lines of the files that show their source, by thread tab and path.
     sources: HashMap<String, HashMap<String, Source>>,
+    /// The files of the projects whose tree is open, by project.
+    lists: HashMap<String, files::Listed>,
     finding: Option<Finding>,
     revealing: HashMap<String, Revealing>,
     /// The files, by tab and path, that scroll to their line once the read their opening asked for is over.
@@ -133,6 +137,7 @@ pub struct Panel {
     content: u64,
     review_reads: HashMap<String, Read>,
     file_reads: HashMap<(String, String), Read>,
+    list_reads: HashMap<String, Read>,
     comments: comments::Comments,
     pub strip: PaneStrip,
     pub closed: ClosedFiles,
@@ -265,6 +270,7 @@ impl Comet {
         self.open_terminals();
         let (view, file) = match self.pane_front(&tab) {
             PaneTab::Start => (View::Start, None),
+            PaneTab::Files => (View::Files, None),
             PaneTab::Review => (View::Review { scope: Comet::scope(&tab).to_owned(), thread: self.threads.get(&tab.id).and_then(|t| t.session_id.clone()) }, None),
             PaneTab::File(file) => (View::File(file.id.clone()), Some(file.clone())),
             PaneTab::Page(page) => {
@@ -281,6 +287,7 @@ impl Comet {
         }
         match (&shown.view, file) {
             (View::Start, _) => self.tell(ClientMessage::ProjectGet { project: tab.project.clone(), part: "plugins".into() }),
+            (View::Files, _) => self.ask_files(&tab.project),
             (View::Review { scope, .. }, _) => {
                 let req_id = self.next_req_id();
                 self.panel.review_reads.insert(tab.id.clone(), Read::Asked(req_id.clone()));
@@ -416,7 +423,7 @@ impl Comet {
 
     pub fn fail_panel_req(&mut self, req_id: &str, reason: &str) {
         self.panel.finding.take_if(|f| f.req_id == req_id);
-        if let Some(read) = self.panel.review_reads.values_mut().chain(self.panel.file_reads.values_mut()).find(|read| read.asked(req_id)) {
+        if let Some(read) = self.panel.review_reads.values_mut().chain(self.panel.file_reads.values_mut()).chain(self.panel.list_reads.values_mut()).find(|read| read.asked(req_id)) {
             *read = Read::Failed(reason.to_owned());
         }
     }
@@ -493,6 +500,9 @@ impl Panel {
             !files.is_empty()
         });
         self.comments.keep(tabs);
+        let listed = |project: &String| tabs.iter().any(|t| t.project == *project && t.panel_tabs.iter().any(|id| id == FILES));
+        self.lists.retain(|project, _| listed(project));
+        self.list_reads.retain(|project, _| listed(project));
         self.source_shown.retain(|id, _| tabs.iter().any(|t| t.files.iter().any(|f| f.id == *id)));
         self.pages.keep(tabs);
     }
@@ -542,6 +552,7 @@ pub fn panel(s: &Comet, tab: &TabInfo, cx: &Cx<Comet>, k: &Kit, layer: &mut Vec<
     let body = match front {
         PaneTab::Start => crate::pane_start::page(s, tab, k),
         PaneTab::Review => review_view(s, tab, k, layer),
+        PaneTab::Files => files::view(s, tab, k),
         PaneTab::File(file) => file_view(s, tab, file, k),
         PaneTab::Page(page) => browser::view(s, page, k),
         PaneTab::Terminal(terminal) => crate::terminal_view::terminal(s, &terminal.id, k, layer),
@@ -555,7 +566,7 @@ pub fn panel(s: &Comet, tab: &TabInfo, cx: &Cx<Comet>, k: &Kit, layer: &mut Vec<
     let body = match front {
         PaneTab::Review => body.focusable(true).no_focus_ring().label("Review"),
         PaneTab::File(file) if !matches!(s.file_shown_as(file), FileKind::Page | FileKind::Pdf) => body.focusable(true).no_focus_ring().label(file.path.as_str()),
-        PaneTab::File(_) | PaneTab::Page(_) | PaneTab::Start | PaneTab::Terminal(_) | PaneTab::Plugin(_) | PaneTab::Late(_) => body,
+        PaneTab::Files | PaneTab::File(_) | PaneTab::Page(_) | PaneTab::Start | PaneTab::Terminal(_) | PaneTab::Plugin(_) | PaneTab::Late(_) => body,
     };
     col().key("panel").w_full().h_full().min_h(0.0).child(header).child(body)
 }

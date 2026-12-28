@@ -1348,6 +1348,16 @@ pub enum CoreMessage {
         #[serde(default, rename = "reqId")]
         req_id: Option<String>,
     },
+    #[serde(rename = "files.listed")]
+    FilesListed {
+        project: String,
+        paths: Vec<String>,
+        stamp: String,
+        #[serde(default)]
+        unchanged: bool,
+        #[serde(default, rename = "reqId")]
+        req_id: Option<String>,
+    },
     #[serde(rename = "files.found")]
     FilesFound {
         project: String,
@@ -1560,6 +1570,14 @@ pub enum ClientMessage {
     CommandsRun { project: String, ids: Vec<String> },
     #[serde(rename = "commands.stop")]
     CommandsStop { project: String, ids: Vec<String> },
+    #[serde(rename = "files.list")]
+    FilesList {
+        project: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stamp: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none", rename = "reqId")]
+        req_id: Option<String>,
+    },
     #[serde(rename = "files.search")]
     FilesSearch {
         project: String,
@@ -2089,6 +2107,8 @@ mod tests {
             ClientMessage::McpServerCancel { name: "linear".into() },
             ClientMessage::McpServerStart { name: "github".into() },
             ClientMessage::FilesSearch { project: "/Users/me/code/web".into(), query: "login".into(), req_id: Some("req-1".into()) },
+            ClientMessage::FilesList { project: "/Users/me/code/web".into(), stamp: None, req_id: Some("req-13".into()) },
+            ClientMessage::FilesList { project: "/Users/me/code/web".into(), stamp: Some("1f3a".into()), req_id: Some("req-14".into()) },
             ClientMessage::FileFind { project: "/Users/me/code/web".into(), path: "login.ts".into(), req_id: Some("req-2".into()) },
             ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), stamp: None, req_id: Some("req-3".into()) },
             ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "shot.png".into(), stamp: Some("1234:1700000000000:8".into()), req_id: Some("req-9".into()) },

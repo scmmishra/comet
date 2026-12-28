@@ -18,6 +18,11 @@ export function projectFiles(dir: string, signal?: AbortSignal): Promise<string[
   }, { signal, label: "projectFiles" })
 }
 
+export async function listFiles(dir: string, previousStamp?: string, signal?: AbortSignal): Promise<{ readonly paths: readonly string[]; readonly stamp: string; readonly unchanged?: boolean }> {
+  const paths = await projectFiles(dir, signal), stamp = Bun.hash(paths.join("\0")).toString(16)
+  return stamp === previousStamp ? { paths: [], stamp, unchanged: true } : { paths, stamp }
+}
+
 export async function searchFiles(dir: string, query: string, signal?: AbortSignal): Promise<string[]> {
   const wanted = query.trim().toLowerCase(), ranked: { readonly path: string; readonly rank: number }[] = []
   for (const path of await projectFiles(dir, signal)) { const rank = matchRank(path, wanted); if (rank !== undefined) ranked.push({ path, rank }) }

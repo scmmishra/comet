@@ -22,7 +22,7 @@ import { CommandsByFolder } from "./engine/project/commands"
 import { Terminals } from "./engine/terminal/terminals"
 import { snapshotFeature } from "./engine/terminal/vt"
 import { findNamedFile, openableFile, openInEditor, readForView, readImageAsset } from "./engine/project/files"
-import { searchFiles } from "./engine/project/project-files"
+import { listFiles, searchFiles } from "./engine/project/project-files"
 import { checkFileExists, listFolders } from "./engine/project/fs"
 import { consumeLaunch } from "./engine/project/launch"
 import { findIconFiles, readIconAsset } from "./engine/project/project-icons"
@@ -66,7 +66,7 @@ const REMOTE_ALLOW = [
   "commands.save", "commands.remove", "commands.run", "commands.stop",
   "review.get", "tab.reopen", "tabs.save", "thread.load", "thread.older", "window.focus",
   "file.find", "file.read", "asset.get", "fs.list", "file.check", "core.status",
-  "session.send", "queue.send", "queue.remove", "queue.resume", "files.search",
+  "session.send", "queue.send", "queue.remove", "queue.resume", "files.list", "files.search",
   "session.interrupt", "session.forceStop", "branch.restore", "tab.move",
   "worktree.check", "worktree.remove", "tasks.stop", "subagent.load", "setups.get",
   "thread.clear", "thread.rename", "thread.fork", "thread.rewind", "thread.delete",
@@ -278,6 +278,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     "agent.signIn": (m) => agents.run(m.agent, "signIn"),
     "agent.cancel": (m) => agents.cancel(m.agent),
     "window.focus": (m, reply) => layouts.setClientFocus(replyToSocket.get(reply) ?? reply, m.focused),
+    "files.list": async (m, reply, signal) => reply({ type: "files.listed", project: m.project, ...await listFiles(m.project, m.stamp, signal) }),
     "files.search": async (m, reply, signal) => reply({ type: "files.found", project: m.project, query: m.query, paths: await searchFiles(m.project, m.query, signal) }),
     "setups.get": (m, reply) => plugins.setups(m.project, (setups) => reply({ type: "setups", setups })),
     "layout.get": (m, reply) => layouts.send(m.tabId, reply),

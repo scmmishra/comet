@@ -99,7 +99,7 @@ impl Comet {
                 shown.file.text.as_deref().map(Searched::Preview)
             }
             View::Page(_) => Some(Searched::Page),
-            View::Review { .. } | View::Start | View::Other => None,
+            View::Review { .. } | View::Files | View::Start | View::Other => None,
         }
     }
 

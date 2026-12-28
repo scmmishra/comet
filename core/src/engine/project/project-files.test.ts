@@ -1,5 +1,5 @@
 import { expect, setSystemTime, test } from "bun:test"
-import { searchFiles } from "./project-files"
+import { listFiles, searchFiles } from "./project-files"
 import { gitRepo, tempFolder, useTempHome } from "../../test-support"
 
 useTempHome()
@@ -43,6 +43,22 @@ test("lists names as they are, a conflicted file once, and no nested repo", asyn
 test("ranks each kind of match above the next, whatever the length of the path", async () => {
   const { dir } = gitRepo({ "very/deep/folder/log": "", "a/deep/logger.ts": "", "x/catalog.ts": "", "log/a.ts": "", "lo/g.ts": "" })
   expect(await searchFiles(dir, "log")).toEqual(["very/deep/folder/log", "a/deep/logger.ts", "x/catalog.ts", "log/a.ts", "lo/g.ts"])
+})
+
+test("sends the list of files again only once it changed", async () => {
+  const { dir, write } = gitRepo({ "a.md": "", "src/b.ts": "" }), start = Date.now()
+  try {
+    const first = await listFiles(dir)
+    expect(first).toEqual({ paths: ["a.md", "src/b.ts"], stamp: expect.any(String) })
+    expect(await listFiles(dir, first.stamp)).toEqual({ paths: [], stamp: first.stamp, unchanged: true })
+    write("c.md", "")
+    setSystemTime(new Date(start + 6_000))
+    const next = await listFiles(dir, first.stamp)
+    expect([...next.paths].sort()).toEqual(["a.md", "c.md", "src/b.ts"])
+    expect(next.stamp).not.toBe(first.stamp)
+  } finally {
+    setSystemTime()
+  }
 })
 
 test("lists a project's files again only after five seconds, and a folder outside Git as empty", async () => {

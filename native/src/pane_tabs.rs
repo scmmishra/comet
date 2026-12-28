@@ -6,6 +6,7 @@ use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, MenuItem, contex
 use rune_theme_opencode::icons as ic;
 
 pub const REVIEW: &str = "review";
+pub const FILES: &str = "files";
 /// The start page is in front while `panel_active` names it. It is never in `panel_tabs`, so it goes as another tab comes.
 pub const START: &str = "start";
 const GAP: f32 = 4.0;
@@ -15,6 +16,8 @@ const TITLE_WIDTH: f32 = 180.0;
 pub enum PaneTab<'a> {
     Start,
     Review,
+    /// The tree of the project's files.
+    Files,
     Terminal(&'a TerminalInfo),
     File(&'a FileTabInfo),
     Page(&'a PageTabInfo),
@@ -28,6 +31,7 @@ impl<'a> PaneTab<'a> {
         match self {
             PaneTab::Start => START,
             PaneTab::Review => REVIEW,
+            PaneTab::Files => FILES,
             PaneTab::Terminal(terminal) => &terminal.id,
             PaneTab::File(file) => &file.id,
             PaneTab::Page(page) => &page.id,
@@ -52,7 +56,7 @@ impl PaneStrip {
 impl Comet {
     pub fn pane_tabs<'a>(&'a self, tab: &'a TabInfo) -> Vec<PaneTab<'a>> {
         let layout = self.plugins.layouts.get(&tab.id);
-        let mut tabs: Vec<PaneTab> = tab.panel_tabs.iter().any(|id| id == REVIEW).then_some(PaneTab::Review).into_iter().collect();
+        let mut tabs: Vec<PaneTab> = [PaneTab::Review, PaneTab::Files].into_iter().filter(|open| tab.panel_tabs.iter().any(|id| id == open.id())).collect();
         tabs.extend(tab.terminals.iter().map(PaneTab::Terminal));
         tabs.extend(tab.files.iter().map(PaneTab::File));
         tabs.extend(tab.pages.iter().map(PaneTab::Page));
@@ -163,6 +167,7 @@ pub fn strip(s: &Comet, tab: &TabInfo, front: PaneTab, cx: &Cx<Comet>, k: &Kit, 
             let (mark, title) = match open {
                 PaneTab::Start => (None, "New tab".to_owned()),
                 PaneTab::Review => (Some(icon(&ic::REVIEW, 15.0).color(k.c.text_muted)), "Review".to_owned()),
+                PaneTab::Files => (Some(icon(&ic::FILETREE, 15.0).color(k.c.text_muted)), "Files".to_owned()),
                 PaneTab::Terminal(terminal) => (Some(icon(&ic::TERMINAL, 15.0).color(k.c.text_muted)), names.get(&terminal.id).unwrap_or(&terminal.title).clone()),
                 PaneTab::File(file) => (Some(icon(crate::icons::file_icon(&file.path), 14.0)), file_name(&file.path).to_owned()),
                 PaneTab::Page(page) => (Some(icon(&ic::GLOBE, 15.0).color(k.c.text_muted)), s.browser_title(page).to_owned()),
