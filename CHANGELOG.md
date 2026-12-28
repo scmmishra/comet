@@ -2,62 +2,6 @@
 
 All notable changes to Comet are listed here. Changes go under `## Unreleased` until they ship. The release workflow publishes the section for the version in `native/Cargo.toml` as that release's notes.
 
-## Unreleased
-
-### New
-
-- On Mac, a subagent's steps now open up as they do in a thread. You see a command's output, an edit or a whole thought. A failed step shows in red, and notices show too.
-- On Mac, ⌘G goes to the next match while you search a thread, and ⇧⌘G to the one before, as in a terminal.
-- On Mac, ⌘F now searches everything in a thread: commands and their output, thoughts, edits, errors, notices, subagent reports, changed files and visuals. If a match is in a folded turn or step, it opens.
-- On Mac, ⌘F after a click in Review or in an open file now searches there, and a match in a folded file opens it. A Markdown file is searched as it shows, as a preview or as its source.
-- On iPhone and iPad, a thread's ••• menu now has Rename, Fork, Copy Session ID and Delete. Hold one of your messages for Fork from Here and Rewind to Here. Comet asks before a rewind or a delete, and a rewind can restore your files too. A fork opens as its own thread, with a link back to the one it came from.
-- On iPhone and iPad, a file name in a reply is a link. A tap opens the file, read-only, at the line the agent named. Images open too.
-- On iPhone and iPad, when an agent opens a file or a diff for you, its thread now has a button that opens it there too. The button stays in the thread, so it is still there if your phone was away.
-- On iPhone and iPad, tap a line in Review to comment on it, and tap another to comment on every line up to it. Your comments go in front of your next message, as on the Mac. They show above the message box, where you can remove them.
-- On iPhone and iPad, code in a reply, diffs and files now have syntax colours, the same ones as on the Mac.
-- On iPhone and iPad, tap a command to see what it printed, so you can read why one failed. A thread's details list its terminals too, and a tap shows one as it is now. Type a line there, or tap ⌃C to stop what runs. Your Mac's terminals keep their size.
-- On iPhone and iPad, you can add, edit and delete a project's commands in the thread's details. Hold a command for Edit and Delete. A command that runs goes on while you edit it.
-- On iPhone and iPad, a new thread can start in a new worktree: tap the branch in the new-thread card. The details of a thread in a worktree have a button that removes the worktree. Comet says first what would be lost.
-- On iPhone and iPad, Comet now tells you when a thread's folder is on another branch than the one the thread last ran on. It shows once you type a message. Restore switches the folder back, and asks first if you have uncommitted changes.
-- On Mac, a subagent that has ended has a button, “Continue in a new tab”. It copies the subagent's thread into a thread of your own, on the same agent and in the same folder. The subagent stays as it was.
-- You can now choose Plan for Claude Code, next to the other modes. It plans first, and asks before it runs commands or changes files. Once you approve its plan, the thread goes to Supervised, whatever mode it had before. A subagent on Codex or Antigravity, which have no plan mode, runs Supervised.
-- On iPhone and iPad, a project now shows the name you gave it on your Mac. A thread in a worktree is listed under its main project.
-- On iPhone and iPad, a project now shows the name, color and icon you gave it, and Settings has a Projects page to change them. A thread in a worktree is listed under its main project. An SVG icon shows as the project’s letter there.
-- On iPhone and iPad, Settings has an Agents page. You choose the default agent, what a follow-up does, and the model, effort and mode a new thread on each agent starts with. You see each agent’s version, update it, and install one that is missing. To sign in to an agent, you still use the Mac.
-- On iPhone and iPad, Settings has an MCP Servers page. You add, edit and remove servers, turn them on and off, see their tools, and sign in to one in a browser on the phone. A server that a repo brings is still approved on your Mac.
-- On iPhone and iPad, Settings has a Skills page. It lists the skills on your Mac by the repo they came from. You install, update and remove them, and add one to another agent.
-- On iPhone and iPad, Settings has a Plugins page. You install, update and remove plugins, choose the projects each runs in, and fill in its settings.
-- On iPhone and iPad, Comet now uses the color theme you picked on your Mac, also for code. Light and dark stay a setting of the phone.
-- On iPad, ⌘F finds text in a thread. It searches your messages, replies, notices, errors, visuals and the name of each step, but not a step's output. A match in a folded turn opens it. Return and ⌘G go to the next match, ⇧Return and ⇧⌘G to the one before, and Escape closes the search.
-- On iPad, ⌘P finds a file of the open thread's project by name. The arrow keys and Return pick one, and it opens read-only.
-
-### Fixed
-
-- After a rewind, a phone gets the end of the thread first, not the whole thread at once. A long thread no longer fails to load there.
-- A thread you delete leaves its tab named “New thread” on every device, not only on the one that deleted it.
-- If a tab gets another thread while Comet asks whether to delete the one it showed, Delete no longer deletes the new one.
-- An open subagent now shows every message its agent sent it after the task, on Mac, iPhone and iPad. It also shows the reports of the subagents it started itself, and what made it start a turn of its own.
-- The model picker now shows the speed Codex runs at in each project. Before, it read only Codex's global config, so a project whose own `.codex/config.toml` sets the speed, the model or the effort could show the wrong one.
-- With Review, a file or a terminal open beside a thread, the button at the top now lists the subagents too. It says how many run or wait for you, and a click on one opens it. A long list scrolls inside the window.
-- A worktree now uses the plugin and MCP choices of its main project. A plugin that is on for the project is on in its worktrees. A plugin you had turned on only in a worktree stays on only there, until you turn it off in that worktree's folder. A server you approved does not ask again, and a server you turned off is off there too. A server from your own list that you had turned off in one worktree stays off there. A worktree whose own MCP config differs still asks for approval. A change you make in a worktree counts for the whole project.
-- When a thread moves into a worktree, its open plugin views now follow it there, so their buttons run commands in the new folder.
-- Comet no longer removes a worktree while a subagent or a thread from another tab works in it or is about to move there. It says which one. While Comet removes a worktree, no thread, subagent, command or terminal can start in it.
-- Antigravity's skills now show where `agy` really takes them from. A project in a subfolder of a repo also shows the skills of the repo's root, and skills in `_agents` and `_agent` count too. Comet no longer lists skills that `agy` leaves out, such as those in `.gemini/skills`.
-- When you rewind or delete an Antigravity thread, Comet now also removes the conversations of the subagents and swarm workers it started.
-- The model picker now lists Antigravity's models before your first thread, also if you signed in from a terminal.
-- The Background card now lists the dev servers and other commands that Antigravity leaves running. It has no Stop button for them, since `agy` cannot stop one command.
-- When you install, update or remove a plugin, only that plugin starts again. The views of the others stay as they are, and the agent work they started goes on. A plugin that failed is tried again only once its own files change, so its error does not come back each time.
-- A plugin that is slow to start or draw no longer holds up the others. Their views, commands and setups show at once, and the slow plugin's come when it is ready.
-- On Mac, the `@` file list and the file search in ⌘P ask again after a lost connection. Before, a search the connection took stayed empty until you changed the words. A search that fails now says why in the list.
-- Settings → Plugins now shows a plugin's new setting at once when you change it outside the app, with `comet plugin set` or by hand in its settings file.
-- When you go on with a thread in a terminal, with `claude --resume` or `codex resume`, Comet now shows those turns once you open the thread or send a message there. Your next message goes to an agent that knows them, and a fork or a thread you hand to another agent includes them.
-- A reply that was cut short now says why: your message cut it, you stopped it, or an error did. Before, the Mac always named your message, and iPhone and iPad always said “Stopped”.
-- On iPhone and iPad, if an agent has more than one question open, the oldest now shows first, as on the Mac.
-- On Mac, when you type your own answer to a question, the options you picked before no longer show as picked, since only your words are sent. Before, a click on one of them then took it away. Now it picks it.
-- On iPhone and iPad, an error now also says what went wrong underneath, when Comet knows it.
-- When a change to your skills or MCP servers fails, only the device that asked for it shows the error.
-- On iPhone and iPad, a thread you close on another device now closes there too. Before, it stayed on screen with nothing behind it.
-
 ## 0.8.0
 
 ### New
@@ -121,6 +65,30 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On iPad with a keyboard, Up and Down in the message box bring back the messages you sent in the thread, as on the Mac.
 - On iPad with a keyboard, Escape twice in the message box stops the agent, as on the Mac.
 - On iPad with a keyboard, ⌘K searches your threads, as ⇧⌘O does.
+- On Mac, a subagent's steps now open up as they do in a thread. You see a command's output, an edit or a whole thought. A failed step shows in red, and notices show too.
+- On Mac, ⌘G goes to the next match while you search a thread, and ⇧⌘G to the one before, as in a terminal.
+- On Mac, ⌘F now searches everything in a thread: commands and their output, thoughts, edits, errors, notices, subagent reports, changed files and visuals. If a match is in a folded turn or step, it opens.
+- On Mac, ⌘F after a click in Review or in an open file now searches there, and a match in a folded file opens it. A Markdown file is searched as it shows, as a preview or as its source.
+- On iPhone and iPad, a thread's ••• menu now has Rename, Fork, Copy Session ID and Delete. Hold one of your messages for Fork from Here and Rewind to Here. Comet asks before a rewind or a delete, and a rewind can restore your files too. A fork opens as its own thread, with a link back to the one it came from.
+- On iPhone and iPad, a file name in a reply is a link. A tap opens the file, read-only, at the line the agent named. Images open too.
+- On iPhone and iPad, when an agent opens a file or a diff for you, its thread now has a button that opens it there too. The button stays in the thread, so it is still there if your phone was away.
+- On iPhone and iPad, tap a line in Review to comment on it, and tap another to comment on every line up to it. Your comments go in front of your next message, as on the Mac. They show above the message box, where you can remove them.
+- On iPhone and iPad, code in a reply, diffs and files now have syntax colours, the same ones as on the Mac.
+- On iPhone and iPad, tap a command to see what it printed, so you can read why one failed. A thread's details list its terminals too, and a tap shows one as it is now. Type a line there, or tap ⌃C to stop what runs. Your Mac's terminals keep their size.
+- On iPhone and iPad, you can add, edit and delete a project's commands in the thread's details. Hold a command for Edit and Delete. A command that runs goes on while you edit it.
+- On iPhone and iPad, a new thread can start in a new worktree: tap the branch in the new-thread card. The details of a thread in a worktree have a button that removes the worktree. Comet says first what would be lost.
+- On iPhone and iPad, Comet now tells you when a thread's folder is on another branch than the one the thread last ran on. It shows once you type a message. Restore switches the folder back, and asks first if you have uncommitted changes.
+- On Mac, a subagent that has ended has a button, “Continue in a new tab”. It copies the subagent's thread into a thread of your own, on the same agent and in the same folder. The subagent stays as it was.
+- You can now choose Plan for Claude Code, next to the other modes. It plans first, and asks before it runs commands or changes files. Once you approve its plan, the thread goes to Supervised, whatever mode it had before. A subagent on Codex or Antigravity, which have no plan mode, runs Supervised.
+- On iPhone and iPad, a project now shows the name you gave it on your Mac. A thread in a worktree is listed under its main project.
+- On iPhone and iPad, a project now shows the name, color and icon you gave it, and Settings has a Projects page to change them. A thread in a worktree is listed under its main project. An SVG icon shows as the project’s letter there.
+- On iPhone and iPad, Settings has an Agents page. You choose the default agent, what a follow-up does, and the model, effort and mode a new thread on each agent starts with. You see each agent’s version, update it, and install one that is missing. To sign in to an agent, you still use the Mac.
+- On iPhone and iPad, Settings has an MCP Servers page. You add, edit and remove servers, turn them on and off, see their tools, and sign in to one in a browser on the phone. A server that a repo brings is still approved on your Mac.
+- On iPhone and iPad, Settings has a Skills page. It lists the skills on your Mac by the repo they came from. You install, update and remove them, and add one to another agent.
+- On iPhone and iPad, Settings has a Plugins page. You install, update and remove plugins, choose the projects each runs in, and fill in its settings.
+- On iPhone and iPad, Comet now uses the color theme you picked on your Mac, also for code. Light and dark stay a setting of the phone.
+- On iPad, ⌘F finds text in a thread. It searches your messages, replies, notices, errors, visuals and the name of each step, but not a step's output. A match in a folded turn opens it. Return and ⌘G go to the next match, ⇧Return and ⇧⌘G to the one before, and Escape closes the search.
+- On iPad, ⌘P finds a file of the open thread's project by name. The arrow keys and Return pick one, and it opens read-only.
 
 ### Fixed
 
@@ -208,6 +176,30 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On the Mac, Settings works again after the connection to Comet's core drops while it installs or saves something. What you typed stays, so you can send it again. Before, its buttons could stay off.
 - On the Mac, if Comet's core does not start, or its version does not match the app, the window has a Retry button. Before, you had to quit Comet and open it again.
 - On the Mac, a window with no tabs has an “Open folder…” button.
+- After a rewind, a phone gets the end of the thread first, not the whole thread at once. A long thread no longer fails to load there.
+- A thread you delete leaves its tab named “New thread” on every device, not only on the one that deleted it.
+- If a tab gets another thread while Comet asks whether to delete the one it showed, Delete no longer deletes the new one.
+- An open subagent now shows every message its agent sent it after the task, on Mac, iPhone and iPad. It also shows the reports of the subagents it started itself, and what made it start a turn of its own.
+- The model picker now shows the speed Codex runs at in each project. Before, it read only Codex's global config, so a project whose own `.codex/config.toml` sets the speed, the model or the effort could show the wrong one.
+- With Review, a file or a terminal open beside a thread, the button at the top now lists the subagents too. It says how many run or wait for you, and a click on one opens it. A long list scrolls inside the window.
+- A worktree now uses the plugin and MCP choices of its main project. A plugin that is on for the project is on in its worktrees. A plugin you had turned on only in a worktree stays on only there, until you turn it off in that worktree's folder. A server you approved does not ask again, and a server you turned off is off there too. A server from your own list that you had turned off in one worktree stays off there. A worktree whose own MCP config differs still asks for approval. A change you make in a worktree counts for the whole project.
+- When a thread moves into a worktree, its open plugin views now follow it there, so their buttons run commands in the new folder.
+- Comet no longer removes a worktree while a subagent or a thread from another tab works in it or is about to move there. It says which one. While Comet removes a worktree, no thread, subagent, command or terminal can start in it.
+- Antigravity's skills now show where `agy` really takes them from. A project in a subfolder of a repo also shows the skills of the repo's root, and skills in `_agents` and `_agent` count too. Comet no longer lists skills that `agy` leaves out, such as those in `.gemini/skills`.
+- When you rewind or delete an Antigravity thread, Comet now also removes the conversations of the subagents and swarm workers it started.
+- The model picker now lists Antigravity's models before your first thread, also if you signed in from a terminal.
+- The Background card now lists the dev servers and other commands that Antigravity leaves running. It has no Stop button for them, since `agy` cannot stop one command.
+- When you install, update or remove a plugin, only that plugin starts again. The views of the others stay as they are, and the agent work they started goes on. A plugin that failed is tried again only once its own files change, so its error does not come back each time.
+- A plugin that is slow to start or draw no longer holds up the others. Their views, commands and setups show at once, and the slow plugin's come when it is ready.
+- On Mac, the `@` file list and the file search in ⌘P ask again after a lost connection. Before, a search the connection took stayed empty until you changed the words. A search that fails now says why in the list.
+- Settings → Plugins now shows a plugin's new setting at once when you change it outside the app, with `comet plugin set` or by hand in its settings file.
+- When you go on with a thread in a terminal, with `claude --resume` or `codex resume`, Comet now shows those turns once you open the thread or send a message there. Your next message goes to an agent that knows them, and a fork or a thread you hand to another agent includes them.
+- A reply that was cut short now says why: your message cut it, you stopped it, or an error did. Before, the Mac always named your message, and iPhone and iPad always said “Stopped”.
+- On iPhone and iPad, if an agent has more than one question open, the oldest now shows first, as on the Mac.
+- On Mac, when you type your own answer to a question, the options you picked before no longer show as picked, since only your words are sent. Before, a click on one of them then took it away. Now it picks it.
+- On iPhone and iPad, an error now also says what went wrong underneath, when Comet knows it.
+- When a change to your skills or MCP servers fails, only the device that asked for it shows the error.
+- On iPhone and iPad, a thread you close on another device now closes there too. Before, it stayed on screen with nothing behind it.
 
 ## 0.7.1
 
