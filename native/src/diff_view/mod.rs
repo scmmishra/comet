@@ -1,6 +1,7 @@
 //! Rune's diff view (`rune-kit/src/diff` at bbe7324), copied for what rune-kit's `DiffView` does not do:
 //! sections of a diff (`set_sections`, `section`), hairlines between files, a fade for rows that leave,
-//! and folds and a place that outlive a read and a tab switch. rune-kit's own now takes a file header,
+//! folds and a place that outlive a read and a tab switch, and a whole file that did not change
+//! (`FileDiff::unchanged`). rune-kit's own now takes a file header,
 //! a syntax theme and a code font, and a header of the caller's own draws without its chrome (427ffc2ce).
 //! `state/measure.rs`, how wide unwrapped lines draw, comes from rune-kit at a916e15c.
 //!

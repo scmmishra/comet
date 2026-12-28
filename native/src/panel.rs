@@ -6,17 +6,20 @@ use crate::pane_tabs::{PaneStrip, PaneTab, REVIEW};
 use crate::shell::Comet;
 use crate::workspace::Workspace;
 use rune::{Cx, El, ScrollSpec, Tx, col, el, icon, memo, row, text};
-use crate::diff_view::{DiffMode, DiffState, DiffView, FileDiff, FileStatus, parse};
+use crate::diff_view::{DiffMode, DiffState, FileDiff, FileStatus, parse};
 use rune_kit::{ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, SegmentedControl, Select};
 use rune_theme_opencode::icons as ic;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
+use source::{Code, Source};
+
 mod comments;
 pub mod find;
 pub mod browser;
 pub mod page;
+mod source;
 
 const SCOPES: [(&str, &str, &str); 4] = [
     ("thread", "Thread changes", "This thread has not changed any files."),
@@ -27,7 +30,6 @@ const SCOPES: [(&str, &str, &str); 4] = [
 const OPEN_FILE_LIMIT: usize = 8;
 const HEADER_HEIGHT: f32 = 46.0;
 const BODY: &str = "panel-body-";
-const LINE_HEIGHT: f32 = 20.0;
 
 fn scope_words(scope: &str) -> (&'static str, &'static str) {
     SCOPES.iter().find(|s| s.0 == scope).map_or((SCOPES[0].1, SCOPES[0].2), |s| (s.1, s.2))
@@ -43,25 +45,15 @@ pub struct Review {
 
 struct ShownFile {
     file: FileView,
-    lines: Vec<Range<usize>>,
-    highlights: std::rc::Rc<[rune_kit::syntax::Highlight]>,
+    /// Tells one read of the file from the next.
+    read: u64,
     picture: std::cell::OnceCell<rune::Image>,
     before: Option<rune::Image>,
 }
 
 impl ShownFile {
-    fn new(path: &str, file: FileView) -> ShownFile {
-        let text = file.text.as_deref().unwrap_or("");
-        let mut lines = Vec::new();
-        let mut start = 0;
-        for line in text.split_inclusive('\n') {
-            let end = start + line.trim_end_matches(['\n', '\r']).len();
-            lines.push(start..end);
-            start += line.len();
-        }
-        let lang = path.rsplit_once('.').map(|(_, ext)| ext);
-        let highlights = rune_kit::syntax::Highlighter::builtin().highlight(lang, text);
-        ShownFile { file, lines, highlights, picture: std::cell::OnceCell::new(), before: None }
+    fn new(file: FileView, read: u64) -> ShownFile {
+        ShownFile { file, read, picture: std::cell::OnceCell::new(), before: None }
     }
 
     fn picture(&self, images: &crate::images::Images) -> Option<&rune::Image> {
@@ -70,17 +62,6 @@ impl ShownFile {
         }
         let picture = self.picture.get()?;
         Some(if picture.is_ready() { picture } else { self.before.as_ref().unwrap_or(picture) })
-    }
-
-    fn line_spans(&self, i: usize, theme: &rune_kit::syntax::SyntaxTheme) -> Vec<rune::Span> {
-        let line = &self.lines[i];
-        let first = self.highlights.partition_point(|(r, _)| r.end <= line.start);
-        let clipped: Vec<rune_kit::syntax::Highlight> = self.highlights[first..]
-            .iter()
-            .take_while(|(r, _)| r.start < line.end)
-            .map(|(r, p)| (r.start.max(line.start) - line.start..r.end.min(line.end) - line.start, *p))
-            .collect();
-        theme.spans(&clipped, 0)
     }
 }
 
@@ -132,6 +113,8 @@ pub struct Panel {
     shown: Option<Shown>,
     stale: bool,
     files: HashMap<(String, String), ShownFile>,
+    /// The lines of the files that show their source, by thread tab and path.
+    sources: HashMap<String, HashMap<String, Source>>,
     finding: Option<Finding>,
     revealing: HashMap<String, Revealing>,
     /// The files, by tab and path, that scroll to their line once the read their opening asked for is over.
@@ -168,6 +151,7 @@ pub fn follow_active(s: &mut Comet, tx: &mut Tx) {
         s.panel.followed = front;
         s.panel.find = None;
     }
+    s.keep_source();
     s.reveal_file_line(tx);
 }
 
@@ -251,12 +235,12 @@ impl Comet {
         if self.panel.files.get(&key).is_some_and(|old| old.file == file) {
             return false;
         }
-        let mut shown = ShownFile::new(&key.1, file);
+        self.panel.content += 1;
+        let mut shown = ShownFile::new(file, self.panel.content);
         if let Some(old) = self.panel.files.remove(&key) {
             shown.before = old.picture.into_inner().filter(rune::Image::is_ready).or(old.before);
         }
         self.panel.files.insert(key, shown);
-        self.panel.content += 1;
         true
     }
 
@@ -370,6 +354,7 @@ impl Comet {
 
     fn file_opens(&mut self, tab: &str, path: &str, line: Option<u32>) {
         self.pane_stale(tab);
+        self.select_file_line(tab, path, line);
         let key = (tab.to_owned(), path.to_owned());
         if line.is_none() {
             self.panel.to_line.remove(&key);
@@ -393,8 +378,9 @@ impl Comet {
         if reads || !self.panel.to_line.remove(&(tab.clone(), file.path.clone())) {
             return;
         }
-        if let Some(row) = file.line.and_then(|line| line.checked_sub(1)) {
-            tx.scroll_center_in_instant(code_key(tab, &file.path), row.to_string());
+        let (tab, path) = (tab.clone(), file.path.clone());
+        if let Some(line) = file.line {
+            self.show_file_line(&tab, &path, line, tx);
         }
     }
 
@@ -491,14 +477,6 @@ impl Panel {
         self.closed.forget_tab(tab);
     }
 
-    fn review_diff(&self, tab: &str) -> Option<&DiffState> {
-        self.reviews.get(tab).map(|r| &r.diff)
-    }
-
-    fn review_diff_mut(&mut self, tab: &str) -> Option<&mut DiffState> {
-        self.reviews.get_mut(tab).map(|r| &mut r.diff)
-    }
-
     #[cfg(test)]
     pub fn files_held(&self) -> usize {
         self.files.len()
@@ -509,6 +487,12 @@ impl Panel {
         self.files.retain(|key, _| open(key));
         self.file_reads.retain(|key, _| open(key));
         self.to_line.retain(|(tab, path)| tabs.iter().any(|t| t.id == *tab && t.files.iter().any(|f| f.path == *path)));
+        self.sources.retain(|tab, files| {
+            let open = tabs.iter().find(|t| t.id == *tab);
+            files.retain(|path, _| open.is_some_and(|t| t.files.iter().any(|f| f.path == *path)));
+            !files.is_empty()
+        });
+        self.comments.keep(tabs);
         self.source_shown.retain(|id, _| tabs.iter().any(|t| t.files.iter().any(|f| f.id == *id)));
         self.pages.keep(tabs);
     }
@@ -636,27 +620,14 @@ fn review_view(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
         None => unread(k, s.panel.review_reads.get(&tab.id), "Loading changes…", "Comet could not load the changes"),
         Some(r) if r.files.is_empty() => centred(k, scope_words(scope).1),
         Some(_) => {
-            let (get, get_mut) = (tab.id.clone(), tab.id.clone());
-            let mut view = DiffView::new(move |s: &Comet| &s.panel.reviews[&get].diff, move |s: &mut Comet| &mut s.panel.reviews.get_mut(&get_mut).expect("a review that showed").diff)
-                .key(review_key(&tab.id))
+            source::lines(s, &tab.id, &Code::Review, k)
                 .file_header(file_header(tab.id.clone(), k.dark))
-                .annotation(comments::annotation(tab.id.clone(), k.dark))
-                .marks(|s: &Comet, file, at| s.pane_marks(find::At::Line(file, at)))
-                .syntax_theme(crate::theme::code_colors(k.dark))
-                .code_font(crate::theme::mono(12.0));
-            if let Some(f) = comments::on_comment(s, &tab.id) {
-                view = view.on_comment(f);
-            }
-            view.build(s, crate::theme::review_kit(k.dark))
+                .build(s, crate::theme::review_kit(k.dark))
                 .grow(1.0)
                 .min_h(0.0)
         }
     };
     col().w_full().grow(1.0).min_h(0.0).child(controls).child(searched(s, content, k))
-}
-
-fn review_key(tab: &str) -> String {
-    format!("review-{tab}")
 }
 
 fn searched(s: &Comet, content: El, k: &Kit) -> El {
@@ -695,7 +666,7 @@ pub fn diff_file_header(k: &Kit, file: &FileDiff, collapsed: bool, marks: Vec<(R
         FileStatus::Deleted => Some("deleted"),
         FileStatus::Renamed => Some("renamed"),
         FileStatus::Copied => Some("copied"),
-        FileStatus::Modified => None,
+        FileStatus::Modified | FileStatus::Unchanged => None,
     };
     row()
         .key("review-file-header")
@@ -830,7 +801,7 @@ fn file_view(s: &Comet, tab: &TabInfo, file: &FileTabInfo, k: &Kit) -> El {
         Some(shown) if shown.file.image => image_view(s, path, shown, k),
         Some(shown) => {
             let truncated = shown.file.truncated.then(|| text("The file is long, so only its first megabyte shows.").font(crate::theme::text(12.0)).color(k.c.text_faint).px(12.0).pb(8.0));
-            let content = if shown_as == FileKind::Markdown { preview(s, tab, path, shown, k) } else { code(tab, path, shown, line, k) };
+            let content = if shown_as == FileKind::Markdown { preview(s, tab, path, shown, k) } else { source::view(s, &tab.id, path, k) };
             col().w_full().grow(1.0).min_h(0.0).children(truncated).child(content)
         }
     };
@@ -870,44 +841,6 @@ fn preview(s: &Comet, tab: &TabInfo, path: &str, shown: &ShownFile, k: &Kit) -> 
 
 fn preview_key(tab: &str, path: &str) -> String {
     format!("preview-{tab}-{path}")
-}
-
-fn code_key(tab: &str, path: &str) -> String {
-    format!("file-{tab}-{path}")
-}
-
-fn code(tab: &TabInfo, path: &str, shown: &ShownFile, line: Option<u32>, k: &Kit) -> El {
-    let count = shown.lines.len();
-    const CH: f32 = 7.2;
-    let width = 2.0 * CH + (count.max(1).to_string().len().max(2) as f32) * CH + CH;
-    let key = (tab.project.clone(), path.to_owned());
-    let dark = k.dark;
-    let mark = k.c.text_accent.alpha(0.14);
-    let ink = crate::theme::code_foreground(dark);
-    let dim = ink.mix(k.c.bg_base, 0.35);
-    let mono = crate::theme::mono(12.0);
-    let syntax = crate::theme::code_colors(dark);
-    let find = k.find_highlight_colors();
-    // Rune virtualizes a list only on an element that grows.
-    let rows = col().w_full().growth(rune::GrowthSpec::default()).virtual_rows(
-        count,
-        LINE_HEIGHT,
-        |_: &Comet, i| std::borrow::Cow::Owned(i.to_string()),
-        move |s: &Comet, i| {
-            let Some(shown) = s.panel.files.get(&key) else { return rune::el() };
-            let words = shown.file.text.as_deref().map_or("", |t| &t[shown.lines[i].clone()]).to_owned();
-            let spans = shown.line_spans(i, &syntax);
-            let number = i as u32 + 1;
-            row()
-                .w_full()
-                .h(LINE_HEIGHT)
-                .items_center()
-                .fill(if line == Some(number) { mark } else { rune::Color::TRANSPARENT })
-                .child(row().w(width).pr(CH).justify_end().child(text(number.to_string()).font(mono).color(dim)))
-                .child(crate::find::marked(text(words).spans(spans), find, s.pane_marks(find::At::Row(i)), 0..usize::MAX).font(mono).color(ink).selectable(true).pl(CH))
-        },
-    );
-    col().key(code_key(&tab.id, path)).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(rows)
 }
 
 #[cfg(test)]
@@ -1004,19 +937,6 @@ mod tests {
         rt.pointer_up(x, y);
         settle(&mut rt);
         assert_eq!(open_files(&rt.state), [("/w/side/src/login.ts".to_owned(), None)]);
-    }
-
-    #[test]
-    fn each_line_takes_the_highlights_inside_it_measured_from_its_start() {
-        let text = "let a = 1;\n// two\nlet b = \"x\";\n";
-        let shown = ShownFile::new("main.rs", FileView { path: "main.rs".into(), text: Some(text.into()), binary: false, image: false, truncated: false, missing: false, media_type: None, data: None, stamp: None, unchanged: false });
-        assert_eq!(shown.lines, vec![0..10, 11..17, 18..30]);
-        let theme = crate::theme::code_colors(true);
-        let comment = shown.line_spans(1, &theme);
-        assert!(comment.iter().any(|s| s.start == 0 && s.end == 6));
-        let third = shown.line_spans(2, &theme);
-        assert!(third.iter().all(|s| s.end <= 12), "spans stay inside the line: {third:?}");
-        assert!(third.iter().any(|s| s.start == 8 && s.end == 11));
     }
 
     #[test]

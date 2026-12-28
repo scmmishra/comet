@@ -1,5 +1,6 @@
 use super::page::PAGE;
-use super::{FileKind, Shown, ShownFile, View, body_key, code_key, preview_key, review_key};
+use super::source::Code;
+use super::{FileKind, Shown, View, body_key, preview_key};
 use crate::diff_view::{DiffState, LineRef};
 use crate::find::{CURRENT, FindKey, step};
 use crate::pane_tabs::PaneTab;
@@ -21,7 +22,6 @@ const INSET: f32 = 8.0;
 pub enum At {
     Header(usize),
     Line(usize, LineRef),
-    Row(usize),
     Prose,
 }
 
@@ -51,7 +51,7 @@ enum Place {
 
 enum Searched<'a> {
     Review(&'a DiffState),
-    Source(&'a ShownFile),
+    Source(&'a DiffState),
     Preview(&'a str),
     Page,
 }
@@ -68,16 +68,14 @@ impl Searched<'_> {
 
     fn matches(&self, query: &str) -> Vec<Match> {
         let plain = |at: At, text: &str| Fold::default().find(text, query).into_iter().map(move |r| (at, vec![r]));
+        let lines = |diff: &DiffState, f: usize| diff.lines(f).flat_map(|(at, text)| plain(At::Line(f, at), text)).collect::<Vec<_>>();
         match self {
             _ if query.is_empty() => Vec::new(),
             Searched::Page => Vec::new(),
             Searched::Review(diff) => (0..diff.files().len())
-                .flat_map(|f| plain(At::Header(f), diff.files()[f].path()).chain(diff.lines(f).flat_map(move |(at, text)| plain(At::Line(f, at), text))))
+                .flat_map(|f| plain(At::Header(f), diff.files()[f].path()).chain(lines(diff, f)))
                 .collect(),
-            Searched::Source(shown) => {
-                let text = shown.file.text.as_deref().unwrap_or("");
-                shown.lines.iter().enumerate().flat_map(|(i, line)| plain(At::Row(i), &text[line.clone()])).collect()
-            }
+            Searched::Source(diff) => lines(diff, 0),
             Searched::Preview(text) => rune_kit::Markdown::find(text, query, Case::Folded(Fold::default())).into_iter().map(|ranges| (At::Prose, ranges)).collect(),
         }
     }
@@ -85,22 +83,23 @@ impl Searched<'_> {
 
 impl Comet {
     fn searched(&self) -> Option<Searched<'_>> {
+        if let Some((tab, code)) = self.shown_code() {
+            let diff = self.panel.diff(&tab, &code)?;
+            return Some(if code == Code::Review { Searched::Review(diff) } else { Searched::Source(diff) });
+        }
         let Shown { tab, project, view } = self.panel.shown.as_ref()?;
         let tab = self.workspace.active_tab().filter(|t| t.id == *tab)?;
         match view {
-            View::Review { scope, .. } => self.panel.reviews.get(&tab.id).filter(|r| r.scope == *scope && !r.files.is_empty()).map(|r| Searched::Review(&r.diff)),
             View::File(id) => {
                 let file = tab.files.iter().find(|f| f.id == *id)?;
                 let shown = self.panel.files.get(&(project.clone(), file.path.clone())).filter(|shown| !shown.file.missing)?;
-                let shown_as = self.file_shown_as(file);
-                if matches!(shown_as, FileKind::Page | FileKind::Pdf) {
+                if matches!(self.file_shown_as(file), FileKind::Page | FileKind::Pdf) {
                     return Some(Searched::Page);
                 }
-                let text = shown.file.text.as_deref()?;
-                Some(if shown_as == FileKind::Markdown { Searched::Preview(text) } else { Searched::Source(shown) })
+                shown.file.text.as_deref().map(Searched::Preview)
             }
             View::Page(_) => Some(Searched::Page),
-            View::Start | View::Other => None,
+            View::Review { .. } | View::Start | View::Other => None,
         }
     }
 
@@ -133,7 +132,7 @@ impl Comet {
         let Some(find) = &mut self.panel.find else { return };
         find.current = (!find.matches.is_empty()).then_some(0);
         let opened = std::mem::take(&mut find.opened);
-        if let Some(diff) = self.shown_review() {
+        if let Some((_, diff)) = self.shown_diff() {
             for path in opened {
                 if let Some(file) = diff.file_index(&path) {
                     diff.set_collapsed(file, true);
@@ -193,9 +192,10 @@ impl Comet {
         }
     }
 
-    fn shown_review(&mut self) -> Option<&mut DiffState> {
-        let Shown { tab, view: View::Review { scope, .. }, .. } = self.panel.shown.as_ref()? else { return None };
-        self.panel.reviews.get_mut(tab).filter(|r| r.scope == *scope).map(|r| &mut r.diff)
+    /// The lines the pane shows, and the key of their view.
+    fn shown_diff(&mut self) -> Option<(String, &mut DiffState)> {
+        let (tab, code) = self.shown_code()?;
+        Some((code.key(&tab), self.panel.diff_mut(&tab, &code)?))
     }
 
     fn show_pane_match(&mut self, tx: &mut Tx) {
@@ -204,17 +204,17 @@ impl Comet {
         let path = if let PaneTab::File(file) = self.pane_front(tab) { Some(file.path.as_str()) } else { None };
         let id = tab.id.clone();
         match (at, path) {
-            (At::Row(row), Some(path)) => tx.scroll_center_in_instant(code_key(&id, path), row.to_string()),
             (At::Prose, Some(path)) => tx.scroll_center_in_instant(preview_key(&id, path), CURRENT),
             (At::Header(file), _) => {
-                if let Some(diff) = self.shown_review() {
+                if let Some((_, diff)) = self.shown_diff() {
                     diff.scroll_to_file(file, tx);
                 }
             }
             (At::Line(file, at), _) => {
-                let Some(diff) = self.shown_review() else { return };
+                let Some((view, diff)) = self.shown_diff() else { return };
                 let opened = diff.collapsed(file).then(|| diff.files()[file].path().to_owned());
-                diff.show_mark(&review_key(&id), file, at, CURRENT, tx);
+                diff.show_line(&view, file, at, tx);
+                tx.scroll_into_view_in(&view, CURRENT);
                 self.panel.find.as_mut().expect("the bar is open").opened.extend(opened);
             }
             _ => {}

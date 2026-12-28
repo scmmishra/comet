@@ -10,12 +10,14 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - The view pane has a start page. It opens a terminal, Review, a file or a plugin's panel, and lists the files you closed last. The plus button shows it.
 - HTML, SVG and PDF files show as pages in the view pane. HTML and SVG also have their source. A page loads again when its file changes, and from its Reload button. ⌘F searches it. A link to another file opens it in the pane, and a web link opens in your browser.
 - The view pane has a browser, for the page your dev server shows. A link to `localhost` in a thread or a terminal opens there. ⌘L goes to the address, ⌘R reloads, and ⌘[ and ⌘] go back and forward. Tabs keep their address, and sites keep their sign-in.
+- You can comment on the lines of an open file, as you can in Review. The comments go with your next message.
 - You can close the Review tab. The start page opens it again.
 - A right click on a tab of the view pane closes it, closes the others, or copies a file's path.
 
 ### Changed
 
 - The plus button of the view pane shows the start page. Before, it opened a terminal. ⌃` still opens one.
+- The source of an open file scrolls sideways to the end of a long line. Before, the line was cut off.
 
 ## 0.8.2
 

@@ -110,7 +110,7 @@ impl Comet {
         });
     }
 
-    fn close_other_pane_tabs(&mut self, tab: &str, id: &str) {
+    pub fn close_other_pane_tabs(&mut self, tab: &str, id: &str) {
         let Some(info) = self.workspace.tab(tab) else { return };
         let others: Vec<String> = self.pane_tabs(info).into_iter().map(PaneTab::id).filter(|open| *open != id).map(str::to_owned).collect();
         self.edit(|w| w.change_tab(tab, |t| t.panel_active = Some(id.to_owned())));
