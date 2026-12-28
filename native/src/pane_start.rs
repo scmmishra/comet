@@ -90,8 +90,8 @@ fn launcher(id: &str, mark: &'static Icon, title: &str, shortcut: Option<&str>, 
 
 fn closed_file(tab: &TabInfo, file: &FileTabInfo, k: &Kit) -> El {
     let (id, path, line) = (tab.id.clone(), file.path.clone(), file.line);
-    let folder = file.path.strip_suffix(file_name(&file.path)).unwrap_or("").trim_end_matches('/');
-    let folder = folder.strip_prefix(tab.project.as_str()).unwrap_or(folder).trim_start_matches('/');
+    let shown = crate::panel::in_project(&tab.project, &file.path).unwrap_or(&file.path);
+    let folder = shown.rsplit_once('/').map_or("", |(folder, _)| folder);
     row()
         .key(format!("pane-closed-{}", file.path))
         .w_full()
@@ -163,5 +163,21 @@ mod tests {
         assert_eq!((tab.files.len(), tab.files[0].line), (1, Some(6)));
         rt.update(|s, _| s.close_tab("t").unwrap());
         assert!(rt.state.panel.closed.0.is_empty());
+    }
+
+    #[test]
+    fn a_closed_file_shows_its_folder_from_the_project_or_else_in_full() {
+        let mut rt = window();
+        for (path, folder) in [("/code/x/src/a.rs", "src"), ("/code/xy/src/b.rs", "/code/xy/src"), ("/tmp/c.rs", "/tmp")] {
+            rt.update(move |s, _| {
+                s.open_file("t", path, None);
+                let id = s.workspace.tabs[0].files[0].id.clone();
+                s.close_pane_tab("t", &id);
+                s.edit(|w| w.front_pane_tab("t", START));
+            });
+            settle(&mut rt);
+            assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(folder)), "{path}");
+            rt.update(|s, _| s.panel.closed.0.clear());
+        }
     }
 }

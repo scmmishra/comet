@@ -719,6 +719,11 @@ fn unread(k: &Kit, read: Option<&Read>, waiting: &str, failed: &str) -> El {
     col().w_full().grow(1.0).center().px(24.0).child(crate::ui::notice(k, failed, Some(reason), retry))
 }
 
+/// The path of a file from the root of its project, if it is in there.
+pub fn in_project<'a>(project: &str, path: &'a str) -> Option<&'a str> {
+    path.strip_prefix(project.trim_end_matches('/'))?.strip_prefix('/')
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum FileKind {
     Plain,

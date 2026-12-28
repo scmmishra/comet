@@ -112,7 +112,7 @@ impl Comet {
         let Some(diff) = self.panel.diff(tab, on) else { return };
         let lines = diff.ordered(lines);
         let (Some(file), Some(excerpt)) = (diff.files().get(lines.file), diff.excerpt(&lines)) else { return };
-        let path = file.path().strip_prefix(project).and_then(|path| path.strip_prefix('/')).unwrap_or(file.path());
+        let path = super::in_project(project, file.path()).unwrap_or(file.path());
         let draft = Comment { id: DRAFT.to_owned(), on: on.clone(), path: path.to_owned(), lines: (lines.start, lines.end), excerpt, text: String::new() };
         self.panel.comments.tabs.entry(tab.to_owned()).or_default().drafts.insert(on.clone(), (draft, TextEdit::new("")));
         self.show_comments(tab);

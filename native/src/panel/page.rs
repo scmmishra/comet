@@ -56,8 +56,7 @@ impl Comet {
             return None;
         }
         let shown = self.panel.files.get(&(tab.project.clone(), file.path.clone())).filter(|shown| !shown.file.missing)?;
-        let inside = file.path.strip_prefix(&tab.project).is_some_and(|rest| rest.starts_with('/'));
-        let folder = if inside { &tab.project } else { file.path.rsplit_once('/').map_or("/", |(folder, _)| folder) };
+        let folder = if super::in_project(&tab.project, &file.path).is_some() { &tab.project } else { file.path.rsplit_once('/').map_or("/", |(folder, _)| folder) };
         Some(Page { path: file.path.clone(), folder: folder.to_owned(), stamp: shown.file.stamp.clone() })
     }
 
