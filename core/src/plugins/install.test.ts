@@ -1,5 +1,5 @@
 import { beforeEach, expect, test } from "bun:test"
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, until, useTempHome } from "../test-support"
 import { pluginsOn, setPluginOn, whereOn } from "./config"
@@ -108,6 +108,29 @@ test("an update that breaks a plugin puts every package back", async () => {
   repo.commit("2.0.0", { name: "steady", api: "^9.0.0" })
   await expect(updatePlugins()).rejects.toThrow("needs Comet's plugin API ^9.0.0")
   expect(listPlugins().find((plugin) => plugin.name === "steady")?.manifest?.version).toBe("1.0.0")
+}, 60_000)
+
+test.each([
+  ["fails its check", { comet: { name: "hello", api: "^9.0.0" } }, "needs Comet's plugin API ^9.0.0"],
+  ["cannot install what it needs", { dependencies: { gone: "file:/no/such/folder" } }, "gone"],
+])("a folder's update that %s leaves every plugin as it was installed, and it still loads", async (_, broken, error) => {
+  const hello = pluginPackage("hello", "1.0.0"), other = pluginPackage("other", "1.0.0")
+  await addPlugin(hello)
+  await addPlugin(other)
+  setPluginOn("hello", true)
+  const replace = (file: string, text: string) => { writeFileSync(`${file}.new`, text); renameSync(`${file}.new`, file) }
+  for (const folder of [hello, other]) {
+    const pkg = JSON.parse(readFileSync(join(folder, "package.json"), "utf8"))
+    replace(join(folder, "package.json"), JSON.stringify({ ...pkg, version: "2.0.0", ...(folder === hello ? broken : { comet: { name: "other", api: "^9.0.0" } }) }))
+    replace(join(folder, "index.tsx"), readFileSync(join(folder, "index.tsx"), "utf8").replace("hello<", "broken<"))
+  }
+  await expect(updatePlugins(["hello"])).rejects.toThrow(error)
+  expect(listPlugins().map((plugin) => [plugin.name, plugin.manifest?.version, plugin.error])).toEqual([["hello", "1.0.0", undefined], ["other", "1.0.0", undefined]])
+  expect(readdirSync(packagesFolder()).sort()).toEqual(["bun.lock", "node_modules", "package.json"])
+  const { plugins, layouts, layout, textOf } = harness()
+  await layouts.openPanel("tab-1", "hello.main")
+  await until(() => textOf("hello", layout("tab-1")!.panels[0]!.root) === "hello")
+  plugins.stop()
 }, 60_000)
 
 test("links a folder and removes only the link, and never removes a folder made by hand", async () => {

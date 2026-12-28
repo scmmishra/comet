@@ -1,6 +1,6 @@
 import { PLUGIN_NAME } from "@comet/protocol"
 import { existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, symlinkSync } from "node:fs"
-import { access, lstat, mkdir, readFile, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises"
+import { access, lstat, mkdir, readFile, realpath, rename, rm, symlink, unlink, writeFile } from "node:fs/promises"
 import { basename, join, relative, resolve } from "node:path"
 import { cometHome, readJsonFile, writeFileAtomic, writeJsonFileAsync } from "../platform/data-files"
 import { execOutput } from "../platform/environment"
@@ -17,6 +17,7 @@ export const packagesFolder = () => join(cometHome(), "packages")
 // Bun writes bun.lock before an update has passed its checks, and not at all when it only copies a folder again. So Comet marks each update itself.
 export const UPDATE_STAMP = "updated"
 const modulesFolder = () => join(packagesFolder(), "node_modules"), packageFile = () => join(packagesFolder(), "package.json")
+const modulesBefore = () => join(packagesFolder(), "node_modules.before")
 const isRange = (spec: string) => /^(?:[\^~]|[<>]=?|=)?\s*\d|^\*$|^latest$/.test(spec.trim())
 const dependencies = (): Record<string, string> => readJsonFile<{ dependencies?: Record<string, string> }>(packageFile())?.dependencies ?? {}
 const ensurePackages = async () => { await mkdir(packagesFolder(), { recursive: true }); await access(packageFile()).catch(() => writeJsonFileAsync(packageFile(), { private: true, dependencies: {} })) }
@@ -66,12 +67,15 @@ async function withRollback<T>(change: () => Promise<T>): Promise<T> {
   await ensurePackages()
   const kept = new Map<string, Buffer>()
   for (const f of ["package.json", "bun.lock"]) { const c = await readFile(join(packagesFolder(), f)).catch(() => undefined); if (c) kept.set(f, c) }
+  // Bun installs a folder as it is now, so only a copy brings back what was there. A clone keeps the times of the files, which say whether a build is still good.
+  await rm(modulesBefore(), { recursive: true, force: true })
+  if (existsSync(modulesFolder())) { const { code, stderr } = await execOutput(["/bin/cp", "-cRp", modulesFolder(), modulesBefore()]); if (code !== 0) throw new Error(`Comet could not keep a copy of the installed plugins: ${stderr.trim()}`) }
   try { return await change() } catch (error) {
     await rm(join(packagesFolder(), "bun.lock"), { force: true })
     for (const [f, c] of kept) await writeFile(join(packagesFolder(), f), c)
-    // Bun leaves unlisted packages in node_modules, so the packages install again from its cache.
-    await rm(modulesFolder(), { recursive: true, force: true }); await bun(["install", "--ignore-scripts"]); throw error
-  }
+    await rm(modulesFolder(), { recursive: true, force: true }); if (existsSync(modulesBefore())) await rename(modulesBefore(), modulesFolder())
+    throw error
+  } finally { await rm(modulesBefore(), { recursive: true, force: true }) }
 }
 
 export async function addPlugin(source: string): Promise<PluginInfo> {
