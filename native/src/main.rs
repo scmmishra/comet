@@ -76,6 +76,7 @@ mod threads;
 mod toasts;
 mod triggers;
 mod ui;
+mod web_view;
 mod window_frame;
 mod workspace;
 mod worktrees;
@@ -136,7 +137,10 @@ fn main() {
         families: (sans.leak(), mono.leak()),
         poll: Some(shell::poll),
         on_key: Some(keyboard::on_key),
-        setup: Some(|s: &mut Comet, waker| s.images.setup(waker)),
+        setup: Some(|s: &mut Comet, waker| {
+            s.images.setup(waker.clone());
+            s.panel.page.setup(waker);
+        }),
         scenes: scenes::SCENES,
         ..AppSpec::new("Comet", (1280.0, 820.0), Comet::default, shell::view)
     })

@@ -15,6 +15,7 @@ use std::ops::Range;
 
 mod comments;
 pub mod find;
+pub mod page;
 
 const SCOPES: [(&str, &str, &str); 4] = [
     ("thread", "Thread changes", "This thread has not changed any files."),
@@ -26,7 +27,6 @@ const OPEN_FILE_LIMIT: usize = 8;
 const HEADER_HEIGHT: f32 = 46.0;
 const BODY: &str = "panel-body-";
 const LINE_HEIGHT: f32 = 20.0;
-const MARKDOWN_EXTENSIONS: [&str; 2] = ["md", "markdown"];
 
 fn scope_words(scope: &str) -> (&'static str, &'static str) {
     SCOPES.iter().find(|s| s.0 == scope).map_or((SCOPES[0].1, SCOPES[0].2), |s| (s.1, s.2))
@@ -134,7 +134,9 @@ pub struct Panel {
     revealing: HashMap<String, Revealing>,
     /// The files, by tab and path, that scroll to their line once the read their opening asked for is over.
     to_line: HashSet<(String, String)>,
-    markdown_source: HashMap<String, bool>,
+    /// Whether a file with a preview shows its source, by the id of its tab, once the user chose.
+    source_shown: HashMap<String, bool>,
+    pub page: page::PageHost,
     stage: rune_kit::StageZoom,
     stage_size: [f32; 2],
     split: bool,
@@ -300,7 +302,7 @@ impl Comet {
                 }
                 let req_id = self.next_req_id();
                 let key = (tab.project.clone(), file.path.clone());
-                let stamp = self.panel.files.get(&key).filter(|shown| shown.file.image).and_then(|shown| shown.file.stamp.clone());
+                let stamp = self.panel.files.get(&key).and_then(|shown| shown.file.stamp.clone());
                 self.panel.file_reads.insert(key, Read::Asked(req_id.clone()));
                 self.tell(ClientMessage::FileRead { project: tab.project.clone(), path: file.path.clone(), stamp, req_id: Some(req_id) });
             }
@@ -369,7 +371,7 @@ impl Comet {
         self.panel.to_line.insert(key);
         // A preview has no lines. The source the user chose stays, for when the file opens at no line.
         if let Some(file) = self.workspace.tab(tab).and_then(|t| t.files.iter().find(|f| f.path == path)) {
-            self.panel.markdown_source.retain(|id, source| *id != file.id || *source);
+            self.panel.source_shown.retain(|id, source| *id != file.id || *source);
         }
     }
 
@@ -500,7 +502,8 @@ impl Panel {
         self.files.retain(|key, _| open(key));
         self.file_reads.retain(|key, _| open(key));
         self.to_line.retain(|(tab, path)| tabs.iter().any(|t| t.id == *tab && t.files.iter().any(|f| f.path == *path)));
-        self.markdown_source.retain(|id, _| tabs.iter().any(|t| t.files.iter().any(|f| f.id == *id)));
+        self.source_shown.retain(|id, _| tabs.iter().any(|t| t.files.iter().any(|f| f.id == *id)));
+        self.page.keep(|path| tabs.iter().any(|t| t.files.iter().any(|f| f.path == path)));
     }
 
     pub fn diff_mode(&self) -> DiffMode {
@@ -559,8 +562,8 @@ pub fn panel(s: &Comet, tab: &TabInfo, cx: &Cx<Comet>, k: &Kit, layer: &mut Vec<
     // Review and a file take the keyboard from a click, as a terminal does, so ⌘F finds in them.
     let body = match front {
         PaneTab::Review => body.focusable(true).no_focus_ring().label("Review"),
-        PaneTab::File(file) => body.focusable(true).no_focus_ring().label(file.path.as_str()),
-        PaneTab::Start | PaneTab::Terminal(_) | PaneTab::Plugin(_) | PaneTab::Late(_) => body,
+        PaneTab::File(file) if !matches!(s.file_shown_as(file), FileKind::Page | FileKind::Pdf) => body.focusable(true).no_focus_ring().label(file.path.as_str()),
+        PaneTab::File(_) | PaneTab::Start | PaneTab::Terminal(_) | PaneTab::Plugin(_) | PaneTab::Late(_) => body,
     };
     col().key("panel").w_full().h_full().min_h(0.0).child(header).child(body)
 }
@@ -726,12 +729,45 @@ fn unread(k: &Kit, read: Option<&Read>, waiting: &str, failed: &str) -> El {
     col().w_full().grow(1.0).center().px(24.0).child(crate::ui::notice(k, failed, Some(reason), retry))
 }
 
-fn is_markdown(path: &str) -> bool {
-    path.rsplit_once('.').is_some_and(|(_, ext)| MARKDOWN_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FileKind {
+    Plain,
+    Markdown,
+    /// HTML or SVG, which WebKit draws.
+    Page,
+    Pdf,
 }
 
-fn shows_source(s: &Comet, file: &FileTabInfo) -> bool {
-    s.panel.markdown_source.get(&file.id).copied().unwrap_or(file.line.is_some())
+impl FileKind {
+    fn of(path: &str) -> FileKind {
+        match path.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).as_deref() {
+            Some("md" | "markdown") => FileKind::Markdown,
+            Some("html" | "htm" | "svg") => FileKind::Page,
+            Some("pdf") => FileKind::Pdf,
+            _ => FileKind::Plain,
+        }
+    }
+
+    fn has_source(self) -> bool {
+        matches!(self, FileKind::Markdown | FileKind::Page)
+    }
+}
+
+impl Comet {
+    fn file_kind(&self, path: &str) -> FileKind {
+        match FileKind::of(path) {
+            // WebKit reads the file itself, from this Mac's disk.
+            FileKind::Page | FileKind::Pdf if !self.is_same_user_local() => FileKind::Plain,
+            kind => kind,
+        }
+    }
+
+    /// The kind of file to draw it as: one that shows its source is plain.
+    fn file_shown_as(&self, file: &FileTabInfo) -> FileKind {
+        let kind = self.file_kind(&file.path);
+        let source = kind.has_source() && self.panel.source_shown.get(&file.id).copied().unwrap_or(file.line.is_some());
+        if source { FileKind::Plain } else { kind }
+    }
 }
 
 fn file_view(s: &Comet, tab: &TabInfo, file: &FileTabInfo, k: &Kit) -> El {
@@ -740,15 +776,28 @@ fn file_view(s: &Comet, tab: &TabInfo, file: &FileTabInfo, k: &Kit) -> El {
     let key = (tab.project.clone(), path.to_owned());
     let shown = s.panel.files.get(&key);
     let missing = shown.is_some_and(|shown| shown.file.missing);
-    let markdown = is_markdown(path) && !missing;
-    let source = !markdown || shows_source(s, file);
-    let switch = markdown.then(|| {
+    let shown_as = s.file_shown_as(file);
+    let web = matches!(shown_as, FileKind::Page | FileKind::Pdf) && !missing;
+    let reload = web.then(|| {
+        IconButton::new(&ic::REFRESH)
+            .variant(IconButtonVariant::GhostMuted)
+            .label("Reload")
+            .help("Reload")
+            .on_press(|s: &mut Comet| {
+                if let Some(web) = s.panel.page.web() {
+                    web.reload();
+                }
+            })
+            .build(k)
+            .key("page-reload")
+    });
+    let switch = (s.file_kind(path).has_source() && !missing).then(|| {
         let id = file.id.clone();
-        SegmentedControl::new(&["Preview", "Source"], Some(usize::from(source)))
-            .label("Markdown view")
+        SegmentedControl::new(&["Preview", "Source"], Some(usize::from(shown_as == FileKind::Plain)))
+            .label("File view")
             .fit()
             .on_pick(move |s: &mut Comet, i, _| {
-                s.panel.markdown_source.insert(id.clone(), i == 1);
+                s.panel.source_shown.insert(id.clone(), i == 1);
             })
             .build(k)
     });
@@ -760,6 +809,7 @@ fn file_view(s: &Comet, tab: &TabInfo, file: &FileTabInfo, k: &Kit) -> El {
         .pb(8.0)
         .pt(2.0)
         .child(text(path.to_owned()).font(crate::theme::text(12.0)).color(k.c.text_faint).truncate().grow(1.0))
+        .children(reload)
         .children(switch)
         .children((!missing).then(|| {
             crate::theme::small_button("Open in editor")
@@ -770,12 +820,13 @@ fn file_view(s: &Comet, tab: &TabInfo, file: &FileTabInfo, k: &Kit) -> El {
     let body = match shown {
         None => unread(k, s.panel.file_reads.get(&key), "Reading the file…", "Comet could not read the file"),
         Some(_) if missing => centred(k, "No file is at this path."),
+        Some(_) if web => page::view(s, path),
         Some(shown) if shown.file.binary => centred(k, "This is a binary file. Open it in the editor to see it."),
         Some(shown) if shown.file.image && shown.file.truncated => centred(k, "This image is too large to preview."),
         Some(shown) if shown.file.image => image_view(s, path, shown, k),
         Some(shown) => {
             let truncated = shown.file.truncated.then(|| text("The file is long, so only its first megabyte shows.").font(crate::theme::text(12.0)).color(k.c.text_faint).px(12.0).pb(8.0));
-            let content = if source { code(tab, path, shown, line, k) } else { preview(s, tab, path, shown, k) };
+            let content = if shown_as == FileKind::Markdown { preview(s, tab, path, shown, k) } else { code(tab, path, shown, line, k) };
             col().w_full().grow(1.0).min_h(0.0).children(truncated).child(content)
         }
     };

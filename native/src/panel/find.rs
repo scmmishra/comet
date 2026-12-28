@@ -1,8 +1,10 @@
-use super::{Shown, ShownFile, View, body_key, code_key, is_markdown, preview_key, review_key, shows_source};
+use super::page::PAGE;
+use super::{FileKind, Shown, ShownFile, View, body_key, code_key, preview_key, review_key};
 use crate::diff_view::{DiffState, LineRef};
 use crate::find::{CURRENT, FindKey, step};
 use crate::pane_tabs::PaneTab;
 use crate::shell::Comet;
+use crate::web_view::FindFrom;
 use rune::{El, KeyEvent, TextEdit, Tx};
 use rune_kit::Kit;
 use rune_kit::markdown::Case;
@@ -33,20 +35,42 @@ pub struct PaneFind {
     current: Option<usize>,
     /// The files of the review this search opened. A new search folds them again, since each letter is one.
     opened: Vec<String>,
-    of: (u64, bool),
+    of: (u64, Option<Place>),
+    /// Whether the page in front has the words. WebKit finds them itself, and gives no count.
+    on_page: Option<bool>,
+}
+
+/// What a search reads. A file's source and its preview hold other text.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Review,
+    Source,
+    Preview,
+    Page,
 }
 
 enum Searched<'a> {
     Review(&'a DiffState),
     Source(&'a ShownFile),
     Preview(&'a str),
+    Page,
 }
 
 impl Searched<'_> {
+    fn place(&self) -> Place {
+        match self {
+            Searched::Review(_) => Place::Review,
+            Searched::Source(_) => Place::Source,
+            Searched::Preview(_) => Place::Preview,
+            Searched::Page => Place::Page,
+        }
+    }
+
     fn matches(&self, query: &str) -> Vec<Match> {
         let plain = |at: At, text: &str| Fold::default().find(text, query).into_iter().map(move |r| (at, vec![r]));
         match self {
             _ if query.is_empty() => Vec::new(),
+            Searched::Page => Vec::new(),
             Searched::Review(diff) => (0..diff.files().len())
                 .flat_map(|f| plain(At::Header(f), diff.files()[f].path()).chain(diff.lines(f).flat_map(move |(at, text)| plain(At::Line(f, at), text))))
                 .collect(),
@@ -67,9 +91,13 @@ impl Comet {
             View::Review { scope, .. } => self.panel.reviews.get(&tab.id).filter(|r| r.scope == *scope && !r.files.is_empty()).map(|r| Searched::Review(&r.diff)),
             View::File(id) => {
                 let file = tab.files.iter().find(|f| f.id == *id)?;
-                let shown = self.panel.files.get(&(project.clone(), file.path.clone())).filter(|shown| !(shown.file.binary || shown.file.image || shown.file.missing))?;
+                let shown = self.panel.files.get(&(project.clone(), file.path.clone())).filter(|shown| !shown.file.missing)?;
+                let shown_as = self.file_shown_as(file);
+                if matches!(shown_as, FileKind::Page | FileKind::Pdf) {
+                    return Some(Searched::Page);
+                }
                 let text = shown.file.text.as_deref()?;
-                Some(if is_markdown(&file.path) && !shows_source(self, file) { Searched::Preview(text) } else { Searched::Source(shown) })
+                Some(if shown_as == FileKind::Markdown { Searched::Preview(text) } else { Searched::Source(shown) })
             }
             View::Start | View::Other => None,
         }
@@ -84,8 +112,8 @@ impl Comet {
         true
     }
 
-    fn open_pane_find(&mut self, tx: &mut Tx) {
-        self.panel.find.get_or_insert_with(|| PaneFind { edit: TextEdit::new(""), matches: Vec::new(), by_place: HashMap::new(), current: None, opened: Vec::new(), of: (0, false) });
+    pub fn open_pane_find(&mut self, tx: &mut Tx) {
+        self.panel.find.get_or_insert_with(|| PaneFind { edit: TextEdit::new(""), matches: Vec::new(), by_place: HashMap::new(), current: None, opened: Vec::new(), of: (0, None), on_page: None });
         tx.focus(FIELD, false);
         tx.select_all_text(FIELD);
     }
@@ -93,7 +121,8 @@ impl Comet {
     fn close_pane_find(&mut self, tx: &mut Tx) {
         self.panel.find = None;
         if let Some(tab) = self.workspace.active_tab() {
-            tx.focus(body_key(self.pane_front(tab).id()), false);
+            let key = if self.searches_page() { PAGE.to_owned() } else { body_key(self.pane_front(tab).id()) };
+            tx.focus(key, false);
         }
     }
 
@@ -113,15 +142,34 @@ impl Comet {
         self.show_pane_match(tx);
     }
 
-    fn pane_find_step(&mut self, forward: bool, tx: &mut Tx) {
+    fn searches_page(&self) -> bool {
+        matches!(self.searched(), Some(Searched::Page))
+    }
+
+    fn find_on_page(&self, from: FindFrom) {
+        if let (Some(find), Some(web)) = (&self.panel.find, self.panel.page.web()) {
+            web.find(&find.edit.text, from);
+        }
+    }
+
+    pub fn page_searched(&mut self, words: &str, found: bool) {
+        if let Some(find) = self.panel.find.as_mut().filter(|find| find.edit.text == words) {
+            find.on_page = Some(found);
+        }
+    }
+
+    pub fn pane_find_step(&mut self, forward: bool, tx: &mut Tx) {
         self.typed_in_pane();
+        if self.searches_page() {
+            return self.find_on_page(if forward { FindFrom::Next } else { FindFrom::Previous });
+        }
         let Some(find) = &mut self.panel.find else { return };
         find.current = step(find.current, find.matches.len(), forward);
         self.show_pane_match(tx);
     }
 
-    fn searched_content(&self) -> (u64, bool) {
-        (self.panel.content, matches!(self.searched(), Some(Searched::Preview(_))))
+    fn searched_content(&self) -> (u64, Option<Place>) {
+        (self.panel.content, self.searched().map(|searched| searched.place()))
     }
 
     fn pane_refind(&mut self) {
@@ -138,7 +186,10 @@ impl Comet {
             let same = by_place.get(&was.0).and_then(|there| there.clone().find(|&i| matches[i] == *was));
             same.or(matches.len().checked_sub(1).map(|last| at.min(last)))
         });
-        (find.matches, find.by_place, find.of) = (matches, by_place, of);
+        (find.matches, find.by_place, find.of, find.on_page) = (matches, by_place, of, None);
+        if of.1 == Some(Place::Page) && !find.edit.text.is_empty() {
+            self.find_on_page(FindFrom::Current);
+        }
     }
 
     fn shown_review(&mut self) -> Option<&mut DiffState> {
@@ -200,11 +251,15 @@ pub fn bar(s: &Comet, k: &Kit) -> Option<El> {
         .label("Find in the pane")
         .input_key(FIELD)
         .autofocus()
-        .matches(find.current, find.matches.len())
         .on_edit(|s: &mut Comet| &mut s.panel.find.as_mut().expect("the bar is open").edit)
         .on_change(|s: &mut Comet, tx| s.pane_find_words(tx))
         .on_step(|s: &mut Comet, forward, tx| s.pane_find_step(forward, tx))
         .on_close(|s: &mut Comet, tx| s.close_pane_find(tx));
+    let bar = match (s.searches_page(), find.on_page) {
+        (false, _) => bar.matches(find.current, find.matches.len()),
+        (true, Some(false)) => bar.matches(None, 0),
+        (true, _) => bar,
+    };
     Some(crate::keyboard::returning(bar.build(k)).key(BAR).pin(None, Some(INSET), Some(INSET), None).hit())
 }
 
