@@ -49,7 +49,12 @@ import { SHOW } from "./visuals/show"
 export const CORE_VERSION: string = cargo.package.version
 const MCP_PATH = "/mcp"
 const MAKERS: Record<AgentId, (host: DriverHost) => Driver> = { claude: claudeAgent, codex: codexAgent, antigravity: antigravityAgent }
-const CORRELATED = new Set<CoreMessage["type"]>(["review", "file", "asset", "file.found", "files.found", "worktree.losses", "setups", "error", "fs.entries", "file.checked", "launch.consumed", "subagent.loaded", "mcp.server.saved", "devices.state", "terminal.screen"])
+// `done` always names its request, so only the other answers get the `reqId` here.
+type Correlated<M = CoreMessage> = M extends { readonly type: infer T extends string } ? ("reqId" extends keyof M ? Exclude<T, "done"> : never) : never
+const CORRELATED: Record<Correlated, true> = {
+  "review": true, "file": true, "asset": true, "file.found": true, "files.listed": true, "files.found": true, "worktree.losses": true, "setups": true,
+  "error": true, "fs.entries": true, "file.checked": true, "launch.consumed": true, "subagent.loaded": true, "mcp.server.saved": true, "devices.state": true, "terminal.screen": true,
+}
 
 const STOP_DELAY_MS = 20
 // Exhaustive classification so every existing and future ClientMessage must choose whether remote devices may invoke it.
@@ -433,7 +438,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     const scopedReply: Send = (msg) => {
       if (controller.signal.aborted) return
       answered = true
-      reply(CORRELATED.has(msg.type) && !("reqId" in msg && msg.reqId !== undefined) ? ({ ...msg, reqId } as CoreMessage) : msg)
+      reply(Object.hasOwn(CORRELATED, msg.type) && !("reqId" in msg && msg.reqId !== undefined) ? ({ ...msg, reqId } as CoreMessage) : msg)
     }
     replyToSocket.set(scopedReply, ws)
     handle(message, scopedReply, controller.signal, origin)

@@ -381,6 +381,8 @@ test("answers what the app asks about a project and its files", async () => {
   expect(await client.next("file")).toMatchObject({ project, path: "src/app.ts", file: { text: "one\n" } })
   client.send({ type: "files.search", project, query: "app", reqId: "req-search-1" })
   expect(await client.next("files.found")).toMatchObject({ project, query: "app", paths: ["src/app.ts"], reqId: "req-search-1" })
+  client.send({ type: "files.list", project, reqId: "req-list-1" })
+  expect(await client.next("files.listed")).toMatchObject({ project, paths: expect.arrayContaining(["src/app.ts"]), reqId: "req-list-1" })
   client.send({ type: "files.search", project: "/no/such/folder", query: "app", reqId: "req-search-err" })
   expect(await client.next("error")).toMatchObject({ message: expect.stringContaining("not a folder"), reqId: "req-search-err" })
   client.send({ type: "file.open", project, path: "gone.ts" })
