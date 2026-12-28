@@ -4,6 +4,7 @@ import SwiftUI
 // A turn can touch dozens of files. The card shows the first few and opens in place, since a list that scrolls inside
 // the thread's own scroll would trap the finger.
 struct ChangesCard: View {
+    @Environment(\.findMarks) private var marks
     let files: [ChangedFileSummary]
     @Binding var open: Bool?
     let onReview: (() -> Void)?
@@ -25,7 +26,8 @@ struct ChangesCard: View {
                     FileTypeIcon(path: file.path, size: 16)
                     FindableText(AttributedString(file.path))
                         .findPlace(index)
-                        .lineLimit(1)
+                        // The match the search is at may be in the part that one line cuts off.
+                        .lineLimit(marks.isCurrent(at: index) ? nil : 1)
                         .truncationMode(.head)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if file.additions > 0 { Text("+\(file.additions.formatted())").foregroundStyle(CometTheme.green) }

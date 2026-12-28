@@ -337,7 +337,7 @@ enum DebugScene: String, CaseIterable {
         }
         // The search goes back a match at a time, as ⇧⌘G does, and then its bar closes.
         if self == .threadFindSteps {
-            for _ in 0..<3 {
+            for _ in 1..<(Self.worstCase ? 5 : 4) {
                 try? await Task.sleep(for: .seconds(4))
                 store.finder.step(forward: false)
             }
@@ -670,7 +670,7 @@ enum DebugScene: String, CaseIterable {
                 .tool(id: "find-t", name: "Bash", summary: "swift test", file: nil, edits: nil, result: ToolResult(output: lines(30, pick("1 flicker", "\(String(repeating: "a long line of output, ", count: 12))1 flicker")), isError: false), kind: "command", label: "Ran swift test"),
                 .tool(id: "find-e", name: "Write", summary: "notes.txt", file: "notes.txt", edits: [TextEditItem(before: "", after: lines(24, "no more flicker"))], result: ToolResult(output: "", isError: false), kind: "edit", label: "Edited notes.txt"),
             ]
-            let paths = (1...7).map { "ios/CometApp/Views/Row\($0).swift" } + [pick("ios/Flicker.swift", "ios/\(String(repeating: "deeply/nested/", count: 8))Flicker.swift")]
+            let paths = (1...7).map { "ios/CometApp/Views/Row\($0).swift" } + [pick("ios/Flicker.swift", "ios/flicker/\(String(repeating: "deeply/nested/", count: 12))Flicker.swift")]
             let card = ThreadItem.changes(id: "find-c", files: paths.map { ChangedFileSummary(path: $0, status: "modified", additions: 4, deletions: 1) })
             let later = (1...16).map { ThreadItem.text(id: "find-a\($0)", text: "Step \($0) is done. The tests pass, and the screen matches the mock in light and dark.", done: true, at: nil, interrupted: nil) }
             store.sessions[tabId]?.items.insert(contentsOf: steps + [card] + later, at: 0)

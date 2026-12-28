@@ -21,6 +21,9 @@ public struct FindMarks: Sendable, Equatable {
 
     public var isEmpty: Bool { query.isEmpty }
 
+    // Whether the search is at a match in the text at `place`.
+    public func isCurrent(at place: Int...) -> Bool { current?.place == self.place + place }
+
     // With whether each one is the match the search is at.
     public func ranges(in text: String) -> [(range: Range<String.Index>, current: Bool)] {
         ThreadFind.ranges(of: query, in: text).enumerated().map { nth, range in

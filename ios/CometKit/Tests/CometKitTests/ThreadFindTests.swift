@@ -308,6 +308,27 @@ struct ThreadFindTests {
         #expect(finder.marks("a") == FindMarks())
     }
 
+    @Test func `only the text that holds the current match is the current one, as the search moves`() async {
+        let (_, finder) = finder([changes("card", ["lib/a.ts", "src/lib/lib.ts", "b.ts"]), user("u", "lib")])
+        func current() -> [Int] { (0..<3).filter { finder.marks("card").isCurrent(at: $0) } }
+        #expect(current().isEmpty)
+        finder.query = "lib"
+        await finder.settle()
+        #expect(current().isEmpty, "the search is at the message")
+        var seen: [[Int]] = []
+        for _ in 0..<3 {
+            finder.step(forward: false)
+            seen.append(current())
+        }
+        #expect(seen == [[1], [1], [0]])
+        var inside = finder.marks("card")
+        inside.place = [0]
+        #expect(!inside.isCurrent(at: 0), "a place counts from the marks' own")
+        finder.close()
+        await finder.settle()
+        #expect(current().isEmpty)
+    }
+
     @Test func `letters typed while a search runs get the last answer`() async {
         let (sessions, finder) = finder([user("u", "needle"), reply("a", "new")])
         finder.query = "ne"
