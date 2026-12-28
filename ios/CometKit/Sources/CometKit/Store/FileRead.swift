@@ -29,7 +29,7 @@ public struct SourceText: Sendable {
     }
 }
 
-// The core's `FileView`. An image that did not change since `stamp` comes with no content.
+// The core's `FileView`. A file that did not change since `stamp` comes with no content.
 public struct FileView: Decodable, Sendable, Equatable {
     public let content: FileContent?
     public let stamp: String?
