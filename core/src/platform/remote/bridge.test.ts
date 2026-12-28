@@ -202,8 +202,10 @@ test("drops a stalled remote socket by drain-progress timeout with generous back
   sock.pause()
   // Saturate OS loopback buffers (Linux defaults higher than macOS) so user-space bufferedAmount stays above stallThresholdBytes.
   const chunk = new Uint8Array(256 * 1024).fill(66)
-  for (let i = 0; i < 96 && ws.getBufferedAmount() < 12 * 1024 * 1024; i++) { ws.send(chunk); if (i % 8 === 7) await Bun.sleep(5) }
-  expect(ws.getBufferedAmount()).toBeGreaterThan(1024)
+  // The bridge may drop the socket while this still fills it, and a dropped socket has nothing buffered. So the most it held is what counts.
+  let most = 0
+  for (let i = 0; i < 96 && closes === 0 && most < 12 * 1024 * 1024; i++) { ws.send(chunk); most = Math.max(most, ws.getBufferedAmount()); if (i % 8 === 7) await Bun.sleep(5) }
+  expect(most).toBeGreaterThan(1024)
   await until(() => closes > 0, 2000)
   expect(closes).toBe(1); expect(bridge.state().devices[0]?.connected).toBe(false); sock.resume(); sock.destroy()
 })
