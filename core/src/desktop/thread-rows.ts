@@ -49,7 +49,7 @@ function sameRow(a: ThreadRow, b: ThreadRow): boolean {
   if (a.type !== b.type || a.id !== b.id) return false
   if (a.type === "item") return true
   if (a.type === "working") return a.since === (b as typeof a).since
-  if (a.type === "group") { const o = b as typeof a; return a.live === o.live && a.summary === o.summary && sameSteps(a.steps, o.steps) }
+  if (a.type === "group") { const o = b as typeof a; return a.live === o.live && a.summary === o.summary && a.kind === o.kind && sameSteps(a.steps, o.steps) }
   const o = b as Extract<ThreadRow, { type: "fold" }>
   return a.durationMs === o.durationMs && a.stopped === o.stopped && a.rows.length === o.rows.length && a.rows.every((r, i) => sameRow(r, o.rows[i]!))
 }
@@ -82,9 +82,11 @@ function pushStep(group: GroupAccumulator, step: Step, copySteps = false) {
   addStepCounts(group.counts, group.files, step)
 }
 
-const toGroupRow = (group: GroupAccumulator, live: boolean): StepGroup => ({
-  type: "group", id: group.id, steps: group.steps, live, summary: summaryFromCounts(group.counts, group.files, group.stepCount),
-})
+const kindFromCounts = (counts: ReadonlyMap<StepKind, number>): StepKind => (counts.size > 1 ? "other" : ([...counts.keys()][0] ?? "thought"))
+const toGroupRow = (group: GroupAccumulator, live: boolean): ItemRow | StepGroup =>
+  !live && group.stepCount === 1
+    ? { type: "item", id: group.steps[0]! }
+    : { type: "group", id: group.id, steps: group.steps, live, summary: summaryFromCounts(group.counts, group.files, group.stepCount), kind: kindFromCounts(group.counts) }
 
 function appendBodyItem(tailRows: ThreadRow[], live: LiveTail, next: ThreadItem): { readonly fromIndex: number; readonly rows: ThreadRow[] } {
   if (isStep(next)) {

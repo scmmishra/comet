@@ -1,0 +1,30 @@
+{
+  "why": "Requests come one at a time, the oldest first. Each offers what it allows, and its answer names it.",
+  "features": [],
+  "status": { "busy": true, "canStop": true },
+  "items": [
+    { "type": "user", "id": "u1", "text": "Clean up" },
+    { "type": "permission", "id": "p1", "requestId": "request-p1", "tool": "Bash", "kind": "command", "detail": "rm -rf dist", "allowSession": true },
+    { "type": "permission", "id": "p2", "requestId": "request-p2", "tool": "Bash", "kind": "command", "detail": "bun install", "allowSession": true },
+    { "type": "permission", "id": "p3", "requestId": "request-p3", "tool": "Bash", "kind": "command", "detail": "git push", "allowSession": false },
+    { "type": "permission", "id": "p4", "requestId": "request-p4", "tool": "Bash", "kind": "command", "detail": "npm publish", "allowSession": false }
+  ],
+  "rows": [
+    { "type": "item", "id": "u1" },
+    { "type": "working", "id": "working:u1" }
+  ],
+  "steps": [
+    { "offers": { "p1": ["allow", "allow-session", "cancel", "decline"] } },
+    { "do": "allow", "on": "p1", "sends": [{ "type": "permission.answer", "tabId": "t", "requestId": "request-p1", "answer": "allow" }] },
+    { "gets": { "kind": "item", "item": { "type": "permission", "id": "p1", "requestId": "request-p1", "tool": "Bash", "kind": "command", "detail": "rm -rf dist", "allowSession": true, "answered": true } } },
+    { "offers": { "p2": ["allow", "allow-session", "cancel", "decline"] } },
+    { "do": "allow-session", "on": "p2", "sends": [{ "type": "permission.answer", "tabId": "t", "requestId": "request-p2", "answer": "allow-session" }] },
+    { "gets": { "kind": "item", "item": { "type": "permission", "id": "p2", "requestId": "request-p2", "tool": "Bash", "kind": "command", "detail": "bun install", "allowSession": true, "answered": true } } },
+    { "offers": { "p3": ["allow", "cancel", "decline"] } },
+    { "do": "decline", "on": "p3", "sends": [{ "type": "permission.answer", "tabId": "t", "requestId": "request-p3", "answer": "decline" }] },
+    { "gets": { "kind": "item", "item": { "type": "permission", "id": "p3", "requestId": "request-p3", "tool": "Bash", "kind": "command", "detail": "git push", "allowSession": false, "answered": true } } },
+    { "do": "cancel", "on": "p4", "sends": [{ "type": "permission.answer", "tabId": "t", "requestId": "request-p4", "answer": "cancel" }] },
+    { "gets": { "kind": "item", "item": { "type": "permission", "id": "p4", "requestId": "request-p4", "tool": "Bash", "kind": "command", "detail": "npm publish", "allowSession": false, "answered": true } } },
+    { "offers": {} }
+  ]
+}

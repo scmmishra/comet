@@ -299,9 +299,6 @@ async function runTurn(thread: FakeThreadRecord, params: Record<string, unknown>
       notify("item/agentMessage/delta", { threadId: thread.id, turnId, itemId: msgId, delta: "Working..." })
       const outcome = await replyPromise.promise
       if (outcome === "interrupted") {
-        const doneMsg = { type: "agentMessage", id: msgId, text: "Working...", phase: null, completedAtMs: Date.now() }
-        items.push(doneMsg)
-        notify("item/completed", { threadId: thread.id, turnId, item: doneMsg })
         emitCompletedTurn(thread, turnId, items, startedAt, "interrupted")
         return
       }
@@ -469,6 +466,8 @@ async function handleRequest(id: number | string, method: string, params: Record
       return sendResult(id, { data, nextCursor: null })
     }
     case "thread/read": {
+      // The user's own `codex` may have written to the thread since.
+      if (!activeTurns.size) state = loadJsonState<PersistedCodexState>(statePath(), () => state)
       const threadId = String(params.threadId)
       const thread = state.threads[threadId]
       if (!thread) return sendError(id, -32600, `no rollout found for thread id ${threadId}`)

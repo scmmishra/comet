@@ -6,10 +6,11 @@ public enum Route: Hashable, Sendable {
     case review(tabId: String, scope: ReviewScope, path: String? = nil)
     case subagent(tabId: String, id: String)
     case file(tabId: String, FileReference)
+    case terminal(tabId: String, TerminalReference)
 
     public var tabId: String {
         switch self {
-        case .workspaceSidebar(let id), .thread(let id), .review(let id, _, _), .subagent(let id, _), .file(let id, _): id
+        case .workspaceSidebar(let id), .thread(let id), .review(let id, _, _), .subagent(let id, _), .file(let id, _), .terminal(let id, _): id
         }
     }
 }
@@ -46,11 +47,20 @@ public struct Navigation<Sheet: Hashable>: Equatable {
         set { path = roots + newValue }
     }
 
+    // The thread on screen, with nothing over it.
+    public func shownThread(in layout: WindowLayout) -> String? {
+        switch path.last {
+        case .thread(let id): id
+        case .workspaceSidebar(let id): layout == .phone ? nil : id
+        case .review, .subagent, .file, .terminal, nil: nil
+        }
+    }
+
     private var roots: [Route] {
         Array(path.prefix {
             switch $0 {
             case .workspaceSidebar, .thread: true
-            case .review, .subagent, .file: false
+            case .review, .subagent, .file, .terminal: false
             }
         })
     }
@@ -97,6 +107,15 @@ public struct Navigation<Sheet: Hashable>: Equatable {
         if self.tabId == tabId { path = [] }
     }
 
+    // A tab that is gone, as with its worktree, leaves the screen with all that sits over it. Another device may have
+    // closed it, so a sheet that is not about the tab stays.
+    @MainActor
+    public mutating func leaveClosedTabs(on store: CometStore, sheetTab: (Sheet) -> String?) {
+        func isGone(_ id: String?) -> Bool { id != nil && !store.tabs.contains { $0.id == id } }
+        if isGone(tabId) { path = [] }
+        if isGone(sheet.flatMap(sheetTab)) { sheet = nil }
+    }
+
     // The list is where search shows, so the phone leaves the open thread or the new thread for it, and the past
     // threads over the list go.
     public mutating func openSearch(listBesideThread: Bool) {
@@ -114,6 +133,8 @@ public struct Navigation<Sheet: Hashable>: Equatable {
         switch target {
         case .file(let file):
             path.append(.file(tabId: tabId, file))
+        case .terminal(let terminal):
+            path.append(.terminal(tabId: tabId, terminal))
         case .review(let scope, let file):
             store.setReviewScope(scope, for: tabId)
             path.append(.review(tabId: tabId, scope: scope, path: file))

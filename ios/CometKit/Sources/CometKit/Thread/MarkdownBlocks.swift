@@ -33,6 +33,11 @@ public enum MarkdownBlock: Sendable, Equatable {
     case image(alt: String, source: String)
     case quote(AttributedString)
     case rule
+
+    // A Mermaid block shows as a picture, not as its source.
+    public var isDiagram: Bool {
+        if case .code(let language, _) = self { language?.lowercased() == "mermaid" } else { false }
+    }
 }
 
 // Splits an agent's reply into the blocks the thread draws. Inline styles (strong, emphasis, code, links) stay on the text.
@@ -45,8 +50,10 @@ public enum MarkdownBlocks {
         case image(MarkdownImageRef)
     }
 
-    // `linkingFiles` is for a reply of an agent, which names the files of its project.
-    public static func parse(_ markdown: String, linkingFiles: Bool = false) -> [MarkdownBlock] {
+    // An agent's reply names the files of its project. The thread draws these blocks, and its find searches them.
+    public static func reply(_ markdown: String) -> [MarkdownBlock] { parse(markdown).map(linkingFiles) }
+
+    public static func parse(_ markdown: String) -> [MarkdownBlock] {
         let options = AttributedString.MarkdownParsingOptions(allowsExtendedAttributes: false, interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
         guard let document = try? AttributedString(markdown: markingEmptyAlts(in: markdown), options: options) else {
             return [.paragraph(AttributedString(markdown))]
@@ -60,8 +67,7 @@ public enum MarkdownBlocks {
                 groups.append((outer, [(intent, range)]))
             }
         }
-        let blocks = groups.flatMap { outer, runs in blocks(outer?.kind, runs: runs, in: document) }
-        return linkingFiles ? blocks.map(self.linkingFiles) : blocks
+        return groups.flatMap { outer, runs in blocks(outer?.kind, runs: runs, in: document) }
     }
 
     private static func blocks(_ kind: PresentationIntent.Kind?, runs: [(PresentationIntent?, Range<AttributedString.Index>)], in document: AttributedString) -> [MarkdownBlock] {
@@ -286,9 +292,9 @@ public enum MarkdownBlocks {
         let width = max(header.count, rows.values.map { ($0.keys.max() ?? -1) + 1 }.max() ?? 0)
         let body = rows.keys.sorted().map { index in (0..<width).map { rows[index]?[$0] ?? AttributedString() } }
         header += Array(repeating: AttributedString(), count: width - header.count)
-        let images = (header + body.joined()).flatMap { images(in: pieces(of: $0)) }
+        let found = (header + body.joined()).flatMap { images(in: pieces(of: $0)) }
         return [.table(header: header.map(cleanInline), rows: body.map { $0.map(cleanInline) })]
-            + images.map { .image(alt: $0.alt, source: $0.source) }
+            + found.map { .image(alt: $0.alt, source: $0.source) }
     }
 }
 
@@ -331,7 +337,7 @@ public final class ParsedMarkdown {
 
     public func blocks(id: String, text: String) -> [MarkdownBlock] {
         if let kept = parsed[id], kept.text == text { return kept.blocks }
-        let blocks = MarkdownBlocks.parse(text, linkingFiles: true)
+        let blocks = MarkdownBlocks.reply(text)
         if parsed.updateValue((text, blocks), forKey: id) == nil { order.append(id) }
         if order.count > Self.kept { parsed[order.removeFirst()] = nil }
         return blocks

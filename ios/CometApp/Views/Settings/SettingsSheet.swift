@@ -2,6 +2,15 @@ import CometKit
 import SwiftUI
 
 enum SettingsPage: Hashable {
+    case agents
+    case agent(AgentId)
+    case projects
+    case project(String)
+    case mcpServers
+    case mcpServer(String)
+    case skills
+    case plugins
+    case plugin(String)
     case appearance
     case dock
     case usage
@@ -41,6 +50,25 @@ struct SettingsSheet: View {
                             IconRowLabel(systemImage: "laptopcomputer", tint: Color(hex: 0x5E6AD2), title: "Mac", value: "Not Paired")
                         }
                     }
+                    if store.settings != nil {
+                        Section {
+                            NavigationLink(value: SettingsPage.agents) {
+                                IconRowLabel(systemImage: "cpu", tint: Color(hex: 0xC65C3B), title: "Agents", value: store.settings.map { store.agentName($0.threads.agent) })
+                            }
+                            NavigationLink(value: SettingsPage.projects) {
+                                IconRowLabel(systemImage: "folder", tint: Color(hex: 0x3250DF), title: "Projects")
+                            }
+                            NavigationLink(value: SettingsPage.mcpServers) {
+                                IconRowLabel(systemImage: "server.rack", tint: Color(hex: 0x2E9E6A), title: "MCP Servers")
+                            }
+                            NavigationLink(value: SettingsPage.skills) {
+                                IconRowLabel(systemImage: "graduationcap", tint: Color(hex: 0x7C3AED), title: "Skills")
+                            }
+                            NavigationLink(value: SettingsPage.plugins) {
+                                IconRowLabel(systemImage: "puzzlepiece.extension", tint: Color(hex: 0x0096B8), title: "Plugins")
+                            }
+                        }
+                    }
                     Section {
                         if !store.planUsageAgents.isEmpty {
                             NavigationLink(value: SettingsPage.usage) {
@@ -55,7 +83,7 @@ struct SettingsSheet: View {
                         }
                         if !store.allWorkspaceTabs.isEmpty {
                             NavigationLink(value: SettingsPage.dock) {
-                                IconRowLabel(systemImage: "square.stack.3d.up", tint: CometTheme.accent, title: "Workspaces in Dock")
+                                IconRowLabel(systemImage: "square.stack.3d.up", tint: CometTheme.accentFill, title: "Workspaces in Dock")
                             }
                         }
                     }
@@ -74,13 +102,8 @@ struct SettingsSheet: View {
                 }
                 .listRowBackground(CometTheme.card2)
             }
-            .listStyle(.insetGrouped)
-            .listSectionSpacing(14)
-            .scrollContentBackground(.hidden)
-            .background(CometTheme.sheet)
             .task(id: store.connectionState.isConnected) { store.refreshPlanUsage() }
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
+            .settingsPage("Settings")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(role: .close) { dismiss() }
@@ -88,6 +111,24 @@ struct SettingsSheet: View {
             }
             .navigationDestination(for: SettingsPage.self) { page in
                 switch page {
+                case .agents:
+                    AgentsView(store: store)
+                case .agent(let id):
+                    AgentSettingsView(store: store, id: id)
+                case .projects:
+                    ProjectsView(store: store)
+                case .project(let dir):
+                    ProjectSettingsView(store: store, dir: dir)
+                case .mcpServers:
+                    McpServersView(store: store)
+                case .mcpServer(let name):
+                    McpServerView(store: store, name: name)
+                case .skills:
+                    SkillsView(store: store)
+                case .plugins:
+                    PluginsSettingsView(store: store)
+                case .plugin(let name):
+                    PluginSettingsView(store: store, name: name)
                 case .appearance:
                     AppearanceView(appearance: $appearance)
                 case .dock:
@@ -97,8 +138,22 @@ struct SettingsSheet: View {
                 }
             }
         }
+        // The window's own toast is under this sheet.
+        .overlay(alignment: .bottom) {
+            if !showingMac, let notice = store.notice {
+                NoticeToast(notice: notice, onDismiss: store.dismissNotice)
+                    .padding(.bottom, 8)
+            }
+        }
+        .modifier(McpSignInPage(store: store))
+        .onChange(of: store.connectionState) { old, new in
+            if new.hasLeftMac(of: old) { dismiss() }
+        }
         .sheet(isPresented: $showingMac) {
             MacSheet(store: store)
+        }
+        .sheet(item: $store.mcpDraft) { _ in
+            McpServerForm(store: store)
         }
     }
 

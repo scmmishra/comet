@@ -214,6 +214,18 @@ size_t comet_vt_snapshot(CometVt *vt) {
   return make_ghostty(vt, enc, len);
 }
 
+static size_t format(CometVt *vt, GhosttyFormatterTerminalOptions opt, const char *head) {
+  GhosttyFormatter fmt = NULL; uint8_t *text = NULL; size_t len = 0, start = strlen(head);
+  if (ghostty_formatter_terminal_new(NULL, &fmt, vt->terminal, opt) != GHOSTTY_SUCCESS) return make(vt, NULL, 0);
+  GhosttyResult res = ghostty_formatter_format_alloc(fmt, NULL, &text, &len);
+  ghostty_formatter_free(fmt);
+  if (res != GHOSTTY_SUCCESS || !text) return make(vt, NULL, 0);
+  uint8_t *bytes = malloc(start + len);
+  if (bytes) { memcpy(bytes, head, start); memcpy(bytes + start, text, len); }
+  ghostty_free(NULL, text, len);
+  return make(vt, bytes, start + len);
+}
+
 size_t comet_vt_text(CometVt *vt, bool escapes) {
   GhosttyFormatterTerminalOptions opt = GHOSTTY_INIT_SIZED(GhosttyFormatterTerminalOptions);
   opt.emit = escapes ? GHOSTTY_FORMATTER_FORMAT_VT : GHOSTTY_FORMATTER_FORMAT_PLAIN;
@@ -225,17 +237,21 @@ size_t comet_vt_text(CometVt *vt, bool escapes) {
     GhosttyFormatterScreenExtra *s = &opt.extra.screen;
     s->cursor = s->style = s->hyperlink = s->protection = s->kitty_keyboard = s->charsets = true;
   }
-  GhosttyFormatter fmt = NULL; uint8_t *text = NULL; size_t len = 0;
-  if (ghostty_formatter_terminal_new(NULL, &fmt, vt->terminal, opt) != GHOSTTY_SUCCESS) return make(vt, NULL, 0);
-  GhosttyResult res = ghostty_formatter_format_alloc(fmt, NULL, &text, &len);
-  ghostty_formatter_free(fmt);
-  if (res != GHOSTTY_SUCCESS || !text) return make(vt, NULL, 0);
-  static const char blank[] = "\x1b[?1049l\x1b[H\x1b[2J\x1b[3J";
-  size_t head = escapes ? sizeof blank - 1 : 0;
-  uint8_t *bytes = malloc(head + len);
-  if (bytes) { memcpy(bytes, blank, head); memcpy(bytes + head, text, len); }
-  ghostty_free(NULL, text, len);
-  return make(vt, bytes, head + len);
+  return format(vt, opt, escapes ? "\x1b[?1049l\x1b[H\x1b[2J\x1b[3J" : "");
+}
+
+// The last rows as Ghostty draws them, with no state around them. It ends a row's style before the next row.
+size_t comet_vt_rows(CometVt *vt, size_t last) {
+  size_t total = 0;
+  GhosttySelection sel = GHOSTTY_INIT_SIZED(GhosttySelection);
+  if (!TGET(vt->terminal, TOTAL_ROWS, &total) || !total ||
+      !grid_ref(vt->terminal, 0, total > last ? total - last : 0, GHOSTTY_POINT_TAG_SCREEN, &sel.start) ||
+      !grid_ref(vt->terminal, vt->size.columns - 1u, total - 1, GHOSTTY_POINT_TAG_SCREEN, &sel.end)) return make(vt, NULL, 0);
+  GhosttyFormatterTerminalOptions opt = GHOSTTY_INIT_SIZED(GhosttyFormatterTerminalOptions);
+  opt.emit = GHOSTTY_FORMATTER_FORMAT_VT; opt.trim = true; opt.selection = &sel;
+  opt.extra = (GhosttyFormatterTerminalExtra)GHOSTTY_INIT_SIZED(GhosttyFormatterTerminalExtra);
+  opt.extra.screen = (GhosttyFormatterScreenExtra)GHOSTTY_INIT_SIZED(GhosttyFormatterScreenExtra);
+  return format(vt, opt, "");
 }
 
 bool comet_vt_restore(CometVt *vt, const uint8_t *data, size_t len) {

@@ -42,7 +42,7 @@ struct PastThreadsView: View {
     private var list: PastThreads { store.pastThreads(project: project) }
     private var connected: Bool { store.connectionState.isConnected }
     private var offline: Bool { store.connectionState.isStale }
-    private var projectName: String { TabInfo.name(ofProject: project) }
+    private var projectName: String { store.project(project).name }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -98,9 +98,12 @@ struct PastThreadsView: View {
                 .cometFont(17, weight: .semibold)
                 .tracking(-0.3)
                 .foregroundStyle(CometTheme.fg)
-            Text(projectName)
-                .cometFont(12.5)
-                .foregroundStyle(CometTheme.fg2)
+            HStack(spacing: 5) {
+                ProjectMark(store: store, project: store.project(project), size: 14)
+                Text(projectName)
+            }
+            .cometFont(12.5)
+            .foregroundStyle(CometTheme.fg2)
         }
         .lineLimit(1)
         .accessibilityElement(children: .combine)
@@ -131,7 +134,7 @@ struct PastThreadsView: View {
             if found.isEmpty {
                 CenteredMessage(title: "No past threads match “\(query)”", message: "Search looks at the titles and branches of past threads.")
             } else {
-                scroll { PastThreadCard(threads: found, fill: cardFill, highlight: query, onOpen: open).padding(.top, 8) }
+                scroll { PastThreadCard(store: store, threads: found, fill: cardFill, highlight: query, onOpen: open).padding(.top, 8) }
             }
         } else {
             scroll {
@@ -140,7 +143,7 @@ struct PastThreadsView: View {
                         .padding(.leading, 8)
                         .padding(.top, 14)
                         .padding(.bottom, 4)
-                    PastThreadCard(threads: section.threads, fill: cardFill, onOpen: open)
+                    PastThreadCard(store: store, threads: section.threads, fill: cardFill, onOpen: open)
                 }
             }
         }

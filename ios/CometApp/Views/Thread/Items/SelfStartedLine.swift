@@ -10,7 +10,7 @@ struct SelfStartedLine: View {
             Image(systemName: StepIcon.name(kind: "command"))
                 .cometFont(13, weight: .medium)
                 .cometWidth(16, scalingWith: 13)
-            Text(text.oneLine)
+            FindableText(AttributedString(text.oneLine))
                 .cometFont(ThreadMetrics.stepSize)
                 .lineLimit(1)
                 .truncationMode(.tail)

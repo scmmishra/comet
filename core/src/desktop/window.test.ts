@@ -1978,6 +1978,18 @@ test("the note about a task stopped in the subagents menu survives a forced stop
 
 const subagentEvents = (sent: readonly CoreMessage[]) => sent.flatMap((m) => (m.type === "session.event" && m.event.kind.startsWith("subagent") ? [m.event] : []))
 
+test("a subagent that works is not read for turns from outside, and one that has ended is", async () => {
+  const delegating = await openDelegating(), { window, codex } = delegating, { answer, task } = await delegate(delegating), id = JSON.parse((await answer).text).task as string
+  const look = () => window.sessions.catchUpThread(window.loopStore.getThreadById(id)!)
+  codex.changed = { stamp: "1", at: Date.now() + 60_000 }
+  await look()
+  expect(codex.historyReads).toBe(0)
+  task.finish()
+  codex.history = [...window.loopStore.getItemsById(id), { type: "user", id: "n1", text: "From outside" }]
+  await look()
+  expect(window.loopStore.getItemsById(id).at(-1)).toMatchObject({ id: "n1" })
+})
+
 test("a new turn moves a finished task to the earlier record, and the thread's next session starts with it", async () => {
   const delegating = await openDelegating({}, []), { window, claude, sent, tools } = delegating
   const { answer, task } = await delegate(delegating), id = JSON.parse((await answer).text).task as string
@@ -3616,6 +3628,7 @@ function openWithCodex(state: object) {
   })
   server.answer("turn/interrupt", {})
   server.answer("config/read", { config: {}, layers: null })
+  server.answer("thread/read", { thread: { id: "thread-1", updatedAt: 1, turns: [] } })
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify(state))
   const sent: CoreMessage[] = []
   const fake = fakeAgent("codex", ["steer"])
@@ -3720,7 +3733,7 @@ test("a steered Codex turn keeps its changed files in the thread read back, and 
   const [first, steer, second, , held] = users()
   const message = (clientId: string | undefined) => ({ type: "userMessage", id: `codex-${clientId}`, clientId, content: [] })
   const stored = [[first, steer], [second], [held]].map((ids, i) => ({ id: `t${i}`, items: ids.map(message), status: "completed", error: null, startedAt: 1, completedAt: 2, durationMs: 1 }))
-  server.answer("thread/read", { thread: { id: "thread-1", turns: stored } })
+  server.answer("thread/read", { thread: { id: "thread-1", updatedAt: 1, turns: stored } })
   const items = (await shown(window, "a")).flatMap((found) => (found.type === "session.history" ? found.items : []))
   const listed = items.map((item) => (item.type === "changes" ? item.files.map((file) => file.path).join() : `${item.type} ${item.id}`))
   expect(listed).toEqual([`user ${first}`, `user ${steer}`, `result result:${first}`, "1.txt", `user ${second}`, `result result:${second}`, "2.txt", `user ${held}`, `result result:${held}`, "3.txt"])
@@ -4718,11 +4731,12 @@ test("worktree.remove closes the plugin sessions no tab shows in that worktree b
   await window.sessions.openKey("w1", { key: "conv-wt-2" })
   expect(claude.calls).not.toContain("close")
   await ask(window, { type: "worktree.remove", tabId: "w1" })
-  expect(closedProjects).toEqual([side])
+  // Once before the folder goes, and once its tab closes.
+  expect(closedProjects).toEqual([side, side])
   expect(claude.calls.filter((c) => c === "close")).toHaveLength(1)
   awayInWt.finish()
   await Bun.sleep(10)
-  expect(closedProjects).toEqual([side])
+  expect(closedProjects).toEqual([side, side])
 })
 
 test("a removed worktree takes the sessions no tab shows in its subfolders along", async () => {
@@ -4815,6 +4829,43 @@ test("a worktree that is being removed takes no new work, and its tab stays as i
   expect(agent.sessions[2]!).toMatchObject({ dir: worktree, options: { resume: "claude-session" } })
   await ask(window, { type: "worktree.remove", tabId: "b" })
   expect(existsSync(worktree)).toBe(false)
+})
+
+test("a removed worktree's tab closes for every client, also when the one that asked has gone", async () => {
+  const { repo, worktree, window, tabIn } = openInRepo(), main = tabIn(repo.dir), other = { ...tabIn(repo.dir), id: "c" }, side = { ...tabIn(worktree), id: "b" }
+  const connect = async () => { const got: CoreMessage[] = [], reply = (message: CoreMessage) => got.push(message); await window.tabs.greet(reply); got.length = 0; return { got, reply } }
+  await saveTabs(window, [main, side, other], "b")
+  const [mac, phone, gone] = [await connect(), await connect(), await connect()]
+  const removal = holdRemoval(), removed = dispatch(window.handlers, { type: "worktree.remove", tabId: "b" }, mac.reply)
+  await removal.started
+  window.tabs.forgetClient(gone.reply)
+  expect([mac, phone].flatMap(({ got }) => got.filter((m) => m.type === "tabs"))).toEqual([])
+  removal.finish()
+  await removed
+  const tabs: CoreMessage = { type: "tabs", tabs: [main, other], active: "a" }
+  expect(mac.got.filter((m) => m.type === "tabs" || m.type === "worktree.removed")).toEqual([tabs, { type: "worktree.removed", tabId: "b" }])
+  expect(phone.got.filter((m) => m.type === "tabs" || m.type === "worktree.removed")).toEqual([tabs])
+  expect(gone.got).toEqual([])
+  expect(saved()).toMatchObject({ tabs: [main, other], active: "a" })
+
+  // A Mac from before this change closes the tab itself too, and one that saved just before it heard still names it.
+  phone.got.length = 0
+  await dispatch(window.handlers, { type: "tabs.save", tabs: [main, other], active: "a" }, mac.reply)
+  await expect(ask(window, { type: "tabs.save", tabs: [main, side, other], active: "b" })).rejects.toThrow(worktree)
+  expect(phone.got).toEqual([])
+  expect(saved().tabs).toEqual([main, other])
+})
+
+test("a removed worktree's tab leaves the tab in front alone, and may be the last one", async () => {
+  const { repo, worktree, window, tabIn } = openInRepo(), main = tabIn(repo.dir), side = { ...tabIn(worktree), id: "b" }
+  await saveTabs(window, [side, main], "a")
+  await ask(window, { type: "worktree.remove", tabId: "b" })
+  expect(saved()).toMatchObject({ tabs: [main], active: "a" })
+  repo.git("worktree", "add", "-q", worktree, "side")
+  await saveTabs(window, [side], "b")
+  await ask(window, { type: "worktree.remove", tabId: "b" })
+  expect(saved().tabs).toEqual([])
+  expect(saved().active).toBeUndefined()
 })
 
 test("defers synchronous callbacks fired during agent.open() until live session is registered", async () => {

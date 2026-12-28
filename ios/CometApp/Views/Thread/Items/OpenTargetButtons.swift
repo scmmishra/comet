@@ -26,6 +26,7 @@ struct OpenTargetButtons: View {
         switch target {
         case .file: "doc.text"
         case .review: "plus.forwardslash.minus"
+        case .terminal: "terminal"
         }
     }
 }

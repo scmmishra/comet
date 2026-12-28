@@ -46,7 +46,7 @@ pub struct Minimap {
 impl Minimap {
     pub fn shows(&mut self, thread: &Thread, rows: std::ops::Range<usize>) -> bool {
         let mark = |id: &str| thread.place_of(id).and_then(|place| thread.messages().binary_search(&place).ok());
-        let on_screen: Vec<usize> = thread.rows.get(rows).into_iter().flatten().filter_map(|row| mark(row.id())).collect();
+        let on_screen: Vec<usize> = thread.rows.get(rows).into_iter().flatten().filter_map(|row| mark(row.key())).collect();
         let changed = self.on_screen != on_screen;
         self.on_screen = on_screen;
         changed
@@ -133,7 +133,7 @@ mod tests {
 
     #[test]
     fn a_mark_per_message_with_the_last_answer_before_the_next() {
-        let reply = |id: &str, text: &str| ThreadItem::Text { id: id.into(), text: text.into(), done: true, at: None, interrupted: false };
+        let reply = |id: &str, text: &str| ThreadItem::Text { id: id.into(), text: text.into(), done: true, at: None, interrupted: false, interrupted_reason: None };
         let long = format!("Done,  fixed. {}", "word ".repeat(1000));
         let mut threads = crate::threads::Threads::default();
         threads.history("t", vec![user("u1", "Fix  the\nform", false), reply("x1", "first"), reply("x2", "Done,  fixed."), user("u2", "A task ended", true), user("u3", "  ", false), reply("x3", &long)], None);

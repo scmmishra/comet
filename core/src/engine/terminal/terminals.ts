@@ -7,6 +7,8 @@ import { TerminalOutput } from "./terminal-output"
 import { type Host, Vt } from "./vt"
 
 const START_SIZE = { cols: 120, rows: 30 }
+// The end of a run and enough above it to see why it failed. The whole history is about 8,000 lines, sent each time it changes.
+const READ_LINES = 500
 const RESET = "\x1bc"
 // Leaves the alternate screen, the mouse modes, the colours and the title a program set. Ghostty restores the saved
 // cursor on leaving even outside the alternate screen, so the cursor is saved where it is first.
@@ -152,6 +154,11 @@ export class Terminals {
     session.size = { cols, rows }
     session.screen.resize(session.size)
     this.pty(id)?.resize(cols, rows)
+  }
+
+  read(id: string, rev?: number) {
+    const session = this.sessions.get(id), now = session?.screen.rev ?? 0, unchanged = rev === now
+    return { rev: now, ...(unchanged ? { unchanged } : {}), ...(session?.size ?? START_SIZE), running: this.running(id), text: unchanged ? "" : (session?.screen.lines(READ_LINES) ?? "") }
   }
 
   // What the client's terminals draw with, for the questions only the drawing can answer.

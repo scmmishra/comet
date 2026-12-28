@@ -22,12 +22,20 @@ public enum CometProtocol {
     public static let projectModels = "project-models"
     // A core whose welcome lists this names the tab of a deleted thread anew.
     public static let deleteRetitles = "delete-retitles"
+    // A core whose welcome lists this changes one field of a project's settings and keeps the rest.
+    public static let projectMerge = "project-merge"
+    // A core whose welcome lists this answers `terminal.read`.
+    public static let terminalRead = "terminal-read"
+    // A core whose welcome lists this puts the request's id on its refusal of a skill or an MCP change.
+    public static let settingsReplies = "settings-replies"
     // Said in the hello, so the core sends a thread's history only when the phone asks for it.
     public static let historyOnRequest = "history-on-request"
     // Said in the hello, so the core sends a layout before every plugin is ready, and names what is still to come.
     public static let partialLayouts = "partial-layouts"
     // Said in the hello by an app that knows the permission mode `plan`. The core sends any other `default` in its place.
     public static let planMode = "plan-mode"
+    // Said in the hello, so the core answers `done` to a request that ended with no reply of its own.
+    public static let requestDone = "request-done"
 }
 
 // MARK: - Lossless JSONValue (preserves desktop-only TabInfo fields)
@@ -190,13 +198,6 @@ public struct TabInfo: Codable, Sendable, Identifiable, Equatable {
         self.reviewScope = reviewScope
         self.panelOpen = panelOpen
     }
-
-    public var projectName: String { Self.name(ofProject: project) }
-
-    public static func name(ofProject project: String) -> String {
-        let trimmed = project.hasSuffix("/") && project.count > 1 ? String(project.dropLast()) : project
-        return URL(fileURLWithPath: trimmed).lastPathComponent
-    }
 }
 
 public struct TextEditItem: Codable, Sendable, Equatable {
@@ -293,6 +294,11 @@ public struct ImageAttachment: Codable, Sendable, Equatable {
     }
 }
 
+// Why a reply was cut. `unsaid` if the core cannot say, as on a reply an older core saved.
+public enum Interruption: String, Sendable, Equatable {
+    case steered, stopped, failed, unsaid
+}
+
 public enum ThreadItem: Identifiable, Sendable, Equatable {
     case user(id: String, text: String, images: [ImageAttachment], at: Double?, steered: Bool?, waiting: Bool?, clientId: String? = nil)
     // The core's user item with `selfStarted`: what opened a turn the agent started itself, such as a subagent's
@@ -300,7 +306,7 @@ public enum ThreadItem: Identifiable, Sendable, Equatable {
     case selfStarted(id: String, text: String, at: Double?)
     // The core's user item with `task`: the line that says a task of this thread ended. The user did not write it.
     case taskReport(id: String, text: String)
-    case text(id: String, text: String, done: Bool, at: Double?, interrupted: Bool?)
+    case text(id: String, text: String, done: Bool, at: Double?, interrupted: Interruption?)
     case thinking(id: String, text: String?, kind: String, label: String)
     case tool(id: String, name: String, summary: String, file: String?, edits: [TextEditItem]?, result: ToolResult?, kind: String, label: String, opened: OpenTarget? = nil)
     case permission(id: String, requestId: String, tool: String, kind: String, detail: String, reason: String?, allowSession: Bool, answered: Bool?)
@@ -360,7 +366,7 @@ public enum VisualPart: Sendable, Equatable, Decodable {
 
 extension ThreadItem: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case type, id, text, images, at, steered, waiting, done, interrupted, clientId
+        case type, id, text, images, at, steered, waiting, done, interrupted, interruptedReason, clientId
         case kind, label, name, summary, file, edits, result
         case requestId, tool, detail, reason, allowSession, answered
         case questions, status, preTokens, postTokens, error
@@ -398,7 +404,8 @@ extension ThreadItem: Decodable {
                 text: try c.decodeIfPresent(String.self, forKey: .text) ?? "",
                 done: try c.decodeIfPresent(Bool.self, forKey: .done) ?? false,
                 at: try c.decodeIfPresent(Double.self, forKey: .at),
-                interrupted: try c.decodeIfPresent(Bool.self, forKey: .interrupted)
+                interrupted: try c.decodeIfPresent(Bool.self, forKey: .interrupted) == true
+                    ? (try c.decodeIfPresent(String.self, forKey: .interruptedReason)).flatMap(Interruption.init) ?? .unsaid : nil
             )
         case "thinking":
             self = .thinking(
@@ -616,6 +623,12 @@ public struct Space: Codable, Sendable, Equatable {
     public let upstream: SpaceUpstream?
     public let changes: SpaceChanges?
     public let pr: SpacePR?
+    // Set for a folder that is a worktree of another checkout.
+    public var worktree: SpaceWorktree?
+}
+
+public struct SpaceWorktree: Codable, Sendable, Equatable {
+    public let main: String
 }
 
 public struct ThreadPullRequest: Decodable, Sendable, Equatable {
@@ -651,8 +664,6 @@ public struct ThreadSummary: Decodable, Sendable, Equatable, Identifiable {
         self.project = project
         self.forkedFrom = forkedFrom
     }
-
-    public var projectName: String { TabInfo.name(ofProject: project) }
 
     // A thread of an agent the app does not know is dropped, and the rest of the list stays.
     static func decodeList<Key: CodingKey>(from c: KeyedDecodingContainer<Key>, forKey key: Key) throws -> [ThreadSummary] {
@@ -693,13 +704,16 @@ public struct CommandInfo: Decodable, Sendable, Equatable, Identifiable {
     public let command: String
     public let group: String?
     public var run: CommandRun
+    // The terminal that keeps its output.
+    public let terminal: String?
 
-    public init(id: String, name: String, command: String, group: String? = nil, run: CommandRun = .idle) {
+    public init(id: String, name: String, command: String, group: String? = nil, run: CommandRun = .idle, terminal: String? = nil) {
         self.id = id
         self.name = name
         self.command = command
         self.group = group
         self.run = run
+        self.terminal = terminal
     }
 }
 
@@ -835,6 +849,7 @@ public struct AgentInfo: Codable, Sendable, Equatable, Identifiable {
     public var name: String
     public var state: String
     public var problem: String?
+    public var version: AgentVersion?
     public var models: [ModelOption]
     public var features: [String]
     public var account: AgentAccount?
@@ -842,13 +857,14 @@ public struct AgentInfo: Codable, Sendable, Equatable, Identifiable {
     public var usageProblem: String?
 
     public init(
-        id: AgentId, name: String, state: String, problem: String? = nil, models: [ModelOption], features: [String],
+        id: AgentId, name: String, state: String, problem: String? = nil, version: AgentVersion? = nil, models: [ModelOption], features: [String],
         account: AgentAccount? = nil, usage: PlanUsage? = nil, usageProblem: String? = nil
     ) {
         self.id = id
         self.name = name
         self.state = state
         self.problem = problem
+        self.version = version
         self.models = models
         self.features = features
         self.account = account
@@ -890,24 +906,28 @@ public struct AgentPatch: Decodable, Sendable, Equatable {
     public var state: String?
     public var name: String?
     public var problem: String??
+    public var version: AgentVersion??
     public var models: [ModelOption]?
+    public var features: [String]?
     public var account: AgentAccount??
     public var usage: PlanUsage??
     public var usageProblem: String??
 
-    public init(id: AgentId, state: String? = nil, name: String? = nil, problem: String?? = nil, models: [ModelOption]? = nil, account: AgentAccount?? = nil, usage: PlanUsage?? = nil, usageProblem: String?? = nil) {
+    public init(id: AgentId, state: String? = nil, name: String? = nil, problem: String?? = nil, version: AgentVersion?? = nil, models: [ModelOption]? = nil, features: [String]? = nil, account: AgentAccount?? = nil, usage: PlanUsage?? = nil, usageProblem: String?? = nil) {
         self.id = id
         self.state = state
         self.name = name
         self.problem = problem
+        self.version = version
         self.models = models
+        self.features = features
         self.account = account
         self.usage = usage
         self.usageProblem = usageProblem
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, state, name, problem, models, account, usage, usageProblem
+        case id, state, name, problem, version, models, features, account, usage, usageProblem
     }
 
     public init(from decoder: Decoder) throws {
@@ -920,7 +940,9 @@ public struct AgentPatch: Decodable, Sendable, Equatable {
         state = try c.decodeIfPresent(String.self, forKey: .state)
         name = try c.decodeIfPresent(String.self, forKey: .name)
         problem = try clearable(.problem)
+        version = try clearable(.version)
         models = try c.decodeIfPresent([ModelOption].self, forKey: .models)
+        features = try c.decodeIfPresent([String].self, forKey: .features)
         account = try clearable(.account)
         usage = try clearable(.usage)
         usageProblem = try clearable(.usageProblem)
@@ -930,7 +952,9 @@ public struct AgentPatch: Decodable, Sendable, Equatable {
         if let state { agent.state = state }
         if let name { agent.name = name }
         if let problem { agent.problem = problem }
+        if let version { agent.version = version }
         if let models { agent.models = models }
+        if let features { agent.features = features }
         if let account { agent.account = account }
         if let usage { agent.usage = usage }
         if let usageProblem { agent.usageProblem = usageProblem }
@@ -986,9 +1010,36 @@ public struct ThreadDefaults: Codable, Sendable, Equatable {
     public var followUp: FollowUp
 }
 
-public struct CometSettings: Codable, Sendable, Equatable {
+public struct CometSettings: Decodable, Sendable, Equatable {
     public var threads: ThreadDefaults
     public var agents: [String: AgentDefaults]
+    // By the project's folder.
+    public var projects: [String: ProjectSettings]
+    public var colorTheme: ColorTheme
+
+    private enum CodingKeys: String, CodingKey {
+        case threads, agents, projects, appearance
+    }
+
+    private struct Appearance: Decodable {
+        let colorTheme: String?
+    }
+
+    public init(threads: ThreadDefaults, agents: [String: AgentDefaults], projects: [String: ProjectSettings] = [:], colorTheme: ColorTheme = .comet) {
+        self.threads = threads
+        self.agents = agents
+        self.projects = projects
+        self.colorTheme = colorTheme
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        threads = try c.decode(ThreadDefaults.self, forKey: .threads)
+        agents = try c.decode([String: AgentDefaults].self, forKey: .agents)
+        projects = try c.decodeIfPresent([String: ProjectSettings].self, forKey: .projects) ?? [:]
+        // A theme of a newer core shows as Comet's own.
+        colorTheme = try c.decodeIfPresent(Appearance.self, forKey: .appearance)?.colorTheme.flatMap(ColorTheme.init) ?? .comet
+    }
 }
 
 // MARK: - Incoming Server Messages
@@ -1020,6 +1071,7 @@ public enum IncomingMessage: Sendable, Decodable {
     case projectSkills(project: String, skills: [AgentId: [Skill]])
     case projectModels(project: String, models: [AgentId: [ModelOption]])
     case projectCommands(project: String, commands: [CommandInfo])
+    case projectIcons(project: String, icons: [String])
     case projectThreads(project: String, threads: [ThreadSummary])
     case projectPlugins(project: String, plugins: PluginContributions)
     case setups([ProjectSetup])
@@ -1036,6 +1088,11 @@ public enum IncomingMessage: Sendable, Decodable {
     case sessionEvent(tabId: String, event: ThreadEvent)
     case subagentLoaded(tabId: String, subagent: Subagent, reqId: String?)
     case sessionUnsent(tabId: String, text: String, images: [ImageAttachment], newWorktree: Bool, clientId: String? = nil)
+    // No worktree comes for the tab's message. `again` says that the next message asks for one again.
+    case worktreeWaitEnded(tabId: String, again: Bool)
+    case worktreeLosses(tabId: String, WorktreeLosses, reqId: String?)
+    case worktreeRemoved(tabId: String)
+    case terminalScreen(TerminalAnswer)
     case queue(tabId: String, messages: [QueuedMessage], held: Bool)
     case tabTitle(tabId: String, title: String)
     case tabMoved(tabId: String, project: String)
@@ -1052,6 +1109,12 @@ public enum IncomingMessage: Sendable, Decodable {
     case fileFound(file: String, reqId: String?)
     case file(FileView, reqId: String?)
     case error(message: String, detail: String?, reqId: String?)
+    case done(reqId: String)
+    case mcpServers([McpServerListing], problem: String?)
+    // `error` says why the core did not save the server.
+    case mcpServerSaved(error: String?, reqId: String?)
+    case skills([SkillListing], problem: String?)
+    case plugins([PluginListing], problem: String?)
     case notice(message: String)
     case unknown(type: String)
 
@@ -1069,6 +1132,7 @@ public enum IncomingMessage: Sendable, Decodable {
         case key, mediaType, data, missing
         case tab, index
         case threadId, messageId, forkedFrom, forkedFromAgent, file
+        case servers, problem, skills, plugins, again
     }
 
     public init(from decoder: Decoder) throws {
@@ -1127,6 +1191,8 @@ public enum IncomingMessage: Sendable, Decodable {
                 self = .projectModels(project: proj, models: try c.decodeByAgent(forKey: .value))
             } else if part == "commands" {
                 self = .projectCommands(project: proj, commands: try c.decode([CommandInfo].self, forKey: .value))
+            } else if part == "icons" {
+                self = .projectIcons(project: proj, icons: try c.decode([String].self, forKey: .value))
             } else if part == "threads" {
                 self = .projectThreads(project: proj, threads: try ThreadSummary.decodeList(from: c, forKey: .value))
             } else if part == "plugins" {
@@ -1200,6 +1266,14 @@ public enum IncomingMessage: Sendable, Decodable {
                 newWorktree: try c.decodeIfPresent(Bool.self, forKey: .newWorktree) ?? false,
                 clientId: try c.decodeIfPresent(String.self, forKey: .clientId)
             )
+        case "worktree.waitEnded":
+            self = .worktreeWaitEnded(tabId: try c.decode(String.self, forKey: .tabId), again: try c.decode(Bool.self, forKey: .again))
+        case "worktree.losses":
+            self = .worktreeLosses(tabId: try c.decode(String.self, forKey: .tabId), try WorktreeLosses(from: decoder), reqId: try c.decodeIfPresent(String.self, forKey: .reqId))
+        case "worktree.removed":
+            self = .worktreeRemoved(tabId: try c.decode(String.self, forKey: .tabId))
+        case "terminal.screen":
+            self = .terminalScreen(try TerminalAnswer(from: decoder))
         case "queue":
             self = .queue(
                 tabId: try c.decode(String.self, forKey: .tabId),
@@ -1290,6 +1364,16 @@ public enum IncomingMessage: Sendable, Decodable {
                 detail: try c.decodeIfPresent(String.self, forKey: .detail),
                 reqId: try c.decodeIfPresent(String.self, forKey: .reqId)
             )
+        case "done":
+            self = .done(reqId: try c.decode(String.self, forKey: .reqId))
+        case "mcp.servers":
+            self = .mcpServers(try c.decode([McpServerListing].self, forKey: .servers), problem: try c.decodeIfPresent(String.self, forKey: .problem))
+        case "skills":
+            self = .skills(try c.decode([SkillListing].self, forKey: .skills), problem: try c.decodeIfPresent(String.self, forKey: .problem))
+        case "plugins":
+            self = .plugins(try c.decode([PluginListing].self, forKey: .plugins), problem: try c.decodeIfPresent(String.self, forKey: .problem))
+        case "mcp.server.saved":
+            self = .mcpServerSaved(error: try c.decodeIfPresent(String.self, forKey: .error), reqId: try c.decodeIfPresent(String.self, forKey: .reqId))
         case "notice":
             self = .notice(message: try c.decode(String.self, forKey: .message))
         default:
@@ -1326,7 +1410,7 @@ public enum OutboundMessage {
             let `protocol` = CometProtocol.version
             let minProtocol = CometProtocol.minVersion
             let appVersion: String
-            let features = [CometProtocol.historyOnRequest, CometProtocol.partialLayouts, CometProtocol.planMode]
+            let features = [CometProtocol.historyOnRequest, CometProtocol.partialLayouts, CometProtocol.planMode, CometProtocol.requestDone]
         }
         return try encodeEncodable(Payload(appVersion: appVersion))
     }
@@ -1348,16 +1432,17 @@ public enum OutboundMessage {
         try encodeJSON(["type": "tab.reopen"])
     }
 
-    public static func sessionSend(tabId: String, text: String, images: [ImageAttachment] = [], followUp: FollowUp? = nil, clientId: String? = nil) throws -> String {
+    public static func sessionSend(tabId: String, text: String, images: [ImageAttachment] = [], followUp: FollowUp? = nil, newWorktree: Bool = false, clientId: String? = nil) throws -> String {
         struct Payload: Encodable {
             let type = "session.send"
             let tabId: String
             let text: String
             let images: [ImageAttachment]?
             let followUp: FollowUp?
+            let newWorktree: Bool?
             let clientId: String?
         }
-        return try encodeEncodable(Payload(tabId: tabId, text: text, images: images.isEmpty ? nil : images, followUp: followUp, clientId: clientId))
+        return try encodeEncodable(Payload(tabId: tabId, text: text, images: images.isEmpty ? nil : images, followUp: followUp, newWorktree: newWorktree ? true : nil, clientId: clientId))
     }
 
     public static func commandsRun(project: String, ids: [String]) throws -> String {
@@ -1368,13 +1453,18 @@ public enum OutboundMessage {
         try commands("commands.stop", project: project, ids: ids)
     }
 
-    private static func commands(_ type: String, project: String, ids: [String]) throws -> String {
+    static func commandsRemove(project: String, ids: [String], reqId: String) throws -> String {
+        try commands("commands.remove", project: project, ids: ids, reqId: reqId)
+    }
+
+    private static func commands(_ type: String, project: String, ids: [String], reqId: String? = nil) throws -> String {
         struct Payload: Encodable {
             let type: String
             let project: String
             let ids: [String]
+            let reqId: String?
         }
-        return try encodeEncodable(Payload(type: type, project: project, ids: ids))
+        return try encodeEncodable(Payload(type: type, project: project, ids: ids, reqId: reqId))
     }
 
     public static func reviewGet(tabId: String, scope: ReviewScope, rev: String?, reqId: String) throws -> String {
@@ -1464,6 +1554,10 @@ public enum OutboundMessage {
 
     public static func threadClear(tabId: String) throws -> String {
         try encodeJSON(["type": "thread.clear", "tabId": tabId])
+    }
+
+    public static func branchRestore(tabId: String) throws -> String {
+        try encodeJSON(["type": "branch.restore", "tabId": tabId])
     }
 
     public static func threadRename(tabId: String, title: String) throws -> String {
@@ -1602,11 +1696,11 @@ public enum OutboundMessage {
         return try encodeEncodable(Payload(key: key, kind: kind, project: project, path: path, reqId: reqId))
     }
 
-    private static func encodeJSON(_ dict: [String: String]) throws -> String {
+    static func encodeJSON(_ dict: [String: String]) throws -> String {
         try encodeEncodable(dict)
     }
 
-    private static func encodeEncodable<T: Encodable>(_ value: T) throws -> String {
+    static func encodeEncodable<T: Encodable>(_ value: T) throws -> String {
         let data = try JSONEncoder().encode(value)
         return String(decoding: data, as: UTF8.self)
     }

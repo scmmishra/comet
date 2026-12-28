@@ -264,6 +264,26 @@ struct CometStoreReconnectTests {
         #expect(try searches(store) == ["tail"], "no match is an answer")
     }
 
+    @Test func `the file finder searches apart from the message box`() throws {
+        let store = store()
+        store.searchFiles(project: desk, query: "ta")
+        store.searchFiles(project: desk, query: "zed", for: .finder)
+        #expect(try searches(store) == ["ta", "zed"])
+        let ids = try sent(store).filter { $0["type"] as? String == "files.search" }.compactMap { $0["reqId"] as? String }
+        #expect(Set(ids).count == 2)
+        reconnect(store)
+        #expect(try searches(store).sorted() == ["ta", "ta", "zed", "zed"], "each one the connection took is asked again")
+
+        let zed = try #require(try sent(store).last { $0["query"] as? String == "zed" }?["reqId"] as? String)
+        store.handleIncoming(.error(message: "No such folder", detail: nil, reqId: zed))
+        #expect(store.fileResults(project: desk, query: "zed", for: .finder).state == .failed)
+        #expect(store.notice == nil, "the list says it failed")
+        let ta = try #require(try sent(store).last { $0["query"] as? String == "ta" }?["reqId"] as? String)
+        store.handleIncoming(.filesFound(project: desk, query: "ta", paths: ["src/tabs.rs"], reqId: ta))
+        #expect(store.fileResults(project: desk, query: "ta") == FileResults(paths: ["src/tabs.rs"], state: .done))
+        #expect(store.fileResults(project: desk, query: "zed", for: .finder).state == .failed)
+    }
+
     @Test func `a failed file search is not one with no match, and the same query typed again asks again`() throws {
         let store = store()
         store.searchFiles(project: desk, query: "ta")

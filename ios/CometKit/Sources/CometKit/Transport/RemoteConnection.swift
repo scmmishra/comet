@@ -116,27 +116,32 @@ public final actor RemoteConnection {
         teardownSocket()
     }
 
-    // True once the socket took the text. Texts go out in the order of the calls, and one meant for a socket that has
-    // gone never goes out on the next.
     @discardableResult
-    public func send(_ text: String) async -> Bool {
+    public func send(_ text: String) async -> Bool { await send(Data(text.utf8), as: .text) }
+
+    @discardableResult
+    public func send(_ bytes: Data) async -> Bool { await send(bytes, as: .binary) }
+
+    // True once the socket took the frame. Frames go out in the order of the calls, and one meant for a socket that has
+    // gone never goes out on the next.
+    private func send(_ content: Data, as opcode: NWProtocolWebSocket.Opcode) async -> Bool {
         let previous = sendTail
         let gen = generation
         let task = Task {
             await previous?.value
-            return await performSend(text, gen: gen)
+            return await performSend(content, as: opcode, gen: gen)
         }
         sendTail = Task { _ = await task.value }
         return await task.value
     }
 
-    private func performSend(_ text: String, gen: UInt64) async -> Bool {
+    private func performSend(_ content: Data, as opcode: NWProtocolWebSocket.Opcode, gen: UInt64) async -> Bool {
         if let aliveProbe, await !aliveProbe.value { return false }
         guard gen == generation, phase == .live, let conn = connection else { return false }
         let answer = FirstAnswer<NWError?>()
         let error = await withCheckedContinuation { continuation in
             answer.wait(continuation)
-            sendRaw(text, on: conn) { answer.give($0) }
+            sendRaw(content, as: opcode, on: conn) { answer.give($0) }
         }
         guard let error else { return true }
         if connection === conn { handleDrop(reason: friendlyNetworkReason(error), closeCode: nil) }
@@ -482,10 +487,14 @@ public final actor RemoteConnection {
         dialCurrentCandidate()
     }
 
-    private func sendRaw(_ text: String, on conn: NWConnection, done: @escaping @Sendable (NWError?) -> Void = { _ in }) {
-        let meta = NWProtocolWebSocket.Metadata(opcode: .text)
-        let context = NWConnection.ContentContext(identifier: "comet-text", metadata: [meta])
-        conn.send(content: Data(text.utf8), contentContext: context, isComplete: true, completion: .contentProcessed(done))
+    private func sendRaw(_ text: String, on conn: NWConnection) {
+        sendRaw(Data(text.utf8), as: .text, on: conn) { _ in }
+    }
+
+    private func sendRaw(_ content: Data, as opcode: NWProtocolWebSocket.Opcode, on conn: NWConnection, done: @escaping @Sendable (NWError?) -> Void) {
+        let meta = NWProtocolWebSocket.Metadata(opcode: opcode)
+        let context = NWConnection.ContentContext(identifier: "comet-frame", metadata: [meta])
+        conn.send(content: content, contentContext: context, isComplete: true, completion: .contentProcessed(done))
     }
 
     private func emit(_ event: ConnectionEvent) {

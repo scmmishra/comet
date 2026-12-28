@@ -745,3 +745,49 @@ test("reads how the latest run of each task ended, with only the start of its su
   expect(store.taskWork([done, runs, none])).toEqual(new Map([[done, { status: "failed", summary: "a".repeat(200), at: 2, toolUses: 0 }], [runs, { ...open, toolUses: 2 }], [none, { ...open, toolUses: 0 }]] as const))
   expect(store.taskWork([])).toEqual(new Map())
 })
+
+test("appends what the agent's own CLI wrote after what a thread has, in its order, and keeps everything else", () => {
+  const store = openStore(), id = store.createThread({ project: "/work/app", agent: "claude", nativeSessionId: "s1", title: "Mine", updatedAt: 5_000 })
+  const recorder = store.recorder("claude", "/work/app", { threadId: id, settings: { agent: "claude", model: "default", permissionMode: "default" }, onSessionId: () => {} })!
+  recorder.bind("s1")
+  const live = (item: ThreadItem) => recorder.take({ kind: "item", item })
+  live({ type: "user", id: "u1", text: "Fix it" }); live({ type: "result", id: "r1", durationMs: 1, isError: false })
+  recorder.take({ kind: "status", busy: false })
+  live({ type: "user", id: "self-started:1", text: "A command ended.", selfStarted: true }); live({ type: "text", id: "t1", text: "Noted.", done: true })
+  store.saveTurnChangesById(id, "/work/app", "u1", [{ path: "a.ts", status: "modified", additions: 1, deletions: 0 }], 1, "r1")
+  store.updateThreadById(id, { branch: "side", updatedAt: 5_000 })
+  expect(["u1", "self-started:1"].map((user) => store.importedFrom(id, user))).toEqual([false, false])
+
+  const cut: ThreadItem[] = [{ type: "user", id: "n1", text: "<comet-context>\nx\n</comet-context>\n\nFrom outside", images: [PNG] }, { type: "result", id: "result:n1", durationMs: 1, isError: false }]
+  store.appendItemsById(id, cut, 4_000)
+  expect(store.importedFrom(id, "n1")).toBe(true)
+  expect(store.getThreadById(id)).toMatchObject({ title: "Mine", branch: "side", updatedAt: 5_000 })
+  store.appendItemsById(id, [cut[0]!, { type: "text", id: "n1:0", text: "Done.", done: true }, { ...cut[1]!, durationMs: 9 } as ThreadItem], 6_000)
+  expect(store.getItemsById(id).map((item) => item.id)).toEqual(["u1", "r1", "self-started:1", "t1", "n1", "n1:0", "result:n1"])
+  expect(store.getItemsById(id).find((item) => item.id === "n1")).toEqual({ type: "user", id: "n1", text: "From outside", images: [PNG] })
+  expect(store.getThreadById(id)!.updatedAt).toBe(6_000)
+  expect(store.getTurnChangesById(id).byMessage).toHaveProperty("u1")
+
+  live({ type: "user", id: "u2", text: "Go on" })
+  expect(["n1", "u2"].map((user) => store.importedFrom(id, user))).toEqual([false, false])
+})
+
+test("tells one state of a thread's items from the next, whatever happens to its row, and when the newest of them was", () => {
+  const store = openStore(), id = store.createThread({ project: "/work/app" }), say = (n: number, at?: number) => store.upsertItemById(id, { type: "text", id: `t${n}`, text: "Done.", done: true, ...(at ? { at } : {}) })
+  expect(store.lastItemAt(id)).toBeUndefined()
+  say(1, 1_000)
+  const one = store.itemsVersion(id)
+  say(2, 2_000)
+  store.upsertItemById(id, { type: "result", id: "r", durationMs: 1, isError: false })
+  const three = store.itemsVersion(id)
+  expect(three).not.toBe(one)
+  expect(store.lastItemAt(id)).toBe(2_000)
+  store.updateThreadById(id, { title: "Renamed" })
+  expect(store.itemsVersion(id)).toBe(three)
+
+  store.truncateFromById(id, "t2")
+  // As many items as before the cut, but not the same ones.
+  say(3); say(4)
+  expect(store.itemsVersion(id)).not.toBe(three)
+  expect(store.lastItemAt(id)).toBe(1_000)
+})

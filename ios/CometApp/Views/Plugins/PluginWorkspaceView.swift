@@ -68,6 +68,10 @@ struct PluginWorkspaceView: View {
             .onChange(of: store.plugins.activePanel[tabId]) { _, id in
                 if let id { select(.panel(id)) }
             }
+            // Find in Thread needs the thread's page.
+            .onChange(of: store.finder.asks) {
+                if store.finder.tabId == tabId, splitPanel == nil, currentPage != .agent { select(.agent) }
+            }
             .onChange(of: panels.map(\.id)) { _, ids in
                 if case .panel(let id) = page, !ids.contains(id), store.plugins.layouts[tabId]?.waits(forPanel: id) != true {
                     page = ids.first.map(Page.panel) ?? .agent
@@ -270,10 +274,12 @@ struct PluginWorkspaceView: View {
     }
 
     private func titleButton(fills: Bool) -> some View {
-        Button(action: openSpace) {
+        let waits = activePanel != nil && agentNeedsYou
+        return Button(action: openSpace) {
             HeaderTitle(
                 title: activePanel?.title ?? tab?.title ?? "Thread",
-                subtitle: activePanel != nil && agentNeedsYou ? "Agent needs approval" : tab.map(store.place) ?? "",
+                subtitle: waits ? "Agent needs approval" : tab.map(store.place) ?? "",
+                mark: waits ? nil : tab.map { ProjectMark(store: store, project: store.project($0.project), size: HeaderTitle.markSize) },
                 running: session.runningWork,
                 needYou: session.subagents.needYou,
                 fills: fills

@@ -72,6 +72,9 @@ export class LiveState {
     return this.busy || this.canStop || this.items.length > 0 || this.subagents.size > 0 || this.background.length > 0 || this.stopping !== undefined
   }
 
+  /** Whether a turn, a subagent or a background command runs, which ends with the session. */
+  get working(): boolean { return this.busy || this.subagents.running || this.background.length > 0 }
+
   itemIds(): ReadonlySet<string> { return new Set(this.items.map((i) => i.id)) }
 
   mergeItems(persisted: readonly ThreadItem[]): ThreadItem[] {

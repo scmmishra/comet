@@ -4,19 +4,14 @@ import SwiftUI
 struct ScriptRow: View {
     let entry: CommandEntry
     var canSend: Bool = true
+    // Nil with a core that cannot say what a command printed.
+    var onOutput: ((TerminalReference) -> Void)?
     let onRun: () -> Void
     let onStop: () -> Void
 
     var body: some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(entry.name)
-                    .cometFont(16)
-                    .foregroundStyle(CometTheme.fg)
-                status
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            output
             Button(action: running ? onStop : onRun) {
                 Image(systemName: running ? "stop.fill" : "play.fill")
                     .font(.system(size: running ? 12 : 13, weight: .semibold))
@@ -39,6 +34,43 @@ struct ScriptRow: View {
 
     private var running: Bool { entry.run == .running }
 
+    // A group's row asks which of its commands to show.
+    @ViewBuilder private var output: some View {
+        if let onOutput, let first = entry.outputs.first {
+            if entry.outputs.count == 1 {
+                Button { onOutput(first) } label: { words }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .accessibilityHint("Shows the output")
+            } else {
+                Menu {
+                    Section("Output") {
+                        ForEach(entry.outputs) { output in
+                            Button(output.title) { onOutput(output) }
+                        }
+                    }
+                } label: { words }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Chooses a command to show its output")
+            }
+        } else {
+            words
+        }
+    }
+
+    private var words: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(entry.name)
+                .cometFont(16)
+                .foregroundStyle(CometTheme.fg)
+            status
+                .lineLimit(1)
+        }
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
     @ViewBuilder private var status: some View {
         switch entry.run {
         case .running:
@@ -49,7 +81,7 @@ struct ScriptRow: View {
             .cometFont(13)
             .foregroundStyle(CometTheme.accent)
         case .failed(let code):
-            Text("Failed with exit code \(code)")
+            Text("Failed with exit code \(code)\(onOutput == nil || entry.outputs.isEmpty ? "" : " · Show output")")
                 .cometFont(13)
                 .foregroundStyle(CometTheme.red)
         case .idle, .exited:

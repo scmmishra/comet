@@ -1,0 +1,25 @@
+{
+  "why": "A message from before the last handoff went to another agent, so this one cannot go back to it. The agent here cannot rewind, so its own message offers a fork alone.",
+  "features": ["fork"],
+  "status": { "busy": false, "canStop": false },
+  "items": [
+    { "type": "user", "id": "u1", "text": "Start it" },
+    { "type": "text", "id": "a1", "text": "Started.", "done": true },
+    { "type": "result", "id": "r1", "durationMs": 4000, "isError": false },
+    { "type": "handoff", "id": "h1", "from": { "agent": "codex" }, "to": { "agent": "claude" } },
+    { "type": "user", "id": "u2", "text": "Go on" },
+    { "type": "text", "id": "a2", "text": "Done.", "done": true },
+    { "type": "result", "id": "r2", "durationMs": 4000, "isError": false }
+  ],
+  "rows": [
+    { "type": "item", "id": "u1" },
+    { "type": "item", "id": "a1" },
+    { "type": "item", "id": "h1" },
+    { "type": "item", "id": "u2" },
+    { "type": "item", "id": "a2" }
+  ],
+  "steps": [
+    { "offers": { "u2": ["fork"] } },
+    { "do": "fork", "on": "u2", "sends": [{ "type": "thread.fork", "tabId": "t", "messageId": "u2" }] }
+  ]
+}

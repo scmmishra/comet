@@ -1,0 +1,27 @@
+{
+  "why": "The core refuses a rewind while a turn or a delegated task runs, so no message offers it. A fork copies the thread and can go on. `canStop` says so, not `busy`.",
+  "features": ["fork", "rewind"],
+  "status": { "busy": false, "canStop": true },
+  "items": [
+    { "type": "user", "id": "u1", "text": "Run the tests" },
+    { "type": "tool", "id": "c1", "name": "Bash", "summary": "bun test", "kind": "command", "label": "Ran bun test", "result": { "output": "ok", "isError": false } },
+    { "type": "text", "id": "a1", "text": "They pass.", "done": true },
+    { "type": "result", "id": "r1", "durationMs": 4000, "isError": false },
+    { "type": "user", "id": "u2", "text": "Now add one" },
+    { "type": "text", "id": "a2", "text": "Added.", "done": true },
+    { "type": "result", "id": "r2", "durationMs": 4000, "isError": false }
+  ],
+  "rows": [
+    { "type": "item", "id": "u1" },
+    { "type": "fold", "id": "fold:u1", "rows": [{ "type": "item", "id": "c1" }], "durationMs": 4000, "stopped": false },
+    { "type": "item", "id": "a1" },
+    { "type": "item", "id": "u2" },
+    { "type": "item", "id": "a2" }
+  ],
+  "steps": [
+    { "offers": { "u1": ["fork"], "u2": ["fork"] } },
+    { "do": "fork", "on": "u2", "sends": [{ "type": "thread.fork", "tabId": "t", "messageId": "u2" }] },
+    { "gets": { "kind": "status", "busy": false, "canStop": false } },
+    { "offers": { "u1": ["fork", "rewind"], "u2": ["fork", "rewind"] } }
+  ]
+}

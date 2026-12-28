@@ -1,4 +1,5 @@
 import { expect, jest, test } from "bun:test"
+import type { DriverThreads } from "../../engine/driver"
 import { RpcError } from "../../platform/json-rpc"
 import { fakeAppServer } from "./test-app-server"
 import { AppServer } from "./server"
@@ -56,6 +57,35 @@ test("rebuilds a thread from Codex's turns, with the ids Comet gave its messages
     { type: "result", id: "result:u4", durationMs: 5000, isError: true },
     { type: "user", id: "comet-5", text: "Still going", at: 1790295404000 },
   ])
+})
+
+test("says when a thread last changed, to the end of the second Codex names, without reading its turns", async () => {
+  const { codex, threads } = setup()
+  codex.answer("thread/read", { thread: { id: THREAD, updatedAt: 1794213133, turns: [] } })
+  expect(await threads.changedAt!(DIR, THREAD)).toEqual({ stamp: "1794213133", at: 1794213133999 })
+  expect(codex.sent("thread/read")).toEqual([{ threadId: THREAD, includeTurns: false }])
+})
+
+test.each([
+  ["when a thread last changed", (threads: DriverThreads) => threads.changedAt!(DIR, THREAD)],
+  ["a thread's turns within a limit", (threads: DriverThreads) => threads.history(DIR, THREAD, 5_000)],
+] as const)("gives up on %s if Codex does not say, and leaves Codex running", async (_, ask) => {
+  const { codex, threads, server } = setup()
+  codex.answer("thread/read", () => new Promise(() => {}))
+  await server.version()
+  jest.useFakeTimers()
+  let failure: Error | undefined
+  try {
+    ask(threads).catch((error: Error) => (failure = error))
+    for (let i = 0; i < 20 && codex.sent("thread/read").length === 0; i++) await Promise.resolve()
+    await Promise.resolve()
+    jest.advanceTimersByTime(5_000)
+    for (let i = 0; i < 20 && !failure; i++) await Promise.resolve()
+    expect(failure?.message).toBe("Codex did not answer thread/read in 5 seconds.")
+    expect(codex.running).toBe(1)
+  } finally {
+    jest.useRealTimers()
+  }
 })
 
 test("lists a project's threads by name, else by first line, newest first", async () => {

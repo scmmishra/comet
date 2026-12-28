@@ -48,7 +48,7 @@ import { SHOW } from "./visuals/show"
 export const CORE_VERSION: string = cargo.package.version
 const MCP_PATH = "/mcp"
 const MAKERS: Record<AgentId, (host: DriverHost) => Driver> = { claude: claudeAgent, codex: codexAgent, antigravity: antigravityAgent }
-const CORRELATED = new Set<CoreMessage["type"]>(["review", "file", "asset", "file.found", "files.found", "worktree.losses", "setups", "error", "fs.entries", "file.checked", "launch.consumed", "subagent.loaded", "devices.state"])
+const CORRELATED = new Set<CoreMessage["type"]>(["review", "file", "asset", "file.found", "files.found", "worktree.losses", "setups", "error", "fs.entries", "file.checked", "launch.consumed", "subagent.loaded", "mcp.server.saved", "devices.state", "terminal.screen"])
 
 const STOP_DELAY_MS = 20
 // Exhaustive classification so every existing and future ClientMessage must choose whether remote devices may invoke it.
@@ -61,7 +61,7 @@ const REMOTE_IGNORE = ["terminal.host", "widths.save"] as const satisfies readon
 const REMOTE_ALLOW = [
   "hello", "cancel", "settings.update", "project.get", "mcp.get", "mcp.toggle",
   "agents.get", "usage.get", "agent.update", "agent.install", "agent.cancel", "thread.resume",
-  "terminal.open", "terminal.resize", "terminal.clear",
+  "terminal.open", "terminal.resize", "terminal.clear", "terminal.read",
   "commands.save", "commands.remove", "commands.run", "commands.stop",
   "review.get", "tab.reopen", "tabs.save", "thread.load", "thread.older", "window.focus",
   "file.find", "file.read", "asset.get", "fs.list", "file.check", "core.status",
@@ -226,7 +226,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   const skillLibrary = skillManager(broadcast, () => agents.forgetCommands())
   const mcpServers = mcpSettings(mcpGateway, broadcast)
   const stopWatching = watchInstalls((reason) => { manager.announce(); void (reason === "config" ? ui.configChanged() : ui.installChanged()).catch(report) })
-  const stopWatchingSettings = watchSettings((plugin) => void ui.settingsChanged(plugin).catch(report))
+  const stopWatchingSettings = watchSettings((plugin) => { manager.announce(); void ui.settingsChanged(plugin).catch(report) })
 
   const readers: { [K in ProjectPart]: (dir: string, reply: (value: ProjectParts[K]) => void, signal?: AbortSignal) => unknown } = {
     space: (dir, reply, signal) => sendSpace(dir, reply, signal),
@@ -293,19 +293,19 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     "plugin.toggle": (m, reply) => manager.toggle(m.name, m.on, m.project, reply),
     "plugin.setting": (m, reply) => manager.setting(m.name, m.key, m.value, reply),
     "skills.get": (_, reply) => skillLibrary.list(reply),
-    "skill.add": (m) => skillLibrary.add(m.source),
-    "skill.link": (m) => skillLibrary.link(m.name, m.source, m.agent),
-    "skill.remove": (m) => skillLibrary.remove(m.names),
-    "skills.update": (m) => skillLibrary.update(m.source),
+    "skill.add": (m, reply) => skillLibrary.add(m.source, reply),
+    "skill.link": (m, reply) => skillLibrary.link(m.name, m.source, m.agent, reply),
+    "skill.remove": (m, reply) => skillLibrary.remove(m.names, reply),
+    "skills.update": (m, reply) => skillLibrary.update(m.source, reply),
     "mcp.servers.get": (_, reply) => mcpServers.list(reply),
     "mcp.server.save": (m, reply) => mcpServers.save(m.previous, m.name, m.form, reply),
-    "mcp.server.remove": (m) => mcpServers.remove(m.name),
-    "mcp.server.enable": (m) => mcpServers.enable(m.name, m.enabled),
+    "mcp.server.remove": (m, reply) => mcpServers.remove(m.name, reply),
+    "mcp.server.enable": (m, reply) => mcpServers.enable(m.name, m.enabled, reply),
     "mcp.server.signIn": (m, reply) => mcpServers.signIn(m.name, m.redirectUri, reply),
     "mcp.server.signInComplete": (m) => mcpServers.completeSignIn(m.name, m.state, m.code, m.error),
-    "mcp.server.signOut": (m) => mcpServers.signOut(m.name),
+    "mcp.server.signOut": (m, reply) => mcpServers.signOut(m.name, reply),
     "mcp.server.cancel": (m) => mcpServers.cancel(m.name),
-    "mcp.server.start": (m) => mcpServers.start(m.name),
+    "mcp.server.start": (m, reply) => mcpServers.start(m.name, reply),
     "devices.get": async (_, reply) => { await remoteBridge.refresh(); reply({ type: "devices.state", state: remoteBridge.state() }) },
     "devices.toggle": (m) => { try { remoteBridge.setEnabled(m.enabled) } finally { updatePower() } },
     "devices.awake": (m) => { remoteBridge.setStayAwakePluggedIn(m.stayAwakePluggedIn); updatePower() },

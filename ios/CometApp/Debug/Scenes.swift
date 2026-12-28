@@ -2,7 +2,8 @@
 import CometKit
 import SwiftUI
 
-// Launch with COMET_SCENE=<name> to open the app in a fixed state with demo data, without a Mac. COMET_SCENE_WORST=1 swaps in long strings.
+// Launch with COMET_SCENE=<name> to open the app in a fixed state with demo data, without a Mac. COMET_SCENE_WORST=1 swaps in long strings,
+// and COMET_SCENE_THEME=dracula draws it in another colour theme.
 enum DebugScene: String, CaseIterable {
     case home
     case homeWorkspace = "home-workspace"
@@ -33,6 +34,22 @@ enum DebugScene: String, CaseIterable {
     case firstRun = "first-run"
     case settings
     case settingsDemo = "settings-demo"
+    case agents
+    case agentClaude = "agent-claude"
+    case agentCodex = "agent-codex"
+    case agentSignedOut = "agent-signed-out"
+    case projects
+    case project
+    case projectIcons = "project-icons"
+    case mcpServers = "mcp-servers"
+    case mcpServer = "mcp-server"
+    case mcpServerFailed = "mcp-server-failed"
+    case mcpForm = "mcp-form"
+    case skills
+    case skillsFailed = "skills-failed"
+    case plugins
+    case plugin
+    case pluginSetup = "plugin-setup"
     case appearance
     case usage
     case thread
@@ -45,6 +62,9 @@ enum DebugScene: String, CaseIterable {
     case threadApproveArmed = "thread-approve-armed"
     case threadQuestion = "thread-question"
     case threadQueued = "thread-queued"
+    case threadBranch = "thread-branch"
+    case threadBranchStop = "thread-branch-stop"
+    case threadNewWorktree = "thread-new-worktree"
     case threadSystem = "thread-system"
     case threadChangesLong = "thread-changes-long"
     case threadScrolled = "thread-scrolled"
@@ -79,10 +99,12 @@ enum DebugScene: String, CaseIterable {
     case threadRewind = "thread-rewind"
     case threadForked = "thread-forked"
     case threadClosedFold = "thread-closed-fold"
+    case threadFind = "thread-find"
     case reviewAtFile = "review-at-file"
     case reviewComment = "review-comment"
     case composerComments = "composer-comments"
     case file
+    case fileFinder = "file-finder"
     case spaceRunning = "space-running"
     case subagent
     case subagentDone = "subagent-done"
@@ -98,6 +120,7 @@ enum DebugScene: String, CaseIterable {
     case modelSheetEfforts = "model-sheet-efforts"
     case newThread = "new-thread"
     case newThreadEmpty = "new-thread-empty"
+    case newThreadWorktree = "new-thread-worktree"
     case newThreadSkills = "new-thread-skills"
     case newThreadSkillHint = "new-thread-skill-hint"
     case newThreadModel = "new-thread-model"
@@ -113,6 +136,11 @@ enum DebugScene: String, CaseIterable {
     case pairFailed = "pair-failed"
     case spaceSheet = "space-sheet"
     case spaceSheetEmpty = "space-sheet-empty"
+    case spaceWorktree = "space-worktree"
+    case spaceTerminals = "space-terminals"
+    case terminal
+    case commandAdd = "command-add"
+    case commandEdit = "command-edit"
     case review
     case reviewLoading = "review-loading"
     case reviewEmpty = "review-empty"
@@ -147,16 +175,17 @@ enum DebugScene: String, CaseIterable {
     case ipadResizePast = "ipad-resize-past"
 
     static let current = ProcessInfo.processInfo.environment["COMET_SCENE"].flatMap(DebugScene.init(rawValue:))
+    static let colorTheme = ProcessInfo.processInfo.environment["COMET_SCENE_THEME"].flatMap(ColorTheme.init(rawValue:))
     private static let worstCase = ProcessInfo.processInfo.environment["COMET_SCENE_WORST"] == "1"
 
     var thread: DemoThread? {
         switch self {
         case .thread, .threadError, .threadMention, .threadMentionEmpty, .threadSkills, .threadSkillPicked, .threadSkillPick, .modelSheet, .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts,
              .spaceSheet, .review, .reviewLoading, .reviewEmpty, .reviewError, .threadImages, .composerImages, .imageViewer, .threadScrollEnd, .threadScrollEndNew, .threadRefreshError,
-             .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys, .threadVisual, .threadRewind, .threadForked, .threadClosedFold, .reviewAtFile, .reviewComment, .composerComments, .file:
+             .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys, .threadVisual, .threadRewind, .threadForked, .threadClosedFold, .threadFind, .reviewAtFile, .reviewComment, .composerComments, .file, .fileFinder, .threadBranch, .spaceWorktree, .spaceTerminals, .terminal, .commandAdd, .commandEdit:
             .conversation
         case .threadRich: .rich
-        case .threadWorking, .threadSendSwipe, .threadSendArmed, .ipadThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSpace, .ipadSpaceSwipe,
+        case .threadWorking, .threadBranchStop, .threadSendSwipe, .threadSendArmed, .ipadThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSpace, .ipadSpaceSwipe,
              .ipadPastThreads, .ipadPastOpened, .ipadResizePast: .working
         case .threadPermission, .threadApproveSlide, .threadApproveArmed: .permission
         case .threadQuestion: .question
@@ -166,7 +195,7 @@ enum DebugScene: String, CaseIterable {
         case .threadCompacting: .compacting
         case .threadCompacted: .compacted
         case .threadLoading, .threadLoadingSlow, .threadLarge, .threadHistoryError, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump: .loading
-        case .threadEmpty: .empty
+        case .threadEmpty, .threadNewWorktree: .empty
         case .threadFolded: .folded
         case .threadFoldOpen: .foldOpen
         case .threadStopped: .stopped
@@ -199,6 +228,12 @@ enum DebugScene: String, CaseIterable {
         self == .file ? FileReference(path: "ios/CometApp/Views/TabsHomeView.swift", line: 12) : nil
     }
 
+    var openTerminal: TerminalReference? {
+        self == .terminal ? DebugScene.shells.first : nil
+    }
+
+    private static let shells = [TerminalReference(id: "command-test", title: "Terminal", isCommand: false), TerminalReference(id: "s2", title: "Terminal 2", isCommand: false)]
+
     var subagent: String? {
         switch self {
         case .subagent: DemoThread.runningSubagent
@@ -216,11 +251,25 @@ enum DebugScene: String, CaseIterable {
     }
 
     private static let imagesItem = "u1"
+    private static let demoProject = "/Users/shivam/scmmishra/desk"
 
     var sheet: ActiveSheet? {
         let tabId = DemoThread.conversation.tabId
         return switch self {
         case .settings, .settingsDemo: .settings()
+        case .agents: .settings(page: .agents)
+        case .agentClaude: .settings(page: .agent(.claude))
+        case .agentCodex: .settings(page: .agent(.codex))
+        case .agentSignedOut: .settings(page: .agent(.antigravity))
+        case .projects: .settings(page: .projects)
+        case .mcpServers, .mcpForm: .settings(page: .mcpServers)
+        case .plugins: .settings(page: .plugins)
+        case .plugin: .settings(page: .plugin("linear"))
+        case .pluginSetup: .settings(page: .plugin("sentry"))
+        case .skills, .skillsFailed: .settings(page: .skills)
+        case .mcpServer: .settings(page: .mcpServer("linear"))
+        case .mcpServerFailed: .settings(page: .mcpServer("postgres"))
+        case .project, .projectIcons: .settings(page: .project(Self.demoProject))
         case .appearance: .settings(page: .appearance)
         case .usage: .settings(page: .usage)
         case .modelSheet, .modelSheetLong, .modelSheetEfforts, .ipadResizeSheet: .model(tabId: tabId)
@@ -229,8 +278,9 @@ enum DebugScene: String, CaseIterable {
         case .newThreadModel: .newThreadModel(agent: .codex)
         case .threadRewind: .rewind(tabId: tabId, messageId: "u1")
         case .folders, .foldersError: .folders
+        case .fileFinder: .files(tabId: tabId)
         case .macSheet, .macSheetDemo: .mac
-        case .spaceSheet, .spaceRunning: .space(tabId: tabId)
+        case .spaceSheet, .spaceRunning, .spaceWorktree, .spaceTerminals, .commandAdd, .commandEdit: .space(tabId: tabId)
         case .spaceSheetEmpty: .space(tabId: "labels")
         case .pairManual, .pairConnecting, .pairConfirm, .pairFailed: .pairing
         default: nil
@@ -239,7 +289,7 @@ enum DebugScene: String, CaseIterable {
 
     var composing: Bool {
         switch self {
-        case .newThread, .newThreadEmpty, .newThreadSkills, .newThreadSkillHint, .newThreadModel, .folders, .foldersError, .ipadNewThread, .ipadResizeNewThread,
+        case .newThread, .newThreadWorktree, .newThreadEmpty, .newThreadSkills, .newThreadSkillHint, .newThreadModel, .folders, .foldersError, .ipadNewThread, .ipadResizeNewThread,
              .ipadNewThreadModel: true
         default: false
         }
@@ -450,6 +500,18 @@ enum DebugScene: String, CaseIterable {
                 "Plugin “linear” failed to load.",
                 "Plugin “linear” failed to load: Cannot find module '@linear/sdk' imported from ~/.comet/plugins/linear/index.tsx"
             ), detail: nil, reqId: nil))
+        case .skillsFailed:
+            store.handleIncoming(.skills([], problem: "Comet manages skills with `npx skills`. Install Node.js, then try again."))
+        case .mcpForm:
+            if let server = store.mcpServer("github") { store.editMcpServer(server) }
+        case .projectIcons:
+            let icons = ["favicon.png", "assets/logo.svg", "ios/icon.png"]
+            store.findIcons(in: Self.demoProject)
+            store.handleIncoming(.projectIcons(project: Self.demoProject, icons: icons))
+            for (path, image) in zip([icons[0], icons[2]], SampleImages.all(worstCase: true).dropFirst(2)) {
+                store.handleIncoming(.asset(key: AssetStore.key(.projectIcon, project: Self.demoProject, path: path), mediaType: image.mediaType, data: image.data, missing: false, reqId: nil))
+            }
+            store.saveProject(Self.demoProject, icon: .set(icons[0]))
         case .threadMention:
             store.drafts[tabId] = ComposerDraft(text: "Fix the swipe in @tabs")
         case .threadMentionEmpty:
@@ -469,12 +531,43 @@ enum DebugScene: String, CaseIterable {
             store.drafts[tabId] = ComposerDraft(text: "/code-review ", picked: ["/code-review"])
         case .threadSendSwipe, .threadSendArmed:
             store.drafts[tabId] = ComposerDraft(text: "Also check light mode")
+        case .threadBranch, .threadBranchStop:
+            let branch = pick("comet/swipe-close", "shivam/fix/run-the-login-tests-on-safari-with-the-new-retry-9f8e7d6c")
+            store.handleIncoming(.threadBranch(tabId: tabId, branch: branch))
+            store.drafts[tabId] = ComposerDraft(text: "Also check light mode")
         case .newThread, .ipadNewThread, .ipadResizeNewThread, .ipadNewThreadModel:
             store.startNewThread()
             store.editNewThread(ComposerDraft(text: pick(
                 "Add image support to the iOS thread",
                 "Add image support to the iOS thread, and make sure the images sent from the desktop show up on the phone too, including pasted screenshots"
             )))
+        case .newThreadWorktree:
+            store.startNewThread()
+            store.setNewThreadWorktree(true)
+            store.editNewThread(ComposerDraft(text: "Add image support to the iOS thread"))
+        case .threadNewWorktree:
+            if let tabId = self.tabId {
+                store.handleIncoming(.worktreeWaitEnded(tabId: tabId, again: true))
+                store.drafts[tabId] = ComposerDraft(text: "Add image support to the iOS thread")
+            }
+        case .spaceWorktree:
+            let main = store.tabs.first { $0.id == tabId }?.project ?? "", folder = pick("swipe-close", "run-the-login-tests-on-safari-with-the-new-retry-9f8e7d6c")
+            Self.receive("""
+            {"type": "project", "project": "\(main)", "part": "space", "value": {"name": "\(folder)", "root": "\(store.macHome)/.comet/worktrees/desk/\(folder)",
+              "branch": "comet/\(folder)", "worktree": {"main": "\(main)"}, "changes": {"files": 2, "additions": 12, "deletions": 3}}}
+            """, on: store)
+        case .commandAdd, .commandEdit:
+            guard let project = store.tabs.first(where: { $0.id == tabId })?.project else { break }
+            if self == .commandEdit, let entry = store.commandEntries(project: project).last {
+                store.editCommands(entry, project: project)
+                store.commandDraft?.addProcess()
+            } else {
+                store.addCommand(project: project)
+            }
+        case .spaceTerminals:
+            if let index = store.tabs.firstIndex(where: { $0.id == tabId }) {
+                store.tabs[index].terminals = Self.shells.map { .object(["id": .string($0.id), "title": .string($0.title)]) }
+            }
         case .newThreadSkills:
             store.startNewThread()
             store.editNewThread(ComposerDraft(text: "/"))
@@ -556,6 +649,9 @@ enum DebugScene: String, CaseIterable {
             }
         case .threadClosedFold:
             store.sessions[tabId]?.open = []
+        case .threadFind:
+            store.finder.open(tabId)
+            store.finder.query = pick("close", "a search with no match in the thread, longer than the bar")
         case .threadRewind:
             store.sessions[tabId]?.background = [BackgroundCommand(id: "b1", label: pick("bun run dev", "bun run dev --filter @comet/website --port 4321 --host 0.0.0.0"), startedAt: 0)]
         case .subagentLoading:
@@ -567,8 +663,8 @@ enum DebugScene: String, CaseIterable {
         case .threadRefreshError:
             store.sessions[tabId]?.history = .stale
             store.sessions[tabId]?.historyError = "Comet could not read this thread from your Mac."
-        case .home, .homeWorkspace, .homeWorkspaceSearch, .homeWorkspaceSearchEmpty, .ipadWorkspace, .ipadWorkspaceSearch, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .usage, .thread, .threadRich, .threadWorking, .threadPermission, .threadApproveSlide, .threadApproveArmed, .threadQuestion,
-             .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadRunning, .threadSelfStarted, .threadForked, .reviewAtFile, .file, .spaceRunning, .subagent, .subagentDone, .subagentWaiting, .subagentWorktree, .subagentDeep, .subagentEarlier, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
+        case .agents, .agentClaude, .agentCodex, .agentSignedOut, .projects, .project, .mcpServers, .mcpServer, .mcpServerFailed, .skills, .plugins, .plugin, .pluginSetup, .home, .homeWorkspace, .homeWorkspaceSearch, .homeWorkspaceSearchEmpty, .ipadWorkspace, .ipadWorkspaceSearch, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .usage, .thread, .threadRich, .threadWorking, .threadPermission, .threadApproveSlide, .threadApproveArmed, .threadQuestion,
+             .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadRunning, .threadSelfStarted, .threadForked, .reviewAtFile, .file, .fileFinder, .terminal, .spaceRunning, .subagent, .subagentDone, .subagentWaiting, .subagentWorktree, .subagentDeep, .subagentEarlier, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
              .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts, .spaceSheet, .spaceSheetEmpty,
              .review, .reviewLoading, .reviewEmpty, .reviewError, .ipadThread, .ipadNoThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSplit, .ipadResize, .ipadResizeSheet,
              .ipadSpace, .ipadSubagent, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadSpaceSwipe, .ipadNoThreadKeys,
@@ -588,6 +684,11 @@ enum DebugScene: String, CaseIterable {
         case .ipadResize, .ipadResizeNewThread, .ipadResizeSheet, .ipadResizePast: [SceneCanvas.landscape, split, SceneCanvas.landscape]
         default: []
         }
+    }
+
+    @MainActor
+    private static func receive(_ json: String, on store: CometStore) {
+        do { store.handleIncoming(try JSONDecoder().decode(IncomingMessage.self, from: Data(json.utf8))) } catch { preconditionFailure("The scene's message does not decode: \(error)") }
     }
 
     // `/compact` just picked, so its argument hint shows after it. The worst case puts it at the end of a wrapped line.

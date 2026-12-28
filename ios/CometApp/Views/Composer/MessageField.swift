@@ -171,7 +171,7 @@ final class ComposerField {
 final class ComposerTextView: UITextView {
     var onPasteImages: ([Data]) -> Void = { _ in }
     var onKey: (ComposerKey, _ composing: Bool, _ selecting: Bool) -> Bool = { _, _, _ in false }
-    private var taken: Set<UIKeyboardHIDUsage> = []
+    private var keys = TakenKeys()
     let hint = UILabel()
     var hintText: String? {
         didSet {
@@ -191,43 +191,21 @@ final class ComposerTextView: UITextView {
         hint.frame = CGRect(x: end.minX, y: end.minY + (end.height - height) / 2, width: width, height: height)
     }
 
-    // Only a hardware keyboard sends presses. The on-screen keyboard's Return arrives as typed text, in the delegate.
+    // The on-screen keyboard's Return arrives as typed text, in the delegate. Shift-Return and the keys with ⌘ go on to
+    // the field and the menus.
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        let rest = presses.filter { press in
-            guard let key = press.key, let composerKey = Self.composerKey(key), onKey(composerKey, markedTextRange != nil, selectedRange.length > 0) else { return true }
-            taken.insert(key.keyCode)
-            return false
-        }
+        let rest = keys.began(presses) { key, _ in onKey(key, markedTextRange != nil, selectedRange.length > 0) }
         if !rest.isEmpty { super.pressesBegan(rest, with: event) }
     }
 
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        let rest = untaken(presses)
+        let rest = keys.ended(presses)
         if !rest.isEmpty { super.pressesEnded(rest, with: event) }
     }
 
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        let rest = untaken(presses)
+        let rest = keys.ended(presses)
         if !rest.isEmpty { super.pressesCancelled(rest, with: event) }
-    }
-
-    private func untaken(_ presses: Set<UIPress>) -> Set<UIPress> {
-        presses.filter { press in
-            guard let code = press.key?.keyCode, taken.remove(code) != nil else { return true }
-            return false
-        }
-    }
-
-    // Shift-Return and the keys with ⌘ go on to the field and the menus.
-    private static func composerKey(_ key: UIKey) -> ComposerKey? {
-        guard key.modifierFlags.subtracting([.alphaShift, .numericPad]).isEmpty else { return nil }
-        switch key.keyCode {
-        case .keyboardReturnOrEnter, .keypadEnter: return .enter
-        case .keyboardUpArrow: return .up
-        case .keyboardDownArrow: return .down
-        case .keyboardEscape: return .escape
-        default: return nil
-        }
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {

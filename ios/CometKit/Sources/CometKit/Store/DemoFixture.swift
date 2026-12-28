@@ -2,6 +2,8 @@ import Foundation
 
 // The demo data behind "Preview with Demo Data". The worst case swaps in long strings to test truncation.
 struct DemoFixture {
+    static let serverId = "demo"
+
     let mac: PairedMac
     let recentProjects: [String]
     let tabs: [TabInfo]
@@ -50,7 +52,7 @@ struct DemoFixture {
             host: "shivams-laptop.tail.ts.net",
             ip: nil,
             port: 7420,
-            serverId: "demo"
+            serverId: Self.serverId
         )
         recentProjects = [desk, chatwoot, clueless]
 
@@ -132,6 +134,10 @@ struct DemoFixture {
                 "claude": AgentDefaults(model: "claude-opus-5-5", effort: "high", permissionMode: .auto),
                 "codex": AgentDefaults(model: "gpt-5-codex", effort: "medium", permissionMode: .default),
                 "antigravity": AgentDefaults(model: "default", effort: nil, permissionMode: .default),
+            ],
+            projects: [
+                desk: ProjectSettings(name: pick("Comet", "Comet, the desktop app and its iOS companion"), color: "purple"),
+                chatwoot: ProjectSettings(color: "blue"),
             ]
         )
         skills = [desk: [.claude: Self.skills(worstCase: worstCase)]]
@@ -202,6 +208,30 @@ struct DemoFixture {
     }
 
     // Every file of the demo's projects, as the file screen shows it.
+    static func terminal(_ id: String) -> TerminalScreen {
+        var screen = TerminalScreen(id: id)
+        (screen.rev, screen.cols, screen.running) = (1, 100, id == "command-test")
+        screen.text = """
+        \u{1b}[0;2m$ mise run check\u{1b}[0m
+        \u{1b}[0;38;5;4m[typecheck]\u{1b}[0m $ tsc -p core && tsc -p protocol
+        \u{1b}[0;38;5;5m[test]\u{1b}[0m $ bun test core protocol
+
+        core/src/engine/terminal/vt.test.ts:
+        \u{1b}[0;38;5;2m✓\u{1b}[0m answers where the cursor is and what the terminal is \u{1b}[0;2m[0.34ms]\u{1b}[0m
+        \u{1b}[0;38;5;1m✗\u{1b}[0m \u{1b}[0;1mlines hold spaces where the screen is blank\u{1b}[0m \u{1b}[0;2m[0.07ms]\u{1b}[0m
+
+        \u{1b}[0;38;5;1merror\u{1b}[0m: expect(received).toBe(expected)
+
+        \u{1b}[0;2mExpected:\u{1b}[0m \u{1b}[0;38;5;2m"a   b"\u{1b}[0m
+        \u{1b}[0;2mReceived:\u{1b}[0m \u{1b}[0;38;5;1m"a[3Cb"\u{1b}[0m
+              at \u{1b}[0;4;38;5;6m/Users/shivam/scmmishra/desk/core/src/engine/terminal/vt.test.ts:108:47\u{1b}[0m
+
+        \u{1b}[0;7m FAIL \u{1b}[0m \u{1b}[0;48;5;3m 1 of 13 \u{1b}[0m \u{1b}[0;38;2;232;110;60mRan 13 tests across 2 files.\u{1b}[0m [965.00ms]
+        \u{1b}[0;2m[Process exited with code 101]\u{1b}[0m
+        """
+        return screen
+    }
+
     static func file(_ path: String) -> FileContent {
         .text("""
         // \(path)

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { applyOps, PARTIAL_LAYOUTS, PROTOCOL_FEATURES, REQUEST_DONE, type CoreMessage, type TabInfo, type UiNode } from "@comet/protocol"
 import type { ReferenceWireClient } from "./client"
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { startWireWorld, type WireTestWorld } from "./harness"
 
@@ -205,4 +205,22 @@ test("a broken plugins.json answers the plugin list with what is wrong, and stay
   writeFileSync(file, '{ "everywhere": ["demo"] }')
   const last = await c.waitFor(() => c.received.findLast((m) => m.type === "plugins" && !m.problem), 5000, "the list once the user fixed the file")
   expect(last).toMatchObject({ plugins: [{ name: "demo", everywhere: true }] })
+}, 30_000)
+
+test("a plugin setting changed outside the app sends every client the new value", async () => {
+  world = await startWireWorld()
+  cpSync(COUNTER_PLUGIN, join(world.cometHome, "plugins", "counter"), { recursive: true })
+  await world.restart()
+  const [c, other] = [await world.connect(), await world.connect()]
+  const label = (client: typeof c) => client.received.findLast((m) => m.type === "plugins")?.plugins.find((plugin) => plugin.name === "counter")?.values.label
+  c.send({ type: "plugins.get" })
+  await c.waitFor(() => c.received.some((m) => m.type === "plugins"), 5000, "the plugin list")
+
+  // `comet plugin set` runs in its own process and renames a finished file into place.
+  const file = join(world.cometHome, "plugin-settings", "counter.json")
+  for (const value of ["Ada", "Bo"]) {
+    writeFileSync(`${file}.1.tmp`, JSON.stringify({ label: value }))
+    renameSync(`${file}.1.tmp`, file)
+    for (const client of [c, other]) await client.waitFor(() => label(client) === value, 5000, `the value ${value}`)
+  }
 }, 30_000)

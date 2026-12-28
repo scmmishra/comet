@@ -87,6 +87,48 @@ test("a client that cannot read snapshots gets bytes that draw the screen in use
   expect(vt.snapshot().byteLength).toBe(0)
 })
 
+const lines = (output: string, { cols = 20, rows = 3, take = 100 } = {}) => {
+  const { vt } = screen(cols, rows)
+  vt.write(encoder.encode(output))
+  const text = vt.lines(take)
+  vt.dispose()
+  return text
+}
+
+test("lines are the rows as text, with each style whole and no named colour turned into a fixed one", () => {
+  expect(lines("one\r\n\r\ntwo\r\nthree\r\n")).toBe("one\n\ntwo\nthree")
+  expect(lines("")).toBe("")
+  expect(lines("a\x1b[1;31mred\x1b[0m b\x1b[92;48;5;200mx\x1b[0;38;2;1;2;3my\x1b[0m")).toBe("a\x1b[0;1;38;5;1mred\x1b[0m b\x1b[0;38;5;10;48;5;200mx\x1b[0;38;2;1;2;3my\x1b[0m")
+  expect(lines("\x1b[2;3;4:3;7;9mall\x1b[0m")).toBe("\x1b[0;2;3;7;9;4:3mall\x1b[0m")
+  expect(lines("abcdefgh", { cols: 5 }), "a wrapped line is a line for each row").toBe("abcde\nfgh")
+  expect(lines("日本\x1b[8Gx")).toBe("日本   x")
+})
+
+test("lines hold spaces where the screen is blank, without the style beside them, and a background where it was erased with one", () => {
+  expect(lines("\x1b[4;41ma\x1b[5Gb\x1b[0m")).toBe("\x1b[0;4;48;5;1ma\x1b[0m   \x1b[0;4;48;5;1mb\x1b[0m")
+  expect(lines("\x1b[44mhi\x1b[K\x1b[0m\r\nnext", { cols: 6 })).toBe("\x1b[0;48;5;4mhi    \x1b[0m\nnext")
+})
+
+test("lines leave out links, titles, modes and where the cursor is", () => {
+  expect(lines("\x1b]2;title\x07\x1b[?2004h\x1b[?25l\x1b[2;3r\x1b[H\x1b]8;id=1;https://comet.test/m\x1b\\link\x1b]8;;\x1b\\ after\x1b[1;1H")).toBe("link after")
+})
+
+test("the last lines keep a style that started above the cut, and no line leaves its style to the next", () => {
+  const styled = "\x1b[32m" + Array.from({ length: 9 }, (_, i) => `line ${i}`).join("\r\n")
+  expect(lines(styled, { take: 3 })).toBe([6, 7, 8].map((i) => `\x1b[0;38;5;2mline ${i}\x1b[0m`).join("\n"))
+  expect(lines(styled, { take: 9 }).split("\n")).toHaveLength(9)
+})
+
+test("lines show the screen in use, and a disposed screen has none", () => {
+  const { vt } = screen()
+  vt.write(encoder.encode("shell\x1b[?1049h\x1b[Heditor"))
+  expect(vt.lines(100)).toBe("editor")
+  vt.write(encoder.encode("\x1b[?1049l"))
+  expect(vt.lines(100)).toBe("shell")
+  vt.dispose()
+  expect(vt.lines(100)).toBe("")
+})
+
 test("readHost parses valid hosts and refuses invalid shapes", () => {
   const parsed = readHost({ colors: { foreground: "#EEEEEE", background: "#102030", palette: Array(16).fill("#000000") }, cell: { width: 14, height: 30 }, dark: true })
   expect([...parsed.rgb.slice(0, 6)]).toEqual([0xee, 0xee, 0xee, 0x10, 0x20, 0x30])

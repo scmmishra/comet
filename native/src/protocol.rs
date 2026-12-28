@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 pub const PROTOCOL_VERSION: u32 = 2;
 // A core kept across an update may still speak version 1. It never says which subagents leave a thread's list, so the list only grows until that core is replaced.
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
-pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE, PROJECT_MODELS, FORK_SUBAGENT, PARTIAL_LAYOUTS, DELETE_RETITLES, "plan-mode"];
+pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE, PROJECT_MODELS, FORK_SUBAGENT, PARTIAL_LAYOUTS, DELETE_RETITLES, "plan-mode", "terminal-read", "settings-replies"];
 // The core answers a request with a `reqId` that has no reply of its own with `done`. An older core says nothing then.
 pub const REQUEST_DONE: &str = "request-done";
 // The core takes one field of a project's settings. An older core would clear the others.
@@ -849,6 +849,8 @@ pub enum ThreadItem {
         at: Option<f64>,
         #[serde(default)]
         interrupted: bool,
+        /// None if the core cannot say, as on a reply an older core saved.
+        interrupted_reason: Option<String>,
     },
     Thinking { id: String, text: Option<String>, kind: StepKind, label: String },
     Tool {
@@ -936,15 +938,25 @@ impl ThreadItem {
 #[serde(tag = "type", rename_all = "lowercase", rename_all_fields = "camelCase")]
 pub enum ThreadRow {
     Item { id: String },
-    Group { id: String, steps: Vec<String>, live: bool, summary: String },
+    Group {
+        id: String,
+        steps: Vec<String>,
+        live: bool,
+        summary: String,
+        /// None from an older core.
+        kind: Option<StepKind>,
+    },
     Fold { id: String, rows: Vec<ThreadRow>, duration_ms: Option<f64>, stopped: bool },
     Working { id: String, since: Option<f64> },
 }
 
 impl ThreadRow {
-    pub fn id(&self) -> &str {
+    /// What the thread's list knows a row by. A group goes by its first step, not its id, so a live group that closes
+    /// as its one step stays the same row. A new key would fade the old row out and slide the new one in under it.
+    pub fn key(&self) -> &str {
         match self {
-            ThreadRow::Item { id } | ThreadRow::Group { id, .. } | ThreadRow::Fold { id, .. } | ThreadRow::Working { id, .. } => id,
+            ThreadRow::Group { id, steps, .. } => steps.first().unwrap_or(id),
+            ThreadRow::Item { id } | ThreadRow::Fold { id, .. } | ThreadRow::Working { id, .. } => id,
         }
     }
 }
@@ -1873,7 +1885,8 @@ mod tests {
 
     #[test]
     fn decodes_every_core_fixture() {
-        for (value, message) in fixtures("CORE_MESSAGES").iter().zip(core_messages()) {
+        // Only the iOS app reads a terminal without opening it.
+        for (value, message) in fixtures("CORE_MESSAGES").iter().zip(core_messages()).filter(|(value, _)| value["type"] != "terminal.screen") {
             assert!(!matches!(message, CoreMessage::Other), "a fixture decodes as a message the app reads: {value}");
         }
     }
@@ -2091,8 +2104,8 @@ mod tests {
             ClientMessage::DevicesRemove { id: "dev-1".into() },
         ];
         let encoded: Vec<Value> = ours.iter().map(|m| serde_json::to_value(m).unwrap()).collect();
-        // Only the iOS app tells the core which plugin views it shows.
-        let sent: Vec<Value> = fixtures("CLIENT_MESSAGES").into_iter().filter(|m| m["type"] != "layout.visible").collect();
+        // Only the iOS app tells the core which plugin views it shows, and reads a terminal without opening it.
+        let sent: Vec<Value> = fixtures("CLIENT_MESSAGES").into_iter().filter(|m| m["type"] != "layout.visible" && m["type"] != "terminal.read").collect();
         assert_eq!(encoded, sent);
     }
 
@@ -2200,13 +2213,14 @@ mod tests {
         let items = history.expect("a history fixture");
         assert!(matches!(&items[0], ThreadItem::User { steered: true, waiting: false, .. }));
         assert!(items.iter().any(|i| matches!(i, ThreadItem::User { steered: true, waiting: true, .. })));
+        assert!(items.iter().any(|i| matches!(i, ThreadItem::Text { interrupted: true, interrupted_reason: Some(why), .. } if why == "steered")));
         assert!(items.iter().any(|i| matches!(i, ThreadItem::Tool { kind: StepKind::Command, result: Some(_), .. })));
         assert!(items.iter().any(|i| matches!(i, ThreadItem::Tool { result: Some(r), .. } if r.is_error && r.stopped)));
         let rows = messages.iter().find_map(|m| match m {
             CoreMessage::SessionRows { rows, .. } => Some(rows),
             _ => None,
         });
-        assert!(matches!(&rows.expect("a rows fixture")[1], ThreadRow::Fold { rows, duration_ms: Some(_), .. } if matches!(&rows[0], ThreadRow::Group { .. })));
+        assert!(matches!(&rows.expect("a rows fixture")[1], ThreadRow::Fold { rows, duration_ms: Some(_), .. } if matches!(&rows[0], ThreadRow::Group { kind: Some(StepKind::Other), .. })));
         for m in &messages {
             if let CoreMessage::SessionEvent { event, .. } = m {
                 assert!(!matches!(event, ThreadEvent::Other), "an event the app reads: {event:?}");

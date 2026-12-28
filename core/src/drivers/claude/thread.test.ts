@@ -417,7 +417,7 @@ test("finishes the reply a steer cut short, with the text it had streamed", () =
   stream({ type: "content_block_start", content_block: { type: "text" } })
   stream({ type: "content_block_delta", delta: { type: "text_delta", text: "Hal" } })
   stream({ type: "content_block_delta", delta: { type: "text_delta", text: "f" } })
-  expect(mapper.interruptedReply(9)).toEqual({ type: "text", id: "s1", text: "Half", done: true, interrupted: true, at: 9 })
+  expect(mapper.interruptedReply(9)).toEqual({ type: "text", id: "s1", text: "Half", done: true, interrupted: true, interruptedReason: "steered", at: 9 })
   expect(mapper.interruptedReply(10)).toBeUndefined()
 
   stream({ type: "content_block_start", content_block: { type: "text" } })
@@ -432,7 +432,7 @@ test("finishes a full reply a steer cut short at its own time, unless a fallback
   assistant("a1", "Sure")
   assistant("a2", "Here it is")
   fallback(["a1"])
-  expect(mapper.interruptedReply(9)).toEqual({ type: "text", id: "a2:0", text: "Here it is", done: true, interrupted: true, at: 5 })
+  expect(mapper.interruptedReply(9)).toEqual({ type: "text", id: "a2:0", text: "Here it is", done: true, interrupted: true, interruptedReason: "steered", at: 5 })
 
   assistant("a3", "Sure")
   fallback(["a3"])
@@ -660,7 +660,7 @@ test("settleOpen finishes open tools, active compaction, and streaming reply and
   expect(settled).toEqual([
     { type: "tool", id: "t1", name: "Bash", summary: "sleep 9", kind: "command", label: "Stopped sleep", result: { output: "The tool call did not finish.", isError: true, stopped: true } },
     { type: "compaction", id: "compaction:c1", status: "stopped" },
-    { type: "text", id: "s1", text: "Partial", done: true, interrupted: true, at: 1234 },
+    { type: "text", id: "s1", text: "Partial", done: true, interrupted: true, interruptedReason: "stopped", at: 1234 },
   ])
   expect((mapper as unknown as { settleOpen: (end: "failed" | "stopped", at?: number) => unknown[] }).settleOpen("failed", 1235)).toEqual([])
 

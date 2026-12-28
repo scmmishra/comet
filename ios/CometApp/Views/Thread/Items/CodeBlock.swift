@@ -9,7 +9,7 @@ struct CodeBlock: View {
             CodeBlockHeader(label: language ?? "", copying: code)
         } content: {
             OverflowFade {
-                Text(CodeText.block(code, language: language))
+                FindableText(CodeText.block(code, language: language))
                     .cometFont(ThreadMetrics.codeSize, design: .monospaced)
                     .lineSpacing(7.5)
                     .foregroundStyle(CometTheme.fg)

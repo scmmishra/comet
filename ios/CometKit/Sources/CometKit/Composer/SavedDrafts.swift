@@ -23,20 +23,26 @@ public struct SavedDraft: Codable, Sendable, Equatable {
 public struct SavedNewThread: Codable, Sendable, Equatable {
     public let project: String?
     public let message: SavedDraft
+    // An older app saved none.
+    public let newWorktree: Bool?
 
-    public init(project: String?, message: SavedDraft) {
+    public init(project: String?, message: SavedDraft, newWorktree: Bool = false) {
         self.project = project
         self.message = message
+        self.newWorktree = newWorktree
     }
 }
 
 public struct SavedDrafts: Codable, Sendable, Equatable {
     public var threads: [String: SavedDraft]
     public var newThread: SavedNewThread?
+    // The tabs whose next message starts their thread in a new worktree. An older app saved none.
+    public var newWorktrees: Set<String>?
 
-    public init(threads: [String: SavedDraft] = [:], newThread: SavedNewThread? = nil) {
+    public init(threads: [String: SavedDraft] = [:], newThread: SavedNewThread? = nil, newWorktrees: Set<String> = []) {
         self.threads = threads
         self.newThread = newThread
+        self.newWorktrees = newWorktrees.isEmpty ? nil : newWorktrees
     }
 }
 

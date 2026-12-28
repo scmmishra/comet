@@ -18,6 +18,7 @@ struct ThreadHeader: View {
 
     let title: String
     let subtitle: String
+    let mark: ProjectMark?
     let running: Int
     let needYou: String?
     let attention: Attention?
@@ -106,7 +107,7 @@ struct ThreadHeader: View {
 
     private func titleButton(fills: Bool) -> some View {
         Button(action: onDetails) {
-            HeaderTitle(title: title, subtitle: subtitle, running: running, needYou: needYou, fills: fills)
+            HeaderTitle(title: title, subtitle: subtitle, mark: mark, running: running, needYou: needYou, fills: fills)
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)

@@ -21,7 +21,7 @@ struct StepHead: View {
                 }
             }
             .cometWidth(16, scalingWith: 13)
-            Text(label)
+            FindableText(AttributedString(label))
                 .cometFont(ThreadMetrics.stepSize)
                 .foregroundStyle(failed ? CometTheme.red : CometTheme.fg2)
                 .lineLimit(1)

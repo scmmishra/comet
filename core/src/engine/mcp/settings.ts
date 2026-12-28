@@ -51,9 +51,11 @@ export function mcpSettings(gateway: McpGateway, broadcast: Send, options: McpSe
     const entry = loadMcpConfig().mcpServers?.[name]
     if (entry && entry.enabled !== false && isHttpServer(entry)) { await gateway.start(name, entry); await publish() }
   }
-  const run = async (failure: string, change: () => Promise<void> | void) => {
-    try { await change() } catch (error) { broadcast({ type: "error", message: failure, detail: errorMessage(error) }) }
+  const run = async (failure: string, change: () => Promise<void> | void, reply: Send): Promise<boolean> => {
+    let done = true
+    try { await change() } catch (error) { done = false; reply({ type: "error", message: failure, detail: errorMessage(error) }) }
     await publish()
+    return done
   }
   // Removing a server or changing its URL forgets its sign-in, unless another server uses the same URL.
   const forgetSignIn = async (entry: McpServerEntry | undefined, except: string) => {
@@ -79,13 +81,13 @@ export function mcpSettings(gateway: McpGateway, broadcast: Send, options: McpSe
       await publish()
       await check(name)
     },
-    remove: (name: string) => run(`Comet could not remove ${name}`, async () => {
+    remove: (name: string, reply: Send) => run(`Comet could not remove ${name}`, async () => {
       const entry = userServer(name)
       cancel(name); removeUserMcpServer(name); gateway.forget(name); await forgetSignIn(entry, name)
-    }),
-    enable: async (name: string, enabled: boolean) => {
-      await run(`Comet could not turn ${name} ${enabled ? "on" : "off"}`, () => { enableUserMcpServer(name, enabled); if (!enabled) gateway.forget(name) })
-      if (enabled) await check(name)
+    }, reply),
+    enable: async (name: string, enabled: boolean, reply: Send) => {
+      const done = await run(`Comet could not turn ${name} ${enabled ? "on" : "off"}`, () => { enableUserMcpServer(name, enabled); if (!enabled) gateway.forget(name) }, reply)
+      if (done && enabled) await check(name)
     },
     signIn: async (name: string, redirectUri?: string, owner?: Send) => {
       if (waiting.has(name)) return
@@ -109,15 +111,15 @@ export function mcpSettings(gateway: McpGateway, broadcast: Send, options: McpSe
       if (wait?.code) takeAnswer(wait.code, wait.state, { state, code, error })
     },
     cancel: async (name: string) => { cancel(name); await publish() },
-    signOut: async (name: string) => {
-      await run(`Comet could not sign out of ${name}`, async () => {
+    signOut: async (name: string, reply: Send) => {
+      const done = await run(`Comet could not sign out of ${name}`, async () => {
         const entry = userServer(name)
         if (!isHttpServer(entry)) return
         cancel(name); await signOut(entry.url, gateway.credentials, options.fetch); gateway.forget(name)
-      })
-      await check(name)
+      }, reply)
+      if (done) await check(name)
     },
-    start: (name: string) => run(`Comet could not start ${name}`, async () => { const started = gateway.start(name, userServer(name)); await publish(); await started }),
+    start: (name: string, reply: Send) => run(`Comet could not start ${name}`, async () => { const started = gateway.start(name, userServer(name)); await publish(); await started }, reply),
     forgetClient: (client: Send) => {
       let dropped = false
       for (const [name, wait] of [...waiting.entries()]) {

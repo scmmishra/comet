@@ -44,7 +44,7 @@ interface Live {
 /** `newsId` is set on news of a task, so it goes back to the queue under its own id. */
 interface Sent extends Receipted { readonly newsId?: string | undefined }
 interface Message { readonly text: string; readonly images?: readonly ImageAttachment[]; readonly id?: string; readonly newWorktree?: boolean; readonly clientId?: string }
-interface Starting extends Message { newWorktree?: boolean; settled?: "removed" | "returned"; readonly pause?: true }
+interface Starting extends Message { newWorktree?: boolean; settled?: "removed" | "returned"; readonly pause?: true; catchingUp?: boolean }
 class Unsent extends Error { constructor(override readonly cause: unknown, readonly settled?: "waits" | Starting["settled"]) { super(errorMessage(cause)) } }
 export interface SessionHooks {
   readonly broadcast: Send; readonly agents: Pick<Agents, "get" | "all"> & { readonly store?: LoopStore }
@@ -67,6 +67,8 @@ export class Sessions {
   private readonly sessions = new Map<string, Live>()
   // By tab id.
   private readonly starting = new Map<string, Starting>()
+  // By the id of the thread checked. `free` settles once a message need not wait for the rest.
+  private readonly catchingUp = new Map<string, { readonly done: Promise<void>; readonly free: Promise<void> }>()
   private readonly coalescer: DeltaCoalescer
   private lastActiveTurns = 0
 
@@ -93,7 +95,7 @@ export class Sessions {
     "question.answer": ({ tabId, requestId, answers }) => { const l = this.liveOf(tabId); if (l && !l.handoffs.answerQuestion(requestId, answers)) l.session.answerQuestion(requestId, answers) },
   }
 
-  constructor(private readonly store: Store, private readonly turns: Turns, private readonly transcripts: Transcripts, private readonly hooks: SessionHooks) {
+  constructor(private readonly store: Store, private readonly turns: Turns, private readonly transcripts: Transcripts, private readonly hooks: SessionHooks & { readonly reload: (tabId: string) => Promise<void> }) {
     this.coalescer = new DeltaCoalescer((tabId, event) => this.hooks.broadcast({ type: "session.event", tabId, event }), 12, (tabId) => this.store.frontTab()?.id === tabId)
   }
 
@@ -129,6 +131,38 @@ export class Sessions {
     const events = l ? l.liveState.catchUpEvents(l.handoffs.pending(), includeRequests) : threadId ? this.savedList(threadId).catchUpEvents() : []
     for (const event of events) send({ type: "session.event", tabId, event })
     if (l?.move) send({ type: "tab.moving", tabId, project: l.move })
+  }
+  /** The thread whose agent has the tab's turns. A thread that waits for its next agent has none of its own yet. */
+  private nativeRow(tabId: string) { const row = this.store.threadRow(tabId); return row?.handoff && !publicSessionId(row) ? this.transcripts.resolveHandoffSource(row.handoff.from) : row }
+  private atRest(threadId: string) {
+    const live = this.sessions.get(threadId)
+    if (live ? live.session.busy || live.move || live.liveState.working || !live.handoffs.idle() : this.hooks.delegations.running(threadId)) return false
+    // A message that waits for the check itself has started nothing yet.
+    return this.store.tabsShowing(threadId).every(({ id }) => { const starting = this.starting.get(id); return !starting || starting.catchingUp })
+  }
+  /** Takes in the turns the agent's own CLI added to the tab's thread. An open session does not know of them, so it ends, and the next one reads them from disk. */
+  catchUpWithAgent(tabId: string): Promise<void> { const row = this.nativeRow(tabId); return row ? this.catchUpThread(row) : Promise.resolve() }
+  catchUpThread(row: MirroredThreadMeta): Promise<void> { return this.checkThread(row, true).done }
+  /** The same before a message goes out. It waits once for each state of the agent's record, so a check that keeps running out of time cannot hold up every message. */
+  private async catchUpToSend(tabId: string) {
+    const row = this.nativeRow(tabId)
+    if (!row) return
+    const { done, free } = this.checkThread(row, false)
+    await Promise.race([done, free])
+    this.transcripts.waited(row.id)
+  }
+  private checkThread(row: MirroredThreadMeta, triesAgain: boolean) {
+    const running = this.catchingUp.get(row.id)
+    if (running) return running
+    const { promise: free, resolve } = Promise.withResolvers<void>()
+    const done = this.transcripts.catchUp(row, () => this.atRest(row.id), () => { resolve(); return triesAgain }).then(async (added) => {
+      if (!added) return
+      if (this.atRest(row.id)) this.end(this.sessions.get(row.id))
+      await Promise.all(this.store.saved.tabs.flatMap(({ id }) => (this.nativeRow(id)?.id === row.id ? [this.hooks.reload(id)] : [])))
+    }).finally(() => this.catchingUp.delete(row.id))
+    const check = { done, free }
+    this.catchingUp.set(row.id, check)
+    return check
   }
   // Tells when a task starts or ends between turns. A turn's own status carries the rest. A session that closes in a
   // turn may no longer be busy, and must not read as a turn that ended.
@@ -272,6 +306,7 @@ export class Sessions {
         starting.newWorktree = false
       }
       if (current()) await this.turns.begin(tabId)
+      if (current()) { starting.catchingUp = true; await this.catchUpToSend(tabId); starting.catchingUp = false }
       const inContext = current() ? await this.withContext(tabId, starting.text) : starting.text
       if (!current()) throw THREAD_GONE
       const { id, text, images = [], clientId } = starting
@@ -397,7 +432,7 @@ export class Sessions {
     const merged = this.mergeLiveItems(tabId, items), running = this.liveOf(tabId)?.session.busy ?? false, working = this.working(tabId)
     this.hooks.broadcast(this.transcripts.message(tabId, running && merged.at(-1)?.type === "result" ? merged.slice(0, -1) : merged))
     this.catchUp(tabId, this.hooks.broadcast)
-    this.transcripts.fillContext(tabId)
+    this.transcripts.fillContext(tabId); void this.catchUpWithAgent(tabId)
     if (!running) this.sendNextQueued(tabId)
     if (!working && !this.store.thread(tabId).sessionId && prompt) await this.send(tabId, { text: prompt }).catch((e) => { if (!(e instanceof Unsent && e.cause === THREAD_GONE)) throw e })
   }
@@ -508,7 +543,7 @@ export class Sessions {
       // An agent may go on from a stopped turn with a message it did not read, with a result between the two and no idle status.
       if (ended || (event.kind === "item" && event.item.type === "result")) handoffs.stopOver()
       if (ended) {
-        receipts.settle()
+        receipts.settle(); void this.transcripts.sawOwnTurn(threadId)
         if (pluginKey) this.hooks.turnEnded(this.store.primaryTab(threadId)?.id ?? session.lastTab, pluginKey, ended.outcome)
         if (this.store.frontTab()?.project === project) { this.store.clearSpaceStale(project); this.hooks.stale(project, "space") } else this.store.markSpaceStale(project)
       }

@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { HISTORY_ON_REQUEST, PLAN_MODE, PROJECT_MERGE, PROTOCOL_FEATURES, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
+import { existsSync } from "node:fs"
+import { join } from "node:path"
 import { startWireWorld, type WireTestWorld } from "./harness"
 
 let world: WireTestWorld | undefined
@@ -35,6 +37,25 @@ describe("wire: several clients on one core", () => {
     }
     await b.request({ type: "settings.update", change: { project: { dir, merge: { name: null } } } })
     await watching.waitFor(() => Bun.deepEquals(watching.settings?.projects[dir], { color: "red", icon: "README.md" }), 5000, "the name cleared")
+  }, 30_000)
+
+  test("a worktree whose removal outlives the client that asked closes its tab everywhere", async () => {
+    world = await startWireWorld()
+    const side = join(world.repoDir, "..", "side"), main = tab({ id: "t1", project: world.repoDir }), made = tab({ id: "t2", project: side })
+    world.git("worktree", "add", "-q", "-b", "side", side)
+    const [phone, mac] = [await world.connect(), await world.connect()]
+    phone.send({ type: "tabs.save", tabs: [main, made], active: "t2" })
+    await mac.waitFor(() => mac.activeTabId === "t2", 5000, "the tab in the worktree")
+    phone.send({ type: "worktree.remove", tabId: "t2", reqId: "r1" })
+    phone.close()
+    await mac.waitFor(() => mac.tabs.length === 1, 8000, "the tab closed")
+    expect(existsSync(side)).toBe(false)
+    expect([mac.tabs, mac.activeTabId]).toEqual([[main], "t1"])
+    expect(mac.received.some((m) => m.type === "worktree.removed")).toBe(false)
+    const back = await world.connect()
+    await back.waitFor(() => back.tabs.length > 0, 5000, "the tabs")
+    expect(back.tabs).toEqual([main])
+    expect(mac.errors).toEqual([])
   }, 30_000)
 
   test("both clients get the agents, mirror the tabs, and share one permission prompt", async () => {

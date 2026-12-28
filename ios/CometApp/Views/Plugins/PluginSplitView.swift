@@ -25,14 +25,20 @@ struct PluginSplitView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if maximized {
-            panelPane(showLeading: true)
-        } else {
-            HStack(spacing: 0) {
-                agentPane
-                CometTheme.separator.frame(width: 0.5).ignoresSafeArea()
-                panelPane(showLeading: false)
+        Group {
+            if maximized {
+                panelPane(showLeading: true)
+            } else {
+                HStack(spacing: 0) {
+                    agentPane
+                    CometTheme.separator.frame(width: 0.5).ignoresSafeArea()
+                    panelPane(showLeading: false)
+                }
             }
+        }
+        // Find in Thread needs the thread beside the panel.
+        .onChange(of: store.finder.asks) {
+            if maximized, store.finder.tabId == tabId { toggleMaximize() }
         }
     }
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { encodePtyInput, PROTOCOL_FEATURES, TERMINAL_ANSWERS, TERMINAL_SNAPSHOT, type CommandInfo, type CoreMessage, type TabInfo, type TerminalHost } from "@comet/protocol"
+import { encodePtyInput, PROTOCOL_FEATURES, TERMINAL_ANSWERS, TERMINAL_SNAPSHOT, type CommandInfo, type CoreMessage, TERMINAL_READ, type TabInfo, type TerminalHost } from "@comet/protocol"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { startWireWorld, type WireTestWorld } from "./harness"
@@ -211,5 +211,46 @@ describe("wire: a client opens a terminal from the core's screen", () => {
     expect(shown(narrow)).toContain(`\n${"w".repeat(40)}\n${"w".repeat(30)}\nwide-42`)
     type(narrow, "stty size\r")
     await narrow.waitFor(() => shown(narrow).includes("\r\n12 40\r\n"), 8000, "the program's size")
+  }, 60_000)
+})
+
+describe("wire: a client reads a terminal it never opened", () => {
+  type Screen = Extract<CoreMessage, { type: "terminal.screen" }>
+  const read = (c: Client, id: string, rev?: number) => c.request<Screen>({ type: "terminal.read", id, ...(rev === undefined ? {} : { rev }) })
+
+  test("a command's output comes as lines, though no tab shows its terminal, and an unchanged one comes without them", async () => {
+    const runner = await connect(), reader = await connect()
+    expect(reader.welcome?.ok && reader.welcome.features).toContain(TERMINAL_READ)
+    runner.send({ type: "commands.save", project: world!.repoDir, name: "Ran", processes: [{ name: "ran", command: "printf 'plain\\n\\033[1;31mran-%s\\033[0m\\n' $((40+2)); exit 3" }], replacing: [] })
+    const listed = await runner.waitFor(() => commandsOf(runner.received, world!.repoDir)?.[0], 8000, "the saved command"), id = listed.terminal
+    const never = await read(reader, id)
+    expect(never).toMatchObject({ type: "terminal.screen", id, running: false, text: "" })
+
+    runner.send({ type: "commands.run", project: world!.repoDir, ids: [listed.id] })
+    await runner.waitFor(() => commandsOf(runner.received, world!.repoDir)?.[0]?.run.state === "failed", 15_000, "the command ends")
+    const shot = await read(reader, id, never.rev)
+    expect(shot.unchanged).toBeUndefined()
+    expect(shot).toMatchObject({ id, cols: 120, rows: 30, running: false })
+    expect(shot.text).toContain("plain\n\x1b[0;1;38;5;1mran-42\x1b[0m\n")
+    expect(shot.text).toContain(ENDED)
+    expect(await read(reader, id, shot.rev)).toEqual({ ...shot, unchanged: true, text: "", reqId: expect.any(String) })
+    for (const c of [runner, reader]) expect(c.ptyOutput.size).toBe(0)
+    expect(runner.received.some((m) => m.type === "terminal.screen")).toBe(false)
+  }, 60_000)
+
+  test("a shell another client has open keeps its size, and answers as it goes on", async () => {
+    const owner = await connect(), reader = await connect()
+    await openShell(owner)
+    type(owner, "echo first-$((40+2))\r")
+    await owner.waitFor(() => shown(owner).includes("first-42"), 8000, "the echo")
+    const shot = await read(reader, "term-1")
+    expect(shot).toMatchObject({ cols: 80, rows: 24, running: true })
+    expect(shot.text).toContain("first-42")
+    type(owner, "stty size\r")
+    await owner.waitFor(() => shown(owner).includes("\r\n24 80\r\n"), 8000, "the program's size")
+    const next = await read(reader, "term-1", shot.rev)
+    expect(next.rev).not.toBe(shot.rev)
+    expect(next.text).toContain("\n24 80")
+    expect(reader.ptyOutput.size).toBe(0)
   }, 60_000)
 })

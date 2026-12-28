@@ -1,0 +1,16 @@
+{
+  "why": "Typed words answer in place of the picks, which then no longer show. So a pick after them starts from none. An answer goes by the question's id, or by its words if it has none.",
+  "features": [],
+  "status": { "busy": true, "canStop": true },
+  "items": [
+    { "type": "user", "id": "u1", "text": "Check it" },
+    { "type": "question", "id": "q2", "requestId": "request-q2", "questions": [{ "id": "checks", "header": "Checks", "question": "Which checks?", "options": [{ "label": "Unit" }, { "label": "Lint" }], "multiSelect": true }, { "header": "Branch", "question": "Which branch?", "options": [{ "label": "main" }, { "label": "new" }], "multiSelect": false }] }
+  ],
+  "rows": [
+    { "type": "item", "id": "u1" },
+    { "type": "working", "id": "working:u1" }
+  ],
+  "steps": [
+    { "do": "answer", "on": "q2", "with": [[{ "pick": "Unit" }, { "type": "my own" }, { "pick": "Unit" }, { "pick": "Lint" }], [{ "type": "  release " }]], "sends": [{ "type": "question.answer", "tabId": "t", "requestId": "request-q2", "answers": { "checks": "Unit, Lint", "Which branch?": "release" } }] }
+  ]
+}

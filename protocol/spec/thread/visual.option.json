@@ -1,0 +1,18 @@
+{
+  "why": "An option of a visual sends its words as the user's next message.",
+  "features": [],
+  "status": { "busy": false, "canStop": false },
+  "items": [
+    { "type": "user", "id": "u1", "text": "What is slow?" },
+    { "type": "visual", "id": "v1", "title": "Slow queries", "parts": [{ "type": "markdown", "text": "Two queries are slow." }, { "type": "actions", "options": ["Fix the slowest", "Fix both"] }] },
+    { "type": "result", "id": "r1", "durationMs": 4000, "isError": false }
+  ],
+  "rows": [
+    { "type": "item", "id": "u1" },
+    { "type": "item", "id": "v1" }
+  ],
+  "steps": [
+    { "offers": { "v1": ["Fix the slowest", "Fix both"] } },
+    { "do": "Fix both", "on": "v1", "sends": [{ "type": "session.send", "tabId": "t", "text": "Fix both" }] }
+  ]
+}

@@ -13,7 +13,7 @@ run = "vt/build.sh core > /dev/null && bun test core protocol && cargo test --ma
 
 [tasks.check]
 description = "Typecheck, lint and test"
-run = "vt/build.sh core > /dev/null && bun run typecheck && bun test core protocol && cargo clippy --manifest-path native/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path native/Cargo.toml"
+run = "vt/build.sh core > /dev/null && bun run typecheck && bun test core protocol && cargo clippy --manifest-path native/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path native/Cargo.toml && swift test --package-path ios/CometKit"
 
 [tasks.mutants]
 description = "List the changes to the native code that no test notices, in the lines changed since the last commit"

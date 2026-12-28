@@ -6,9 +6,10 @@ struct PastThreadRow: View {
     private static let dimmedTile = 0.55
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let store: CometStore
     let thread: ThreadSummary
     // Across projects, the row names its project before the branch.
-    let namesProject: Bool
+    let project: ProjectIdentity?
     let highlight: String
     let onOpen: () -> Void
 
@@ -25,10 +26,13 @@ struct PastThreadRow: View {
                         .foregroundStyle(CometTheme.fg)
                         .lineLimit(1)
                     if let line {
-                        Text(highlighted(line, query: highlight, size: 13, at: dynamicTypeSize))
-                            .cometFont(13)
-                            .foregroundStyle(CometTheme.fg2)
-                            .lineLimit(1)
+                        HStack(spacing: 5) {
+                            if let project { ProjectMark(store: store, project: project, size: 14) }
+                            Text(highlighted(line, query: highlight, size: 13, at: dynamicTypeSize))
+                                .cometFont(13)
+                                .foregroundStyle(CometTheme.fg2)
+                                .lineLimit(1)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -52,8 +56,7 @@ struct PastThreadRow: View {
 
     private var line: String? {
         let branch = thread.branch.flatMap { $0.isEmpty ? nil : $0 }
-        guard namesProject else { return branch }
-        return [thread.projectName, branch].compactMap(\.self).joined(separator: " · ")
+        return project.map { [$0.name, branch].compactMap(\.self).joined(separator: " · ") } ?? branch
     }
 }
 
@@ -62,6 +65,7 @@ struct PastThreadCard: View {
     static let separatorInset: CGFloat = 58
     static let radius: CGFloat = 22
 
+    let store: CometStore
     let threads: [ThreadSummary]
     let fill: Color
     var namesProject = false
@@ -76,7 +80,7 @@ struct PastThreadCard: View {
                         .frame(height: 0.5)
                         .padding(.leading, Self.separatorInset)
                 }
-                PastThreadRow(thread: thread, namesProject: namesProject, highlight: highlight) { onOpen(thread) }
+                PastThreadRow(store: store, thread: thread, project: namesProject ? store.project(thread.project) : nil, highlight: highlight) { onOpen(thread) }
             }
         }
         .background(fill)

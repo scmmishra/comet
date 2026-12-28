@@ -2,7 +2,7 @@ import CometKit
 import SwiftUI
 
 extension EnvironmentValues {
-    // Opens a file or a review over the thread. Set by the screen or the panel that shows part of a thread.
+    // Opens a file, a review or a terminal over the thread. Set by the screen or the panel that shows part of a thread.
     @Entry var openTarget: ((OpenTarget) -> Void)? = nil
 }
 

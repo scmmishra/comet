@@ -330,6 +330,76 @@ test("a shell with no screen to answer from never starts, and the terminal opens
   terminals.closeAll()
 })
 
+test("a read shows the last lines of a run nobody watches, and leaves it unwatched, at its size", async () => {
+  const seen: unknown[] = [], go = join(tempFolder("read"), "go")
+  const terminals = new Terminals({ output: (_, data) => seen.push(data), exit: (_, ended) => seen.push(ended) })
+  expect(terminals.read("r1")).toEqual({ rev: 0, cols: 120, rows: 30, running: false, text: "" })
+  let ended = false
+  const print = `seq 1 2000; printf '\\033[31mred\\033[0m\\n'; until [ -e ${go} ]; do sleep 0.05; done; head -c 600000 /dev/zero | tr '\\0' a; echo; stty size`
+  terminals.start("r1", { command: ["/bin/sh", "-c", print], cwd: tmpdir(), ended: () => (ended = true) })
+  await until(() => terminals.read("r1").text.includes("red"))
+  const { text, ...read } = terminals.read("r1")
+  expect(read).toMatchObject({ cols: 120, rows: 30, running: true })
+  expect(text).toEndWith("1999\n2000\n\x1b[0;38;5;1mred\x1b[0m")
+  expect(text.split("\n").length).toBeGreaterThan(400)
+  expect(text.split("\n").length).toBeLessThanOrEqual(500)
+  await Bun.write(go, "")
+  // With a flow of its own, the run would stop after 256 KB that nobody takes.
+  await until(() => ended, 10_000)
+  expect(terminals.read("r1")).toMatchObject({ running: false, text: expect.stringContaining("\n30 120\n") })
+  expect(seen).toEqual([])
+  terminals.closeAll()
+})
+
+test("a read lets no program go on that waits for the view that watches it, and keeps the view's size", async () => {
+  const dec = new TextDecoder(), go = join(tempFolder("stopped"), "go")
+  let output = "", ended = false
+  const terminals = new Terminals({ output: (_, data) => (output += dec.decode(data)), exit: () => {} })
+  terminals.attach("r1", 80, 24)
+  const print = `head -c 300000 /dev/zero | tr '\\0' a; echo; until [ -e ${go} ]; do sleep 0.05; done; stty size`
+  terminals.start("r1", { command: ["/bin/sh", "-c", print], cwd: tmpdir(), ended: () => (ended = true) })
+  await until(() => output.length > 256 * 1024)
+  // The core finds the tty to stop with `ps`.
+  await Bun.sleep(1000)
+  await Bun.write(go, "")
+  for (let i = 0; i < 20; i++) { expect(terminals.read("r1")).toMatchObject({ cols: 80, rows: 24, running: true }); await Bun.sleep(25) }
+  expect(output).not.toContain("24 80")
+  terminals.taken("r1", output.length)
+  await until(() => ended)
+  expect(terminals.read("r1").text).toContain("\n24 80\n")
+  terminals.closeAll()
+})
+
+test("a read with the last rev answers unchanged until the screen may differ, also once another terminal takes the id", async () => {
+  const terminals = new Terminals({ output: () => {}, exit: () => {} })
+  expect(terminals.read("r1", 0)).toMatchObject({ rev: 0, unchanged: true, text: "" })
+  const revs = new Set<number>([0])
+  const changed = (what: string) => {
+    const { rev, unchanged } = terminals.read("r1", [...revs].at(-1))
+    expect(unchanged, what).toBeUndefined()
+    expect(revs.has(rev), what).toBe(false)
+    revs.add(rev)
+    expect(terminals.read("r1", rev), what).toMatchObject({ rev, unchanged: true, text: "" })
+  }
+  let ends = 0
+  const run = (command: string) => terminals.start("r1", { command: ["/bin/sh", "-c", command], cwd: tmpdir(), ended: () => ends++ })
+  run("read line; read line")
+  changed("a start")
+  terminals.input("r1", "typed\r")
+  await until(() => terminals.read("r1").text.includes("typed"))
+  await Bun.sleep(100)
+  changed("output")
+  terminals.resize("r1", 90, 20)
+  changed("a resize")
+  terminals.clear("r1")
+  changed("a clear")
+  terminals.input("r1", "\r")
+  await until(() => ends === 1)
+  changed("an end")
+  terminals.forget("r1")
+  for (let i = 0; i < 20; i++) { run("exit"); changed("a new terminal"); terminals.forget("r1") }
+})
+
 test("a shell gets the region's locale only when nothing sets one", () => {
   const inRegion = (region: string) => locale({}, () => region)
   expect(inRegion("en_US\n")).toEqual({ LANG: "en_US.UTF-8" })

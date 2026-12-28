@@ -3,10 +3,10 @@ import SwiftUI
 struct AppearanceView: View {
     @Binding var appearance: Appearance
 
-    private static let lightGround = Color(hex: 0xF3F3F6)
-    private static let lightCard = Color.white
-    private static let darkGround = Color(hex: 0x0E0F11)
-    private static let darkCard = Color(hex: 0x25262B)
+    private static let lightGround = Color(theme: \.home, inDark: false)
+    private static let lightCard = Color(theme: \.card, inDark: false)
+    private static let darkGround = Color(theme: \.home, inDark: true)
+    private static let darkCard = Color(theme: \.card2, inDark: true)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -21,7 +21,7 @@ struct AppearanceView: View {
                     .accessibilityAddTraits(option == appearance ? .isSelected : [])
                 }
             }
-            Text("Auto switches between light and dark with your device.")
+            Text("Auto switches between light and dark with your device. The color theme is the one you pick in Comet on your Mac.")
                 .cometFont(13)
                 .foregroundStyle(CometTheme.fg3)
                 .padding(.horizontal, 16)
@@ -49,7 +49,7 @@ struct AppearanceView: View {
                 .foregroundStyle(CometTheme.fg)
             ZStack {
                 if selected {
-                    Circle().fill(CometTheme.accent)
+                    Circle().fill(CometTheme.accentFill)
                     Image(systemName: "checkmark")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(.white)

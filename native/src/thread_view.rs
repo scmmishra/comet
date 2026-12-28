@@ -90,7 +90,7 @@ pub fn thread(s: &Comet, tab: &str, dark: bool, lane: Option<Lane>) -> El {
         .virtual_rows(
             thread.rows.len(),
             ROW_ESTIMATE,
-            |s: &Comet, i| Cow::Owned(active_thread(s).map_or_else(String::new, |t| t.rows[i].id().to_owned())),
+            |s: &Comet, i| Cow::Owned(active_thread(s).map_or_else(String::new, |t| t.rows[i].key().to_owned())),
             move |s: &Comet, i| lane_row(s, i, dark, lane),
         )
         .virtual_rows_version(thread.rows_version)
@@ -98,7 +98,7 @@ pub fn thread(s: &Comet, tab: &str, dark: bool, lane: Option<Lane>) -> El {
         .on_visible_rows(|s: &mut Comet, rows| {
             let Some(tab) = s.workspace.active.clone().filter(|tab| s.threads.get(tab).is_some()) else { return false };
             let thread = s.threads.get_mut(&tab);
-            thread.place.visible = thread.rows.get(rows.clone()).into_iter().flatten().map(|row| row.id().to_owned()).collect();
+            thread.place.visible = thread.rows.get(rows.clone()).into_iter().flatten().map(|row| row.key().to_owned()).collect();
             s.minimap.shows(thread, rows)
         });
     let key = format!("thread-{tab}");
@@ -179,8 +179,8 @@ fn lane_row(s: &Comet, i: usize, dark: bool, lane: Option<Lane>) -> El {
     let r = &thread.rows[i];
     let mut h = DefaultHasher::new();
     (version(&c, r), lane.map(|l| (l.left.to_bits(), l.width.to_bits()))).hash(&mut h);
-    memo(r.id().to_owned(), h.finish(), || {
-        let content = col().w_full().px(LANE_PADDING).pb(ROW_GAP).drawn_rect_into(&thread.place.row(r.id())).child(row_view(&c, r));
+    memo(r.key().to_owned(), h.finish(), || {
+        let content = col().w_full().px(LANE_PADDING).pb(ROW_GAP).drawn_rect_into(&thread.place.row(r.key())).child(row_view(&c, r));
         in_lane(content, lane)
     })
 }
@@ -206,8 +206,8 @@ fn hash_row(c: &Ctx, r: &ThreadRow, h: &mut DefaultHasher) {
                 hash_item(c, item, h);
             }
         }
-        ThreadRow::Group { id, steps, live, summary } => {
-            (live, summary).hash(h);
+        ThreadRow::Group { id, steps, live, summary, kind } => {
+            (live, summary, kind).hash(h);
             open(id, h);
             for step in steps {
                 c.thread.revision(step).hash(h);
@@ -241,7 +241,7 @@ fn working_seconds(now: f64, since: f64) -> u64 {
 fn row_view(c: &Ctx, r: &ThreadRow) -> El {
     match r {
         ThreadRow::Item { id } => c.thread.item(id).map_or_else(el, |item| item_view(c, item)),
-        ThreadRow::Group { id, steps, live, summary } => group_view(c, id, steps, *live, summary),
+        ThreadRow::Group { id, steps, live, summary, kind } => group_view(c, id, steps, *live, summary, *kind),
         ThreadRow::Fold { id, rows, duration_ms, stopped } => fold_view(c, id, rows, *duration_ms, *stopped),
         ThreadRow::Working { since, .. } => working_view(c, *since),
     }
@@ -302,7 +302,7 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
                 .children((!words.is_empty()).then(|| bubble(k, c.size, c.bubble_max, words, &marks)))
                 .child(message_meta(c, item.id(), words, message_actions(c, item.id(), words, images).into_iter().flatten()))
         }
-        ThreadItem::Text { text: words, done, interrupted, .. } => {
+        ThreadItem::Text { text: words, done, interrupted, interrupted_reason, .. } => {
             let copied = c.s.copied.key();
             let document = if *done { crate::reply::document(words) } else { crate::reply::arriving(words) };
             let tab = c.tab.to_owned();
@@ -312,7 +312,7 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
                 image.role("button").on_press(move |s: &mut Comet| s.view_reply_image(&tab, path.clone(), small.clone()))
             });
             let reply = crate::reply::interactive(document, c.tab, item.id(), None, copied, k).highlights(prose_marks(&marks, Part::Words)).style(theme::markdown(k, c.size)).selectable(true).build(k).selection_group(false);
-            let cut = interrupted.then(|| text("Cut short by your message").font(crate::theme::text(12.0)).color(k.c.text_faint));
+            let cut = interrupted.then(|| text(cut_words(interrupted_reason.as_deref())).font(crate::theme::text(12.0)).color(k.c.text_faint));
             col().w_full().gap(4.0).hover_group().child(reply).children(cut).children(done.then(|| message_meta(c, item.id(), words, [])))
         }
         ThreadItem::Compaction { status, pre_tokens, post_tokens, error, .. } => compaction_view(c, status, *pre_tokens, *post_tokens, error.as_deref()),
@@ -343,6 +343,14 @@ pub fn bubble(k: &Kit, size: f32, max_w: f32, words: &str, marks: &Marks) -> El 
     let ink = k.c.text_base;
     let said = marked(text(words.to_owned()), k, marks, Part::Words).wrap_anywhere().shrink().min_w(0.0).font(theme::thread_text(k, size)).color(ink).selectable(true).selection_color(k.selection());
     el().max_w(max_w).min_w(0.0).fill(k.c.layer_02).radius(BUBBLE_RADIUS).px(BUBBLE_PAD_X).py(9.0).child(with_links(said, words, ink))
+}
+
+fn cut_words(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("stopped") => "Stopped",
+        Some("failed") => "Cut short by an error",
+        _ => "Cut short by your message",
+    }
 }
 
 pub fn notice_view(k: &Kit, words: &str, warning: bool, marks: &Marks) -> El {
@@ -499,34 +507,19 @@ fn fold_view(c: &Ctx, id: &str, rows: &[ThreadRow], duration_ms: Option<f64>, st
         .child(crate::icons::chevron(k, open))
         .hover_group()
         .on_press(c.toggle(id));
-    col().w_full().gap(ROW_GAP).child(head).children(open.then(|| rows.iter().map(|inner| row_view(c, inner).key(inner.id().to_owned())).collect::<Vec<_>>()).into_iter().flatten())
+    col().w_full().gap(ROW_GAP).child(head).children(open.then(|| rows.iter().map(|inner| row_view(c, inner).key(inner.key().to_owned())).collect::<Vec<_>>()).into_iter().flatten())
 }
 
-fn group_icon(c: &Ctx, steps: &[String]) -> &'static Icon {
-    let mut kinds = steps.iter().filter_map(|id| match c.thread.item(id) {
-        Some(ThreadItem::Tool { kind, .. }) => Some(*kind),
-        _ => None,
-    });
-    match kinds.next() {
-        None => kind_icon(StepKind::Thought),
-        Some(first) if kinds.all(|k| k == first) => kind_icon(first),
-        Some(_) => &ic::CODE_SLASH,
-    }
-}
-
-fn group_view(c: &Ctx, id: &str, steps: &[String], live: bool, summary: &str) -> El {
+fn group_view(c: &Ctx, id: &str, steps: &[String], live: bool, summary: &str, kind: Option<StepKind>) -> El {
     let k = c.k;
     let items: Vec<&ThreadItem> = steps.iter().filter_map(|step| c.thread.item(step)).collect();
     let Some(latest) = items.last() else { return el() };
-    if !live && items.len() == 1 {
-        return step_in_thread(c, latest);
-    }
     let open = c.open(id);
     let head = if live {
         let (kind, label) = step_name(latest);
         row().gap(8.0).items_center().h(STEP_HEIGHT).child(icon(kind_icon(kind), STEP_ICON).color(k.c.text_faint)).child(small(label.to_owned()).color(k.c.text_muted).truncate())
     } else {
-        row().gap(8.0).items_center().h(STEP_HEIGHT).child(icon(group_icon(c, steps), STEP_ICON).color(k.c.text_faint)).child(small(summary.to_owned()).color(k.c.text_muted).group_color(k.c.text_base).truncate())
+        row().gap(8.0).items_center().h(STEP_HEIGHT).child(icon(kind_icon(kind.unwrap_or(StepKind::Other)), STEP_ICON).color(k.c.text_faint)).child(small(summary.to_owned()).color(k.c.text_muted).group_color(k.c.text_base).truncate())
     };
     let head = head.child(crate::icons::chevron(k, open)).key("group-head").role("button").expanded(open).hover_group().on_press(c.toggle(id));
     let head = row().w_full().child(head.shrink());
@@ -1032,6 +1025,70 @@ mod tests {
         rt.pointer_move(x + w - 1.0, y + h / 2.0);
         rt.pointer_up(x + w - 1.0, y + h / 2.0);
         assert!(rt.selected_text().is_some_and(|words| words.contains("ls -l")), "{:?}", rt.selected_text());
+    }
+
+    #[test]
+    fn a_reply_that_was_cut_says_why() {
+        for (reason, words) in [(json!("steered"), "Cut short by your message"), (json!("stopped"), "Stopped"), (json!("failed"), "Cut short by an error"), (Value::Null, "Cut short by your message")] {
+            let mut rt = runtime(1);
+            send(&mut rt, json!({ "type": "session.event", "tabId": "a", "event": { "kind": "item", "item": { "type": "text", "id": "x0", "text": "Half a", "done": true, "interrupted": true, "interruptedReason": reason } } }));
+            settle(&mut rt);
+            assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(words)), "{reason}: {words}");
+        }
+    }
+
+    fn with_step(rt: &mut Runtime<Comet>, count: usize, group: Value) {
+        let step = json!({ "type": "tool", "id": "s1", "name": "Bash", "summary": "make", "label": "Ran make", "kind": "command", "result": { "output": "a line\n".repeat(60), "isError": false } });
+        send(rt, json!({ "type": "session.event", "tabId": "a", "event": { "kind": "item", "item": step } }));
+        send(rt, json!({ "type": "session.rows.patch", "tabId": "a", "from": count, "rows": [group] }));
+        settle(rt);
+    }
+
+    fn shows(rt: &Runtime<Comet>, words: &str) -> bool {
+        rt.elements().iter().any(|e| e.text.as_deref() == Some(words))
+    }
+
+    #[test]
+    fn a_live_group_that_closes_as_its_one_step_stays_in_place_with_the_step_as_it_was() {
+        for (height, away, open) in [(820.0, 0.0, true), (820.0, 0.0, false), (820.0, 100.0, true), (420.0, 60.0, true)] {
+            let case = format!("{height} high, {away} up, open: {open}");
+            let mut rt = runtime(20);
+            rt.set_viewport((1280.0, height), 2.0);
+            with_step(&mut rt, 20, json!({ "type": "group", "id": "group:s1", "steps": ["s1"], "live": true, "summary": "Ran a command", "kind": "command" }));
+            if open {
+                rt.update(|s, _| ["group:s1", "s1"].iter().for_each(|id| s.threads.toggle("a", id)));
+                settle(&mut rt);
+            }
+            let ([x, y, ..], _) = rt.presented(THREAD).unwrap();
+            for by in [-5000.0, away] {
+                rt.wheel(x + 4.0, y + 50.0, by);
+                settle(&mut rt);
+            }
+            let top = |rt: &Runtime<Comet>, head: &str| rt.presented(head).map(|(rect, _)| rect[1]);
+            let before = top(&rt, "group-head").unwrap();
+            send(&mut rt, json!({ "type": "session.event", "tabId": "a", "event": { "kind": "item", "item": text("x20") } }));
+            send(&mut rt, json!({ "type": "session.rows.patch", "tabId": "a", "from": 20, "rows": [{ "type": "item", "id": "s1" }, { "type": "item", "id": "x20" }] }));
+            let tops: Vec<f32> = (0..60).map(|_| (rt.frame(1.0 / 60.0), top(&rt, "step-head").unwrap_or(f32::INFINITY)).1).collect();
+            if away > 0.0 {
+                assert!(tops.iter().all(|at| (at - before).abs() < 1.0), "{case}: from {before} to {tops:?}");
+            } else {
+                assert!(before + 1.0 > tops[0] && tops.is_sorted_by(|a, b| a >= b), "{case}: the row only moves up, as the thread follows its end: from {before} to {tops:?}");
+                assert_eq!(rt.scroll_at_bottom(THREAD), Some(true), "{case}");
+            }
+            assert_eq!(shows(&rt, "$ make"), open, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_group_of_one_step_from_an_older_core_opens_to_its_step() {
+        let mut rt = runtime(1);
+        with_step(&mut rt, 1, json!({ "type": "group", "id": "group:s1", "steps": ["s1"], "live": false, "summary": "Ran a command" }));
+        assert!(shows(&rt, "Ran a command") && !shows(&rt, "Ran make"));
+        let (x, y) = rt.find("group-head").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(shows(&rt, "Ran make"));
     }
 
     fn heights(rt: &Runtime<Comet>, words: &str) -> Vec<f32> {

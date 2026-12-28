@@ -9,7 +9,7 @@ struct NoticeLine: View {
             Image(systemName: warning ? "exclamationmark.triangle" : "info.circle")
                 .cometFont(13, weight: .medium)
                 .foregroundStyle(warning ? CometTheme.amber : CometTheme.fg3)
-            Text(text)
+            FindableText(AttributedString(text))
                 .cometFont(14)
                 .lineSpacing(2)
                 .foregroundStyle(CometTheme.fg2)

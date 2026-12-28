@@ -13,15 +13,15 @@ struct AssistantText: View {
     @Environment(\.parsedMarkdown) private var parsedMarkdown
     let id: String
     let text: String
-    let stopped: Bool
+    let interrupted: Interruption?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(parsedMarkdown.blocks(id: id, text: text).enumerated()), id: \.offset) { _, block in
-                MarkdownBlockView(block: block)
+            ForEach(Array(parsedMarkdown.blocks(id: id, text: text).enumerated()), id: \.offset) { index, block in
+                MarkdownBlockView(block: block).findPlace(index)
             }
-            if stopped {
-                Text("Stopped")
+            if let interrupted {
+                Text(interrupted.words)
                     .cometFont(13)
                     .foregroundStyle(CometTheme.fg3)
                     .padding(.top, -4)

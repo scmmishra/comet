@@ -58,6 +58,7 @@ function setup() {
   return { sent, gateway, settings, last, server, browser }
 }
 
+const quiet = () => undefined
 const replies = () => {
   const got: CoreMessage[] = []
   return { got, reply: (message: CoreMessage) => void got.push(message) }
@@ -86,7 +87,7 @@ test("a sign-in opens the browser, keeps the token, and connects the server with
   expect(sent).toContainEqual({ type: "notice", message: "Signed in to linear." })
   expect(server("linear")).toMatchObject({ status: "connected", tools: [{ name: "search", description: "" }], signedIn: true, signingIn: false })
 
-  await settings.signOut("linear")
+  await settings.signOut("linear", quiet)
   expect(server("linear")).toMatchObject({ status: "needs-auth", signedIn: false })
 })
 
@@ -132,9 +133,9 @@ test("removing a server or moving its URL forgets its sign-in unless another ser
   const signedIn = { clientId: "x", tokenEndpoint: "https://linear.test/token", resource: LINEAR, accessToken: "t" }
   await gateway.credentials.set(LINEAR, signedIn)
   await gateway.credentials.set("https://c.test/mcp", { ...signedIn, resource: "https://c.test/mcp" })
-  await settings.remove("a")
+  await settings.remove("a", quiet)
   expect(await gateway.credentials.get(LINEAR)).toBeDefined()
-  await settings.remove("b")
+  await settings.remove("b", quiet)
   expect(await gateway.credentials.get(LINEAR)).toBeUndefined()
   await settings.save("c", "c", { kind: "url", url: "https://c2.test/mcp", headers: "" }, () => undefined)
   expect(await gateway.credentials.get("https://c.test/mcp")).toBeUndefined()
@@ -146,10 +147,10 @@ test("turning a server off ends its connection, and on starts it again", async (
   await gateway.credentials.set(LINEAR, { clientId: "x", tokenEndpoint: "https://linear.test/token", resource: LINEAR, accessToken: "t" })
   await settings.list(() => undefined)
   expect(server("linear")?.status).toBe("connected")
-  await settings.enable("linear", false)
+  await settings.enable("linear", false, quiet)
   expect(server("linear")?.status).toBe("disabled")
   expect(gateway.stateOf("linear", { url: LINEAR }).status).toBe("not-started")
-  await settings.enable("linear", true)
+  await settings.enable("linear", true, quiet)
   expect(server("linear")?.status).toBe("connected")
 })
 
@@ -167,7 +168,7 @@ test("Start runs a command server in the home folder and lists the first line of
   const settings = mcpSettings(gateway, (message) => sent.push(message))
   await settings.list(() => undefined)
   expect(folders).toEqual([])
-  await settings.start("github")
+  await settings.start("github", quiet)
   const states = sent.flatMap((m) => (m.type === "mcp.servers" ? [m.servers[0]?.status] : []))
   expect(states).toEqual(["pending", "connected"])
   expect(folders).toEqual([homedir()])

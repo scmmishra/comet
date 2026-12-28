@@ -14,9 +14,22 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On iPhone and iPad, a file name in a reply is a link. A tap opens the file, read-only, at the line the agent named. Images open too.
 - On iPhone and iPad, when an agent opens a file or a diff for you, its thread now has a button that opens it there too. The button stays in the thread, so it is still there if your phone was away.
 - On iPhone and iPad, tap a line in Review to comment on it, and tap another to comment on every line up to it. Your comments go in front of your next message, as on the Mac. They show above the message box, where you can remove them.
-- On iPhone and iPad, code in a reply, diffs and files now have syntax colours, the same ones as the Comet theme on the Mac.
+- On iPhone and iPad, code in a reply, diffs and files now have syntax colours, the same ones as on the Mac.
+- On iPhone and iPad, tap a command to see what it printed, so you can read why one failed. A thread's details list its terminals too, and a tap shows one as it is now. Type a line there, or tap ⌃C to stop what runs. Your Mac's terminals keep their size.
+- On iPhone and iPad, you can add, edit and delete a project's commands in the thread's details. Hold a command for Edit and Delete. A command that runs goes on while you edit it.
+- On iPhone and iPad, a new thread can start in a new worktree: tap the branch in the new-thread card. The details of a thread in a worktree have a button that removes the worktree. Comet says first what would be lost.
+- On iPhone and iPad, Comet now tells you when a thread's folder is on another branch than the one the thread last ran on. It shows once you type a message. Restore switches the folder back, and asks first if you have uncommitted changes.
 - On Mac, a subagent that has ended has a button, “Continue in a new tab”. It copies the subagent's thread into a thread of your own, on the same agent and in the same folder. The subagent stays as it was.
 - You can now choose Plan for Claude Code, next to the other modes. It plans first, and asks before it runs commands or changes files. Once you approve its plan, the thread goes to Supervised, whatever mode it had before. A subagent on Codex or Antigravity, which have no plan mode, runs Supervised.
+- On iPhone and iPad, a project now shows the name you gave it on your Mac. A thread in a worktree is listed under its main project.
+- On iPhone and iPad, a project now shows the name, color and icon you gave it, and Settings has a Projects page to change them. A thread in a worktree is listed under its main project. An SVG icon shows as the project’s letter there.
+- On iPhone and iPad, Settings has an Agents page. You choose the default agent, what a follow-up does, and the model, effort and mode a new thread on each agent starts with. You see each agent’s version, update it, and install one that is missing. To sign in to an agent, you still use the Mac.
+- On iPhone and iPad, Settings has an MCP Servers page. You add, edit and remove servers, turn them on and off, see their tools, and sign in to one in a browser on the phone. A server that a repo brings is still approved on your Mac.
+- On iPhone and iPad, Settings has a Skills page. It lists the skills on your Mac by the repo they came from. You install, update and remove them, and add one to another agent.
+- On iPhone and iPad, Settings has a Plugins page. You install, update and remove plugins, choose the projects each runs in, and fill in its settings.
+- On iPhone and iPad, Comet now uses the color theme you picked on your Mac, also for code. Light and dark stay a setting of the phone.
+- On iPad, ⌘F finds text in a thread. It searches your messages, replies, notices, errors, visuals and the name of each step, but not a step's output. A match in a folded turn opens it. Return and ⌘G go to the next match, ⇧Return and ⇧⌘G to the one before, and Escape closes the search.
+- On iPad, ⌘P finds a file of the open thread's project by name. The arrow keys and Return pick one, and it opens read-only.
 
 ### Fixed
 
@@ -36,6 +49,14 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - When you install, update or remove a plugin, only that plugin starts again. The views of the others stay as they are, and the agent work they started goes on. A plugin that failed is tried again only once its own files change, so its error does not come back each time.
 - A plugin that is slow to start or draw no longer holds up the others. Their views, commands and setups show at once, and the slow plugin's come when it is ready.
 - On Mac, the `@` file list and the file search in ⌘P ask again after a lost connection. Before, a search the connection took stayed empty until you changed the words. A search that fails now says why in the list.
+- Settings → Plugins now shows a plugin's new setting at once when you change it outside the app, with `comet plugin set` or by hand in its settings file.
+- When you go on with a thread in a terminal, with `claude --resume` or `codex resume`, Comet now shows those turns once you open the thread or send a message there. Your next message goes to an agent that knows them, and a fork or a thread you hand to another agent includes them.
+- A reply that was cut short now says why: your message cut it, you stopped it, or an error did. Before, the Mac always named your message, and iPhone and iPad always said “Stopped”.
+- On iPhone and iPad, if an agent has more than one question open, the oldest now shows first, as on the Mac.
+- On Mac, when you type your own answer to a question, the options you picked before no longer show as picked, since only your words are sent. Before, a click on one of them then took it away. Now it picks it.
+- On iPhone and iPad, an error now also says what went wrong underneath, when Comet knows it.
+- When a change to your skills or MCP servers fails, only the device that asked for it shows the error.
+- On iPhone and iPad, a thread you close on another device now closes there too. Before, it stayed on screen with nothing behind it.
 
 ## 0.8.0
 

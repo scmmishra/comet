@@ -10,7 +10,10 @@ private final class FakeCore: Sendable {
     let port: Int
     private let queue = DispatchQueue(label: "test.liveness.server")
     private let connections = Counter()
+    private let frames = Frames()
 
+    // What the app sent after its hello.
+    var received: [Frames.Frame] { frames.value }
     var connectionCount: Int { connections.value }
 
     init(answersPings: Bool) async throws {
@@ -19,7 +22,7 @@ private final class FakeCore: Sendable {
         let params = NWParameters.tcp
         params.defaultProtocolStack.applicationProtocols.insert(options, at: 0)
         listener = try NWListener(using: params, on: .any)
-        let queue = queue, connections = connections
+        let queue = queue, connections = connections, frames = frames
         listener.newConnectionHandler = { conn in
             connections.add()
             @Sendable func send(_ json: [String: Any]) {
@@ -28,12 +31,13 @@ private final class FakeCore: Sendable {
                 conn.send(content: try! JSONSerialization.data(withJSONObject: json), contentContext: context, isComplete: true, completion: .contentProcessed { _ in })
             }
             @Sendable func read() {
-                conn.receiveMessage { data, _, _, error in
+                conn.receiveMessage { data, context, _, error in
                     guard error == nil else { return }
+                    let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
                     switch data.flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })?["type"] as? String {
                     case "remote.auth": send(["type": "remote.ready", "deviceId": "dev", "deviceName": "iPhone"])
                     case "hello": send(["type": "welcome", "ok": true, "protocol": 1, "coreVersion": "test", "features": ["thread-load"]])
-                    default: break
+                    default: if let data { frames.add(.init(binary: metadata?.opcode == .binary, data: data)) }
                     }
                     read()
                 }
@@ -65,6 +69,17 @@ private final class Counter: Sendable {
     private let count = Mutex(0)
     var value: Int { count.withLock { $0 } }
     func add() { count.withLock { $0 += 1 } }
+}
+
+private final class Frames: Sendable {
+    struct Frame: Sendable {
+        let binary: Bool
+        let data: Data
+    }
+
+    private let list = Mutex<[Frame]>([])
+    var value: [Frame] { list.withLock { $0 } }
+    func add(_ frame: Frame) { list.withLock { $0.append(frame) } }
 }
 
 private final class Events: Sendable {
@@ -102,6 +117,18 @@ struct RemoteConnectionLivenessTests {
         try await Task.sleep(for: .milliseconds(200))
         #expect(core.connectionCount == 1)
         #expect(events.connected.count == 1)
+        await client.disconnect()
+    }
+
+    @Test func `bytes go out as a binary frame, in order with the texts around them`() async throws {
+        let core = try await FakeCore(answersPings: true)
+        let client = try await connect(to: core, events: Events())
+        await client.send(#"{"type":"first"}"#)
+        #expect(await client.send(Data([2, 1, 0x61, 3])))
+        await client.send(#"{"type":"last"}"#)
+        try await until { core.received.count == 3 }
+        #expect(core.received.map(\.binary) == [false, true, false])
+        #expect(core.received[1].data == Data([2, 1, 0x61, 3]))
         await client.disconnect()
     }
 

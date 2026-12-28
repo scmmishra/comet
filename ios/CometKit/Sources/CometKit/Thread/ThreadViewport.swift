@@ -15,6 +15,17 @@ public struct ThreadViewport: Sendable, Equatable {
 
     public var below: CGFloat { content - (top + height) }
 
+    public enum End: Sendable {
+        case top
+        case bottom
+    }
+
+    // The end of the thread that a scroll went past.
+    public var past: End? {
+        if top < -1 || (content <= height && top > 1) { return .top }
+        return content > height && below < -1 ? .bottom : nil
+    }
+
     public func atEnd(slack: CGFloat) -> Bool { below <= slack }
 
     public func far(screens: CGFloat) -> Bool { below > height * screens }

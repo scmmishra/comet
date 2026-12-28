@@ -22,6 +22,20 @@ struct NavigationTests {
         #expect(nav.tabId == nil)
     }
 
+    @Test func `a thread shows only with nothing over it, and beside its workspace's sidebar only in the wide layout`() {
+        let wide = WindowLayout.wide(docked: true, spaceColumn: false)
+        var nav = Navigation<String>()
+        #expect(nav.shownThread(in: .phone) == nil)
+        nav.openWorkspace("a")
+        #expect(nav.shownThread(in: .phone) == nil)
+        #expect(nav.shownThread(in: wide) == "a")
+        nav.openWorkspaceItem("a")
+        #expect(nav.shownThread(in: .phone) == "a")
+        nav.path.append(.review(tabId: "a", scope: .turn))
+        #expect(nav.shownThread(in: .phone) == nil)
+        #expect(nav.shownThread(in: wide) == nil)
+    }
+
     @MainActor
     @Test func `a new thread opens a draft in the project given, in place of the open thread`() {
         let store = CometStore(credentials: InMemoryCredentialStore())

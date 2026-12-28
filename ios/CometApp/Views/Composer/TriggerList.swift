@@ -14,7 +14,6 @@ struct TriggerList: View {
 
     private var trigger: ComposerTrigger? { draft.trigger }
     private var query: String { trigger?.query ?? "" }
-    private var projectName: String { URL(fileURLWithPath: project).lastPathComponent }
 
     var pickedSkill: Skill? { draft.pickedSkill(in: store.skills(project: project, agent: agent)) }
 
@@ -22,7 +21,7 @@ struct TriggerList: View {
         if let trigger, !settled {
             switch trigger.kind {
             case .file:
-                FilePicker(projectName: projectName, query: query, results: files, selected: selectedRow, onPick: pickFile)
+                FilePicker(projectName: store.project(project).name, query: query, results: files, selected: selectedRow, onPick: pickFile)
             case .command:
                 CommandPicker(sections: sections, query: query, selected: selectedRow, onPick: pick)
             }

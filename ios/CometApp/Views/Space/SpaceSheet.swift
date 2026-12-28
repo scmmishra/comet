@@ -25,7 +25,6 @@ struct SpaceSheet: View {
     @Environment(\.openTarget) private var openTarget
 
     private var space: Space? { store.spaces[tab.project] }
-    private var entries: [CommandEntry] { store.commandEntries(project: tab.project) }
     private var session: TabSessionState { store.session(for: tab.id) }
     private var pluginCards: [DrawnView] { store.plugins.visibleCards(for: tab.id) }
 
@@ -34,6 +33,10 @@ struct SpaceSheet: View {
         case .sheet:
             content
                 .background(CometTheme.sheet)
+                // The window's own toast is under this sheet.
+                .overlay(alignment: .bottom) {
+                    if let notice = store.notice { NoticeToast(notice: notice, onDismiss: store.dismissNotice).padding(.bottom, 8) }
+                }
                 .presentationDetents([.height(height)])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(34)
@@ -67,7 +70,8 @@ struct SpaceSheet: View {
                 let branch = store.branchFor(tab: tab)
                 let matched = store.spaceForBranch(of: tab)
                 SpaceHeader(
-                    name: space?.name ?? tab.projectName,
+                    store: store,
+                    project: store.project(tab.project),
                     branch: branch,
                     upstream: matched?.upstream,
                     path: store.displayPath(space?.root ?? tab.project)
@@ -81,6 +85,10 @@ struct SpaceSheet: View {
                         if let pr = matched?.pr {
                             SheetDivider()
                             PullRequestRow(pr: pr)
+                        }
+                        if let space, space.worktree != nil {
+                            SheetDivider()
+                            WorktreeRow(store: store, tabId: tab.id, space: space)
                         }
                     }
                 }
@@ -130,15 +138,12 @@ struct SpaceSheet: View {
                         }
                     }
                 }
-                if !entries.isEmpty {
-                    SheetGroup(label: "Commands") {
-                        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                CommandsGroup(store: store, project: tab.project)
+                if store.readsTerminals, !tab.shells.isEmpty {
+                    SheetGroup(label: "Terminals") {
+                        ForEach(Array(tab.shells.enumerated()), id: \.element.id) { index, shell in
                             if index > 0 { SheetDivider() }
-                            ScriptRow(entry: entry, canSend: store.canSend) {
-                                store.runCommands(project: tab.project, ids: entry.ids)
-                            } onStop: {
-                                store.stopCommands(project: tab.project, ids: entry.ids)
-                            }
+                            ShellRow(shell: shell) { openTarget?(.terminal(shell)) }
                         }
                     }
                 }

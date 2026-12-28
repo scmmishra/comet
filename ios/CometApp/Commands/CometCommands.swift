@@ -22,6 +22,8 @@ struct WindowActions: Equatable {
         var canBrowse = false
         var canReopen = false
         var canOpenSettings = false
+        var shown: String?
+        var finding = false
     }
 
     private(set) var newThread: (() -> Void)?
@@ -34,11 +36,15 @@ struct WindowActions: Equatable {
     let space: Toggle?
     private(set) var browse: (() -> Void)?
     private(set) var stop: (() -> Void)?
+    private(set) var searchFiles: (() -> Void)?
+    private(set) var find: (() -> Void)?
+    // One match on, or back. Only while the find bar is open.
+    private(set) var findStep: ((_ forward: Bool) -> Void)?
     private(set) var settings: (() -> Void)?
     private var state: State
 
     @MainActor
-    init(store: CometStore, nav: Binding<Navigation<ActiveSheet>>, layout: WindowLayout, open: @escaping (String) -> Void, search: (() -> Void)?, sidebar: Toggle?, space: Toggle?) {
+    init(store: CometStore, nav: Binding<Navigation<ActiveSheet>>, layout: WindowLayout, open: @escaping (String) -> Void, search: (() -> Void)?, sidebar: Toggle?, space: Toggle?, clearPanels: @escaping () -> Void = {}) {
         state = State(layout: layout)
         // The phone shows the past threads in a sheet.
         let pastSheet = layout == .phone && nav.wrappedValue.pastThreads != nil
@@ -75,9 +81,24 @@ struct WindowActions: Equatable {
         if let tabId = nav.wrappedValue.tabId {
             state.open = tabId
             close = { nav.close(tabId, on: store) }
+            searchFiles = {
+                clearPanels()
+                nav.wrappedValue.sheet = .files(tabId: tabId)
+            }
             if store.session(for: tabId).canStop {
                 state.canStop = true
                 stop = { store.interrupt(tabId: tabId) }
+            }
+        }
+        if let tabId = nav.wrappedValue.shownThread(in: layout) {
+            state.shown = tabId
+            find = {
+                clearPanels()
+                store.finder.open(tabId)
+            }
+            if store.finder.tabId == tabId {
+                state.finding = true
+                findStep = { store.finder.step(forward: $0) }
             }
         }
     }
@@ -128,6 +149,14 @@ struct CometCommands: Commands {
             item("Close Thread", window?.close)
                 .keyboardShortcut("w", modifiers: .command)
         }
+        CommandGroup(after: .pasteboard) {
+            item("Find in Thread", window?.find)
+                .keyboardShortcut("f", modifiers: .command)
+            item("Find Next", window?.findStep.map { step in { step(true) } })
+                .keyboardShortcut("g", modifiers: .command)
+            item("Find Previous", window?.findStep.map { step in { step(false) } })
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+        }
         CommandGroup(replacing: .sidebar) {
             item(window?.sidebar?.shown == true ? "Hide Sidebar" : "Show Sidebar", window?.sidebar?.action)
                 .keyboardShortcut("s", modifiers: [.command, .control])
@@ -146,7 +175,16 @@ struct CometCommands: Commands {
         CommandMenu("Projects") {
             item("Browse Folders", window?.browse)
                 .keyboardShortcut("o", modifiers: .command)
+            item("Search Files", window?.searchFiles)
+                .keyboardShortcut("p", modifiers: .command)
         }
+    }
+
+    // The system's own Find has the same keys, and iPadOS gives them to it. No text view here answers it.
+    static func takeFindKeys() {
+        let menus = UIMainMenuSystem.Configuration()
+        menus.findingPreference = .removed
+        UIMainMenuSystem.shared.setBuildConfiguration(menus)
     }
 
     private func item(_ title: String, _ action: (() -> Void)?) -> some View {

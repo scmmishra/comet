@@ -25,7 +25,7 @@ struct WorkspaceDockTests {
         _ ids: [String], prefs: WorkspaceDockPrefs, active: HomePage = .threads, attention: [String: Attention] = [:]
     ) -> DockLayout {
         prefs.layout(
-            workspaces: ids.map { tab($0) }, active: active, sidebar: { _ in nil },
+            workspaces: ids.map { tab($0) }, active: active, sidebar: { _ in nil }, projectName: { $0.project },
             attention: { attention[$0] }, threadsAttention: nil)
     }
 
@@ -120,11 +120,11 @@ struct WorkspaceDockTests {
     @Test func shortLabelFitsTheDock() {
         let short = tab("1", title: "Linear")
         let long = tab("2", title: "Chatwoot Support")
-        #expect(WorkspaceDockPrefs.shortLabel(for: short, among: [short, long]) == "Linear")
-        #expect(WorkspaceDockPrefs.shortLabel(for: long, among: [short, long]) == "Support")
+        #expect(WorkspaceDockPrefs.shortLabel(for: short, among: [short, long], projectName: \.project) == "Linear")
+        #expect(WorkspaceDockPrefs.shortLabel(for: long, among: [short, long], projectName: \.project) == "Support")
 
         let twin = tab("3", title: "Linear", project: "/code/chatwoot")
-        #expect(WorkspaceDockPrefs.shortLabel(for: short, among: [short, twin]) == "desk")
-        #expect(WorkspaceDockPrefs.shortLabel(for: twin, among: [short, twin]) == "chatwoot")
+        #expect(WorkspaceDockPrefs.shortLabel(for: short, among: [short, twin], projectName: \.project) == short.project)
+        #expect(WorkspaceDockPrefs.shortLabel(for: twin, among: [short, twin], projectName: \.project) == twin.project)
     }
 }

@@ -371,6 +371,12 @@ export class LoopStore implements ThreadMirror {
   hasMessageById = (threadId: string, messageId: string) => !this.closed && this.q("SELECT 1 FROM items WHERE thread_id = ? AND id = ? AND kind = 'user' LIMIT 1").get(threadId, messageId) !== null
   getItemsById = (threadId: string): ThreadItem[] =>
     this.closed ? [] : this.q<{ payload_json: string }>("SELECT payload_json FROM items WHERE thread_id = ? ORDER BY seq ASC").all(threadId).map((r) => this.blobs.hydrateItem(JSON.parse(r.payload_json) as StoredThreadItem))
+  /** Tells one state of a thread's items from the next. An item that changes in place, as a running turn's do, is no new state. */
+  itemsVersion = (threadId: string) =>
+    this.closed ? undefined : this.q<{ version: string }>("SELECT COUNT(*) || ' ' || (SELECT id FROM items WHERE thread_id = ?1 ORDER BY seq DESC LIMIT 1) AS version FROM items WHERE thread_id = ?1").get(threadId)?.version
+  /** The time of the newest message or reply, the only items that carry one. */
+  lastItemAt = (threadId: string) =>
+    this.closed ? undefined : this.q<{ at: number }>("SELECT payload_json ->> 'at' AS at FROM items WHERE thread_id = ? AND kind IN ('user', 'text') AND payload_json ->> 'at' IS NOT NULL ORDER BY seq DESC LIMIT 1").get(threadId)?.at
   // The items above `beforeId`, newest first, so a reader stops once it has enough. Undefined if the thread has no such item.
   itemsBefore(threadId: string, beforeId: string): Iterable<ThreadItem> | undefined {
     const at = this.closed ? null : this.q<{ seq: number }>("SELECT seq FROM items WHERE thread_id = ? AND id = ?").get(threadId, beforeId)
@@ -403,7 +409,22 @@ export class LoopStore implements ThreadMirror {
     const firstUser = items.find((i): i is Extract<ThreadItem, { type: "user" }> => i.type === "user"), cleaned = firstUser ? unwrapUserItem(firstUser) : undefined
     const resolvedTitle = title ?? (cleaned?.type === "user" ? firstLine(cleaned.text) : "")
     if (resolvedTitle || updatedAt !== undefined) this.q("UPDATE threads SET title = CASE WHEN title = '' AND ? != '' THEN ? ELSE title END, updated_at = MAX(updated_at, ?) WHERE id = ?").run(resolvedTitle, resolvedTitle, updatedAt ?? 0, threadId)
-    let seq = 1
+    this.insertImported(threadId, items, 1)
+  }
+
+  /** Adds items from the agent's own history after what the thread has. One it has already moves there too, so a turn read again keeps the agent's order. */
+  appendItemsById(threadId: string, items: readonly ThreadItem[], updatedAt: number) {
+    if (this.closed) return
+    this.tx(() => {
+      this.insertImported(threadId, items, this.q<{ next: number }>("SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM items WHERE thread_id = ?").get(threadId)!.next)
+      this.q("UPDATE threads SET updated_at = MAX(updated_at, ?) WHERE id = ?").run(updatedAt, threadId)
+    })
+  }
+  /** Whether the message and all after it came from the agent's own history. Only an item of a session that Comet ran names its turn. */
+  importedFrom = (threadId: string, messageId: string) => !this.closed && this.q("SELECT 1 FROM items WHERE thread_id = ?1 AND turn_id IS NOT NULL AND seq >= (SELECT seq FROM items WHERE thread_id = ?1 AND id = ?2) LIMIT 1").get(threadId, messageId) === null
+
+  private insertImported(threadId: string, items: readonly ThreadItem[], from: number) {
+    let seq = from
     for (const raw of items) {
       if (UNSAVED.has(raw.type)) continue
       const clean = unwrapUserItem(raw), { item: stored } = this.blobs.externalizeItem(clean)
@@ -656,7 +677,7 @@ export class LoopStore implements ThreadMirror {
       else if (event.kind === "item") {
         const item = event.item
         if (item.type !== "thinking" && streamingThoughts.size) flushStreaming()
-        if (item.type === "user" && !item.steered && !item.selfStarted) turnId = item.id
+        if (item.type === "user" && !item.steered) turnId = item.id
         if (item.type === "text") { if (!item.done) { streaming.set(item.id, { text: item.text }); return this.upsertItemById(threadId, item, turnId) } streaming.delete(item.id) }
         if (item.type === "thinking") streamingThoughts.set(item.id, { text: item.text ?? "", label: item.label, dirty: false })
         this.upsertItemById(threadId, item, turnId)

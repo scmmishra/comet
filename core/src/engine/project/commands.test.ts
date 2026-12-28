@@ -38,6 +38,18 @@ const alive = (pid: number) => {
   }
 }
 
+test("refuses an edit of a command that is gone since, and keeps the list as it is", () => {
+  const { commands } = project()
+  commands.save("Dev", [{ name: "Web", command: "bin/rails s" }, { name: "Worker", command: "bundle exec sidekiq" }], [])
+  const [web, worker] = commands.list(), edit = () => commands.save("Web", [{ id: web!.id, name: "", command: "bin/dev" }], [web!.id, worker!.id])
+  for (const gone of [worker!, web!]) {
+    commands.remove([gone.id])
+    const left = commands.list()
+    expect(edit).toThrow("deleted or changed")
+    expect(commands.list()).toEqual(left)
+  }
+})
+
 test("saves one process as a plain command, and loads it in a new core", () => {
   const { dir, commands } = project()
   commands.save(" Dev ", [{ name: "", command: " bun run dev " }], [])

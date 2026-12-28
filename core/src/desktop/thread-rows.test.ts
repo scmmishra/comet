@@ -1,6 +1,6 @@
-import type { ThreadItem, ThreadRow } from "@comet/protocol"
+import type { StepGroup, ThreadItem, ThreadRow } from "@comet/protocol"
 import { describe, expect, test } from "bun:test"
-import type { StepKind } from "@comet/protocol"
+import type { StepKind, ThreadEvent } from "@comet/protocol"
 import { thought as thoughtStep, tool as toolStep } from "../engine/steps"
 import { ThreadRows, threadRows } from "./thread-rows"
 
@@ -9,7 +9,8 @@ const text = (id: string): ThreadItem => ({ type: "text", id, text: id, done: tr
 const thought = (id: string): ThreadItem => thoughtStep(id, `${id}.`)
 const tool = (id: string, done = true, kind: StepKind = "command"): ThreadItem => toolStep({ type: "tool", id, name: kind, summary: id, ...(done ? { result: { output: "", isError: false } } : {}) }, kind, id)
 const did = (kind: StepKind, target: string, id = `${kind}:${target}:${Math.random()}`): ThreadItem => toolStep({ type: "tool", id, name: kind, summary: target, result: { output: "", isError: false } }, kind, target)
-const summaryOf = (...steps: ThreadItem[]) => (threadRows([user("u1", 1000), ...steps, text("x")], true).find((row) => row.type === "group") as { summary: string }).summary
+const groupOf = (...steps: ThreadItem[]) => threadRows([user("u1", 1000), ...steps], true).find((row) => row.type === "group") as StepGroup
+const summaryOf = (...steps: ThreadItem[]) => groupOf(...steps).summary
 
 const kinds = (rows: readonly { type: string; id: string }[], items: readonly ThreadItem[]) =>
   rows.map((row) => (row.type === "item" ? items.find((item) => item.id === row.id)!.type : row.type))
@@ -20,8 +21,8 @@ test("a running turn opens with its head, merges thoughts and tools into groups,
   const rows = threadRows([user("u1", 1000), thought("t1"), tool("a"), thought("t2"), tool("b"), text("x"), thought("t3"), tool("c", false)], true)
   expect(rows.map((row) => row.type)).toEqual(["item", "working", "group", "item", "group"])
   expect(rows[1]).toEqual({ type: "working", id: "working:u1", since: 1000 })
-  expect(rows[2]).toEqual({ type: "group", id: "group:t1", steps: ["t1", "a", "t2", "b"], live: false, summary: "Ran 2 commands" })
-  expect(rows[4]).toEqual({ type: "group", id: "group:t3", steps: ["t3", "c"], live: true, summary: "Ran a command" })
+  expect(rows[2]).toEqual({ type: "group", id: "group:t1", steps: ["t1", "a", "t2", "b"], live: false, summary: "Ran 2 commands", kind: "command" })
+  expect(rows[4]).toEqual({ type: "group", id: "group:t3", steps: ["t3", "c"], live: true, summary: "Ran a command", kind: "command" })
 })
 
 test("a running turn with no steps yet shows only its head", () => {
@@ -33,7 +34,7 @@ test("a running turn with no steps yet shows only its head", () => {
 test("folds work that comes before any message as a turn of its own", () => {
   const items = [tool("a"), text("b"), user("u1"), text("c")]
   expect(threadRows(items, false)).toEqual([
-    { type: "fold", id: "fold:a", rows: [{ type: "group", id: "group:a", steps: ["a"], live: false, summary: "Ran a command" }], stopped: false },
+    { type: "fold", id: "fold:a", rows: [{ type: "item", id: "a" }], stopped: false },
     { type: "item", id: "b" },
     { type: "item", id: "u1" },
     { type: "item", id: "c" },
@@ -55,8 +56,7 @@ test("a finished turn folds everything before its answer, text included, and kee
   expect(kinds(rows, items)).toEqual(["user", "fold", "error", "text", "user"])
   expect(rows[1]).toMatchObject({ id: "fold:u1", durationMs: 63_000, stopped: true })
   const fold = rows[1] as Extract<ThreadRow, { type: "fold" }>
-  expect(kinds(fold.rows, items)).toEqual(["group", "text", "group"])
-  expect(fold.rows.map((row) => row.type === "group" && row.live)).toEqual([false, false, false])
+  expect(kinds(fold.rows, items)).toEqual(["tool", "text", "tool"])
 })
 
 test("keeps a warning out of the fold, and folds a plain notice with the work", () => {
@@ -71,12 +71,12 @@ test("keeps a warning out of the fold, and folds a plain notice with the work", 
   const rows = threadRows(items, false)
   expect(kinds(rows, items)).toEqual(["user", "fold", "notice", "text"])
   expect(rows[2]).toEqual({ type: "item", id: "w" })
-  expect(kinds((rows[1] as Extract<ThreadRow, { type: "fold" }>).rows, items)).toEqual(["group", "notice", "group"])
+  expect(kinds((rows[1] as Extract<ThreadRow, { type: "fold" }>).rows, items)).toEqual(["tool", "notice", "tool"])
 })
 
 test("keeps a visual out of the fold, above the answer", () => {
   const items: ThreadItem[] = [user("u1"), tool("a"), { type: "visual", id: "v", parts: [{ type: "actions", options: ["Go on"] }] }, tool("b"), text("answer"), { type: "result", id: "r", durationMs: 1, isError: false }]
-  expect(laidOut(items, true)).toEqual(["user", "working", "group", "visual", "group", "text"])
+  expect(laidOut(items, true)).toEqual(["user", "working", "tool", "visual", "tool", "text"])
   expect(laidOut(items, false)).toEqual(["user", "fold", "visual", "text"])
 })
 
@@ -229,6 +229,29 @@ test("sums a group by its two most important kinds, counting files once and thou
   expect(summaryOf(thought("t1"), thought("t2"))).toBe("Thought (×2)")
 })
 
+test("gives a group the kind its tools share, a thought's when it has none, and other when they differ", () => {
+  expect(groupOf(thought("t1"), thought("t2")).kind).toBe("thought")
+  expect(groupOf(thought("t1"), did("read", "a.ts"), did("read", "b.ts")).kind).toBe("read")
+  expect(groupOf(did("read", "a.ts"), did("command", "ls")).kind).toBe("other")
+})
+
+test("a live group of one step becomes that step's own row when it closes, and a longer one stays a group", () => {
+  const run = (...items: ThreadItem[]) => {
+    const rows = new ThreadRows(), send = (event: ThreadEvent) => rows.after({ type: "session.event", tabId: "t", event })
+    send({ kind: "item", item: user("u1") }); send({ kind: "status", busy: true })
+    return items.map((item) => send({ kind: "item", item })).at(-1)
+  }
+  expect(run(tool("a"))).toMatchObject({ from: 2, rows: [{ type: "group", id: "group:a", live: true }] })
+  expect(run(tool("a"), text("x"))).toEqual({ type: "session.rows.patch", tabId: "t", from: 2, rows: [{ type: "item", id: "a" }, { type: "item", id: "x" }] })
+  expect(run(tool("a"), tool("b"), text("x"))).toMatchObject({ from: 2, rows: [{ type: "group", id: "group:a", steps: ["a", "b"], live: false }, { type: "item", id: "x" }] })
+})
+
+test("a finished group that loses all but one step becomes that step's row", () => {
+  const rows = new ThreadRows()
+  rows.after({ type: "session.history", tabId: "t", items: [user("u1"), tool("a"), tool("b"), text("x")] })
+  expect(rows.after({ type: "session.event", tabId: "t", event: { kind: "items.remove", ids: ["a"] } })).toMatchObject({ from: 1, rows: [{ type: "fold", id: "fold:u1", rows: [{ type: "item", id: "b" }] }, { type: "item", id: "x" }] })
+})
+
 describe("a short sign-off after an answer", () => {
   const answer = "Closed #25391, #24213 and #16016 as fixed, plus #16252 since it no longer occurs, each with a comment that says why. #25623 was already closed, and #25632 now has main merged in at 0a511f7."
   const said = (id: string, body: string): ThreadItem => ({ type: "text", id, text: body, done: true })
@@ -239,7 +262,7 @@ describe("a short sign-off after an answer", () => {
     const items = [user("u1"), tool("a"), said("answer", answer), tool("push"), said("end", "Pushed."), done]
     const rows = threadRows(items, false)
     expect(rows.slice(1)).toEqual([
-      { type: "fold", id: "fold:u1", rows: [{ type: "group", id: "group:a", steps: ["a", "push"], live: false, summary: "Ran 2 commands" }], durationMs: 1, stopped: false },
+      { type: "fold", id: "fold:u1", rows: [{ type: "group", id: "group:a", steps: ["a", "push"], live: false, summary: "Ran 2 commands", kind: "command" }], durationMs: 1, stopped: false },
       { type: "item", id: "answer" },
       { type: "item", id: "end" },
     ])
@@ -276,7 +299,7 @@ test("live incremental updates never mutate previously emitted StepGroup objects
   expect(step1.type).toBe("session.rows.patch")
   expect(step1.from).toBe(2)
   const firstGroupSnapshot = step1.rows[0] as Extract<ThreadRow, { type: "group" }>
-  expect(firstGroupSnapshot).toEqual({ type: "group", id: "group:cmd1", steps: ["cmd1"], live: true, summary: "Ran a command" })
+  expect(firstGroupSnapshot).toEqual({ type: "group", id: "group:cmd1", steps: ["cmd1"], live: true, summary: "Ran a command", kind: "command" })
 
   const noOp = rows.after({ type: "session.event", tabId: "t", event: { kind: "item", item: tool("cmd1", true, "command") } })
   expect(noOp).toBeUndefined()
@@ -284,16 +307,16 @@ test("live incremental updates never mutate previously emitted StepGroup objects
   const step2 = rows.after({ type: "session.event", tabId: "t", event: { kind: "item", item: did("read", "src/a.ts", "r1") } }) as Extract<import("@comet/protocol").CoreMessage, { type: "session.rows.patch" }>
   expect(step2.from).toBe(2)
   const secondGroupSnapshot = step2.rows[0] as Extract<ThreadRow, { type: "group" }>
-  expect(secondGroupSnapshot).toEqual({ type: "group", id: "group:cmd1", steps: ["cmd1", "r1"], live: true, summary: "Ran a command and read a file" })
-  expect(firstGroupSnapshot).toEqual({ type: "group", id: "group:cmd1", steps: ["cmd1"], live: true, summary: "Ran a command" })
+  expect(secondGroupSnapshot).toEqual({ type: "group", id: "group:cmd1", steps: ["cmd1", "r1"], live: true, summary: "Ran a command and read a file", kind: "other" })
+  expect(firstGroupSnapshot).toEqual({ type: "group", id: "group:cmd1", steps: ["cmd1"], live: true, summary: "Ran a command", kind: "command" })
 
   const afterStep = rows.after({ type: "session.event", tabId: "t", event: { kind: "item", item: text("txt1") } }) as Extract<import("@comet/protocol").CoreMessage, { type: "session.rows.patch" }>
   expect(afterStep.from).toBe(2)
   expect(afterStep.rows).toEqual([
-    { type: "group", id: "group:cmd1", steps: ["cmd1", "r1"], live: false, summary: "Ran a command and read a file" },
+    { type: "group", id: "group:cmd1", steps: ["cmd1", "r1"], live: false, summary: "Ran a command and read a file", kind: "other" },
     { type: "item", id: "txt1" },
   ])
-  expect(secondGroupSnapshot).toEqual({ type: "group", id: "group:cmd1", steps: ["cmd1", "r1"], live: true, summary: "Ran a command and read a file" })
+  expect(secondGroupSnapshot).toEqual({ type: "group", id: "group:cmd1", steps: ["cmd1", "r1"], live: true, summary: "Ran a command and read a file", kind: "other" })
 })
 
 test("incremental ThreadRows matches threadRows(items, busy) after every single event across 350 randomized operations", () => {

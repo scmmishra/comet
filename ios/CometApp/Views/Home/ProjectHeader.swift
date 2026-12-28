@@ -2,7 +2,8 @@ import CometKit
 import SwiftUI
 
 struct ProjectHeader: View {
-    let name: String
+    let store: CometStore
+    let project: ProjectIdentity
     let collapsed: Bool
     let setups: [PluginEntry]
     let onNewThread: () -> Void
@@ -11,13 +12,18 @@ struct ProjectHeader: View {
     let onToggleCollapse: (() -> Void)?
     let onCloseAll: () -> Void
 
+    private var name: String { project.name }
+
     var body: some View {
         HStack(spacing: 4) {
-            Text(name)
-                .cometFont(13, weight: .semibold)
-                .foregroundStyle(CometTheme.fg2)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 7) {
+                ProjectMark(store: store, project: project)
+                Text(name)
+                    .cometFont(13, weight: .semibold)
+                    .foregroundStyle(CometTheme.fg2)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             Button(action: onNewThread) {
                 icon("plus")
             }

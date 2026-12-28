@@ -66,6 +66,9 @@ describe("Wire Protocol v2 black-box suite", () => {
     expect(view.sessionId).toBeTruthy()
     expect(view.rowPatches).toBeGreaterThan(0)
     client.assertConsistent("t1")
+    const thought = view.items.find((i) => i.type === "thinking")!
+    const fold = await client.waitFor(() => view.rows.find((row) => row.type === "fold"), 8000, "the finished turn's fold")
+    expect(fold).toMatchObject({ rows: [{ type: "item", id: thought.id }] })
     const sessionBeforeRestart = view.sessionId!
 
     await world.restart()
@@ -112,6 +115,7 @@ describe("Wire Protocol v2 black-box suite", () => {
       const view = client.tab("t1")
       return !view.busy && view.items.filter((i) => i.type === "result").some((r) => r.type === "result" && r.stopped === true)
     }, 8000, "interrupted result")
+    expect(textMessages(client.tab("t1").items).at(-1)).toMatchObject({ text: "Working...", done: true, interrupted: true, interruptedReason: "stopped" })
     client.assertConsistent("t1")
   }, 15_000)
 

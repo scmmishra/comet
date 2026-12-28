@@ -1,13 +1,22 @@
 import Foundation
 import Observation
 
+// `AssetKind` in `protocol/src/index.ts`.
+public enum AssetKind: String, Sendable, Hashable {
+    case image
+    // An image inside the project that the user picked as its icon.
+    case projectIcon = "project-icon"
+}
+
 public struct AssetRequest: Sendable, Equatable, Hashable {
     public let key: String
+    public let kind: AssetKind
     public let project: String?
     public let path: String
 
-    public init(key: String, project: String?, path: String) {
+    public init(key: String, kind: AssetKind = .image, project: String?, path: String) {
         self.key = key
+        self.kind = kind
         self.project = project
         self.path = path
     }
@@ -27,7 +36,8 @@ public final class AssetStore {
         case pending
         case ready(ImageAttachment, generation: Int)
         case missing(Date)
-        // The bytes arrived but are no image, so asking again would only download them again.
+        // The bytes arrived but are no image the phone can draw, such as an SVG, so asking again would only download
+        // them again.
         case undecodable
     }
 
@@ -44,7 +54,11 @@ public final class AssetStore {
     nonisolated public init() {}
 
     public static func imageKey(project: String?, path: String) -> String {
-        "image:\(project ?? "")\0\(path)"
+        key(.image, project: project, path: path)
+    }
+
+    public static func key(_ kind: AssetKind, project: String?, path: String) -> String {
+        "\(kind.rawValue):\(project ?? "")\0\(path)"
     }
 
     public func attachment(forKey key: String) -> ImageAttachment? {
@@ -107,14 +121,16 @@ public final class AssetStore {
         inFlight.remove(key)
         queue.removeAll { $0 == key }
         removeAccounting(forKey: key)
-        if !missing, let mediaType, Self.displayTypes.contains(mediaType), let data, !data.isEmpty {
+        if missing || data?.isEmpty != false {
+            entries[key] = .missing(now)
+        } else if let mediaType, Self.displayTypes.contains(mediaType), let data {
             nextGeneration &+= 1
             entries[key] = .ready(ImageAttachment(mediaType: mediaType, data: data), generation: nextGeneration)
             order.append(key)
             totalBytes += data.utf8.count
             evictIfNeeded()
         } else {
-            entries[key] = .missing(now)
+            entries[key] = .undecodable
         }
         return drain(now: now)
     }

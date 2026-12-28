@@ -70,6 +70,9 @@ struct RouteView: View {
         case .file(let tabId, let file):
             FileScreen(store: store, project: store.tabs.first { $0.id == tabId }?.project, reference: file, onBack: { nav.back() })
                 .navigationBarBackButtonHidden(true)
+        case .terminal(_, let terminal):
+            TerminalScreenView(store: store, terminal: terminal, onBack: { nav.back() })
+                .navigationBarBackButtonHidden(true)
         }
     }
 

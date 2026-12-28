@@ -12,15 +12,15 @@ struct VisualView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let title {
-                Text(title)
+                FindableText(AttributedString(title))
                     .cometFont(ThreadMetrics.bodySize, weight: .medium)
                     .foregroundStyle(CometTheme.fg)
             }
             ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
                 switch part {
                 case .markdown(let text):
-                    ForEach(Array(parsedMarkdown.blocks(id: "\(id)#\(index)", text: text).enumerated()), id: \.offset) { _, block in
-                        MarkdownBlockView(block: block)
+                    ForEach(Array(parsedMarkdown.blocks(id: "\(id)#\(index)", text: text).enumerated()), id: \.offset) { place, block in
+                        MarkdownBlockView(block: block).findPlace(index, place)
                     }
                 case .actions(let options):
                     if let onAction {

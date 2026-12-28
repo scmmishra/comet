@@ -9,10 +9,18 @@ enum ActiveSheet: Hashable, Identifiable {
     case newThreadModel(agent: AgentId? = nil)
     case rewind(tabId: String, messageId: String)
     case folders
+    case files(tabId: String)
     case settings(page: SettingsPage? = nil)
     case customizeDock
 
     var id: Self { self }
+
+    var tabId: String? {
+        switch self {
+        case .space(let tabId), .model(let tabId, _), .rewind(let tabId, _), .files(let tabId): tabId
+        case .mac, .pairing, .newThreadModel, .folders, .settings, .customizeDock: nil
+        }
+    }
 }
 
 private struct PastProject: Identifiable {
@@ -82,6 +90,8 @@ struct RootView: View {
         .onChange(of: nav.tabId) { _, tabId in
             if let tabId { store.openTab(tabId) } else { store.leaveTab() }
         }
+        // A removed worktree takes its tab with it, and another device can close one.
+        .onChange(of: store.tabs.map(\.id)) { nav.leaveClosedTabs(on: store, sheetTab: \.tabId) }
         // A `comet://pair` link starts pairing with nothing on screen to show it.
         .onChange(of: store.connectionState) { _, state in
             guard nav.sheet == nil, !scanning, next == nil else { return }
@@ -109,6 +119,10 @@ struct RootView: View {
                         nav.sheet = nil
                         nav.show(.review(.git), tabId: tabId, on: store)
                     }
+                    .environment(\.openTarget) { target in
+                        nav.sheet = nil
+                        nav.show(target, tabId: tabId, on: store)
+                    }
                 }
             case .model(let tabId, let agent):
                 if let tab = store.tabs.first(where: { $0.id == tabId }) {
@@ -126,6 +140,14 @@ struct RootView: View {
             case .folders:
                 FolderBrowser(store: store)
                     .presentationSizing(.form)
+            case .files(let tabId):
+                if let tab = store.tabs.first(where: { $0.id == tabId }) {
+                    FileFinderSheet(store: store, project: tab.project) { file in
+                        nav.sheet = nil
+                        nav.show(.file(file), tabId: tabId, on: store)
+                    }
+                    .presentationSizing(.form)
+                }
             case .settings(let page):
                 SettingsSheet(store: store, page: page)
                     .presentationDetents([.large])
@@ -158,6 +180,7 @@ struct RootView: View {
                     nav.path = [.thread(tabId)] + (scene.review.map { [.review(tabId: tabId, scope: $0, path: scene.reviewPath)] } ?? [])
                         + (scene.subagent.map { [.subagent(tabId: tabId, id: $0)] } ?? [])
                         + (scene.file.map { [.file(tabId: tabId, $0)] } ?? [])
+                        + (scene.openTerminal.map { [.terminal(tabId: tabId, $0)] } ?? [])
                 }
                 nav.composing = scene.composing
                 scanning = scene.scanning

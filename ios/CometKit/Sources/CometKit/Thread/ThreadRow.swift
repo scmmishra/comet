@@ -3,13 +3,14 @@ import Foundation
 // How the core lays a thread out: which items show, which steps fold into a finished turn, and which group together.
 public enum ThreadRow: Sendable, Equatable, Decodable {
     case item(id: String)
-    case group(id: String, steps: [String], live: Bool, summary: String)
+    // An older core sends no `kind`.
+    case group(id: String, steps: [String], live: Bool, summary: String, kind: String? = nil)
     case fold(id: String, rows: [ThreadRow], durationMs: Double?, stopped: Bool)
     case working(id: String, since: Double?)
     case unknown(id: String)
 
     private enum CodingKeys: String, CodingKey {
-        case type, id, steps, live, summary, rows, durationMs, stopped, since
+        case type, id, steps, live, summary, kind, rows, durationMs, stopped, since
     }
 
     public init(from decoder: Decoder) throws {
@@ -23,7 +24,8 @@ public enum ThreadRow: Sendable, Equatable, Decodable {
                 id: id,
                 steps: try c.decode([String].self, forKey: .steps),
                 live: try c.decodeIfPresent(Bool.self, forKey: .live) ?? false,
-                summary: try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+                summary: try c.decodeIfPresent(String.self, forKey: .summary) ?? "",
+                kind: try c.decodeIfPresent(String.self, forKey: .kind)
             )
         case "fold":
             self = .fold(
@@ -41,7 +43,7 @@ public enum ThreadRow: Sendable, Equatable, Decodable {
 
     public var id: String {
         switch self {
-        case .item(let id), .group(let id, _, _, _), .fold(let id, _, _, _), .working(let id, _), .unknown(let id): id
+        case .item(let id), .group(let id, _, _, _, _), .fold(let id, _, _, _), .working(let id, _), .unknown(let id): id
         }
     }
 }
