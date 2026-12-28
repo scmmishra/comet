@@ -34,12 +34,13 @@ mod meters;
 mod minimap;
 mod model_picker;
 mod models;
-mod new_menu;
 mod notifications;
 mod oauth;
 mod opening;
 mod palette;
 mod panes;
+mod pane_start;
+mod pane_tabs;
 mod panel;
 #[cfg(test)]
 mod perf;

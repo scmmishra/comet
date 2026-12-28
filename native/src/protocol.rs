@@ -90,6 +90,10 @@ pub struct FileTabInfo {
     pub line: Option<u32>,
 }
 
+pub fn review_open() -> Vec<String> {
+    vec![crate::pane_tabs::REVIEW.to_owned()]
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TabInfo {
@@ -106,6 +110,8 @@ pub struct TabInfo {
     pub permission_mode: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<FileTabInfo>,
+    #[serde(default = "review_open")]
+    pub panel_tabs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panel_active: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -116,10 +122,20 @@ pub struct TabInfo {
     pub rest: Map<String, Value>,
 }
 
+impl TabInfo {
+    /// Puts a tab of the pane in front. One that is not open yet goes last.
+    pub fn front_pane_tab(&mut self, id: &str) {
+        if id != crate::pane_tabs::START && !self.panel_tabs.iter().any(|open| open == id) {
+            self.panel_tabs.push(id.to_owned());
+        }
+        self.panel_active = Some(id.to_owned());
+    }
+}
+
 #[cfg(test)]
 impl TabInfo {
     pub fn test(id: &str, project: &str) -> TabInfo {
-        TabInfo { id: id.into(), title: id.into(), project: project.into(), terminals: vec![], agent: "claude".into(), model: "default".into(), effort: None, fast: None, permission_mode: "auto".into(), files: vec![], panel_active: None, review_scope: None, panel_open: None, rest: Map::new() }
+        TabInfo { id: id.into(), title: id.into(), project: project.into(), terminals: vec![], agent: "claude".into(), model: "default".into(), effort: None, fast: None, permission_mode: "auto".into(), files: vec![], panel_tabs: review_open(), panel_active: None, review_scope: None, panel_open: None, rest: Map::new() }
     }
 }
 

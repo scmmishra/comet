@@ -691,6 +691,8 @@ export interface TabInfo extends RunSettings {
   readonly project: string
   readonly terminals: readonly TerminalInfo[]
   readonly files?: readonly FileTabInfo[]
+  // The pane's tabs in order, by id: `review`, and the ids of terminals, files and plugin panels. One not listed goes last.
+  readonly panelTabs?: readonly string[]
   readonly panelActive?: string
   readonly reviewScope?: ReviewScope
   readonly panelOpen?: boolean

@@ -2,6 +2,19 @@
 
 All notable changes to Comet are listed here. Changes go under `## Unreleased` until they ship. The release workflow publishes the section for the version in `native/Cargo.toml` as that release's notes.
 
+## Unreleased
+
+### Added
+
+- You can drag the tabs of the view pane to reorder them. Comet keeps the order.
+- The view pane has a start page. It opens a terminal, Review, a file or a plugin's panel, and lists the files you closed last. The plus button shows it.
+- You can close the Review tab. The start page opens it again.
+- A right click on a tab of the view pane closes it, closes the others, or copies a file's path.
+
+### Changed
+
+- The plus button of the view pane shows the start page. Before, it opened a terminal. ⌃` still opens one.
+
 ## 0.8.2
 
 ### Fixed

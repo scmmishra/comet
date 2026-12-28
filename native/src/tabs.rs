@@ -24,7 +24,7 @@ impl Comet {
             effort: None,
             fast: None,
             permission_mode: String::new(),
-            files: vec![], panel_active: None, review_scope: None, panel_open: None, rest: Map::new(),
+            files: vec![], panel_tabs: crate::protocol::review_open(), panel_active: None, review_scope: None, panel_open: None, rest: Map::new(),
         };
         self.on_agent(tab, self.account.default_agent())
     }
@@ -353,14 +353,14 @@ mod tests {
         rt.update(move |s, _| ["/code/x/a.md", "/code/x/b.md"].iter().for_each(|path| hear(s, file(path))));
         rt.update(|s, _| {
             let id = s.workspace.tabs[0].terminals[1].id.clone();
-            s.edit(|w| w.show_panel_tab("t", Some(id)));
+            s.edit(|w| w.front_pane_tab("t", &id));
         });
         crate::keyboard::tests::settle(&mut rt);
         assert_eq!(held(&rt), (2, [2, 2, 1]));
         rt.update(|s, _| {
             let (file, terminal) = (s.workspace.tabs[0].files[0].id.clone(), s.workspace.tabs[0].terminals[1].id.clone());
-            s.edit(|w| w.close_file_tab("t", &file));
-            s.edit(|w| w.close_terminal("t", &terminal));
+            s.close_pane_tab("t", &file);
+            s.close_pane_tab("t", &terminal);
         });
         assert_eq!(held(&rt), (1, [1, 1, 0]));
         rt.update(move |s, _| hear(s, file("/code/x/a.md")));

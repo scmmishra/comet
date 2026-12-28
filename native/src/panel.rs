@@ -1,9 +1,11 @@
 
 use crate::format;
 use crate::protocol::{ClientMessage, FileChange, FileTabInfo, FileView, TabInfo};
+use crate::pane_start::ClosedFiles;
+use crate::pane_tabs::{PaneStrip, PaneTab, REVIEW};
 use crate::shell::Comet;
 use crate::workspace::Workspace;
-use rune::{El, ScrollSpec, Tx, col, el, icon, memo, row, text};
+use rune::{Cx, El, ScrollSpec, Tx, col, el, icon, memo, row, text};
 use crate::diff_view::{DiffMode, DiffState, DiffView, FileDiff, FileStatus, parse};
 use rune_kit::{ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, SegmentedControl, Select};
 use rune_theme_opencode::icons as ic;
@@ -22,7 +24,6 @@ const SCOPES: [(&str, &str, &str); 4] = [
 ];
 const OPEN_FILE_LIMIT: usize = 8;
 const HEADER_HEIGHT: f32 = 46.0;
-const REVIEW_TAB: &str = "review";
 const BODY: &str = "panel-body-";
 const LINE_HEIGHT: f32 = 20.0;
 const MARKDOWN_EXTENSIONS: [&str; 2] = ["md", "markdown"];
@@ -119,6 +120,7 @@ impl Read {
 enum View {
     Review { scope: String, thread: Option<String> },
     File(String),
+    Start,
     Other,
 }
 
@@ -145,12 +147,17 @@ pub struct Panel {
     review_reads: HashMap<String, Read>,
     file_reads: HashMap<(String, String), Read>,
     comments: comments::Comments,
+    pub strip: PaneStrip,
+    pub closed: ClosedFiles,
 }
 
 pub fn follow_active(s: &mut Comet, tx: &mut Tx) {
     let open = s.workspace.active_tab().filter(|tab| tab.panel_open == Some(true));
-    let front = open.map(|tab| (tab.id.clone(), tab.panel_active.clone().unwrap_or_else(|| REVIEW_TAB.to_owned()), s.panel.reviewing().map(str::to_owned)));
+    let front = open.map(|tab| (tab.id.clone(), s.pane_front(tab).id().to_owned(), s.panel.reviewing().map(str::to_owned)));
     if front != s.panel.followed {
+        if s.panel.strip.pressed() {
+            return;
+        }
         if let Some((_, id, _)) = &front {
             tx.scroll_into_view_in("panel-tabs", format!("panel-{id}"));
         }
@@ -260,14 +267,19 @@ impl Comet {
             self.panel.shown = None;
             return;
         }
+        // The core tells a plugin its panel shows by the id the tab names, so the tab names what is in front.
+        if let PaneTab::Plugin(panel) = self.pane_front(&tab)
+            && tab.panel_active.as_ref() != Some(&panel.id)
+        {
+            let id = panel.id.clone();
+            return self.edit(|w| w.front_pane_tab(&tab.id, &id));
+        }
         self.open_terminals();
-        let active = tab.panel_active.as_ref();
-        let drawn = self.plugins.layouts.get(&tab.id).is_some_and(|l| l.panels.iter().any(|p| Some(&p.id) == active));
-        let file = tab.files.iter().find(|f| Some(&f.id) == active);
-        let view = match file {
-            _ if drawn || awaits_plugin(self, &tab) || tab.terminals.iter().any(|t| Some(&t.id) == active) => View::Other,
-            Some(file) => View::File(file.id.clone()),
-            None => View::Review { scope: Comet::scope(&tab).to_owned(), thread: self.threads.get(&tab.id).and_then(|t| t.session_id.clone()) },
+        let (view, file) = match self.pane_front(&tab) {
+            PaneTab::Start => (View::Start, None),
+            PaneTab::Review => (View::Review { scope: Comet::scope(&tab).to_owned(), thread: self.threads.get(&tab.id).and_then(|t| t.session_id.clone()) }, None),
+            PaneTab::File(file) => (View::File(file.id.clone()), Some(file.clone())),
+            PaneTab::Terminal(_) | PaneTab::Plugin(_) | PaneTab::Late(_) => (View::Other, None),
         };
         let shown = Shown { tab: tab.id.clone(), project: tab.project.clone(), view };
         let same = self.panel.shown.as_ref() == Some(&shown);
@@ -275,6 +287,7 @@ impl Comet {
             return;
         }
         match (&shown.view, file) {
+            (View::Start, _) => self.tell(ClientMessage::ProjectGet { project: tab.project.clone(), part: "plugins".into() }),
             (View::Review { scope, .. }, _) => {
                 let req_id = self.next_req_id();
                 self.panel.review_reads.insert(tab.id.clone(), Read::Asked(req_id.clone()));
@@ -418,14 +431,13 @@ impl Comet {
         self.sync_panel();
     }
 
-    fn show_panel_tab(&mut self, tab: &str, panel: Option<String>, tx: &mut Tx) {
-        let terminal = panel.clone().filter(|id| self.workspace.tab(tab).is_some_and(|t| t.terminals.iter().any(|x| x.id == *id)));
-        let body = body_key(panel.as_deref());
-        self.edit(|w| w.show_panel_tab(tab, panel));
-        if let Some(id) = terminal {
-            self.type_in_terminal(&id, tx);
+    pub fn show_pane_tab(&mut self, tab: &str, id: &str, tx: &mut Tx) {
+        let terminal = self.workspace.tab(tab).is_some_and(|t| t.terminals.iter().any(|x| x.id == id));
+        self.edit(|w| w.front_pane_tab(tab, id));
+        if terminal {
+            self.type_in_terminal(id, tx);
         } else if tx.focused().is_some_and(is_body) || tx.focus_within(find::BAR) {
-            tx.focus(body, false);
+            tx.focus(body_key(id), false);
         }
         tx.instant();
     }
@@ -443,7 +455,7 @@ impl Comet {
 fn review_in_pane(w: &mut Workspace, tab: &str, scope: &str) {
     w.change_tab(tab, |t| {
         t.panel_open = Some(true);
-        t.panel_active = None;
+        t.front_pane_tab(REVIEW);
         t.review_scope = Some(scope.to_owned());
     });
 }
@@ -467,6 +479,7 @@ impl Panel {
         self.review_reads.remove(tab);
         self.revealing.remove(tab);
         self.comments.forget_tab(tab);
+        self.closed.forget_tab(tab);
     }
 
     fn review_diff(&self, tab: &str) -> Option<&DiffState> {
@@ -518,115 +531,8 @@ pub fn toggle(open: bool, k: &Kit) -> El {
     crate::keyboard::returning(button)
 }
 
-fn awaits_plugin(s: &Comet, tab: &TabInfo) -> bool {
-    s.plugins.layouts.get(&tab.id).is_some_and(|l| l.late_panels.iter().any(|id| Some(id) == tab.panel_active.as_ref()))
-}
-
-pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
-    let shown = tab.files.iter().find(|f| Some(&f.id) == tab.panel_active.as_ref());
-    let terminal = tab.terminals.iter().find(|t| Some(&t.id) == tab.panel_active.as_ref());
-    let plugin_panels: &[crate::protocol::DrawnView] = s.plugins.layouts.get(&tab.id).map_or(&[], |l| l.panels.as_slice());
-    let plugin_panel = plugin_panels.iter().find(|p| Some(&p.id) == tab.panel_active.as_ref());
-    let tab_button = |key: String, label: El, active: bool, on: El| {
-        crate::keyboard::returning(row())
-            .key(key)
-            .h(32.0)
-            .gap(7.0)
-            .items_center()
-            .px(10.0)
-            .radius(8.0)
-            .preserve_focus_on_press(true)
-            .press_on_down()
-            .fill(if active { k.c.layer_02 } else { rune::Color::TRANSPARENT })
-            .hover(k.c.hover)
-            .child(label)
-            .child(on)
-    };
-    let review_id = tab.id.clone();
-    let late = awaits_plugin(s, tab);
-    let on_review = shown.is_none() && terminal.is_none() && plugin_panel.is_none() && !late;
-    let review = tab_button(
-        format!("panel-{REVIEW_TAB}"),
-        row().gap(7.0).items_center().child(icon(&ic::REVIEW, 15.0).color(k.c.text_muted)).child(text("Review").font(crate::theme::medium(13.0)).color(if on_review { k.c.text_base } else { k.c.text_muted })),
-        on_review,
-        el(),
-    )
-    .role("tab")
-    .on_press(move |s: &mut Comet, tx: &mut Tx| s.show_panel_tab(&review_id, None, tx));
-    let files = tab.files.iter().map(|file| {
-        let active = shown.is_some_and(|f| f.id == file.id);
-        let name = file.path.rsplit('/').next().unwrap_or(&file.path).to_owned();
-        let (show_tab, show_id, close_tab, close_id) = (tab.id.clone(), file.id.clone(), tab.id.clone(), file.id.clone());
-        let close = IconButton::new(&ic::XMARK_SMALL)
-            .variant(IconButtonVariant::GhostMuted)
-            .control_size(ControlSize::Small)
-            .label(format!("Close {name}"))
-            .on_press(move |s: &mut Comet, tx: &mut Tx| {
-                s.edit(|w| w.close_file_tab(&close_tab, &close_id));
-                tx.instant();
-            })
-            .build(k)
-            .preserve_focus_on_press(true)
-            .key(format!("close-{}", file.id));
-        tab_button(
-            format!("panel-{}", file.id),
-            row().gap(7.0).items_center().child(icon(crate::icons::file_icon(&file.path), 14.0)).child(text(name).font(crate::theme::medium(13.0)).color(if active { k.c.text_base } else { k.c.text_muted })),
-            active,
-            close,
-        )
-        .role("tab")
-        .on_press(move |s: &mut Comet, tx: &mut Tx| s.show_panel_tab(&show_tab, Some(show_id.clone()), tx))
-    });
-    let terminals = tab.terminals.iter().zip(s.terminals.names(tab)).map(|(t, name)| {
-        let active = terminal.is_some_and(|x| x.id == t.id);
-        let (show_tab, show_id, close_tab, close_id) = (tab.id.clone(), t.id.clone(), tab.id.clone(), t.id.clone());
-        let close = IconButton::new(&ic::XMARK_SMALL)
-            .variant(IconButtonVariant::GhostMuted)
-            .control_size(ControlSize::Small)
-            .label("Close terminal")
-            .on_press(move |s: &mut Comet, tx: &mut Tx| {
-                s.edit(|w| w.close_terminal(&close_tab, &close_id));
-                tx.instant();
-            })
-            .build(k)
-            .preserve_focus_on_press(true)
-            .key(format!("close-{}", t.id));
-        tab_button(
-            format!("panel-{}", t.id),
-            row().gap(7.0).items_center().child(icon(&ic::TERMINAL, 15.0).color(k.c.text_muted)).child(text(name).font(crate::theme::medium(13.0)).color(if active { k.c.text_base } else { k.c.text_muted })),
-            active,
-            close,
-        )
-        .role("tab")
-        .on_press(move |s: &mut Comet, tx: &mut Tx| s.show_panel_tab(&show_tab, Some(show_id.clone()), tx))
-    });
-    let plugin_tabs = plugin_panels.iter().map(|p| {
-        let active = plugin_panel.is_some_and(|x| x.id == p.id);
-        let (show_tab, show_id, close_tab, close_id) = (tab.id.clone(), p.id.clone(), tab.id.clone(), p.id.clone());
-        let close = IconButton::new(&ic::XMARK_SMALL)
-            .variant(IconButtonVariant::GhostMuted)
-            .control_size(ControlSize::Small)
-            .label("Close panel")
-            .on_press(move |s: &mut Comet| s.tell(ClientMessage::PanelClose { tab_id: close_tab.clone(), id: close_id.clone() }))
-            .build(k)
-            .preserve_focus_on_press(true)
-            .key(format!("close-{}", p.id));
-        tab_button(format!("panel-{}", p.id), text(p.title.clone()).font(crate::theme::medium(13.0)).color(if active { k.c.text_base } else { k.c.text_muted }), active, close)
-            .role("tab")
-            .on_press(move |s: &mut Comet, tx: &mut Tx| s.show_panel_tab(&show_tab, Some(show_id.clone()), tx))
-    });
-    let tabs = row()
-        .key("panel-tabs")
-        .min_w(0.0)
-        .shrink()
-        .h_full()
-        .gap(4.0)
-        .items_center()
-        .scroll_x()
-        .children(plugin_tabs.collect::<Vec<_>>())
-        .child(review)
-        .children(terminals)
-        .children(files);
+pub fn panel(s: &Comet, tab: &TabInfo, cx: &Cx<Comet>, k: &Kit, layer: &mut Vec<El>) -> El {
+    let front = s.pane_front(tab);
     let header = row()
         .key("panel-header")
         .w_full()
@@ -635,31 +541,32 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
         .gap(4.0)
         .pl(8.0)
         .pr(10.0)
-        .child(tabs)
+        .child(crate::pane_tabs::strip(s, tab, front, cx, k, layer))
         .child(row().grow(1.0))
-        .child(crate::new_menu::button(s, tab, k, layer))
+        .child(crate::pane_start::button(tab, k))
         .child(toggle(true, k).ml(7.0));
+    let body = match front {
+        PaneTab::Start => crate::pane_start::page(s, tab, k),
+        PaneTab::Review => review_view(s, tab, k, layer),
+        PaneTab::File(file) => file_view(s, tab, file, k),
+        PaneTab::Terminal(terminal) => crate::terminal_view::terminal(s, &terminal.id, k, layer),
+        PaneTab::Plugin(panel) => col().w_full().grow(1.0).min_h(0.0).child(crate::plugins::view(s, panel, &tab.project, crate::plugins::Frame::Panel, k)),
+        PaneTab::Late(_) => centred(k, "Waiting for the plugin…"),
+    };
     // Each tab of the pane is its own element, which swaps in at once: unkeyed, Rune would morph one tab's
     // parts into the next one's, and keyed with its default fade, it would crossfade them.
-    let body = match (terminal, shown) {
-        _ if plugin_panel.is_some() => col().w_full().grow(1.0).min_h(0.0).child(crate::plugins::view(s, plugin_panel.expect("checked"), &tab.project, crate::plugins::Frame::Panel, k)),
-        _ if late => centred(k, "Waiting for the plugin…"),
-        (Some(t), _) => crate::terminal_view::terminal(s, &t.id, k, layer),
-        (None, Some(file)) => file_view(s, tab, file, k),
-        (None, None) => review_view(s, tab, k, layer),
-    };
-    let body = col().key(body_key(tab.panel_active.as_deref())).transition(rune::Transition::none()).w_full().grow(1.0).min_h(0.0).child(body);
+    let body = col().key(body_key(front.id())).transition(rune::Transition::none()).w_full().grow(1.0).min_h(0.0).child(body);
     // Review and a file take the keyboard from a click, as a terminal does, so ⌘F finds in them.
-    let body = if terminal.is_some() || plugin_panel.is_some() || late {
-        body
-    } else {
-        body.focusable(true).no_focus_ring().label(shown.map_or("Review", |file| file.path.as_str()))
+    let body = match front {
+        PaneTab::Review => body.focusable(true).no_focus_ring().label("Review"),
+        PaneTab::File(file) => body.focusable(true).no_focus_ring().label(file.path.as_str()),
+        PaneTab::Start | PaneTab::Terminal(_) | PaneTab::Plugin(_) | PaneTab::Late(_) => body,
     };
     col().key("panel").w_full().h_full().min_h(0.0).child(header).child(body)
 }
 
-fn body_key(panel: Option<&str>) -> String {
-    format!("{BODY}{}", panel.unwrap_or(REVIEW_TAB))
+fn body_key(id: &str) -> String {
+    format!("{BODY}{id}")
 }
 
 /// Whether the keyboard is in Review or a file and in none of their controls. They take ⌘F, and leave typing to the composer.
@@ -1005,7 +912,7 @@ mod tests {
         let _ = s.sent();
         s.receive(message(serde_json::json!({ "type": "review.show", "tabId": "t", "scope": "git", "path": "src/login.ts" }))).unwrap();
         let tab = s.workspace.active_tab().unwrap();
-        assert_eq!((tab.panel_open, tab.panel_active.as_deref(), tab.review_scope.as_deref()), (Some(true), None, Some("git")));
+        assert_eq!((tab.panel_open, tab.panel_active.as_deref(), tab.review_scope.as_deref()), (Some(true), Some("review"), Some("git")));
         assert!(s.workspace.settings_page.is_some(), "an agent does not close the user's settings");
         assert!(asked(&mut s));
         let review = serde_json::json!({ "type": "review", "tabId": "t", "scope": "git", "files": [{ "path": "src/login.ts", "status": "modified", "additions": 1, "deletions": 0, "patch": "--- a/src/login.ts\n+++ b/src/login.ts\n@@ -1 +1,2 @@\n one\n+two\n" }] });
@@ -1273,7 +1180,7 @@ mod tests {
         }
         settle(&mut rt);
         let pane = rect(&rt, "panel-card");
-        for key in ["panel-toggle", "new-terminal"] {
+        for key in ["panel-toggle", "pane-new"] {
             let button = rect(&rt, key);
             assert!(button[0] >= pane[0] && button[0] + button[2] <= pane[0] + pane[2], "{key} is in the pane: {button:?} in {pane:?}");
         }
@@ -1301,7 +1208,7 @@ mod tests {
         let (x, y) = rt.find(&format!("close-{file}")).unwrap();
         rt.pointer_down(x, y);
         settle(&mut rt);
-        assert_eq!(active(&rt), None);
+        assert_eq!(active(&rt).as_deref(), Some("review"));
         rt.pointer_up(x, y + 100.0);
         let (x, y) = rt.find(&format!("panel-{file}")).unwrap();
         rt.pointer_down(x - 20.0, y);
@@ -1472,11 +1379,11 @@ mod tests {
         assert!(sent(&rt, "review.get").is_empty());
 
         get(&mut rt, review_show("u", "thread", "4"));
-        assert_eq!(rt.state.workspace.tab("u").unwrap().panel_active, None);
+        assert_eq!(rt.state.workspace.tab("u").unwrap().panel_active.as_deref(), Some("review"));
 
         typed_ago(&mut rt, 4);
         get(&mut rt, review_show("t", "thread", "2"));
-        assert_eq!(rt.state.workspace.tab("t").unwrap().panel_active, None);
+        assert_eq!(rt.state.workspace.tab("t").unwrap().panel_active.as_deref(), Some("review"));
         assert_eq!(sent(&rt, "review.get").iter().filter(|m| m["tabId"] == "t").count(), 1);
         get(&mut rt, review("t", "thread", &NINE.map(|p| (p, 1, 0))));
         assert_eq!(unfolded(&rt, "t"), ["2"]);
@@ -1576,7 +1483,7 @@ mod tests {
         rt.update(|s, _| s.open_review("t", "thread"));
         assert_eq!(rt.state.panel.files_held(), 1, "Review in front leaves the file open in its tab");
         let file = rt.state.workspace.tabs[0].files[0].id.clone();
-        rt.update(|s, _| s.edit(|w| w.close_file_tab("t", &file)));
+        rt.update(|s, _| s.close_pane_tab("t", &file));
         assert_eq!(rt.state.panel.files_held(), 0);
     }
 

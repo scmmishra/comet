@@ -7,6 +7,7 @@ const TABS: TabInfo[] = [
     project: "/Users/me/code/web",
     terminals: [{ id: "term-1", title: "zsh" }, { id: "command-1", title: "web", command: true }],
     files: [{ id: "file-1", path: "/Users/me/code/web/src/login.ts", line: 12 }],
+    panelTabs: ["file-1", "review", "term-1"],
     panelActive: "term-1",
     reviewScope: "git",
     panelOpen: true,
@@ -16,7 +17,7 @@ const TABS: TabInfo[] = [
     fast: true,
     permissionMode: "auto",
   },
-  { id: "tab-2", title: "New session", project: "/Users/me/code/api", terminals: [], agent: "codex", model: "gpt-6-astra", permissionMode: "default" },
+  { id: "tab-2", title: "New session", project: "/Users/me/code/api", terminals: [], panelTabs: ["review"], agent: "codex", model: "gpt-6-astra", permissionMode: "default" },
 ]
 
 export const CORE_MESSAGES = [

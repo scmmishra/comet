@@ -242,6 +242,16 @@ test("leaves out a tab that opens a folder that is not there, sends the tabs bac
   expect(saved().active).toBe("c")
 })
 
+test("keeps the order of the pane's tabs when a client that draws no pane saves the tab", async () => {
+  const project = tempFolder("order")
+  const held = { ...tab("a", project), panelTabs: ["file-1", "review"] }
+  const { window } = open({ tabs: [held], active: "a", threads: {}, recent: [] })
+  await saveTabs(window, [{ ...tab("a", project), title: "Renamed" }], "a")
+  expect(saved().tabs).toEqual([{ ...held, title: "Renamed" }])
+  await saveTabs(window, [{ ...held, panelTabs: [] }], "a")
+  expect(saved().tabs[0].panelTabs).toEqual([])
+})
+
 test("a reopened tab keeps the panel on show when it is not one of its terminals", async () => {
   const project = tempFolder("panel")
   const closing = { ...tab("a", project), terminals: [{ id: "x1", title: "Terminal" }], panelActive: "support.notes" }

@@ -588,12 +588,6 @@ pub fn palette(s: &Comet, window_height: f32, k: &Kit, layer: &mut Vec<El>) {
     layer.push(col().key("palette-layer").absolute(0.0, 0.0).w_full().pt((TOP * window_height).round()).items_center().child(surface));
 }
 
-/// A row's shortcut as one word, such as ⌘T, as T3 Code prints it: a ghost Keybind's keys with no gap
-/// between them, which rune-kit's Keybind does not offer.
-fn shortcut(keys: &str, k: &Kit) -> El {
-    text(rune::Chord::parse(keys).expect("a shortcut").label()).font(rune::TextStyle::new(11.0, 530.0).lh(14.0).tracking(0.05)).color(k.c.text_faint).px(1.0)
-}
-
 fn entry_row(s: &Comet, entry: &Entry, index: usize, active: bool, k: &Kit) -> El {
     let lead = match (&entry.project, entry.file_icon, entry.icon) {
         (Some(project), ..) => Some(shell::project_mark(s, project, k)),
@@ -624,7 +618,7 @@ fn entry_row(s: &Comet, entry: &Entry, index: usize, active: bool, k: &Kit) -> E
         .child(text(entry.title.clone()).font(crate::theme::text(13.0)).color(k.c.text_base).truncate())
         .children(entry.detail.clone().map(|d| text(d).font(crate::theme::text(12.0)).color(k.c.text_faint).truncate()))
         .child(row().grow(1.0))
-        .children(entry.shortcut.map(|keys| shortcut(keys, k)))
+        .children(entry.shortcut.map(|keys| crate::ui::shortcut(keys, k)))
         .children(entry.checked.then(|| icon(&ic::CHECK, 15.0).color(k.c.text_base)))
         .children(matches!(entry.action, Action::Open(_)).then(|| icon(&ic::OUTLINE_CHEVRON_RIGHT, 15.0).color(k.c.text_faint)))
 }

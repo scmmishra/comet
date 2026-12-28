@@ -270,7 +270,7 @@ impl Comet {
         let id = id.to_owned();
         self.edit_for_plugin(tab, |w| {
             w.change_tab(tab, |t| {
-                t.panel_active = Some(id);
+                t.front_pane_tab(&id);
                 if untouched {
                     t.panel_open = Some(true);
                 }

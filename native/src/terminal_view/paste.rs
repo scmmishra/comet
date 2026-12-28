@@ -46,7 +46,7 @@ impl Comet {
 }
 
 pub fn paste_dialog(s: &Comet, k: &Kit, layer: &mut Vec<El>) {
-    let Some(asked) = s.terminals.asked.as_ref().filter(|asked| s.workspace.settings_page.is_none() && s.workspace.pane_shows(&asked.id)) else { return };
+    let Some(asked) = s.terminals.asked.as_ref().filter(|asked| s.workspace.settings_page.is_none() && s.pane_shows(&asked.id)) else { return };
     let lines = shown_lines(&asked.text);
     let mut shown: Vec<String> = lines.iter().take(LINES_SHOWN).map(|line| {
         let cut = line.char_indices().nth(CHARS_SHOWN).map(|(at, _)| at);

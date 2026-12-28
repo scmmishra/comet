@@ -39,10 +39,6 @@ impl Workspace {
         self.active.as_deref().and_then(|id| self.tab(id))
     }
 
-    pub fn pane_shows(&self, id: &str) -> bool {
-        self.active_tab().is_some_and(|t| t.panel_open == Some(true) && t.panel_active.as_deref() == Some(id))
-    }
-
     pub fn project(&self) -> Option<String> {
         self.active_tab().map(|t| t.project.clone()).or_else(|| self.recent.first().cloned())
     }
@@ -116,8 +112,8 @@ impl Workspace {
         self.settings_page = None;
     }
 
-    pub fn show_panel_tab(&mut self, id: &str, panel: Option<String>) {
-        self.change_tab(id, |t| t.panel_active = panel);
+    pub fn front_pane_tab(&mut self, id: &str, pane: &str) {
+        self.change_tab(id, |t| t.front_pane_tab(pane));
     }
 
     pub fn set_review_scope(&mut self, id: &str, scope: &str) {
@@ -138,7 +134,7 @@ impl Workspace {
                     file_id
                 }
             };
-            t.panel_active = Some(file_id);
+            t.front_pane_tab(&file_id);
             t.panel_open = Some(true);
         });
     }
@@ -149,14 +145,14 @@ impl Workspace {
             let mut names = std::iter::once("Terminal".to_owned()).chain((2..).map(|n| format!("Terminal {n}")));
             let title = names.find(|name| t.terminals.iter().all(|x| x.title != *name)).expect("a number is free");
             t.terminals.push(crate::protocol::TerminalInfo { id: terminal.clone(), title, command: false });
-            t.panel_active = Some(terminal.clone());
+            t.front_pane_tab(&terminal);
             t.panel_open = Some(true);
         });
         self.tab(id).map(|_| terminal)
     }
 
     pub fn show_terminal(&mut self, id: &str, terminal: &str) {
-        self.show_panel_tab(id, Some(terminal.to_owned()));
+        self.front_pane_tab(id, terminal);
         self.set_panel_open(id, true);
     }
 
@@ -165,7 +161,7 @@ impl Workspace {
             if !t.terminals.iter().any(|x| x.id == command.terminal) {
                 t.terminals.push(crate::protocol::TerminalInfo { id: command.terminal.clone(), title: command.name.clone(), command: true });
             }
-            t.panel_active = Some(command.terminal.clone());
+            t.front_pane_tab(&command.terminal);
             t.panel_open = Some(true);
         });
     }
@@ -189,14 +185,6 @@ impl Workspace {
 
     pub fn tab_of_terminal(&self, id: &str) -> Option<&TabInfo> {
         self.tabs.iter().find(|t| t.terminals.iter().any(|x| x.id == id))
-    }
-
-    pub fn close_terminal(&mut self, id: &str, terminal: &str) {
-        self.change_tab(id, |t| t.terminals.retain(|x| x.id != terminal));
-    }
-
-    pub fn close_file_tab(&mut self, id: &str, file: &str) {
-        self.change_tab(id, |t| t.files.retain(|f| f.id != file));
     }
 
     pub fn name_tab(&mut self, id: &str, text: &str) {
@@ -277,23 +265,13 @@ mod tests {
     fn a_file_opens_once_and_comes_to_the_front_at_its_new_line() {
         let mut w = restored(&["a"], "a");
         w.open_file_tab("a", "/code/a/x.rs", Some(3));
-        w.show_panel_tab("a", None);
+        w.front_pane_tab("a", crate::pane_tabs::REVIEW);
         w.open_file_tab("a", "/code/a/x.rs", Some(9));
         let tab = &w.tabs[0];
         assert_eq!(tab.files.len(), 1);
         assert_eq!(tab.files[0].line, Some(9));
         assert_eq!(tab.panel_active.as_deref(), Some(tab.files[0].id.as_str()));
         assert_eq!(tab.panel_open, Some(true));
-    }
-
-    #[test]
-    fn closing_a_file_tab_leaves_the_others_open() {
-        let mut w = restored(&["a"], "a");
-        w.open_file_tab("a", "/code/a/x.rs", None);
-        w.open_file_tab("a", "/code/a/y.rs", None);
-        let x = w.tabs[0].files[0].id.clone();
-        w.close_file_tab("a", &x);
-        assert_eq!(w.tabs[0].files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["/code/a/y.rs"]);
     }
 
     #[test]
@@ -309,7 +287,7 @@ mod tests {
         let names = |w: &Workspace| w.tabs[0].terminals.iter().map(|t| t.title.clone()).collect::<Vec<_>>();
         let first = w.new_terminal("a").unwrap();
         w.new_terminal("a");
-        w.close_terminal("a", &first);
+        w.tabs[0].terminals.retain(|t| t.id != first);
         w.new_terminal("a");
         assert_eq!(names(&w), ["Terminal 2", "Terminal"]);
         w.new_terminal("a");

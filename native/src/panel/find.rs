@@ -1,6 +1,7 @@
 use super::{Shown, ShownFile, View, body_key, code_key, is_markdown, preview_key, review_key, shows_source};
 use crate::diff_view::{DiffState, LineRef};
 use crate::find::{CURRENT, FindKey, step};
+use crate::pane_tabs::PaneTab;
 use crate::shell::Comet;
 use rune::{El, KeyEvent, TextEdit, Tx};
 use rune_kit::Kit;
@@ -70,7 +71,7 @@ impl Comet {
                 let text = shown.file.text.as_deref()?;
                 Some(if is_markdown(&file.path) && !shows_source(self, file) { Searched::Preview(text) } else { Searched::Source(shown) })
             }
-            View::Other => None,
+            View::Start | View::Other => None,
         }
     }
 
@@ -92,7 +93,7 @@ impl Comet {
     fn close_pane_find(&mut self, tx: &mut Tx) {
         self.panel.find = None;
         if let Some(tab) = self.workspace.active_tab() {
-            tx.focus(body_key(tab.panel_active.as_deref()), false);
+            tx.focus(body_key(self.pane_front(tab).id()), false);
         }
     }
 
@@ -148,7 +149,7 @@ impl Comet {
     fn show_pane_match(&mut self, tx: &mut Tx) {
         let Some(at) = self.panel.find.as_ref().and_then(|find| Some(find.matches.get(find.current?)?.0)) else { return };
         let Some(tab) = self.workspace.active_tab() else { return };
-        let path = tab.files.iter().find(|f| Some(&f.id) == tab.panel_active.as_ref()).map(|f| f.path.as_str());
+        let path = if let PaneTab::File(file) = self.pane_front(tab) { Some(file.path.as_str()) } else { None };
         let id = tab.id.clone();
         match (at, path) {
             (At::Row(row), Some(path)) => tx.scroll_center_in_instant(code_key(&id, path), row.to_string()),
@@ -433,7 +434,7 @@ mod tests {
         rt.pointer_move(words[0] + 60.0, y);
         rt.pointer_up(words[0] + 60.0, y);
         settle(&mut rt);
-        assert_eq!(rt.presented_focus_key(), Some(super::body_key(Some(&rt.state.workspace.tabs[0].files[0].id)).as_str()));
+        assert_eq!(rt.presented_focus_key(), Some(super::body_key(&rt.state.workspace.tabs[0].files[0].id).as_str()));
         assert!(rt.text_selection().is_some());
         command(&mut rt, 'c', false);
         assert!(rt.text_selection().is_some(), "a copy keeps it");

@@ -151,7 +151,12 @@ export class Tabs {
     const ls = this.store.loopStore, { saved } = this.store, before = new Map(saved.tabs.map((t) => [t.id, t]))
     const known = new Map([...saved.closed.map(({ tab }) => [tab.id, tab] as const), ...before])
     const knowsPlan = this.hooks.knowsPlanMode?.(reply) ?? true
-    const placed = listed.map((t) => { const held = known.get(t.id); return { ...t, project: held?.project ?? t.project, permissionMode: knowsPlan ? t.permissionMode : savedMode(t, held) } })
+    const placed = listed.map((t) => {
+      const held = known.get(t.id)
+      // An iPhone sends no `panelTabs`, since it draws no pane. The order the Mac saved stays.
+      const panelTabs = t.panelTabs ?? held?.panelTabs
+      return { ...t, project: held?.project ?? t.project, permissionMode: knowsPlan ? t.permissionMode : savedMode(t, held), ...(panelTabs ? { panelTabs } : {}) }
+    })
     const refused = placed.filter((t) => !before.has(t.id) && !isProjectFolder(t.project))
     const tabs = placed.filter((t) => !refused.includes(t)), active = refused.some((t) => t.id === front) ? saved.active : front, now = new Set(tabs.map((t) => t.id))
     const closing: ClosedTab[] = saved.tabs.flatMap((tab, index) =>

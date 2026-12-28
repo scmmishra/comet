@@ -54,8 +54,7 @@ impl Comet {
             return;
         }
         let Some(tab) = self.workspace.tabs.iter().find(|t| t.terminals.iter().any(|t| t.id == id)) else { return };
-        let Some(at) = tab.terminals.iter().position(|t| t.id == id) else { return };
-        let terminal = self.terminals.names(tab).swap_remove(at);
+        let Some(terminal) = self.terminals.names(tab).remove(id) else { return };
         let tab = tab.id.clone();
         self.drafts.terminal_outputs.by_tab.entry(tab).or_default().push(TerminalOutput { terminal, text });
         tx.focus(crate::keyboard::COMPOSER, false);
@@ -133,7 +132,7 @@ mod tests {
     }
 
     fn name(rt: &Runtime<Comet>) -> String {
-        rt.state.terminals.names(&rt.state.workspace.tabs[0]).remove(0)
+        rt.state.terminals.names(&rt.state.workspace.tabs[0]).into_values().next().expect("the terminal has a name")
     }
 
     #[test]
