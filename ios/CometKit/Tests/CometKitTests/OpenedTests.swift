@@ -42,9 +42,9 @@ struct OpenedTests {
         }
         #expect(targets() == ["opened:fold": [a, b], "opened:g3": [b]])
         #expect(session.lines.map(\.id) == ["fold", "opened:fold", "g2", "g3", "opened:g3"])
-        session.open = ["fold", "g3"]
+        session.open = ["fold": true, "g3": true]
         #expect(targets() == ["opened:g1": [a]])
-        session.open = ["fold", "g1", "g3"]
+        session.open = ["fold": true, "g1": true, "g3": true]
         #expect(targets().isEmpty)
     }
 

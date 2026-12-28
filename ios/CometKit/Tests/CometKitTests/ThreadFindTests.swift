@@ -10,6 +10,14 @@ struct ThreadFindTests {
         .tool(id: id, name: "Tool", summary: "/code/\(label)", file: nil, edits: nil, result: ToolResult(output: output, isError: false), kind: "read", label: label)
     }
 
+    private func edit(_ id: String, _ before: String, _ after: String) -> ThreadItem {
+        .tool(id: id, name: "Edit", summary: "a.txt", file: "a.txt", edits: [TextEditItem(before: before, after: after)], result: ToolResult(output: "", isError: false), kind: "edit", label: "Edited a.txt")
+    }
+    private func changes(_ id: String, _ paths: [String]) -> ThreadItem {
+        .changes(id: id, files: paths.map { ChangedFileSummary(path: $0, status: "modified", additions: 1, deletions: 0) })
+    }
+    private func lines(_ range: Range<Int>, _ word: String = "line") -> String { range.map { "\(word) \($0)" }.joined(separator: "\n") }
+
     private func session(_ items: [ThreadItem], rows: [ThreadRow]? = nil) -> TabSessionState {
         var session = TabSessionState()
         session.items = items
@@ -83,9 +91,10 @@ struct ThreadFindTests {
 
     @Test(arguments: [
         ("pear", ["u"]), ("LYCHEE", ["self"]), ("quince", ["report"]), ("guava", ["notice"]), ("papaya", ["error"]), ("apples", ["thought"]), ("orange", ["read"]),
-        ("harvest", ["visual"]), ("raisin", ["visual"]), ("cafe", ["u"]), ("peel", []), ("why", []), ("again", []), ("", []), ("  ", []),
+        ("harvest", ["visual"]), ("raisin", ["visual"]), ("cafe", ["u"]), ("peel", ["read"]), ("why", ["thought"]), ("again", []), ("", []), ("  ", []),
+        ("melon", ["edit"]), ("grape", ["changes"]), ("make plum", ["command"]), ("$ make", ["command"]), ("running", []), ("no output", []),
     ])
-    func `every item that shows words is searched, a step by its label`(query: String, items: [String]) {
+    func `every item that shows words is searched, a step by its label and its detail`(query: String, items: [String]) {
         let all: [ThreadItem] = [
             user("u", "Eat the pear at the café"),
             .selfStarted(id: "self", text: "A command\nended: lychee", at: nil),
@@ -94,6 +103,10 @@ struct ThreadFindTests {
             .error(id: "error", message: "The papaya server said no."),
             .thinking(id: "thought", text: "Why not", kind: "thought", label: "Weighing apples"),
             tool("read", "Read orange.ts", output: "peel()"),
+            tool("quiet", "Read b.ts"),
+            .tool(id: "command", name: "Bash", summary: "make plum", file: nil, edits: nil, result: nil, kind: "command", label: "Ran a command"),
+            edit("edit", "one", "one\nmelon"),
+            changes("changes", ["src/grape.ts"]),
             .visual(id: "visual", title: "Harvest", parts: [.actions(["Again"]), .markdown("A **raisin** and a date.")]),
         ]
         #expect(found(query, all).map(\.item) == items)
@@ -110,6 +123,54 @@ struct ThreadFindTests {
         let matches = found("needle", items, rows: rows)
         #expect(matches.map(\.item) == ["u", "t1", "a", "end"], "an item with no row does not show, and a row whose item has not arrived holds nothing")
         #expect(matches.map(\.opens) == [[], ["fold", "group"], ["fold"], []])
+    }
+
+    @Test func `a match in a step names the step, and what holds back a long edit or a long list of files`() {
+        let output = lines(0..<20, "needle")
+        let items: [ThreadItem] = [
+            .thinking(id: "thought", text: "First.\nA needle.", kind: "thought", label: "First."),
+            tool("read", "Read needle.ts", output: output),
+            edit("edit", "", lines(0..<16) + "\nneedle"),
+            changes("changes", (0..<5).map { "file\($0).ts" } + ["needle.ts"]),
+            changes("short", ["needle.ts"]),
+        ]
+        let rows: [ThreadRow] = [.fold(id: "fold", rows: [.item(id: "thought"), .item(id: "read"), .item(id: "edit")], durationMs: nil, stopped: false), .item(id: "changes"), .item(id: "short")]
+        let matches = found("needle", items, rows: rows)
+        #expect(matches.filter { $0.item == "read" }.count == 13, "the label, and the 12 lines of the output that show")
+        let once = matches.filter { $0.item != "read" || $0.nth == 0 }
+        #expect(once.map { "\($0.item) \($0.place)" } == ["thought [0]", "read []", "read [1]", "edit [16]", "changes [5]", "short [0]"])
+        #expect(once.map(\.opens) == [["fold", "thought"], ["fold"], ["fold", "read"], ["fold", "edit", "more:edit"], ["changes"], []])
+        #expect(found("needle 7", items).isEmpty, "a line the output box leaves out is not found")
+        #expect(found("line 15", items).map(\.opens) == [["edit"]])
+    }
+
+    @Test func `the lines of an edit are searched as they show, each once, also as the query changes`() {
+        var find = ThreadFind()
+        let session = session([edit("edit", "same\nold needle", "same\nnew needle"), edit("empty", "", "")])
+        #expect(find.matches(of: "none", in: session).isEmpty)
+        #expect(find.matches(of: "same", in: session).map(\.place) == [[0]], "a line both sides hold shows once")
+        #expect(find.matches(of: "needle", in: session).map(\.place) == [[1], [2]])
+        #expect(find.matches(of: "none", in: session).isEmpty)
+    }
+
+    @Test func `a match in a step opens it, a new search puts it back as it was, and one the user closed stays closed`() async {
+        let (sessions, finder) = finder([edit("edit", "", "melon"), tool("read", "Read a.ts", output: "peel"), edit("long", "", lines(0..<16) + "\nplum"), edit("own", "", "pear")])
+        sessions.mutate("t") { $0.open["edit"] = false }
+        func look(_ query: String) async -> [String: Bool]? {
+            finder.query = query
+            await finder.settle()
+            return sessions["t"]?.open
+        }
+        #expect(await look("melon") == ["edit": true])
+        #expect(await look("peel") == ["edit": false, "read": true])
+        #expect(await look("plum") == ["edit": false, "long": true, "more:long": true])
+        #expect(await look("pear") == ["edit": false, "own": true])
+        sessions.mutate("t") { $0.open["own"] = false }
+        #expect(await look("none") == ["edit": false, "own": false], "the user closed it while the search was at it")
+        #expect(await look("peel") == ["edit": false, "own": false, "read": true])
+        finder.close()
+        await finder.settle()
+        #expect(sessions["t"]?.open["read"] == true)
     }
 
     @Test func `a core that sends no rows has every item searched`() {
@@ -168,22 +229,22 @@ struct ThreadFindTests {
             .item(id: "end"),
         ]
         let (sessions, finder) = finder([tool("t1", "Read needle.ts"), tool("t2", "Read b.ts"), reply("a", "new"), reply("end", "Done")], rows: rows)
-        sessions.mutate("t") { _ = $0.open.insert("own") }
+        sessions.mutate("t") { $0.open["own"] = true }
         finder.query = "ne"
         await finder.settle()
-        #expect(sessions["t"]?.open == ["own"])
+        #expect(sessions["t"]?.open == ["own": true])
         finder.query = "need"
         await finder.settle()
-        #expect(sessions["t"]?.open == ["own", "fold", "group"])
+        #expect(sessions["t"]?.open == ["own": true, "fold": true, "group": true])
         #expect(sessions.lines("t").contains { $0.id == "t1" })
         finder.query = "done"
         await finder.settle()
-        #expect(sessions["t"]?.open == ["own"], "what the user opened stays open")
+        #expect(sessions["t"]?.open == ["own": true], "what the user opened stays open")
         finder.query = "need"
         await finder.settle()
         finder.close()
         await finder.settle()
-        #expect(sessions["t"]?.open == ["own", "fold", "group"], "the thread stays as it is read")
+        #expect(sessions["t"]?.open == ["own": true, "fold": true, "group": true], "the thread stays as it is read")
     }
 
     @Test func `the search keeps its match while older pages and new replies arrive`() async {

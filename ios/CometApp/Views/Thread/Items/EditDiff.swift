@@ -2,14 +2,14 @@ import CometKit
 import SwiftUI
 
 struct EditDiff: View {
-    private static let foldAfter = 16
-
     let path: String
     let diff: LineDiff
-    @State private var expanded = false
+    // Whether the lines past the first ones show.
+    @Binding var more: Bool?
 
     var body: some View {
-        let shown = expanded ? diff.lines : Array(diff.lines.prefix(Self.foldAfter))
+        let expanded = more == true
+        let shown = expanded ? diff.lines : Array(diff.lines.prefix(StepDetail.editLines))
         EdgeBlock {
             HStack(spacing: 8) {
                 Text(name)
@@ -32,14 +32,14 @@ struct EditDiff: View {
             OverflowFade {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(shown.enumerated()), id: \.offset) { index, line in
-                        DiffLineRow(line: line, numberWidth: nil, spans: diff.spans?[index])
+                        DiffLineRow(line: line, numberWidth: nil, spans: diff.spans?[index]).findPlace(index)
                     }
                 }
                 .padding(.vertical, 4)
             }
-            if diff.lines.count > Self.foldAfter {
-                Button(expanded ? "Show Less" : "Show \(diff.lines.count - Self.foldAfter) More Lines") {
-                    withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
+            if diff.lines.count > StepDetail.editLines {
+                Button(expanded ? "Show Less" : "Show \(diff.lines.count - StepDetail.editLines) More Lines") {
+                    withAnimation(.snappy(duration: 0.2)) { more = !expanded }
                 }
                 .cometFont(13, weight: .medium)
                 .foregroundStyle(CometTheme.accent)

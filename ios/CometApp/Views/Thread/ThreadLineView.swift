@@ -3,7 +3,7 @@ import SwiftUI
 
 struct ThreadLineView: View {
     let line: ThreadLine
-    @Binding var changesExpanded: Bool
+    let open: (String) -> Binding<Bool?>
     let onReview: (() -> Void)?
     let onToggle: () -> Void
     let onAction: (String) -> Void
@@ -28,7 +28,7 @@ struct ThreadLineView: View {
     @ViewBuilder private var content: some View {
         switch line.content {
         case .item(let item):
-            ThreadItemView(item: item, changesExpanded: $changesExpanded, onReview: onReview, onAction: onAction, onOpenImage: onOpenImage)
+            ThreadItemView(item: item, open: open, onReview: onReview, onAction: onAction, onOpenImage: onOpenImage)
         case .fold(let label, let open):
             FoldLine(label: label, open: open, onToggle: onToggle)
         case .group(let label, let kind, let running, let thought, let open):

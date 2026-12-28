@@ -126,7 +126,7 @@ struct ThreadRowsTests {
             .working(since: 1000, stopping: true),
             .group(label: "Running cargo test", kind: "command", running: true, thought: "Checking the tests", open: false),
         ])
-        session.open = ["group:th1"]
+        session.open = ["group:th1": true]
         #expect(session.lines[2].content == .group(label: "Running cargo test", kind: "command", running: true, thought: nil, open: true))
     }
 
@@ -142,7 +142,7 @@ struct ThreadRowsTests {
         store.handleIncoming(.sessionRowsPatch(tabId: "t", from: 2, rows: [.item(id: "t1"), .item(id: "a1")]))
         let session = store.session(for: "t"), after = session.lines.map(\.id)
         #expect(after == ["u1", "working:u1", "t1", "a1"])
-        #expect(session.open.contains("t1"))
+        #expect(session.open["t1"] == true)
 
         func held(_ lines: [String: ScrollKeep.Line]) -> String? { ScrollKeep.hold(before: before, after: after, onScreen: lines, pinned: false, scrolling: false)?.id }
         let step = ScrollKeep.Line(top: 80, height: 400)

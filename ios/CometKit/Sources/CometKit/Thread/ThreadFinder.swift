@@ -54,8 +54,8 @@ public final class ThreadFinder {
     @ObservationIgnored private let sessions: Sessions
     @ObservationIgnored private var find = ThreadFind()
     @ObservationIgnored private var job: Task<Void, Never>?
-    // The folds and groups this search opened. New words fold them again, since each letter is a search.
-    @ObservationIgnored private var opened: Set<String> = []
+    // What this search opened, as it was before. New words put it back, since each letter is a search.
+    @ObservationIgnored private var opened: [String: Bool?] = [:]
 
     nonisolated init(sessions: Sessions) {
         self.sessions = sessions
@@ -72,7 +72,7 @@ public final class ThreadFinder {
 
     // What the search opened stays open, so the thread stays where the user reads.
     public func close() {
-        opened = []
+        opened = [:]
         query = ""
         find = ThreadFind()
         tabId = nil
@@ -125,17 +125,17 @@ public final class ThreadFinder {
             at = was.flatMap { was in matches.firstIndex { $0.isAt(was) } ?? matches.indices.last }
             return
         }
-        if let tabId, !opened.isEmpty { sessions.mutate(tabId) { $0.open.subtract(opened) } }
-        opened = []
+        if let tabId, !opened.isEmpty { sessions.mutate(tabId) { for (id, was) in opened where $0.open[id] == true { $0.open[id] = was } } }
+        opened = [:]
         at = matches.indices.last
         show()
     }
 
     private func show() {
         guard let tabId, let current else { return }
-        let hiding = Set(current.opens).subtracting(sessions[tabId]?.open ?? [])
-        if !hiding.isEmpty { sessions.mutate(tabId) { $0.open.formUnion(hiding) } }
-        opened.formUnion(hiding)
+        let open = sessions[tabId]?.open ?? [:], hiding = current.opens.filter { open[$0] != true }
+        if !hiding.isEmpty { sessions.mutate(tabId) { for id in hiding { $0.open[id] = true } } }
+        for id in hiding { opened.updateValue(open[id], forKey: id) }
         shows += 1
     }
 

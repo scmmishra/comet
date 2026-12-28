@@ -153,8 +153,9 @@ public struct TabSessionState: Sendable, Equatable {
     public var items: [ThreadItem] = []
     // Nil while the core has sent none, so the thread draws its items flat.
     public var rows: [ThreadRow]?
-    // The folds, groups and changes cards the user opened. Nothing opens by default, and nothing is saved.
-    public var open: Set<String> = []
+    // What the user or a search opened or closed: folds, groups, steps, changes cards, and the rest of a long edit. An
+    // id that is not here is as it starts. That is closed, but for the step of an edit. Nothing is saved.
+    public var open: [String: Bool] = [:]
     public var busy: Bool = false
     var coreCanStop: Bool?
     public var stoppingState: StoppingState?
@@ -1276,12 +1277,8 @@ public final class CometStore {
         editDraft(target) { $0.removeImage(id) }
     }
 
-    public func setOpen(_ open: Bool, id: String, tabId: String) {
-        if open {
-            sessions.mutate(tabId) { _ = $0.open.insert(id) }
-        } else {
-            sessions[tabId]?.open.remove(id)
-        }
+    public func setOpen(_ open: Bool?, id: String, tabId: String) {
+        sessions.mutate(tabId) { $0.open[id] = open }
     }
 
     // The second Escape in a thread stops its agent, as on the Mac. False leaves the key to the field.

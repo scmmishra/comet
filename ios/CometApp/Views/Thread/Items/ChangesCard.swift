@@ -4,13 +4,12 @@ import SwiftUI
 // A turn can touch dozens of files. The card shows the first few and opens in place, since a list that scrolls inside
 // the thread's own scroll would trap the finger.
 struct ChangesCard: View {
-    private static let shownFiles = 5
-
     let files: [ChangedFileSummary]
-    @Binding var expanded: Bool
+    @Binding var open: Bool?
     let onReview: (() -> Void)?
 
     var body: some View {
+        let expanded = open == true
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text("\(files.count) \(files.count == 1 ? "file" : "files") changed")
@@ -21,10 +20,11 @@ struct ChangesCard: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
-            ForEach(expanded ? files : Array(files.prefix(Self.shownFiles))) { file in
+            ForEach(Array((expanded ? files : Array(files.prefix(StepDetail.files))).enumerated()), id: \.element.id) { index, file in
                 HStack(spacing: 8) {
                     FileTypeIcon(path: file.path, size: 16)
-                    Text(file.path)
+                    FindableText(AttributedString(file.path))
+                        .findPlace(index)
                         .lineLimit(1)
                         .truncationMode(.head)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -38,12 +38,12 @@ struct ChangesCard: View {
                 .padding(.vertical, 7)
                 .overlay(alignment: .top) { Hairline() }
             }
-            if files.count > Self.shownFiles {
+            if files.count > StepDetail.files {
                 Button {
-                    withAnimation(.snappy(duration: 0.25)) { expanded.toggle() }
+                    withAnimation(.snappy(duration: 0.25)) { open = !expanded }
                 } label: {
                     HStack(spacing: 6) {
-                        Text(expanded ? "Show fewer" : "Show \((files.count - Self.shownFiles).formatted()) more files")
+                        Text(expanded ? "Show fewer" : "Show \((files.count - StepDetail.files).formatted()) more files")
                         Image(systemName: expanded ? "chevron.up" : "chevron.down")
                             .cometFont(11, weight: .semibold)
                         Spacer()

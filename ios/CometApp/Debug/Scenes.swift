@@ -100,6 +100,7 @@ enum DebugScene: String, CaseIterable {
     case threadForked = "thread-forked"
     case threadClosedFold = "thread-closed-fold"
     case threadFind = "thread-find"
+    case threadFindSteps = "thread-find-steps"
     case reviewAtFile = "review-at-file"
     case reviewComment = "review-comment"
     case composerComments = "composer-comments"
@@ -182,7 +183,7 @@ enum DebugScene: String, CaseIterable {
         switch self {
         case .thread, .threadError, .threadMention, .threadMentionEmpty, .threadSkills, .threadSkillPicked, .threadSkillPick, .modelSheet, .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts,
              .spaceSheet, .review, .reviewLoading, .reviewEmpty, .reviewError, .threadImages, .composerImages, .imageViewer, .threadScrollEnd, .threadScrollEndNew, .threadRefreshError,
-             .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys, .threadVisual, .threadRewind, .threadForked, .threadClosedFold, .threadFind, .reviewAtFile, .reviewComment, .composerComments, .file, .fileFinder, .threadBranch, .spaceWorktree, .spaceTerminals, .terminal, .commandAdd, .commandEdit:
+             .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys, .threadVisual, .threadRewind, .threadForked, .threadClosedFold, .threadFind, .threadFindSteps, .reviewAtFile, .reviewComment, .composerComments, .file, .fileFinder, .threadBranch, .spaceWorktree, .spaceTerminals, .terminal, .commandAdd, .commandEdit:
             .conversation
         case .threadRich: .rich
         case .threadWorking, .threadBranchStop, .threadSendSwipe, .threadSendArmed, .ipadThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSpace, .ipadSpaceSwipe,
@@ -333,6 +334,15 @@ enum DebugScene: String, CaseIterable {
             await LargeThread.firstPage(on: store, tabId: tabId)
             try? await Task.sleep(for: .seconds(3))
             await LargeThread.olderPages(on: store, tabId: tabId, every: .seconds(2))
+        }
+        // The search goes back a match at a time, as ⇧⌘G does, and then its bar closes.
+        if self == .threadFindSteps {
+            for _ in 0..<3 {
+                try? await Task.sleep(for: .seconds(4))
+                store.finder.step(forward: false)
+            }
+            try? await Task.sleep(for: .seconds(4))
+            store.finder.close()
         }
         if self == .threadScrollEndNew, let tabId {
             try? await Task.sleep(for: .seconds(1))
@@ -648,10 +658,28 @@ enum DebugScene: String, CaseIterable {
                 }
             }
         case .threadClosedFold:
-            store.sessions[tabId]?.open = []
+            store.sessions[tabId]?.open = [:]
         case .threadFind:
             store.finder.open(tabId)
             store.finder.query = pick("close", "a search with no match in the thread, longer than the bar")
+        case .threadFindSteps:
+            // A closed fold, far above the end, with a match in a thought, in an output and in a line the edit holds back.
+            func lines(_ count: Int, _ last: String) -> String { ((1..<count).map { "step \($0) is done" } + [last]).joined(separator: "\n") }
+            let steps: [ThreadItem] = [
+                .thinking(id: "find-th", text: "The row draws twice.\nSo the flicker comes from the card.", kind: "thought", label: "The row draws twice."),
+                .tool(id: "find-t", name: "Bash", summary: "swift test", file: nil, edits: nil, result: ToolResult(output: lines(30, pick("1 flicker", "\(String(repeating: "a long line of output, ", count: 12))1 flicker")), isError: false), kind: "command", label: "Ran swift test"),
+                .tool(id: "find-e", name: "Write", summary: "notes.txt", file: "notes.txt", edits: [TextEditItem(before: "", after: lines(24, "no more flicker"))], result: ToolResult(output: "", isError: false), kind: "edit", label: "Edited notes.txt"),
+            ]
+            let paths = (1...7).map { "ios/CometApp/Views/Row\($0).swift" } + [pick("ios/Flicker.swift", "ios/\(String(repeating: "deeply/nested/", count: 8))Flicker.swift")]
+            let card = ThreadItem.changes(id: "find-c", files: paths.map { ChangedFileSummary(path: $0, status: "modified", additions: 4, deletions: 1) })
+            let later = (1...16).map { ThreadItem.text(id: "find-a\($0)", text: "Step \($0) is done. The tests pass, and the screen matches the mock in light and dark.", done: true, at: nil, interrupted: nil) }
+            store.sessions[tabId]?.items.insert(contentsOf: steps + [card] + later, at: 0)
+            store.sessions[tabId]?.rows?.insert(contentsOf: [
+                .fold(id: "fold:find", rows: [.group(id: "group:find-th", steps: steps.map(\.id), live: false, summary: "Ran a command and changed a file", kind: "other")], durationMs: nil, stopped: false),
+                .item(id: card.id),
+            ] + later.map { .item(id: $0.id) }, at: 0)
+            store.finder.open(tabId)
+            store.finder.query = "flicker"
         case .threadRewind:
             store.sessions[tabId]?.background = [BackgroundCommand(id: "b1", label: pick("bun run dev", "bun run dev --filter @comet/website --port 4321 --host 0.0.0.0"), startedAt: 0)]
         case .subagentLoading:

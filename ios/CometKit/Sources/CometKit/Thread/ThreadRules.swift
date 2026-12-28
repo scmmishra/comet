@@ -4,10 +4,15 @@ extension ThreadItem {
     public var hasDetail: Bool {
         switch self {
         case .thinking(_, let text, _, _): text?.isEmpty == false
-        case .tool(_, _, _, _, let edits, let result, let kind, _, _):
-            kind == "command" || result?.output.isEmpty == false || edits?.contains { !$0.before.isEmpty || !$0.after.isEmpty } == true
+        case .tool(_, _, _, _, _, let result, let kind, _, _): kind == "command" || result?.output.isEmpty == false || !shownEdits.isEmpty
         default: false
         }
+    }
+
+    // The edits a step shows in place of its output.
+    var shownEdits: [TextEditItem] {
+        guard case .tool(_, _, _, _, let edits?, _, _, _, _) = self else { return [] }
+        return edits.filter { !$0.before.isEmpty || !$0.after.isEmpty }
     }
 }
 

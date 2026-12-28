@@ -38,7 +38,7 @@ struct DiffLineRow: View {
             Text(mark)
                 .foregroundStyle(tint ?? CometTheme.fg3)
                 .frame(width: Self.markWidth, alignment: .leading)
-            Text(line.text.isEmpty ? " " : CodeText.line(line.text, spans: spans))
+            FindableText(line.text.isEmpty ? " " : CodeText.line(line.text, spans: spans))
                 .foregroundStyle(CometTheme.fg)
                 .fixedSize()
         }

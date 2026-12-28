@@ -93,6 +93,7 @@ private struct SubagentDetail: View {
     var titled = true
     let onOpen: (String) -> Void
     @State private var wholeTask = false
+    @State private var open: [String: Bool] = [:]
     @Environment(\.openTarget) private var openTarget
 
     var body: some View {
@@ -162,7 +163,7 @@ private struct SubagentDetail: View {
             if case .error(_, let message) = item {
                 words(message, color: CometTheme.red)
             } else {
-                ThreadItemView(item: item, changesExpanded: .constant(false), onReview: nil, onAction: nil) { _, _ in }
+                ThreadItemView(item: item, open: { $open[$0] }, onReview: nil, onAction: nil) { _, _ in }
             }
         }
         if let ending = subagent.ending {

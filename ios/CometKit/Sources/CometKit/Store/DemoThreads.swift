@@ -41,7 +41,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
         case .conversation:
             s.items = Self.conversation(worstCase: worstCase, at: at)
             s.rows = Self.conversationRows
-            s.open = ["fold:u1", "group:e1"]
+            s.open = ["fold:u1": true, "group:e1": true]
             s.context = worstCase ? ContextReading(percent: 96, tokens: 960_000, maxTokens: 1_000_000, model: nil) : ContextReading(percent: 27, tokens: 54_000, maxTokens: 200_000, model: nil)
         case .rich:
             s.items = [
@@ -141,7 +141,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
         case .changesLong:
             s.items = Self.changesLong(worstCase: worstCase, at: at)
             s.rows = [.item(id: "u1"), .fold(id: "fold:u1", rows: [.item(id: "e1")], durationMs: nil, stopped: false), .item(id: "ch1")]
-            s.open = ["fold:u1"]
+            s.open = ["fold:u1": true]
         case .compacting:
             s.busy = true
             s.items = Self.older + [
@@ -197,7 +197,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
                 ], durationMs: 154_000, stopped: false),
                 .item(id: "a3"),
             ]
-            s.open = ["fold:u1", "group:th1"]
+            s.open = ["fold:u1": true, "group:th1": true]
         case .stopped:
             s.items = [
                 .user(id: "u1", text: "Commit and push", images: [], at: at, steered: nil, waiting: nil),

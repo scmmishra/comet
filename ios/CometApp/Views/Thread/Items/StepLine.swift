@@ -1,3 +1,4 @@
+import CometKit
 import SwiftUI
 
 // One quiet line for a thought or a tool call. A tap opens its detail, when it has one.
@@ -9,8 +10,8 @@ struct StepLine<Detail: View>: View {
     let hasDetail: Bool
     var trailing: AnyView?
     var initiallyOpen = false
+    @Binding var open: Bool?
     @ViewBuilder let detail: Detail
-    @State private var open: Bool?
 
     private var isOpen: Bool { open ?? initiallyOpen }
 
@@ -34,7 +35,8 @@ struct ThoughtText: View {
     let text: String
 
     var body: some View {
-        Text(text)
+        FindableText(AttributedString(text))
+            .findPlace(0)
             .cometFont(14)
             .lineSpacing(3)
             .foregroundStyle(CometTheme.fg2)

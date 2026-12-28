@@ -22,6 +22,7 @@ struct ToolStep: View {
     let kind: String
     let label: String
     let hasDetail: Bool
+    let open: (String) -> Binding<Bool?>
 
     var body: some View {
         let diff = edits.isEmpty ? LineDiff(edits: []) : lineDiffs.diff(id: id, edits: edits, path: file ?? summary)
@@ -33,10 +34,11 @@ struct ToolStep: View {
             failed: failed,
             hasDetail: hasDetail,
             trailing: diff.lines.isEmpty ? nil : AnyView(DiffCounts(additions: diff.additions, deletions: diff.deletions, size: 13)),
-            initiallyOpen: !diff.lines.isEmpty
+            initiallyOpen: !diff.lines.isEmpty,
+            open: open(id)
         ) {
             if !diff.lines.isEmpty {
-                EditDiff(path: file ?? summary, diff: diff)
+                EditDiff(path: file ?? summary, diff: diff, more: open(StepDetail.more(id)))
             } else {
                 OutputBox(command: kind == "command" ? summary : nil, output: result?.output, failed: failed)
             }

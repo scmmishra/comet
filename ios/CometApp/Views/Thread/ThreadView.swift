@@ -189,7 +189,7 @@ struct ThreadView: View {
                 ForEach(lines) { line in
                     ThreadLineView(
                         line: line,
-                        changesExpanded: openBinding(line.id),
+                        open: openBinding,
                         onReview: line.id == reviewable ? { openTarget?(.review(.turn)) } : nil,
                         onToggle: { toggle(line.id) },
                         onAction: { store.sendMessage(tabId: tabId, text: $0) }
@@ -391,9 +391,9 @@ struct ThreadView: View {
     }
 
     // Kept in the store, not in the line, so a line that the lazy stack drops off screen comes back as it was left.
-    private func openBinding(_ id: String) -> Binding<Bool> {
+    private func openBinding(_ id: String) -> Binding<Bool?> {
         Binding {
-            session.open.contains(id)
+            session.open[id]
         } set: { open in
             store.setOpen(open, id: id, tabId: tabId)
         }
@@ -404,7 +404,7 @@ struct ThreadView: View {
     private func toggle(_ id: String) {
         pinned = false
         keeper.found = nil
-        withAnimation(.snappy(duration: 0.2)) { store.setOpen(!session.open.contains(id), id: id, tabId: tabId) }
+        withAnimation(.snappy(duration: 0.2)) { store.setOpen(session.open[id] != true, id: id, tabId: tabId) }
     }
 
     // Where the lines on screen sit, read on every scroll. It is not observed, so writing it draws nothing.

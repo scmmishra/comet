@@ -95,7 +95,7 @@ extension TabSessionState {
             case .group(let id, let stepIds, let live, let summary, let kind):
                 let steps = stepIds.compactMap { index[$0] }
                 guard let latest = steps.last.map({ items[$0] }) else { return }
-                let isOpen = open.contains(id)
+                let isOpen = open[id] == true
                 let content: ThreadLine.Content = if live {
                     .group(label: latest.stepLabel, kind: latest.stepKind, running: latest.isRunningTool, thought: isOpen ? nil : Self.thought(behind: latest, in: steps.map { items[$0] }), open: isOpen)
                 } else {
@@ -109,7 +109,7 @@ extension TabSessionState {
                 }
             case .fold(let id, let inner, let durationMs, let stopped):
                 guard arrived(row) else { return }
-                let isOpen = open.contains(id)
+                let isOpen = open[id] == true
                 out.append(ThreadLine(id: id, content: .fold(label: ThreadLine.foldLabel(durationMs: durationMs, stopped: stopped), open: isOpen), inGroup: false, summarized: summarized))
                 if isOpen {
                     inner.forEach { add($0, at: top) }

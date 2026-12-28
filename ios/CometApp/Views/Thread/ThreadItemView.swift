@@ -3,7 +3,8 @@ import SwiftUI
 
 struct ThreadItemView: View {
     let item: ThreadItem
-    @Binding var changesExpanded: Bool
+    // What is open in the item, by its key in `TabSessionState.open`.
+    let open: (String) -> Binding<Bool?>
     let onReview: (() -> Void)?
     let onAction: ((String) -> Void)?
     let onOpenImage: ([ImageAttachment], Int) -> Void
@@ -18,13 +19,13 @@ struct ThreadItemView: View {
             NoticeLine(text: text, warning: false)
         case .text(let id, let text, _, _, let interrupted):
             AssistantText(id: id, text: text, interrupted: interrupted)
-        case .thinking(_, let text, _, let label):
-            StepLine(icon: StepIcon.name(kind: "thought"), label: label, running: false, failed: false, hasDetail: item.hasDetail) {
+        case .thinking(let id, let text, _, let label):
+            StepLine(icon: StepIcon.name(kind: "thought"), label: label, running: false, failed: false, hasDetail: item.hasDetail, open: open(id)) {
                 if let text, !text.isEmpty { ThoughtText(text: text) }
             }
         case .tool(let id, _, let summary, let file, let edits, let result, let kind, let label, _):
             VStack(alignment: .leading, spacing: 0) {
-                ToolStep(id: id, summary: summary, file: file, edits: edits ?? [], result: result, kind: kind, label: label, hasDetail: item.hasDetail)
+                ToolStep(id: id, summary: summary, file: file, edits: edits ?? [], result: result, kind: kind, label: label, hasDetail: item.hasDetail, open: open)
                 if let opened = item.opened { OpenTargetButtons(targets: [opened]) }
             }
         case .permission(_, _, let tool, _, let detail, _, _, let answered):
@@ -43,8 +44,8 @@ struct ThreadItemView: View {
             NoticeLine(text: text, warning: warning)
         case .handoff(_, let fromAgent, let fromModel, let toAgent, let toModel):
             HandoffDivider(from: fromAgent, fromModel: fromModel, to: toAgent, toModel: toModel)
-        case .changes(_, let files):
-            if !files.isEmpty { ChangesCard(files: files, expanded: $changesExpanded, onReview: onReview) }
+        case .changes(let id, let files):
+            if !files.isEmpty { ChangesCard(files: files, open: open(id), onReview: onReview) }
         case .visual(let id, let title, let parts):
             VisualView(id: id, title: title, parts: parts, onAction: onAction)
         case .result, .unknown:
