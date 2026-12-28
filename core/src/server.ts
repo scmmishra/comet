@@ -1,4 +1,4 @@
-import { decodePtyFrame, encodePtyOutput, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, HISTORY_ON_REQUEST, REQUEST_DONE, TERMINAL_ANSWERS, type AgentId, type ClientMessage, type CoreMessage, type CoreUpdate, type ProjectPart, type ProjectParts } from "@comet/protocol"
+import { decodePtyFrame, encodePtyOutput, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, HISTORY_ON_REQUEST, PARTIAL_LAYOUTS, PLAN_MODE, REQUEST_DONE, TERMINAL_ANSWERS, type AgentId, type ClientMessage, type CoreMessage, type CoreUpdate, type ProjectPart, type ProjectParts } from "@comet/protocol"
 import { join } from "node:path"
 import cargo from "../../native/Cargo.toml"
 import { Delegations } from "./delegate/delegations"
@@ -129,7 +129,11 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   const project = <K extends ProjectPart>(dir: string, part: K, value: ProjectParts[K]) => ({ type: "project", project: dir, part, value }) as CoreMessage
   let settings = loadSettings()
   const report = (error: unknown) => broadcast({ type: "error", message: errorMessage(error) })
-  const engine = createEngine(broadcast, { coreVersion, compactIdle: () => settings.threads.compactIdle }, { makers: MAKERS, legacyAntigravityDir: join(antigravityHome(), "threads") })
+  const stale = (dir: string, part: ProjectPart) => void Promise.resolve(read(dir, part, broadcast)).catch(report)
+  const engine = createEngine(broadcast, { coreVersion, compactIdle: () => settings.threads.compactIdle }, {
+    makers: MAKERS, legacyAntigravityDir: join(antigravityHome(), "threads"),
+    modelsChanged: () => { for (const dir of new Set(desktop.store.saved.tabs.map((t) => t.project))) stale(dir, "models") },
+  })
   engine.registerTools(...DELEGATE_TOOLS, BACKGROUND_WAIT, SUBMIT_OUTPUT, SHOW, OPEN_FILE, OPEN_DIFF)
   const { agents, mcp: mcpGateway, tools, store: loopStore } = engine
   const delegations = new Delegations(agents, { tools, gateway: mcpGateway })
@@ -151,7 +155,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   let ui: ReturnType<typeof startPlugins> | undefined
   const binaryReplies = new WeakMap<Send, (frame: Uint8Array) => void>()
   // A client of another Ghostty commit may not read this core's snapshots, as during an update with turns running.
-  const snapshotReaders = new WeakSet<Send>(), doneReaders = new WeakSet<Send>()
+  const snapshotReaders = new WeakSet<Send>(), doneReaders = new WeakSet<Send>(), partialReaders = new Set<Socket>()
   const startedAt = Date.now()
   let draining = false, stopped = false, shutdownRequested = false, drainWaiting = false, intentionalStop = false
   let update: CoreUpdate | undefined
@@ -193,10 +197,11 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     turnEnded: (tabId, threadKey, outcome) => ui?.plugins.turnEnded(tabId, threadKey, outcome),
     tabMoved: (tabId) => void ui?.layouts.resend(tabId).catch(report),
     tabsChanged: () => ui?.layouts.sendVisible(),
-    stale: (dir, part) => void Promise.resolve(read(dir, part, broadcast)).catch(report),
+    stale,
     threadShown: (tabId, threadKey) => ui?.plugins.threadShown(tabId, threadKey),
     binaryFor: (reply) => binaryReplies.get(reply),
     readsSnapshots: (reply) => snapshotReaders.has(reply),
+    knowsPlanMode: (reply) => { const socket = replyToSocket.get(reply); return !socket || clients.knowsPlanMode(socket) },
     seedRows: (reply, tabId, items) => { const socket = replyToSocket.get(reply); return socket && clients.seedRows(socket, tabId, items) },
     terminalOpened: (reply, id) => {
       const socket = replyToSocket.get(reply)
@@ -211,6 +216,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   })
   ui = startPlugins({
     broadcast, store: desktop.store, report,
+    partial: (target) => (message) => { if (target === broadcast) clients.sendTo(partialReaders, message); else if (partialReaders.has(replyToSocket.get(target)!)) target(message) },
     openThread: (tabId, thread) => void desktop.sessions.openKey(tabId, thread).catch(report),
     run: (tabId, prompt, options) => runForPlugin(agents, desktop.store.tab(tabId), prompt, options),
     onActiveRunsChanged: onWorkChanged,
@@ -219,7 +225,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   const manager = pluginManager(broadcast)
   const skillLibrary = skillManager(broadcast, () => agents.forgetCommands())
   const mcpServers = mcpSettings(mcpGateway, broadcast)
-  const stopWatching = watchInstalls((reason) => { manager.announce(); void (reason === "config" ? ui.configChanged() : ui.reload()).catch(report) })
+  const stopWatching = watchInstalls((reason) => { manager.announce(); void (reason === "config" ? ui.configChanged() : ui.installChanged()).catch(report) })
   const stopWatchingSettings = watchSettings((plugin) => void ui.settingsChanged(plugin).catch(report))
 
   const readers: { [K in ProjectPart]: (dir: string, reply: (value: ProjectParts[K]) => void, signal?: AbortSignal) => unknown } = {
@@ -230,7 +236,8 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     worktrees: (dir, reply) => listWorktrees(dir).then(reply),
     icons: (dir, reply) => findIconFiles(dir).then(reply),
     skills: (dir, reply) => agents.commands(dir).then(reply),
-    plugins: (dir, reply) => plugins.contributions(dir).then(reply),
+    plugins: (dir, reply) => plugins.contributions(dir, reply),
+    models: (dir, reply) => agents.models(dir).then(reply),
   }
   const read = <K extends ProjectPart>(dir: string, part: K, reply: Send, signal?: AbortSignal) => readers[part](dir, (value) => reply(project(dir, part, value)), signal)
 
@@ -270,7 +277,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     "agent.cancel": (m) => agents.cancel(m.agent),
     "window.focus": (m, reply) => layouts.setClientFocus(replyToSocket.get(reply) ?? reply, m.focused),
     "files.search": async (m, reply, signal) => reply({ type: "files.found", project: m.project, query: m.query, paths: await searchFiles(m.project, m.query, signal) }),
-    "setups.get": async (m, reply) => reply({ type: "setups", setups: await plugins.setups(m.project) }),
+    "setups.get": (m, reply) => plugins.setups(m.project, (setups) => reply({ type: "setups", setups })),
     "layout.get": (m, reply) => layouts.send(m.tabId, reply),
     "layout.visible": (m, reply) => layouts.setClientVisible(replyToSocket.get(reply) ?? reply, m.tabId, m.views),
     "panel.open": (m) => layouts.openPanel(m.tabId, m.panel, m.params),
@@ -365,6 +372,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
         terminals.unwatch(id)
       }
     }
+    partialReaders.delete(ws)
     clients.remove(ws)
     if (clients.empty) terminals.unwatchAll()
     else if (!stopped) publishStatus()
@@ -378,7 +386,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
       const { welcome, close, features = [], appVersion = "" } = answerHello(typeof raw === "string" ? raw : undefined, versions)
       ws.send(JSON.stringify(welcome))
       if (close) return ws.close(close.code, close.reason)
-      clients.add(ws)
+      clients.add(ws, { planMode: features.includes(PLAN_MODE) })
       const reply = clients.replyTo(ws)
       replyToSocket.set(reply, ws)
       binaryReplies.set(reply, clients.replyBinaryTo(ws))
@@ -387,6 +395,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
       const snapshots = snapshotFeature()
       if (snapshots && features.includes(snapshots)) snapshotReaders.add(reply)
       if (features.includes(REQUEST_DONE)) doneReaders.add(reply)
+      if (features.includes(PARTIAL_LAYOUTS)) partialReaders.add(ws)
       reply({ type: "settings", settings })
       plugins.resend(reply)
       void desktop.tabs.greet(reply, features.includes(HISTORY_ON_REQUEST))

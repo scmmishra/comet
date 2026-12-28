@@ -1,4 +1,5 @@
-import type { EarlierSubagent, Subagent } from "@comet/protocol"
+import type { EarlierSubagent, Subagent, ThreadItem } from "@comet/protocol"
+import { unwrapUserItem } from "../engine/handoff"
 import type { LoopStore, MirroredThreadMeta, TaskRunStatus } from "../engine/store"
 import { taskWords } from "./tools"
 
@@ -19,10 +20,13 @@ function betweenRuns(store: LoopStore, rows: readonly MirroredThreadMeta[], top?
   })
 }
 
+/** A message to the task's agent. The first one shows as the prompt, and the others among its steps. */
+export const isMessage = (item: ThreadItem): item is Extract<ThreadItem, { type: "user" }> => item.type === "user" && !item.task && !item.selfStarted
+
 /** One of them in full, with the items it showed while it was live. */
 export function savedSubagent(store: LoopStore, row: MirroredThreadMeta, top?: string): Subagent {
-  const items = store.getItemsById(row.id), prompt = row.task!.prompt ?? items.find((item) => item.type === "user")?.text
-  return { ...betweenRuns(store, [row], top)[0]!, ...(prompt !== undefined ? { prompt } : {}), items: items.filter(({ type }) => type !== "user") }
+  const items = store.getItemsById(row.id).map(unwrapUserItem), first = items.find(isMessage), prompt = row.task!.prompt ?? first?.text
+  return { ...betweenRuns(store, [row], top)[0]!, ...(prompt !== undefined ? { prompt } : {}), items: items.filter((item) => item !== first) }
 }
 
 /** The tasks under a thread at any depth. */

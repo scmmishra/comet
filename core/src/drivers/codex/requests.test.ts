@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { McpEndpoint } from "../../engine/driver"
-import { asksApproval, readRequest, type CodexRequest } from "./requests"
+import { asksApproval, readRequest, runPolicy, threadPolicy, type CodexRequest } from "./requests"
 
 const ELICITATION = "mcpServer/elicitation/request"
 const TOOLS: McpEndpoint = { name: "comet", url: "http://127.0.0.1:9/mcp", authorization: "Bearer t", timeoutMs: 60_000, autoApprovedTools: ["list_agents"], instructions: "" }
@@ -16,6 +16,10 @@ const elicit = (serverName: string, toolName: string | undefined, tools: McpEndp
 
 test("auto-approves a Comet tool listed in autoApprovedTools", () => {
   expect(elicit("comet", "list_agents")).toEqual({ answer: { action: "accept", content: {}, _meta: null } })
+})
+
+test("a thread in plan mode, which Codex does not have, runs as strictly as Supervised", () => {
+  expect([runPolicy("plan"), threadPolicy("plan")]).toEqual([runPolicy("default"), threadPolicy("default")])
 })
 
 test("asks once, with no session approval, for every other Comet tool", () => {

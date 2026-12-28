@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { outputPrompt } from "../engine/handoff"
 import { errorMessage } from "../platform/errors"
 import { isRecord } from "../platform/text"
 import { MAX_SCHEMA_CHARS, SUBMIT_OUTPUT } from "./tools"
@@ -78,12 +79,10 @@ export function readOutputSchema(value: unknown): OutputAsk | undefined {
   try { return { schema, type: z.fromJSONSchema(checked) } } catch (error) { throw new Error(`Comet cannot read \`outputSchema\`: ${errorMessage(error)}`) }
 }
 
-export const withOutputAsk = (message: string, { schema }: OutputAsk) => `${message}
-
-A program reads the result of this turn, not a person.
+export const withOutputAsk = (message: string, { schema }: OutputAsk) => outputPrompt(message, `A program reads the result of this turn, not a person.
 When the work is done, call the \`${SUBMIT_OUTPUT.name}\` tool once with \`json\` set to JSON text matching this JSON Schema:
 ${schema}
-If you could not finish, still submit, with the fields that say so. A rejected submission names what did not fit: correct it and submit again.`
+If you could not finish, still submit, with the fields that say so. A rejected submission names what did not fit: correct it and submit again.`)
 
 export function readOutput(json: string, { type }: OutputAsk): unknown {
   let value: unknown

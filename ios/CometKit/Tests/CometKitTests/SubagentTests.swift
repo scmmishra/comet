@@ -240,6 +240,12 @@ struct SubagentTests {
         #expect(!session.unread)
     }
 
+    @Test func `a background command can be stopped unless the core says it cannot`() throws {
+        let store = store()
+        try apply(store, #"{"kind": "background", "tasks": [{"id": "b1", "label": "npm run dev", "startedAt": 1}, {"id": "b2", "label": "vite", "startedAt": 1, "canStop": false}]}"#)
+        #expect(store.session(for: "t1").background.map(\.canStop) == [true, false])
+    }
+
     @Test func `stopping a background command sends its id with the tab`() throws {
         let store = store()
         store.stopBackgroundCommand(tabId: "t1", id: "b1")
@@ -331,15 +337,18 @@ struct SubagentTests {
         #expect(ending("failed", items: [.error(id: "e", message: "529")]) == nil)
     }
 
-    @Test func `the steps are the subagent's tools, thoughts, texts and errors`() {
+    @Test func `the steps are what the subagent did and said, and every message it got after its task`() {
         let subagent = Subagent(id: "s", description: "a\n  b", status: "running", startedAt: 0, items: [
             .tool(id: "t", name: "Read", summary: "", file: nil, edits: nil, result: nil, kind: "read", label: "Read"),
             .notice(id: "n", text: "Hi", warning: false, stopsTurn: nil),
             .thinking(id: "th", text: nil, kind: "thought", label: "Thinking"),
             .text(id: "x", text: "Hi", done: true, at: nil, interrupted: nil),
             .error(id: "e", message: "529"),
+            .user(id: "u", text: "Go on", images: [], at: nil, steered: nil, waiting: nil, clientId: nil),
+            .taskReport(id: "r", text: "Comet: The Codex subagent “Look” finished."),
+            .selfStarted(id: "w", text: "A command ended", at: nil),
         ])
-        #expect(subagent.steps.map(\.id) == ["t", "th", "x", "e"])
+        #expect(subagent.steps.map(\.id) == ["t", "th", "x", "e", "u", "r", "w"])
         #expect(subagent.description.oneLine == "a b")
     }
 

@@ -4,6 +4,7 @@ import { z } from "zod"
 import { cometHome, readJsonFile, writeJsonFile } from "../../platform/data-files"
 import { isRecord } from "../../platform/text"
 import { insideProject } from "./project-path"
+import { modeFromFile, modeToFile } from "./saved-mode"
 
 const nonEmpty = z.string().trim().min(1)
 const APPEARANCE = { theme: z.enum(THEMES), colorTheme: z.enum(COLOR_THEMES), fontSize: z.number().int().min(FONT_SIZES.min).max(FONT_SIZES.max), uiFont: z.string().trim(), codeFont: z.string().trim() }
@@ -17,7 +18,8 @@ const projectSchemas = (dir: string) => ({
 const settingsPath = () => join(cometHome(), "settings.json")
 const section = (v: unknown): Record<string, unknown> => (isRecord(v) ? v : {})
 
-export const saveSettings = (settings: CometSettings) => writeJsonFile(settingsPath(), settings)
+export const saveSettings = (settings: CometSettings) =>
+  writeJsonFile(settingsPath(), { ...settings, agents: Object.fromEntries(Object.entries(settings.agents).map(([id, defaults]) => [id, modeToFile(defaults)])) })
 
 export function loadSettings(): CometSettings {
   const raw = readJsonFile(settingsPath())
@@ -26,7 +28,7 @@ export function loadSettings(): CometSettings {
   return {
     appearance: apply(DEFAULT_SETTINGS.appearance, section(saved.appearance), APPEARANCE, false),
     threads: apply(DEFAULT_SETTINGS.threads, section(saved.threads), THREADS, false),
-    agents: Object.fromEntries(AGENTS.map((id) => [id, apply(DEFAULT_SETTINGS.agents[id], section(agents[id]), AGENT_DEFAULTS, false)])) as CometSettings["agents"],
+    agents: Object.fromEntries(AGENTS.map((id) => [id, apply(DEFAULT_SETTINGS.agents[id], modeFromFile(section(agents[id])), AGENT_DEFAULTS, false)])) as CometSettings["agents"],
     projects: Object.fromEntries(Object.entries(section(saved.projects)).map(([dir, s]) => [dir, apply<ProjectSettings>({}, section(s), projectSchemas(dir), false)])),
   }
 }

@@ -73,7 +73,8 @@ pub struct Thread {
     pub earlier_subagents: Vec<SubagentMeta>,
     pub background: Vec<crate::protocol::BackgroundTask>,
     pub session_id: Option<String>,
-    pub forked_from: Option<String>,
+    /// The thread this one is a fork of, and its agent. An older core leaves the agent out.
+    pub forked_from: Option<(String, Option<String>)>,
     pub branch: Option<String>,
     pub stopping: Option<Stopping>,
     pub retry: Option<Retry>,
@@ -758,7 +759,7 @@ mod tests {
     fn work(threads: &mut Threads) {
         let subagent = serde_json::from_value(serde_json::json!({ "id": "s", "description": "s", "agent": "codex", "status": "running", "startedAt": 1.0, "items": [] })).unwrap();
         threads.apply("t", ThreadEvent::Subagent { subagent });
-        threads.apply("t", ThreadEvent::Background { tasks: vec![crate::protocol::BackgroundTask { id: "b".into(), label: "npm test".into(), started_at: 1.0 }] });
+        threads.apply("t", ThreadEvent::Background { tasks: vec![crate::protocol::BackgroundTask { id: "b".into(), label: "npm test".into(), started_at: 1.0, can_stop: None }] });
     }
 
     fn works(threads: &Threads) -> [bool; 3] {

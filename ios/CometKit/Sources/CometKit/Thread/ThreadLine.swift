@@ -9,6 +9,8 @@ public struct ThreadLine: Identifiable, Sendable, Equatable {
         // A live group names its latest step, and the thought behind it when that step is a tool call.
         case group(label: String, kind: String, running: Bool, thought: String?, open: Bool)
         case working(since: Double?, stopping: Bool)
+        // What the agent opened in the steps that the closed fold or group above hides.
+        case targets([OpenTarget])
     }
 
     public let id: String
@@ -70,7 +72,21 @@ extension TabSessionState {
             case .working, .unknown: false
             }
         }
+        func ids(in row: ThreadRow) -> [String] {
+            switch row {
+            case .item(let id): [id]
+            case .group(_, let steps, _, _): steps
+            case .fold(_, let inner, _, _): inner.flatMap(ids)
+            case .working, .unknown: []
+            }
+        }
         var out: [ThreadLine] = []
+        func addTargets(hiddenBy row: ThreadRow, summarized: Bool) {
+            let targets = ids(in: row).compactMap { index[$0].flatMap { items[$0].opened } }
+            guard !targets.isEmpty else { return }
+            let once = targets.reduce(into: [OpenTarget]()) { if !$0.contains($1) { $0.append($1) } }
+            out.append(ThreadLine(id: "opened:\(row.id)", content: .targets(once), inGroup: false, summarized: summarized))
+        }
         func add(_ row: ThreadRow, at top: Int) {
             let summarized = top < dimmedRows
             switch row {
@@ -90,12 +106,20 @@ extension TabSessionState {
                     .group(label: summary, kind: Self.kind(of: steps.map { items[$0] }), running: false, thought: nil, open: isOpen)
                 }
                 out.append(ThreadLine(id: id, content: content, inGroup: false, summarized: summarized))
-                if isOpen { out += steps.map { itemLine($0, inGroup: true) } }
+                if isOpen {
+                    out += steps.map { itemLine($0, inGroup: true) }
+                } else {
+                    addTargets(hiddenBy: row, summarized: summarized)
+                }
             case .fold(let id, let inner, let durationMs, let stopped):
                 guard arrived(row) else { return }
                 let isOpen = open.contains(id)
                 out.append(ThreadLine(id: id, content: .fold(label: ThreadLine.foldLabel(durationMs: durationMs, stopped: stopped), open: isOpen), inGroup: false, summarized: summarized))
-                if isOpen { inner.forEach { add($0, at: top) } }
+                if isOpen {
+                    inner.forEach { add($0, at: top) }
+                } else {
+                    addTargets(hiddenBy: row, summarized: summarized)
+                }
             case .working(let id, let since):
                 // The turn behind a row from an earlier connection may have ended since.
                 if history == .stale && !busy { return }
@@ -109,7 +133,7 @@ extension TabSessionState {
     }
 
     private static func kind(of steps: [ThreadItem]) -> String {
-        let kinds = steps.compactMap { if case .tool(_, _, _, _, _, _, let kind, _) = $0 { kind } else { nil } }
+        let kinds = steps.compactMap { if case .tool(_, _, _, _, _, _, let kind, _, _) = $0 { kind } else { nil } }
         guard let first = kinds.first else { return "thought" }
         return kinds.allSatisfy { $0 == first } ? first : "other"
     }
@@ -126,18 +150,23 @@ extension ThreadItem {
     var stepLabel: String {
         switch self {
         case .thinking(_, _, _, let label): label
-        case .tool(_, _, let summary, _, _, _, _, let label): label.isEmpty ? summary : label
+        case .tool(_, _, let summary, _, _, _, _, let label, _): label.isEmpty ? summary : label
         default: ""
         }
     }
 
+    // What a call opened for the user. One that failed opened nothing.
+    public var opened: OpenTarget? {
+        if case .tool(_, _, _, _, _, let result?, _, _, let opened) = self, !result.isError { opened } else { nil }
+    }
+
     var isRunningTool: Bool {
-        if case .tool(_, _, _, _, _, nil, _, _) = self { true } else { false }
+        if case .tool(_, _, _, _, _, nil, _, _, _) = self { true } else { false }
     }
 
     var stepKind: String {
         switch self {
-        case .tool(_, _, _, _, _, _, let kind, _): kind
+        case .tool(_, _, _, _, _, _, let kind, _, _): kind
         default: "thought"
         }
     }

@@ -22,6 +22,7 @@ struct SpaceSheet: View {
     @State private var height: CGFloat = 420
     @State private var openSubagent: String?
     @State private var allEarlier = false
+    @Environment(\.openTarget) private var openTarget
 
     private var space: Space? { store.spaces[tab.project] }
     private var entries: [CommandEntry] { store.commandEntries(project: tab.project) }
@@ -166,7 +167,12 @@ struct SpaceSheet: View {
             SubagentRow(store: store, tab: tab, node: node) { openSubagent = $0 }
                 .background(openSubagent == node.id ? CometTheme.fill : .clear)
                 .popover(isPresented: Binding(get: { openSubagent == node.id }, set: { if !$0 { openSubagent = nil } }), arrowEdge: .trailing) {
-                    SubagentPopover(store: store, tab: tab, subagentId: node.id).popoverSurface()
+                    SubagentPopover(store: store, tab: tab, subagentId: node.id)
+                        .environment(\.openTarget) { target in
+                            openSubagent = nil
+                            openTarget?(target)
+                        }
+                        .popoverSurface()
                 }
         }
     }

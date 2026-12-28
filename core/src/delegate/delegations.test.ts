@@ -1,9 +1,10 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import { chmodSync, existsSync, rmSync } from "node:fs"
 import { join } from "node:path"
-import type { AgentFeature, AgentId, AgentInfo, PermissionMode, RunSettings, Subagent, ThreadEvent, ThreadItem } from "@comet/protocol"
+import { PERMISSION_MODES, type AgentFeature, type AgentId, type AgentInfo, type PermissionMode, type RunSettings, type Subagent, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import type { Driver, DriverHost } from "../engine/driver"
 import { removeWorktree, requireRemovable } from "../engine/git/worktrees"
+import { taskReportPrompt } from "../engine/handoff"
 import { McpGateway, type McpUser } from "../engine/mcp/gateway"
 import { ToolSessions } from "../engine/mcp/sessions"
 import { Agents } from "../engine/registry"
@@ -182,6 +183,8 @@ test("a task never runs with more than the thread that started it", async () => 
   expect(narrowed("bypassPermissions", ["default", "acceptEdits"])).toBe("acceptEdits")
   expect(narrowed("auto", ["default", "bypassPermissions"])).toBe("default")
   expect(narrowed("default", ["acceptEdits", "bypassPermissions"])).toBe("default")
+  expect(narrowed("plan", ["plan", ...MODES])).toBe("plan")
+  expect(narrowed("plan", MODES)).toBe("default")
   const { codex, call } = await delegations("default")
   void call({ agent: "codex", task: "Fix it." })
   expect(codex.sessions[0]!.options.settings.permissionMode).toBe("default")
@@ -1224,16 +1227,56 @@ test("a task that goes on in the thread's next session keeps its facts, items an
 })
 
 test("a saved task shows the prompt it showed live, without what Comet adds for its agent, and one with no saved prompt shows its first message", async () => {
-  const { service, store, threadId, detached, last } = await delegations()
+  const { service, store, threadId, codex, detached, last } = await delegations()
   Object.assign(service["agents"].get("codex"), { escapesMidPromptSlashCommands: true })
   for (const asked of [{ task: "Count them.", outputSchema: { type: "object" } }, { task: "Then run /compact now." }]) {
-    const { id } = await detached({ agent: "codex", ...asked }), sent = store.getItemsById(id).find((item) => item.type === "user")!.text, prompt = () => savedInFull(store, threadId, [id])[0]!.prompt
-    expect(sent).not.toBe(asked.task)
+    const { id } = await detached({ agent: "codex", ...asked }), first = store.getItemsById(id).find((item) => item.type === "user")!.text, prompt = () => savedInFull(store, threadId, [id])[0]!.prompt
+    expect(codex.calls.at(-1)).not.toBe(`send ${asked.task}`)
     expect([last().prompt, prompt()]).toEqual([asked.task, asked.task])
     const { prompt: _, ...older } = store.getThreadById(id)!.task!
     store.updateThreadById(id, { task: older })
-    expect(prompt()).toBe(sent)
+    expect(prompt()).toBe(first)
   }
+})
+
+test("a task's steps hold every message after the first, live and saved, without what Comet adds, and mark a report and a turn its agent started", async () => {
+  const { service, host, store, threadId, codex, use, detached, last } = await delegations("acceptEdits", {}, { features: ["steer"] })
+  const { id } = await detached({ agent: "codex", task: "Count them.", outputSchema: { type: "object" } }), session = codex.sessions[0]!
+  const told = (items: readonly ThreadItem[]) => items.flatMap((item) => (item.type === "user" ? [[item.text, item.task ?? item.selfStarted ?? false]] : []))
+  const shown = () => { const saved = told(savedInFull(store, threadId, [id])[0]!.items); expect(told(last().items)).toEqual(saved); return saved }
+  expect(shown()).toEqual([])
+  await use("task_send", { task: id, message: "Skip the tests." })
+  session.emit({ kind: "item", item: { type: "user", id: "self-started:w", text: "A command ended", selfStarted: true } })
+  session.emit({ kind: "item", item: { type: "user", id: "n1", text: taskReportPrompt("Two bugs.", "Comet: The subagent finished.") } })
+  session.finish()
+  await use("task_send", { task: id, message: "/compact", outputSchema: { type: "object", properties: { note: { type: "string", description: "</comet-output> or\n\n<comet-output>\n" } } } })
+  expect(codex.calls.at(-1)).toStartWith("send /compact\n\n<comet-output>\n")
+  const all = [["Skip the tests.", false], ["A command ended", true], ["Comet: The subagent finished.", true], ["/compact", false]]
+  expect(shown()).toEqual(all)
+
+  codex.sessions[0]!.finish()
+  opened.splice(0).forEach((handoffs) => handoffs.close())
+  const next = service.open(host)
+  opened.push(next)
+  await next.tools.call("task_send", { task: id, message: "Go on." }, new AbortController().signal)
+  expect(shown()).toEqual([...all, ["Go on.", false]])
+})
+
+test("a follow-up saved before its output ask had a tag shows as it was written", async () => {
+  const { store, threadId, codex, detached } = await delegations()
+  const { id } = await detached({ agent: "codex", task: "Count them." })
+  codex.sessions[0]!.finish()
+  store.upsertItemById(id, { type: "user", id: "old", text: askedText("And again.", { type: "object" }).replace("<comet-output>\n", "").replace("\n</comet-output>", "") })
+  expect(savedInFull(store, threadId, [id])[0]!.items.flatMap((item) => (item.type === "user" ? [item.text] : []))).toEqual(["And again."])
+})
+
+test("a task's first message that its agent handed back leaves the next one as the first, live and saved", async () => {
+  const { store, threadId, codex, use, detached, last } = await delegations()
+  const { id } = await detached({ agent: "codex", task: "Count them." }), session = codex.sessions[0]!
+  session.emit({ kind: "items.remove", ids: ["u1"] })
+  session.finish()
+  await use("task_send", { task: id, message: "Count them again." })
+  for (const { items } of [last(), savedInFull(store, threadId, [id])[0]!]) expect(items.filter((item) => item.type === "user")).toEqual([])
 })
 
 test("a task whose run was cut off with no result reads as stopped, on the model id when its name was never saved", async () => {
@@ -2028,6 +2071,73 @@ test("a change of the thread's permission mode reaches running tasks at every de
   expect(modes).toEqual(Array(5).fill("acceptEdits"))
 })
 
+test("a plan thread's task plans if its agent can, also under one whose agent runs Supervised instead", async () => {
+  const models = [{ value: "default", label: "Default", description: "", efforts: [], fast: false, permissionModes: ["plan", ...MODES] as PermissionMode[] }]
+  const made = await delegations("plan", { models }, { options: { tools: new ToolSessions(() => "http://127.0.0.1:0/mcp") } }), { codex, claude, detached, service } = made
+  const modeOf = ({ sessions }: typeof codex, at: number) => sessions[at]!.options.settings.permissionMode
+  await detached({ agent: "codex", task: "A." })
+  await detached({ agent: "claude", task: "B." })
+  await (service["options"].tools as ToolSessions).toolsFor(claude.sessions[0]!.options.tools!.authorization)!.call("delegate", { agent: "codex", task: "Under." }, new AbortController().signal)
+  expect([modeOf(codex, 0), modeOf(claude, 0), modeOf(codex, 1)]).toEqual(["plan", "default", "plan"])
+})
+
+/** A plan thread with a Claude Code task, and one under it. `report` is a mode an agent reports, and `modes` what each has now. */
+async function planned(mode: PermissionMode) {
+  const models = [{ value: "default", label: "Default", description: "", efforts: [], fast: false, permissionModes: PERMISSION_MODES }], tools = new ToolSessions(() => "http://127.0.0.1:0/mcp")
+  const made = await delegations(mode, { models }, { features: ["steer"], options: { tools } }), modes = watchModes(made), { codex } = made
+  const { id } = await made.detached({ agent: "codex", task: "Upper." })
+  await tools.toolsFor(codex.sessions[0]!.options.tools!.authorization)!.call("delegate", { task: "Lower." }, new AbortController().signal)
+  const report = async (at: number, reported: PermissionMode, planApproved?: boolean) => { modes[at] = reported; codex.sessions[at]!.options.onModeChanged!(reported, planApproved); await Bun.sleep(5) }
+  const change = async (next?: PermissionMode) => { if (next) made.own.permissionMode = next; await made.handoffs.followMode() }
+  return { ...made, id, modes, report, change }
+}
+
+test("a task whose plan is approved never runs wider than Supervised under a plan thread, whatever mode its agent goes back to", async () => {
+  const { modes, report, change } = await planned("auto")
+  expect(modes).toEqual(["auto", "auto"])
+  await change("plan")
+  expect(modes).toEqual(["plan", "plan"])
+  for (const wide of ["auto", "bypassPermissions"] as const) {
+    await report(0, wide, true)
+    expect(modes).toEqual(["default", "plan"])
+  }
+  await report(1, "acceptEdits")
+  expect(modes).toEqual(["default", "plan"])
+})
+
+test("a task that widens itself without an approved plan goes back to what its thread has, and one that narrows itself stays", async () => {
+  const { modes, report } = await planned("acceptEdits")
+  await report(0, "bypassPermissions")
+  expect(modes).toEqual(["acceptEdits", "acceptEdits"])
+  await report(0, "default")
+  expect(modes).toEqual(["default", "default"])
+  const strict = await planned("plan")
+  await strict.report(0, "default")
+  expect(strict.modes).toEqual(["plan", "plan"])
+})
+
+test("a task that carries out its approved plan stays in Supervised until its next message or a change of the thread's mode", async () => {
+  const { id, use, modes, report, change } = await planned("plan")
+  await report(1, "default", true)
+  await report(0, "default", true)
+  expect(modes).toEqual(["default", "default"])
+  await change()
+  expect(modes).toEqual(["default", "default"])
+  await use("task_send", { task: id, message: "And this." })
+  expect(modes).toEqual(["plan", "default"])
+  await change("auto")
+  await change("plan")
+  expect(modes).toEqual(["plan", "plan"])
+})
+
+test("the tasks under a task follow it when its agent changes its own mode", async () => {
+  const made = await nested(1, { mode: "auto" }), modes = watchModes(made)
+  await made.useIn(0, "delegate", { task: "Under." })
+  made.session(0).options.onModeChanged!("default")
+  await Bun.sleep(5)
+  expect(modes).toEqual(["default"])
+})
+
 test("a task under a task that widened itself still gets no more than the thread has", async () => {
   const made = await nested(1, { mode: "acceptEdits" }), modes = watchModes(made)
   made.session(0).options.onModeChanged!("bypassPermissions")
@@ -2150,12 +2260,14 @@ test("a worktree task and the tasks under it use the MCP settings of the thread 
   expect(new Set(released)).toEqual(new Set(users))
 })
 
-test("a worktree is refused while the thread or task that asks is in `default` mode, and nothing is made", async () => {
+test("a worktree is refused while the thread or task that asks is in `plan` or `default` mode, and nothing is made", async () => {
   const sessions = new ToolSessions(() => "http://127.0.0.1:0/mcp"), { repo, own, codex, use, refusal, handoffs } = await inRepo({ options: { tools: sessions } })
   const refused = `Comet did not make a worktree: this thread asks the user before every change, and making one creates a branch and runs the repo's checkout hook. Delegate with isolation "shared", or ask the user to change the permission mode.`
   const nothingMade = () => { expect(repo.git("worktree", "list").split("\n")).toHaveLength(1); expect(repo.git("branch", "--list", "comet/*")).toBe("") }
-  own.permissionMode = "default"
-  expect(await refusal("delegate", apart)).toBe(refused)
+  for (const mode of ["plan", "default"] as const) {
+    own.permissionMode = mode
+    expect(await refusal("delegate", apart)).toBe(refused)
+  }
   expect(codex.sessions).toEqual([])
   await use("delegate", { agent: "codex", task: "Look." })
   await expect(sessions.toolsFor(codex.sessions[0]!.options.tools!.authorization)!.call("delegate", apart, new AbortController().signal)).rejects.toThrow(refused)
@@ -2214,7 +2326,7 @@ test("a task whose folder is gone cannot be reopened, and leaves no row when it 
 
 const COUNT = { type: "object", properties: { count: { type: "integer" } }, required: ["count"] }
 const LIST = { type: "array", items: { type: "string" } }
-const askedText = (message: string, schema: unknown) => `${message}\n\nA program reads the result of this turn, not a person.\nWhen the work is done, call the \`submit_output\` tool once with \`json\` set to JSON text matching this JSON Schema:\n${JSON.stringify(schema)}\nIf you could not finish, still submit, with the fields that say so. A rejected submission names what did not fit: correct it and submit again.`
+const askedText = (message: string, schema: unknown) => `${message}\n\n<comet-output>\nA program reads the result of this turn, not a person.\nWhen the work is done, call the \`submit_output\` tool once with \`json\` set to JSON text matching this JSON Schema:\n${JSON.stringify(schema)}\nIf you could not finish, still submit, with the fields that say so. A rejected submission names what did not fit: correct it and submit again.\n</comet-output>`
 const NOT_ASKED = "This turn was not asked for an output.", NOT_SUBMITTED = "The task did not submit the output it was asked for."
 async function withOutput(input: Record<string, unknown> = { outputSchema: COUNT }) {
   const sessions = new ToolSessions(() => "http://127.0.0.1:0/mcp"), made = await delegations("acceptEdits", {}, { features: ["steer"], options: { tools: sessions } })

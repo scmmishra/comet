@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
-import { rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
+import { rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { useTempHome } from "../test-support"
-import { bundlePlugin } from "./bundle"
+import { bundlePlugin, isBuilt } from "./bundle"
 import { installPlugin } from "./test-plugins"
 
 useTempHome()
@@ -56,6 +56,22 @@ test("builds again from another module under the same name", async () => {
   await bundlePlugin("note", join(process.env.COMET_HOME!, "plugins", "note", "index.tsx"))
   const bundle = await bundlePlugin("note", join(process.env.COMET_HOME!, "plugins", "other", "index.tsx"))
   expect(await Bun.file(bundle).text()).toContain("relocated note")
+})
+
+test("a build is of now until the plugin's files or its package.json change, or its link names another folder", async () => {
+  const folders = ["one", "two"].map((name) => (installPlugin(name, plugin("same")), join(process.env.COMET_HOME!, "plugins", name)))
+  const link = join(process.env.COMET_HOME!, "plugins", "linked"), entry = join(link, "index.tsx"), manifest = join(folders[0]!, "package.json")
+  symlinkSync(folders[0]!, link)
+  expect(await isBuilt("linked", entry)).toBe(false)
+  const changes = [() => {}, () => writeFileSync(manifest, "{}"), () => writeFileSync(manifest, `{ "version": "2.0.0" }`), () => rmSync(manifest), () => writeFileSync(join(folders[0]!, "index.tsx"), plugin("other")), () => (rmSync(link), symlinkSync(folders[1]!, link))]
+  for (const change of changes) {
+    change()
+    if (change !== changes[0]) expect(await isBuilt("linked", entry), String(change)).toBe(false)
+    await bundlePlugin("linked", entry)
+    expect(await isBuilt("linked", entry), String(change)).toBe(true)
+  }
+  rmSync(link)
+  expect(await isBuilt("linked", entry)).toBe(false)
 })
 
 test("builds a plugin written in TypeScript, and fails once a file it imports is gone", async () => {

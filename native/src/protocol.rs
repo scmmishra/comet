@@ -6,11 +6,19 @@ use std::collections::{BTreeMap, HashMap};
 pub const PROTOCOL_VERSION: u32 = 2;
 // A core kept across an update may still speak version 1. It never says which subagents leave a thread's list, so the list only grows until that core is replaced.
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
-pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE];
+pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE, PROJECT_MODELS, FORK_SUBAGENT, PARTIAL_LAYOUTS, DELETE_RETITLES, "plan-mode"];
 // The core answers a request with a `reqId` that has no reply of its own with `done`. An older core says nothing then.
 pub const REQUEST_DONE: &str = "request-done";
 // The core takes one field of a project's settings. An older core would clear the others.
 pub const PROJECT_MERGE: &str = "project-merge";
+// The core lists the models as a project's own config runs them. An older core answers that part with an error.
+pub const PROJECT_MODELS: &str = "project-models";
+// The core forks a delegated task. An older core would fork the tab's own thread.
+pub const FORK_SUBAGENT: &str = "fork-subagent";
+// The app takes a layout that names the panels still to come. The core sends any other client only whole layouts.
+pub const PARTIAL_LAYOUTS: &str = "partial-layouts";
+// The core names the tabs of a deleted thread anew. An older core leaves that to the app.
+pub const DELETE_RETITLES: &str = "delete-retitles";
 pub const TERMINAL_ANSWERS: &str = "terminal-answers";
 pub const TERMINAL_SNAPSHOT: &str = "terminal-snapshot";
 
@@ -422,7 +430,7 @@ pub struct McpServer {
     pub approval: Option<McpServerApproval>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelOption {
     pub value: String,
@@ -484,13 +492,13 @@ pub struct ContextReading {
     pub total: Option<ContextTokenBreakdown>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Hash, PartialEq)]
 pub struct TextEdit {
     pub before: String,
     pub after: String,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Hash, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolResult {
     pub output: String,
@@ -566,6 +574,8 @@ pub struct TabLayout {
     pub sidebar: Option<DrawnView>,
     pub panels: Vec<DrawnView>,
     pub cards: Vec<DrawnView>,
+    #[serde(default, rename = "latePanels")]
+    pub late_panels: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -606,6 +616,7 @@ pub struct ThreadSummary {
     pub updated_at: f64,
     pub project: String,
     pub forked_from: Option<String>,
+    pub forked_from_agent: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -1007,6 +1018,8 @@ pub struct BackgroundTask {
     pub id: String,
     pub label: String,
     pub started_at: f64,
+    #[serde(default)]
+    pub can_stop: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -1136,7 +1149,14 @@ pub enum CoreMessage {
         agent: Option<String>,
     },
     #[serde(rename = "thread.forked", rename_all = "camelCase")]
-    ThreadForked { tab_id: String, agent: String, thread_id: String, title: String },
+    ThreadForked {
+        tab_id: String,
+        agent: String,
+        thread_id: String,
+        title: String,
+        #[serde(default)]
+        project: Option<String>,
+    },
     #[serde(rename = "thread.rewound", rename_all = "camelCase")]
     ThreadRewound { tab_id: String, message_id: String },
     #[serde(rename = "thread.branch", rename_all = "camelCase")]
@@ -1181,6 +1201,8 @@ pub enum CoreMessage {
         context: Option<ContextReading>,
         #[serde(rename = "forkedFrom")]
         forked_from: Option<String>,
+        #[serde(rename = "forkedFromAgent")]
+        forked_from_agent: Option<String>,
         #[serde(default)]
         rows: Option<Vec<ThreadRow>>,
     },
@@ -1376,6 +1398,7 @@ pub enum ProjectData {
     Icons(Vec<String>),
     Skills(HashMap<String, Option<Vec<Skill>>>),
     Plugins(PluginContributions),
+    Models(HashMap<String, Option<Vec<ModelOption>>>),
     Other,
 }
 
@@ -1397,6 +1420,7 @@ impl<'de> Deserialize<'de> for ProjectData {
             "icons" => serde_json::from_value(value).map(ProjectData::Icons).map_err(serde::de::Error::custom),
             "skills" => serde_json::from_value(value).map(ProjectData::Skills).map_err(serde::de::Error::custom),
             "plugins" => serde_json::from_value(value).map(ProjectData::Plugins).map_err(serde::de::Error::custom),
+            "models" => serde_json::from_value(value).map(ProjectData::Models).map_err(serde::de::Error::custom),
             _ => Ok(ProjectData::Other),
         }
     }
@@ -1705,11 +1729,13 @@ pub enum ClientMessage {
         tab_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         message_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        subagent_id: Option<String>,
     },
     #[serde(rename = "thread.rewind", rename_all = "camelCase")]
     ThreadRewind { tab_id: String, message_id: String, restore_files: bool },
     #[serde(rename = "thread.delete", rename_all = "camelCase")]
-    ThreadDelete { tab_id: String },
+    ThreadDelete { tab_id: String, session_id: String },
     #[serde(rename = "thread.resume", rename_all = "camelCase")]
     ThreadResume { tab_id: String, agent: String, thread_id: String },
     #[serde(rename = "session.interrupt", rename_all = "camelCase")]
@@ -1869,8 +1895,8 @@ mod tests {
     #[test]
     fn reads_the_thread_a_fork_came_from() {
         let messages = core_messages();
-        let history = messages.iter().find_map(|m| if let CoreMessage::SessionHistory { forked_from, .. } = m { Some(forked_from) } else { None }).expect("a history fixture");
-        assert_eq!(history.as_deref(), Some("s0"));
+        let history = messages.iter().find_map(|m| if let CoreMessage::SessionHistory { forked_from, forked_from_agent, .. } = m { Some((forked_from.as_deref(), forked_from_agent.as_deref())) } else { None });
+        assert_eq!(history, Some((Some("s0"), Some("codex"))));
         let threads = messages
             .iter()
             .find_map(|m| match m {
@@ -1878,7 +1904,7 @@ mod tests {
                 _ => None,
             })
             .expect("a threads fixture");
-        assert_eq!(threads.iter().map(|t| t.forked_from.as_deref()).collect::<Vec<_>>(), [None, Some("s0")]);
+        assert_eq!(threads.iter().map(|t| (t.forked_from.as_deref(), t.forked_from_agent.as_deref())).collect::<Vec<_>>(), [(None, None), (Some("s0"), Some("claude"))]);
     }
 
     #[test]
@@ -1967,10 +1993,11 @@ mod tests {
             ClientMessage::FilesSearch { project: "/Users/me/code/web".into(), query: "login".into(), req_id: None },
             ClientMessage::ThreadClear { tab_id: "tab-1".into() },
             ClientMessage::ThreadRename { tab_id: "tab-1".into(), title: "Login fix".into() },
-            ClientMessage::ThreadFork { tab_id: "tab-1".into(), message_id: None },
-            ClientMessage::ThreadFork { tab_id: "tab-1".into(), message_id: Some("u1".into()) },
+            ClientMessage::ThreadFork { tab_id: "tab-1".into(), message_id: None, subagent_id: None },
+            ClientMessage::ThreadFork { tab_id: "tab-1".into(), message_id: Some("u1".into()), subagent_id: None },
+            ClientMessage::ThreadFork { tab_id: "tab-1".into(), message_id: None, subagent_id: Some("thr_1".into()) },
             ClientMessage::ThreadRewind { tab_id: "tab-1".into(), message_id: "u2".into(), restore_files: true },
-            ClientMessage::ThreadDelete { tab_id: "tab-1".into() },
+            ClientMessage::ThreadDelete { tab_id: "tab-1".into(), session_id: "s1".into() },
             ClientMessage::LayoutGet { tab_id: "tab-1".into() },
             ClientMessage::PanelOpen { tab_id: "tab-1".into(), panel: "support.inbox".into() },
             ClientMessage::PanelClose { tab_id: "tab-1".into(), id: "support.conversation?id=1001".into() },

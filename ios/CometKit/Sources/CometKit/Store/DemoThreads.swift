@@ -41,7 +41,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
         case .conversation:
             s.items = Self.conversation(worstCase: worstCase, at: at)
             s.rows = Self.conversationRows
-            s.open = ["fold:u1"]
+            s.open = ["fold:u1", "group:e1"]
             s.context = worstCase ? ContextReading(percent: 96, tokens: 960_000, maxTokens: 1_000_000, model: nil) : ContextReading(percent: 27, tokens: 54_000, maxTokens: 200_000, model: nil)
         case .rich:
             s.items = [
@@ -297,8 +297,12 @@ public enum DemoThread: String, Sendable, CaseIterable {
             .thinking(id: "th1", text: "One container wraps the whole card, so the swipe moves every row.", kind: "thought", label: "Thought for 8s"),
             .tool(id: "r1", name: "Read", summary: "TabsHomeView.swift", file: "ios/CometApp/Views/TabsHomeView.swift", edits: nil, result: ToolResult(output: "573 lines", isError: false), kind: "read", label: "Read TabsHomeView.swift"),
             .tool(id: "r2", name: "Grep", summary: "swipeActions", file: nil, edits: nil, result: ToolResult(output: "2 matches", isError: false), kind: "search", label: "Searched for swipeActions"),
-            .text(id: "a1", text: "One swipe container wraps the whole project card. So a swipe moves every row, and each row adds its own `Close`. I moved the swipe to the row.", done: true, at: at, interrupted: nil),
+            .text(id: "a1", text: "One swipe container wraps the whole project card. So a swipe moves every row, and each row adds its own `Close`. I moved the swipe to the row in `ios/CometApp/Views/TabsHomeView.swift:12`.", done: true, at: at, interrupted: nil),
             swipeEdit(id: "e1", worstCase: worstCase),
+            .tool(
+                id: "o1", name: "comet.open_diff", summary: "scenes.rs", file: nil, edits: nil, result: ToolResult(output: "Opened Review in the view pane, at the file.", isError: false),
+                kind: "other", label: "Opened the diff of scenes.rs", opened: .review(.git, path: "native/src/scenes.rs")
+            ),
             .result(id: "x1", durationMs: 72_000, isError: false, stopped: nil),
         ]
     }
@@ -308,7 +312,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
         .fold(id: "fold:u1", rows: [
             .group(id: "group:th1", steps: ["th1", "r1", "r2"], live: false, summary: "Read a file and searched code once"),
             .item(id: "a1"),
-            .group(id: "group:e1", steps: ["e1"], live: false, summary: "Changed a file"),
+            .group(id: "group:e1", steps: ["e1", "o1"], live: false, summary: "Changed a file and performed 1 other action"),
         ], durationMs: 72_000, stopped: false),
     ]
 
@@ -485,8 +489,8 @@ extension DemoFixture {
             }
         }
         return [
-            AgentInfo(id: .claude, name: "Claude Code", state: "ready", models: claude, features: ["steer", "slash-commands", "background-wake"]),
-            AgentInfo(id: .codex, name: "Codex", state: "ready", models: codex, features: ["steer", "slash-commands"]),
+            AgentInfo(id: .claude, name: "Claude Code", state: "ready", models: claude, features: ["steer", "rewind", "restore-files", "native-restore-files", "fork", "rename", "delete", "slash-commands", "background-wake"]),
+            AgentInfo(id: .codex, name: "Codex", state: "ready", models: codex, features: ["steer", "rewind", "live-rewind", "restore-files", "fork", "rename", "delete", "slash-commands"]),
             AgentInfo(id: .antigravity, name: "Antigravity", state: "signed-out", problem: "Sign in to Antigravity in Comet on your Mac to use it here.", models: [], features: []),
         ]
     }

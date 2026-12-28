@@ -39,10 +39,12 @@ const LINKS: readonly (readonly [string, string])[] = [["AGENTS.md", "AGENTS.md"
 
 export interface Runtime { readonly command: string; readonly version?: string; readonly own?: true }
 export interface Release { readonly version: string; readonly url: string; readonly sha512: string }
-export interface SignInOptions {
-  readonly connect: ConnectOptions; readonly cwd: string; readonly open: (link: string) => void
+export interface LearnOptions {
+  readonly connect: ConnectOptions; readonly cwd: string
   readonly learn: (options: readonly ConfigOption[], opened: boolean) => void; readonly learnModes: (modes: readonly string[]) => void
-  readonly hint: (message: string) => void; readonly signal: AbortSignal; readonly timeoutMs?: number; readonly hintMs?: number
+}
+export interface SignInOptions extends LearnOptions {
+  readonly open: (link: string) => void; readonly hint: (message: string) => void; readonly signal: AbortSignal; readonly timeoutMs?: number; readonly hintMs?: number
 }
 const asked = new Map<string, { version?: string | null; readonly done: Promise<void> }>()
 
@@ -123,20 +125,18 @@ export function signInLink(line: string): string | undefined {
   const ok = `${url.origin}${url.pathname}` === "https://accounts.google.com/o/oauth2/v2/auth" && !url.username && !url.password && !url.hash && one("response_type") === "code" && !!state && state.length <= 512 && port >= 1024 && port <= 65_535
   return ok ? link : undefined
 }
-export async function signInWithGoogle(process: Process, options: SignInOptions) {
-  let opened = false, sessionId: string | undefined
-  const hint = setTimeout(() => options.hint("Still waiting for Google after 30 seconds. Check this Mac's network connection."), options.hintMs ?? 30_000)
-  const signedIn = (async () => {
+// Reads the account's models in a session of its own, until `stopped` rejects. agy writes to the session's files until it exits, so they go only after that.
+export async function learnModels(process: Process, options: LearnOptions, stray: (line: string) => void, stopped: Promise<never>) {
+  let sessionId: string | undefined
+  const learned = (async () => {
     const connection = await AcpConnection.open(process, {
       update: ({ update }) => { if (update.sessionUpdate === "config_option_update") options.learn(update.configOptions, false) },
-      permission: async () => CANCELLED, closed: () => {},
-      stray: (line) => { const link = signInLink(line); if (!link || opened) return; opened = true; clearTimeout(hint); options.open(link) },
-    // Google sign-in waits up to signInWithGoogle's overall timeout for the user to finish browser auth.
-    }, { ...options.connect, interactiveAuth: true })
+      permission: async () => CANCELLED, closed: () => {}, stray,
+    }, options.connect)
     const setup = await connection.newSession({ cwd: options.cwd, mcpServers: [] }).catch((e: unknown) => {
       throw e instanceof RpcError && e.code === -32603 && !e.message.includes("SUBSCRIPTION_REQUIRED") ? new Error("Antigravity signed you in, but could not load your account's models. Start sign-in again.") : e
     })
-    clearTimeout(hint); sessionId = setup.sessionId
+    sessionId = setup.sessionId
     const configOptions = setup.configOptions ?? []
     options.learn(configOptions, true)
     if (setup.modes?.availableModes) options.learnModes(setup.modes.availableModes.map((m) => m.id))
@@ -144,14 +144,23 @@ export async function signInWithGoogle(process: Process, options: SignInOptions)
     const others = setup.sessionId && model && typeof current === "string" ? choices(model).map((c) => c.value).filter((v) => v !== current) : []
     if (others.length) for (const value of [...others, current as string]) { const u = await connection.setConfigOption(setup.sessionId!, model!.id, value).catch(() => undefined); if (u) options.learn(u, false) }
   })()
-  signedIn.catch(() => undefined)
+  learned.catch(() => undefined)
+  try { await Promise.race([learned, stopped]) }
+  finally { process.close(); if (sessionId) await process.exited.then(() => removeSessionFiles(sessionId!)).catch(() => undefined) }
+}
+export async function signInWithGoogle(process: Process, options: SignInOptions) {
+  let opened = false
+  const hint = setTimeout(() => options.hint("Still waiting for Google after 30 seconds. Check this Mac's network connection."), options.hintMs ?? 30_000)
+  const stray = (line: string) => { const link = signInLink(line); if (!link || opened) return; opened = true; clearTimeout(hint); options.open(link) }
   try {
-    await withTimeout(Promise.race([signedIn, whenAborted(options.signal)]), options.timeoutMs ?? 5 * 60_000, () => new Error("Google sign-in timed out. Start sign-in again."))
+    // Google sign-in waits up to signInWithGoogle's overall timeout for the user to finish browser auth.
+    await learnModels(process, { ...options, connect: { ...options.connect, interactiveAuth: true }, learn: (found, fresh) => { clearTimeout(hint); options.learn(found, fresh) } }, stray,
+      withTimeout(whenAborted(options.signal), options.timeoutMs ?? 5 * 60_000, () => new Error("Google sign-in timed out. Start sign-in again.")))
   } catch (error) {
     if (error instanceof StartTimeout) throw new Error(`${error.message} Start sign-in again.`)
     if (errorMessage(error).includes("SUBSCRIPTION_REQUIRED")) throw new Error("This Google account has no plan that includes Antigravity.")
     throw error instanceof RpcError && /access_denied|denied access|cancelled/i.test(error.message) ? new Error("Google sign-in was not approved. Start sign-in again.") : error
-  } finally { clearTimeout(hint); process.close(); if (sessionId) await process.exited.then(() => removeSessionFiles(sessionId!)).catch(() => undefined) }
+  } finally { clearTimeout(hint) }
 }
 
 export function parseRelease(manifest: unknown): Release | undefined {

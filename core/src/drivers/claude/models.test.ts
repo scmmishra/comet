@@ -7,8 +7,8 @@ test("keeps each model's effort levels and default, and none for a model without
     { value: "claude-haiku-4-5", resolvedModel: "claude-haiku-4-5", displayName: "Haiku 4.5", description: "Quick answers", supportedEffortLevels: ["low"] },
   ], new Map([["default", "high"]]))
   expect(options).toEqual([
-    { value: "default", label: "Default", description: "Complex work", runs: "Opus 5.5", efforts: ["low", "high"], defaultEffort: "high", fast: false, permissionModes: ["default", "acceptEdits", "auto", "bypassPermissions"] },
-    { value: "claude-haiku-4-5", label: "Haiku 4.5", description: "Quick answers", efforts: [], fast: false, permissionModes: ["default", "acceptEdits", "bypassPermissions"], older: true },
+    { value: "default", label: "Default", description: "Complex work", runs: "Opus 5.5", efforts: ["low", "high"], defaultEffort: "high", fast: false, permissionModes: ["plan", "default", "acceptEdits", "auto", "bypassPermissions"] },
+    { value: "claude-haiku-4-5", label: "Haiku 4.5", description: "Quick answers", efforts: [], fast: false, permissionModes: ["plan", "default", "acceptEdits", "bypassPermissions"], older: true },
   ])
 })
 

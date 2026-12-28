@@ -1,15 +1,17 @@
 use crate::diff::{LineKind, line_diff};
 use crate::format;
-use crate::protocol::{HandoffEnd, StepKind, ThreadItem, ThreadRow, VisualPart};
+use crate::protocol::{HandoffEnd, StepKind, TextEdit, ThreadItem, ThreadRow, VisualPart};
 use crate::shell::Comet;
 use crate::theme;
 use crate::cards::Lane;
+use crate::thread_find::{Marks, Part};
 use crate::threads::Thread;
 use rune::{Color, El, GrowthSpec, Icon, Link, ScrollSpec, Span, Tx, col, el, icon, memo, row, text};
 use rune_kit::{ButtonVariant, CopyButton, Highlight, IconButton, IconButtonVariant, Kit, Spinner};
 use rune_theme_opencode::icons as ic;
 use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
 
 pub const COLUMN: f32 = 720.0;
 pub const LANE_EDGE: f32 = 16.0;
@@ -17,7 +19,7 @@ const LANE_PADDING: f32 = 24.0;
 const ROW_GAP: f32 = 14.0;
 const LANE_TOP: f32 = 10.0;
 const ROW_ESTIMATE: f32 = 64.0;
-const BUBBLE_SHARE: f32 = 0.8;
+pub const BUBBLE_SHARE: f32 = 0.8;
 const BUBBLE_PAD_X: f32 = 14.0;
 const STEP_HEIGHT: f32 = 24.0;
 const STEP_ICON: f32 = crate::icons::SIZE;
@@ -25,11 +27,16 @@ const SPINNER: f32 = 14.0;
 const DETAIL_INDENT: f32 = 22.0;
 const STEP_LIST_MAX: f32 = 288.0;
 const OUTPUT_MAX: f32 = 256.0;
-const EDIT_MAX: f32 = 320.0;
+// No taller than the list of steps. Else the find could not show all of an edit in it.
+const EDIT_MAX: f32 = STEP_LIST_MAX;
 const MESSAGE_IMAGE: [f32; 2] = [crate::images::ATTACHED_POINTS, 192.0];
 const VISUAL_GAP: f32 = 10.0;
 const BOX_RADIUS: f32 = 10.0;
 const BUBBLE_RADIUS: f32 = 12.0;
+/// The keys of the elements a match in the thread can sit in.
+pub const STEPS: &str = "steps";
+pub const DETAIL: &str = "detail";
+pub const AREA: &str = "area";
 const STEERED: &str = "Steered";
 const STEER_WAITING: &str = "Waiting to steer";
 
@@ -62,14 +69,14 @@ impl Ctx<'_> {
         self.thread.open.contains(id)
     }
 
-    fn toggle(&self, id: &str) -> impl Fn(&mut Comet, &mut rune::Tx) + 'static {
+    fn toggle(&self, id: &str) -> impl Fn(&mut Comet, &mut Tx) + 'static {
         let (tab, id) = (self.tab.to_owned(), id.to_owned());
         move |s: &mut Comet, _| s.threads.toggle(&tab, &id)
     }
+}
 
-    fn small(&self, words: impl rune::IntoTextStr) -> El {
-        text(words).font(crate::theme::text(13.0))
-    }
+fn small(words: impl rune::IntoTextStr) -> El {
+    text(words).font(crate::theme::text(13.0))
 }
 
 pub fn thread(s: &Comet, tab: &str, dark: bool, lane: Option<Lane>) -> El {
@@ -205,6 +212,7 @@ fn hash_row(c: &Ctx, r: &ThreadRow, h: &mut DefaultHasher) {
             for step in steps {
                 c.thread.revision(step).hash(h);
                 open(step, h);
+                crate::thread_find::hash_marks(c.s, c.tab, step, h);
             }
         }
         ThreadRow::Fold { id, rows, duration_ms, stopped } => {
@@ -240,6 +248,7 @@ fn row_view(c: &Ctx, r: &ThreadRow) -> El {
 }
 
 fn hash_item(c: &Ctx, item: &ThreadItem, h: &mut DefaultHasher) {
+    crate::thread_find::hash_marks(c.s, c.tab, item.id(), h);
     match item {
         ThreadItem::User { id, at, images, .. } if item.is_message() => {
             at.map(|at| format::message_time_key(at, c.now)).hash(h);
@@ -248,13 +257,11 @@ fn hash_item(c: &Ctx, item: &ThreadItem, h: &mut DefaultHasher) {
             }
             (c.s.copied.key() == Some(id.as_str())).hash(h);
             (c.thread.busy, c.thread.can_stop(), c.thread.session_id.is_some(), c.s.tab_can(c.tab, "rewind"), c.s.tab_can(c.tab, "fork"), c.thread.before_handoff(id)).hash(h);
-            crate::thread_find::hash_marks(c.s, c.tab, id, h);
         }
         ThreadItem::Text { id, at, .. } => {
             at.map(|at| format::message_time_key(at, c.now)).hash(h);
             (c.thread.pictures.files_landed(id), c.s.images.version()).hash(h);
             crate::reply::copied_for(c.s.copied.key(), id).hash(h);
-            crate::thread_find::hash_marks(c.s, c.tab, id, h);
         }
         ThreadItem::Visual { id, .. } => {
             (c.thread.pictures.files_landed(id), c.s.images.version()).hash(h);
@@ -279,42 +286,20 @@ fn hash_item(c: &Ctx, item: &ThreadItem, h: &mut DefaultHasher) {
 
 fn item_view(c: &Ctx, item: &ThreadItem) -> El {
     let k = c.k;
+    let marks = crate::thread_find::marks(c.s, c.tab, item.id());
     match item {
-        ThreadItem::User { text: words, self_started: true, .. } => row()
-            .gap(8.0)
-            .items_center()
-            .child(icon(&ic::OUTLINE_CONSOLE, STEP_ICON).color(k.c.text_faint))
-            .child(c.small(crate::format::one_line(words)).color(k.c.text_faint).truncate()),
-        ThreadItem::User { text: words, task: true, .. } => notice_view(c, words, false),
+        ThreadItem::User { text: words, self_started: true, .. } => self_started_view(k, words, &marks),
+        ThreadItem::User { text: words, task: true, .. } => notice_view(k, words, false, &marks),
         ThreadItem::User { text: words, steered, waiting, images, .. } => {
-            let mark = if *waiting { STEER_WAITING } else { STEERED };
-            let steered = steered.then(|| {
-                row().gap(4.0).items_center().child(icon(&ic::ARROW_UP_RIGHT, crate::icons::SIZE).color(k.c.text_faint)).child(text(mark).font(crate::theme::text(12.0)).color(k.c.text_faint))
-            });
-            let bubble = el().max_w(c.bubble_max).min_w(0.0).fill(k.c.layer_02).radius(BUBBLE_RADIUS).px(BUBBLE_PAD_X).py(9.0).child(
-                with_links(
-                    text(words.clone())
-                        .text_highlights(find_marks(c, item.id()).into_iter().flat_map(|(ranges, current)| ranges.into_iter().map(move |r| find_mark(k.find_highlight(r, current), current))))
-                        .wrap_anywhere()
-                        .shrink()
-                        .min_w(0.0)
-                        .font(theme::thread_text(k, c.size))
-                        .color(k.c.text_base)
-                        .selectable(true)
-                        .selection_color(k.selection()),
-                    words,
-                    k.c.text_base,
-                ),
-            );
             let pictures = (!images.is_empty()).then(|| row().gap(8.0).flex_wrap().justify_end().max_w(c.bubble_max).children(images.iter().enumerate().map(|(index, image)| message_image(c, item.id(), index, image))));
             col()
                 .w_full()
                 .items_end()
                 .gap(4.0)
                 .hover_group()
-                .children(steered)
+                .children(steered.then(|| steer_mark(k, *waiting)))
                 .children(pictures)
-                .children((!words.is_empty()).then_some(bubble))
+                .children((!words.is_empty()).then(|| bubble(k, c.size, c.bubble_max, words, &marks)))
                 .child(message_meta(c, item.id(), words, message_actions(c, item.id(), words, images).into_iter().flatten()))
         }
         ThreadItem::Text { text: words, done, interrupted, .. } => {
@@ -326,34 +311,56 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
                 let (tab, small) = (tab.clone(), frame.image.clone());
                 image.role("button").on_press(move |s: &mut Comet| s.view_reply_image(&tab, path.clone(), small.clone()))
             });
-            let marks = find_marks(c, item.id()).into_iter().map(|(ranges, current)| (ranges, if current { Highlight::current().key(crate::thread_find::CURRENT) } else { Highlight::new() }));
-            let reply = crate::reply::interactive(document, c.tab, item.id(), None, copied, k).highlights(marks).style(theme::markdown(k, c.size)).selectable(true).build(k).selection_group(false);
+            let reply = crate::reply::interactive(document, c.tab, item.id(), None, copied, k).highlights(prose_marks(&marks, Part::Words)).style(theme::markdown(k, c.size)).selectable(true).build(k).selection_group(false);
             let cut = interrupted.then(|| text("Cut short by your message").font(crate::theme::text(12.0)).color(k.c.text_faint));
             col().w_full().gap(4.0).hover_group().child(reply).children(cut).children(done.then(|| message_meta(c, item.id(), words, [])))
         }
         ThreadItem::Compaction { status, pre_tokens, post_tokens, error, .. } => compaction_view(c, status, *pre_tokens, *post_tokens, error.as_deref()),
         ThreadItem::Handoff { from, to, .. } => handoff_view(c, from, to),
-        ThreadItem::Error { message, .. } => error_view(c, message),
-        ThreadItem::Notice { text: words, warning, .. } => notice_view(c, words, *warning),
-        ThreadItem::Changes { id, files } => changes_view(c, id, files),
-        ThreadItem::Visual { id, title, parts } => visual_view(c, id, title.as_deref(), parts),
-        ThreadItem::Thinking { .. } | ThreadItem::Tool { .. } => step_view(c, item),
+        ThreadItem::Error { message, .. } => error_view(k, c.size, message, &marks),
+        ThreadItem::Notice { text: words, warning, .. } => notice_view(k, words, *warning, &marks),
+        ThreadItem::Changes { id, files } => changes_view(c, id, files, &marks),
+        ThreadItem::Visual { id, title, parts } => visual_view(c, id, title.as_deref(), parts, &marks),
+        ThreadItem::Thinking { .. } | ThreadItem::Tool { .. } => step_in_thread(c, item),
         ThreadItem::Result { .. } | ThreadItem::Permission { .. } | ThreadItem::Question { .. } => el(),
     }
 }
 
-fn notice_view(c: &Ctx, words: &str, warning: bool) -> El {
-    let k = c.k;
+pub fn self_started_view(k: &Kit, words: &str, marks: &Marks) -> El {
+    row()
+        .gap(8.0)
+        .items_center()
+        .child(icon(&ic::OUTLINE_CONSOLE, STEP_ICON).color(k.c.text_faint))
+        .child(marked(small(crate::format::one_line(words)).color(k.c.text_faint).truncate(), k, marks, Part::Words))
+}
+
+pub fn steer_mark(k: &Kit, waiting: bool) -> El {
+    let words = if waiting { STEER_WAITING } else { STEERED };
+    row().gap(4.0).items_center().child(icon(&ic::ARROW_UP_RIGHT, crate::icons::SIZE).color(k.c.text_faint)).child(text(words).font(crate::theme::text(12.0)).color(k.c.text_faint))
+}
+
+pub fn bubble(k: &Kit, size: f32, max_w: f32, words: &str, marks: &Marks) -> El {
+    let ink = k.c.text_base;
+    let said = marked(text(words.to_owned()), k, marks, Part::Words).wrap_anywhere().shrink().min_w(0.0).font(theme::thread_text(k, size)).color(ink).selectable(true).selection_color(k.selection());
+    el().max_w(max_w).min_w(0.0).fill(k.c.layer_02).radius(BUBBLE_RADIUS).px(BUBBLE_PAD_X).py(9.0).child(with_links(said, words, ink))
+}
+
+pub fn notice_view(k: &Kit, words: &str, warning: bool, marks: &Marks) -> El {
     let (mark, color) = if warning { (&ic::WARNING, k.c.warning.fg) } else { (&ic::INFO, k.c.text_faint) };
-    row().w_full().gap(6.0).items_start().child(icon(mark, crate::icons::SIZE).color(color).mt(2.0)).child(c.small(words.to_owned()).color(color).wrap().shrink().min_w(0.0).selectable(true))
+    row().w_full().gap(6.0).items_start().child(icon(mark, crate::icons::SIZE).color(color).mt(2.0)).child(marked(small(words.to_owned()), k, marks, Part::Words).color(color).wrap().shrink().min_w(0.0).selectable(true))
 }
 
-fn find_marks(c: &Ctx, id: &str) -> Vec<(Vec<std::ops::Range<usize>>, bool)> {
-    crate::thread_find::marks(c.s, c.tab, id)
+fn marked(words: El, k: &Kit, marks: &Marks, part: Part) -> El {
+    marked_piece(words, k, marks, part, 0..usize::MAX)
 }
 
-fn find_mark(mark: rune::TextHighlight, current: bool) -> rune::TextHighlight {
-    if current { mark.key(crate::thread_find::CURRENT) } else { mark }
+fn marked_piece(words: El, k: &Kit, marks: &Marks, part: Part, piece: Range<usize>) -> El {
+    let marks = marks.of(part).flat_map(|(ranges, current)| ranges.iter().map(move |r| (r.clone(), current)));
+    crate::find::marked(words, k.find_highlight_colors(), marks, piece)
+}
+
+fn prose_marks(marks: &Marks, part: Part) -> impl Iterator<Item = (Vec<Range<usize>>, Highlight)> {
+    marks.of(part).map(|(ranges, current)| (ranges.to_vec(), crate::find::prose_mark(current)))
 }
 
 fn reply_images(c: &Ctx, id: &str) -> impl Fn(&str) -> Option<rune::Image> + 'static {
@@ -361,10 +368,9 @@ fn reply_images(c: &Ctx, id: &str) -> impl Fn(&str) -> Option<rune::Image> + 'st
     c.s.images.reply_loader(project, c.thread.pictures.files(id))
 }
 
-fn error_view(c: &Ctx, message: &str) -> El {
-    let k = c.k;
+pub fn error_view(k: &Kit, size: f32, message: &str, marks: &Marks) -> El {
     let ink = k.c.danger.fg;
-    let words = text(message.to_owned()).wrap().shrink().min_w(0.0).font(theme::thread_text(k, c.size)).color(ink).selectable(true);
+    let words = marked(text(message.to_owned()), k, marks, Part::Words).wrap().shrink().min_w(0.0).font(theme::thread_text(k, size)).color(ink).selectable(true);
     el().w_full().fill(k.c.danger.bg).radius(BOX_RADIUS).px(12.0).py(8.0).child(with_links(words, message, ink))
 }
 
@@ -436,7 +442,7 @@ fn working_view(c: &Ctx, since: Option<f64>) -> El {
         Some(since) => format!("Working for {}", format::duration(working_seconds(c.s.now_ms, since) as f64 * 1000.0)),
         None => "Working…".to_owned(),
     };
-    row().gap(8.0).items_center().child(Spinner::new().size(SPINNER).build(c.k)).child(c.small(label).color(c.k.c.text_faint))
+    row().gap(8.0).items_center().child(Spinner::new().size(SPINNER).build(c.k)).child(small(label).color(c.k.c.text_faint))
 }
 
 fn compaction_view(c: &Ctx, status: &str, pre: Option<f64>, post: Option<f64>, error: Option<&str>) -> El {
@@ -489,7 +495,7 @@ fn fold_view(c: &Ctx, id: &str, rows: &[ThreadRow], duration_ms: Option<f64>, st
         .items_center()
         .role("button")
         .expanded(open)
-        .child(c.small(label).color(k.c.text_faint).group_color(k.c.text_muted))
+        .child(small(label).color(k.c.text_faint).group_color(k.c.text_muted))
         .child(crate::icons::chevron(k, open))
         .hover_group()
         .on_press(c.toggle(id));
@@ -513,14 +519,14 @@ fn group_view(c: &Ctx, id: &str, steps: &[String], live: bool, summary: &str) ->
     let items: Vec<&ThreadItem> = steps.iter().filter_map(|step| c.thread.item(step)).collect();
     let Some(latest) = items.last() else { return el() };
     if !live && items.len() == 1 {
-        return step_view(c, latest);
+        return step_in_thread(c, latest);
     }
     let open = c.open(id);
     let head = if live {
         let (kind, label) = step_name(latest);
-        row().gap(8.0).items_center().h(STEP_HEIGHT).child(icon(kind_icon(kind), STEP_ICON).color(k.c.text_faint)).child(c.small(label.to_owned()).color(k.c.text_muted).truncate())
+        row().gap(8.0).items_center().h(STEP_HEIGHT).child(icon(kind_icon(kind), STEP_ICON).color(k.c.text_faint)).child(small(label.to_owned()).color(k.c.text_muted).truncate())
     } else {
-        row().gap(8.0).items_center().h(STEP_HEIGHT).child(icon(group_icon(c, steps), STEP_ICON).color(k.c.text_faint)).child(c.small(summary.to_owned()).color(k.c.text_muted).group_color(k.c.text_base).truncate())
+        row().gap(8.0).items_center().h(STEP_HEIGHT).child(icon(group_icon(c, steps), STEP_ICON).color(k.c.text_faint)).child(small(summary.to_owned()).color(k.c.text_muted).group_color(k.c.text_base).truncate())
     };
     let head = head.child(crate::icons::chevron(k, open)).key("group-head").role("button").expanded(open).hover_group().on_press(c.toggle(id));
     let head = row().w_full().child(head.shrink());
@@ -531,19 +537,19 @@ fn group_view(c: &Ctx, id: &str, steps: &[String], live: bool, summary: &str) ->
         }))
         .flatten()
         .map(|label| {
-            let words = c.small(label).color(k.c.text_faint).wrap().max_lines(4).shrink().min_w(0.0);
+            let words = small(label).color(k.c.text_faint).wrap().max_lines(4).shrink().min_w(0.0);
             row().w_full().gap(8.0).child(icon(kind_icon(StepKind::Thought), STEP_ICON).color(k.c.text_faint).mt(3.0)).child(words)
         });
     let list = open.then(|| {
         col()
-            .key("steps")
+            .key(STEPS)
             .w_full()
             .max_h(STEP_LIST_MAX)
             .ml(7.0)
             .pl(13.0)
             .border_sides([0.0, 0.0, 0.0, 1.0], k.c.border_base)
             .scroll(ScrollSpec { stick_bottom: true })
-            .child(col().w_full().children(items.iter().map(|step| step_view(c, step).key(step.id().to_owned()))))
+            .child(col().w_full().children(items.iter().map(|step| step_in_thread(c, step).key(step.id().to_owned()))))
     });
     col().w_full().gap(6.0).children(thought).child(head).children(list)
 }
@@ -555,9 +561,11 @@ fn step_name(item: &ThreadItem) -> (StepKind, &str) {
     }
 }
 
-fn step_view(c: &Ctx, item: &ThreadItem) -> El {
-    let k = c.k;
-    let id = item.id();
+fn step_in_thread(c: &Ctx, item: &ThreadItem) -> El {
+    step_view(c.k, item, &crate::thread_find::marks(c.s, c.tab, item.id()), c.open(item.id()), c.toggle(item.id()))
+}
+
+pub fn step_view(k: &Kit, item: &ThreadItem, marks: &Marks, open: bool, on_toggle: impl Fn(&mut Comet, &mut Tx) + 'static) -> El {
     let (kind, label) = step_name(item);
     let failed = matches!(item, ThreadItem::Tool { result: Some(r), .. } if r.is_error && !r.stopped);
     let has_detail = match item {
@@ -565,7 +573,7 @@ fn step_view(c: &Ctx, item: &ThreadItem) -> El {
         ThreadItem::Tool { edits, result, kind, .. } => *kind == StepKind::Command || edits.as_ref().is_some_and(|e| !e.is_empty()) || result.is_some(),
         _ => false,
     };
-    let open = has_detail && c.open(id);
+    let open = has_detail && open;
     let ink = if failed { k.c.danger.fg } else { k.c.text_muted };
     let mut head = row()
         .key("step-head")
@@ -574,26 +582,26 @@ fn step_view(c: &Ctx, item: &ThreadItem) -> El {
         .h(STEP_HEIGHT)
         .w_full()
         .child(icon(kind_icon(kind), STEP_ICON).color(k.c.text_faint))
-        .child(c.small(label.to_owned()).color(ink).truncate());
+        .child(marked(small(label.to_owned()), k, marks, Part::Label).color(ink).truncate());
     if has_detail {
-        head = head.child(crate::icons::chevron(k, open)).role("button").expanded(open).hover_group().on_press(c.toggle(id));
+        head = head.child(crate::icons::chevron(k, open)).role("button").expanded(open).hover_group().on_press(on_toggle);
     }
-    col().w_full().child(head).children(open.then(|| col().key("detail").w_full().pl(DETAIL_INDENT).mt(4.0).mb(8.0).child(step_detail(c, item))))
+    col().w_full().child(head).children(open.then(|| col().key(DETAIL).w_full().pl(DETAIL_INDENT).mt(4.0).mb(8.0).child(step_detail(k, item, marks))))
 }
 
-fn step_detail(c: &Ctx, item: &ThreadItem) -> El {
-    let k = c.k;
+fn step_detail(k: &Kit, item: &ThreadItem, marks: &Marks) -> El {
     match item {
-        ThreadItem::Thinking { text: Some(words), .. } => crate::reply::document(words).style(theme::markdown(k, 13.0).text(k.c.text_muted)).selectable(true).build(k).selection_group(false),
-        ThreadItem::Tool { file, edits: Some(edits), .. } if !edits.is_empty() => edit_view(c, file.as_deref().unwrap_or(""), edits),
+        ThreadItem::Thinking { text: Some(words), .. } => crate::reply::document(words).highlights(prose_marks(marks, Part::Words)).style(theme::markdown(k, 13.0).text(k.c.text_muted)).selectable(true).build(k).selection_group(false),
+        ThreadItem::Tool { file, edits: Some(edits), .. } if !edits.is_empty() => edit_view(k, file.as_deref().unwrap_or(""), edits, marks),
         ThreadItem::Tool { summary, kind, result, .. } => {
-            let command = (*kind == StepKind::Command).then(|| text(format!("$ {summary}")).font(crate::theme::mono(12.0)).color(k.c.text_base).wrap_anywhere().selectable(true));
+            let command = (*kind == StepKind::Command).then(|| marked(text(command_line(summary)), k, marks, Part::Words).font(crate::theme::mono(12.0)).color(k.c.text_base).wrap_anywhere().selectable(true));
             let output = match result {
                 Some(r) if r.output.is_empty() => "(no output)".to_owned(),
                 Some(r) => r.output.clone(),
                 None => "Running…".to_owned(),
             };
             col()
+                .key(AREA)
                 .w_full()
                 .max_h(OUTPUT_MAX)
                 .radius(BOX_RADIUS)
@@ -603,15 +611,22 @@ fn step_detail(c: &Ctx, item: &ThreadItem) -> El {
                 .py(10.0)
                 .scroll(ScrollSpec { stick_bottom: false })
                 .children(command)
-                .child(text(output).font(crate::theme::mono(12.0)).color(k.c.text_muted).wrap_anywhere().selectable(true))
+                .child(marked(text(output), k, marks, Part::Output).font(crate::theme::mono(12.0)).color(k.c.text_muted).wrap_anywhere().selectable(true))
         }
         _ => el(),
     }
 }
 
-fn edit_view(c: &Ctx, file: &str, edits: &[crate::protocol::TextEdit]) -> El {
-    let k = c.k;
-    let lines: Vec<(LineKind, &str)> = edits.iter().flat_map(|e| line_diff(&e.before, &e.after)).collect();
+pub fn command_line(summary: &str) -> String {
+    format!("$ {summary}")
+}
+
+pub fn edit_lines(edits: &[TextEdit]) -> Vec<(LineKind, &str)> {
+    edits.iter().flat_map(|e| line_diff(&e.before, &e.after)).collect()
+}
+
+fn edit_view(k: &Kit, file: &str, edits: &[TextEdit], marks: &Marks) -> El {
+    let lines = edit_lines(edits);
     let added = lines.iter().filter(|(kind, _)| *kind == LineKind::Add).count();
     let removed = lines.iter().filter(|(kind, _)| *kind == LineKind::Del).count();
     let head = row()
@@ -622,16 +637,16 @@ fn edit_view(c: &Ctx, file: &str, edits: &[crate::protocol::TextEdit]) -> El {
         .px(12.0)
         .py(7.0)
         .child(icon(&ic::EDIT, 15.0).color(k.c.text_muted))
-        .child(text(file.to_owned()).font(crate::theme::mono(12.0)).color(k.c.text_base).truncate().grow(1.0))
+        .child(marked(text(file.to_owned()), k, marks, Part::Words).font(crate::theme::mono(12.0)).color(k.c.text_base).truncate().grow(1.0))
         .child(crate::ui::diff_changes(k, added as u32, removed as u32));
     let line_font = crate::theme::mono(12.0).lh(20.0);
-    let body = col().w_full().max_h(EDIT_MAX).scroll(ScrollSpec { stick_bottom: false }).children(lines.iter().map(|(kind, line)| {
+    let body = col().key(AREA).w_full().max_h(EDIT_MAX).scroll(ScrollSpec { stick_bottom: false }).children(lines.iter().enumerate().map(|(i, (kind, line))| {
         let (mark, fill, ink) = match kind {
             LineKind::Add => ("+", Some(k.c.success.bg), k.c.success.fg),
             LineKind::Del => ("−", Some(k.c.danger.bg), k.c.danger.fg),
             LineKind::Same => (" ", None, k.c.text_muted),
         };
-        let line_row = row().w_full().items_start().px(10.0).child(text(mark).font(line_font).color(ink).mr(8.0)).child(text((*line).to_owned()).font(line_font).color(k.c.text_base).wrap_anywhere().grow(1.0).shrink().min_w(0.0).selectable(true));
+        let line_row = row().w_full().items_start().px(10.0).child(text(mark).font(line_font).color(ink).mr(8.0)).child(marked(text((*line).to_owned()), k, marks, Part::Row(i)).font(line_font).color(k.c.text_base).wrap_anywhere().grow(1.0).shrink().min_w(0.0).selectable(true));
         match fill {
             Some(fill) => line_row.fill(fill),
             None => line_row,
@@ -641,12 +656,12 @@ fn edit_view(c: &Ctx, file: &str, edits: &[crate::protocol::TextEdit]) -> El {
 }
 
 
-fn visual_view(c: &Ctx, id: &str, title: Option<&str>, parts: &[VisualPart]) -> El {
+fn visual_view(c: &Ctx, id: &str, title: Option<&str>, parts: &[VisualPart], marks: &Marks) -> El {
     let k = c.k;
-    let title = title.map(|words| text(words.to_owned()).font(crate::theme::medium(c.size)).color(k.c.text_base).wrap());
+    let title = title.map(|words| marked(text(words.to_owned()), k, marks, Part::Words).font(crate::theme::medium(c.size)).color(k.c.text_base).wrap());
     let copied = c.s.copied.key();
     col().w_full().gap(VISUAL_GAP).children(title).children(parts.iter().enumerate().map(|(index, part)| match part {
-        VisualPart::Markdown { text: words } => crate::reply::interactive(crate::reply::document(words).images(reply_images(c, id)), c.tab, &format!("{id}#{index}"), None, copied, k).style(theme::markdown(k, c.size)).selectable(true).build(k).selection_group(false),
+        VisualPart::Markdown { text: words } => crate::reply::interactive(crate::reply::document(words).images(reply_images(c, id)), c.tab, &format!("{id}#{index}"), None, copied, k).highlights(prose_marks(marks, Part::Row(index))).style(theme::markdown(k, c.size)).selectable(true).build(k).selection_group(false),
         VisualPart::Actions { options } => row().w_full().gap(6.0).flex_wrap().children(options.iter().map(|option| {
             let (tab, words) = (c.tab.to_owned(), option.clone());
             crate::theme::small_button(option.clone()).on_press(move |s: &mut Comet| s.send_message(&tab, words.clone(), Vec::new(), false)).build(k)
@@ -654,7 +669,7 @@ fn visual_view(c: &Ctx, id: &str, title: Option<&str>, parts: &[VisualPart]) -> 
     }))
 }
 
-fn changes_view(c: &Ctx, id: &str, files: &[crate::protocol::ChangedFile]) -> El {
+fn changes_view(c: &Ctx, id: &str, files: &[crate::protocol::ChangedFile], marks: &Marks) -> El {
     let k = c.k;
     let (added, removed) = files.iter().fold((0, 0), |(a, d), f| (a + f.additions, d + f.deletions));
     let head = row()
@@ -669,8 +684,9 @@ fn changes_view(c: &Ctx, id: &str, files: &[crate::protocol::ChangedFile]) -> El
             let tab = c.tab.to_owned();
             row().grow(1.0).justify_end().child(crate::theme::small_button("Open diff").variant(ButtonVariant::GhostMuted).icon(&ic::REVIEW).on_press(move |s: &mut Comet| s.open_review(&tab, "turn")).build(k))
         }));
-    let list = col().w_full().max_h(240.0).scroll(ScrollSpec { stick_bottom: false }).px(6.0).pb(6.0).children(files.iter().map(|f| {
+    let list = col().key(AREA).w_full().max_h(240.0).scroll(ScrollSpec { stick_bottom: false }).px(6.0).pb(6.0).children(files.iter().enumerate().map(|(i, f)| {
         let (dir, name) = f.path.rsplit_once('/').map_or(("", f.path.as_str()), |(d, n)| (d, n));
+        let piece = |words: &str, from: usize| marked_piece(text(words.to_owned()).font(crate::theme::text(12.0)), k, marks, Part::Row(i), from..from + words.len());
         let (tab, path) = (c.tab.to_owned(), f.path.clone());
         row()
             .key(f.path.clone())
@@ -689,8 +705,8 @@ fn changes_view(c: &Ctx, id: &str, files: &[crate::protocol::ChangedFile]) -> El
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(6.0)
-                    .child(text(name.to_owned()).font(crate::theme::text(12.0)).color(k.c.text_base))
-                    .children((!dir.is_empty()).then(|| text(dir.to_owned()).font(crate::theme::text(12.0)).color(k.c.text_faint).truncate())),
+                    .child(piece(name, f.path.len() - name.len()).color(k.c.text_base))
+                    .children((!dir.is_empty()).then(|| piece(dir, 0).color(k.c.text_faint).truncate())),
             )
             .child(crate::ui::diff_changes(k, f.additions, f.deletions))
     }));

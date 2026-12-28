@@ -20,6 +20,7 @@ import { openDesktop, type Desktop } from "."
 import { Transcripts } from "./transcripts"
 import * as checkpoints from "../engine/git/checkpoints"
 import * as space from "../engine/git/space"
+import { removeWorktree, requireRemovable } from "../engine/git/worktrees"
 import { samePath } from "../platform/checkouts"
 import { CommandsByFolder } from "../engine/project/commands"
 import { Terminals } from "../engine/terminal/terminals"
@@ -519,6 +520,7 @@ test("a handed-off thread rewinds and forks only from a message sent since the h
   await ask(window, { type: "thread.fork", tabId: "a", messageId: "c-u1" })
   const x1Id = window.loopStore.findByNative("codex", "x1")!.id
   expect(window.loopStore.findByNative("claude", "claude-session-fork")?.handoff).toEqual({ from: x1Id, fromModel: "default", toModel: "opus" })
+  await window.tabs.greet((message) => sent.push(message))
   claude.rewound = { empty: true }
   await ask(window, { type: "thread.rewind", tabId: "a", messageId: "c-u1", restoreFiles: false })
   expect(window.store.thread("a")).toMatchObject({ handoff: { from: x1Id, fromModel: "default" } })
@@ -601,7 +603,7 @@ test("the thread list looks up the threads its agents list in one read, and show
   const listed = await window.threads.list(project)
   expect(listed.filter(({ agent }) => agent === "claude")).toEqual([
     { ...native("moved"), agent: "claude", project: elsewhere },
-    { ...native("forked"), agent: "claude", project, forkedFrom: "source" },
+    { ...native("forked"), agent: "claude", project, forkedFrom: "source", forkedFromAgent: "claude" },
     { ...native("plain"), agent: "claude", project },
   ])
   expect([one, many, tasks].map((spy) => spy.mock.calls.length)).toEqual([0, 1, 1])
@@ -769,6 +771,15 @@ test("a session whose agent changed its own mode tells the app the tab's new mod
   expect(sent).toContainEqual({ type: "tab.mode", tabId: "a", permissionMode: "acceptEdits" })
 })
 
+test("the subagents of a session follow the mode its agent changed to", async () => {
+  const project = tempFolder("agents"), followed: string[] = [], { open } = Delegations.prototype
+  spyOn(Delegations.prototype, "open").mockImplementation(function (this: Delegations, host) { return { ...open.call(this, host), followMode: async () => void followed.push(host.settings().permissionMode) } })
+  const { window, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
+  await send(window, "a", "Plan it")
+  claude.sessions.at(-1)!.options.onModeChanged!("plan")
+  expect(followed).toEqual(["plan"])
+})
+
 test("forks a thread under the tab's name, from a message when given, and answers with the copy", async () => {
   const project = tempFolder("agents")
   const { window, claude } = openWithAgents({ tabs: [{ ...tab("a", project), title: "Fix the login form" }], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
@@ -776,6 +787,44 @@ test("forks a thread under the tab's name, from a message when given, and answer
   await ask(window, { type: "thread.fork", tabId: "a", messageId: "u1" })
   expect(claude.calls).toEqual(["fork c1", "fork c1 u1"])
   expect(replies[0]).toEqual({ type: "thread.forked", tabId: "a", agent: "claude", threadId: "c1-fork", title: "Fix the login form (fork)" })
+})
+
+test("a task goes on in a thread of its own, on its agent, in its folder and under its title, and says why when it cannot", async () => {
+  const project = tempFolder("agents"), other = tempFolder("worktree"), gone = tempFolder("gone")
+  const { window, claude } = openWithAgents({ tabs: [tab("a", project), tab("b", project)], threads: { a: { sessionId: "x1", agent: "codex" }, b: { sessionId: "x2", agent: "codex" } }, recent: [] })
+  const ls = window.loopStore, parent = window.store.threadIdOf("a")!, fork = (tabId: string, subagentId: string) => ask(window, { type: "thread.fork", tabId, subagentId })
+  const made = (parentThreadId: string, more: Partial<Parameters<typeof ls.createThread>[0]> = {}) => ls.createThread({ project: other, agent: "claude", nativeSessionId: "k1", title: "Look", branch: "comet/look", parentThreadId, task: TASK, ...more })
+  const task = made(parent), deep = made(task, { nativeSessionId: "k2", title: "Deeper" })
+  ls.upsertItemById(task, { type: "user", id: "u1", text: "Look" })
+  const before = ls.getThreadById(task)
+  expect(await fork("a", task)).toEqual([{ type: "thread.forked", tabId: "a", agent: "claude", threadId: "k1-fork", title: "Look", project: other }])
+  expect(claude.calls).toEqual(["fork k1"])
+  const copy = ls.findByNative("claude", "k1-fork")!
+  expect(copy).toMatchObject({ project: other, title: "Look", branch: "comet/look", forkedFrom: parent })
+  expect([copy.parentThreadId, copy.task]).toEqual([undefined, undefined])
+  expect(ls.getItemsById(copy.id)).toMatchObject([{ id: "u1", text: "Look" }])
+  expect(ls.getThreadById(task)).toEqual(before!)
+  expect((await window.threads.list(other)).find((t) => t.id === "k1-fork")).toMatchObject({ agent: "claude", project: other, forkedFrom: "x1", forkedFromAgent: "codex" })
+  await ask(window, { type: "thread.resume", tabId: "b", agent: "claude", threadId: "k1-fork" })
+  expect((await shown(window, "b"))[0]).toMatchObject({ forkedFrom: "x1", forkedFromAgent: "codex" })
+  await ask(window, { type: "thread.resume", tabId: "b", agent: "codex", threadId: "x2" })
+  expect(await fork("a", deep)).toMatchObject([{ threadId: "k2-fork", title: "Deeper" }])
+  expect(ls.findByNative("claude", "k2-fork")).toMatchObject({ forkedFrom: parent })
+
+  for (const [tabId, id] of [["b", task], ["a", "thr_none"]] as const) await expect(fork(tabId, id)).rejects.toThrow("Comet could not find that subagent in this thread.")
+  const left = made(parent, { nativeSessionId: "k3", project: gone })
+  rmSync(gone, { recursive: true })
+  await expect(fork("a", left)).rejects.toThrow(`its folder ${gone} is gone`)
+  const repo = gitRepo({ "a.txt": "one\n" }), side = join(tempFolder("side"), "side")
+  repo.git("worktree", "add", "-q", "-b", "side", side)
+  const worktree = await requireRemovable(side), removal = holdRemoval(), removed = removeWorktree(worktree)
+  await removal.started
+  await expect(fork("a", made(parent, { nativeSessionId: "k4", project: side }))).rejects.toThrow(`its folder ${side} is gone`)
+  expect(claude.calls).toEqual(["fork k1", "fork k2"])
+  removal.finish()
+  await removed
+  await expect(fork("a", made(parent, { nativeSessionId: undefined }))).rejects.toThrow("never started")
+  await expect(fork("a", made(parent, { nativeSessionId: "x9", agent: "codex" }))).rejects.toThrow("Fake codex cannot fork a thread")
 })
 
 test("a fork remembers the thread it came from, and keeps it through a stop and a rewind", async () => {
@@ -799,6 +848,7 @@ test("a fork remembers the thread it came from, and keeps it through a stop and 
 test("a fork rewound to its first message starts a thread of its own, and the fork it was keeps its source", async () => {
   const project = tempFolder("agents")
   const { window, sent, claude } = openWithAgents({ tabs: [tab("b", project)], threads: { b: { sessionId: "c1-fork", agent: "claude" } }, forks: { "claude\nc1-fork": "claude\nc1" }, recent: [] })
+  await window.tabs.greet((message) => sent.push(message))
   claude.rewound = { empty: true }
   await ask(window, { type: "thread.rewind", tabId: "b", messageId: "c1-fork-u1", restoreFiles: false })
   expect(sent.findLast((message) => message.type === "session.history")).toEqual({ type: "session.history", tabId: "b", items: [] })
@@ -825,6 +875,15 @@ test("a fork of a thread rewound before its agent resumes it leaves out the rewo
   ]
   await ask(window, { type: "thread.fork", tabId: "a" })
   expect(claude.calls).toEqual(["fork c1 u1"])
+})
+
+test("deletes only the thread the question named, by either of its ids", async () => {
+  const project = tempFolder("agents")
+  const { window, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
+  await expect(ask(window, { type: "thread.delete", tabId: "a", sessionId: "c0" })).rejects.toThrow("This tab shows another thread now, so Comet deleted nothing.")
+  expect([claude.calls, window.store.thread("a").sessionId]).toEqual([[], "c1"])
+  await ask(window, { type: "thread.delete", tabId: "a", sessionId: window.store.threadRow("a")!.id })
+  expect(claude.calls).toEqual(["delete c1"])
 })
 
 test("deletes a thread through its agent, and starts the tab afresh", async () => {
@@ -872,6 +931,7 @@ test("a tab that follows its thread back to another agent keeps the turn that ru
 test("a rewind the agent resumes before hides the rewound messages, and the next session resumes there until its agent goes on from it", async () => {
   const project = tempFolder("agents")
   const { window, sent, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
+  await window.tabs.greet((message) => sent.push(message))
   claude.rewound = { empty: false, resumeAt: "a0" }
   await ask(window, { type: "thread.rewind", tabId: "a", messageId: "c1-u1", restoreFiles: false })
   expect(window.store.thread("a").rewind).toEqual({ at: "a0", from: "c1-u1" })
@@ -886,6 +946,7 @@ test("a rewind the agent resumes before hides the rewound messages, and the next
 test("a rewind to the first message leaves the tab to start a new session", async () => {
   const project = tempFolder("agents")
   const { window, sent, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
+  await window.tabs.greet((message) => sent.push(message))
   claude.rewound = { empty: true }
   await ask(window, { type: "thread.rewind", tabId: "a", messageId: "c1-u1", restoreFiles: false })
   expect(window.store.thread("a").sessionId).toBeUndefined()
@@ -924,6 +985,7 @@ test("an agent that rewinds live keeps the tab's session, and its work, through 
 test("a live rewind sends the work that goes on again, right after the history", async () => {
   const project = tempFolder("live")
   const { window, sent, fake } = openWithLiveRewind({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
+  await window.tabs.greet((message) => sent.push(message))
   await send(window, "a", "Start a server")
   const tasks = [{ id: "b1", label: "npm run dev", startedAt: 5 }]
   fake.sessions[0]!.emit({ kind: "background", tasks })
@@ -4185,6 +4247,7 @@ test("mirror-backed rename updates tab title, LoopStore, and threads.list withou
 test("mirror-backed rewind truncates LoopStore, replays context cleanly across restart without handoff divider, and clears on turn 1 rewind", async () => {
   const project = tempFolder("agy-rewind")
   const firstRun = openWithMirrorAgents({ tabs: [agyTab("a", project)], threads: {}, recent: [] })
+  await firstRun.window.tabs.greet((message) => firstRun.sent.push(message))
 
   await send(firstRun.window, "a", "Turn one ask")
   firstRun.antigravity.sessions[0]!.emit({ kind: "item", item: { type: "text", id: "a1", text: "Turn one answer", done: true } })
@@ -4917,6 +4980,7 @@ test("a rewind of a shared thread ends its one session, and shows in both tabs",
     process.env.COMET_HOME = tempFolder("home")
     const project = tempFolder("shared-rewind")
     const { window, sent, claude } = openWithAgents({ tabs: [tab("a", project), tab("b", project)], threads: {}, recent: [] })
+    await window.tabs.greet((message) => sent.push(message))
     await send(window, "a", "Go")
     claude.sessions[0]!.finish()
     await settled(window, "a")

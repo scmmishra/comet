@@ -56,10 +56,7 @@ struct WideLayout: View {
 
     private var tab: TabInfo? { nav.tabId.flatMap { id in store.tabs.first { $0.id == id } } }
 
-    private var showsPluginViews: Bool {
-        guard let tab else { return false }
-        return store.plugins.isWorkspace(tab.id) || !(store.plugins.layouts[tab.id]?.panels.isEmpty ?? true)
-    }
+    private var showsPluginViews: Bool { tab.map { store.plugins.showsWorkspace($0.id) } ?? false }
 
     // What the thread's own column does not report: a workspace page in the sidebar beside another thread, or no plugin
     // view at all.
@@ -120,8 +117,8 @@ struct WideLayout: View {
         }
         .background(CometTheme.ground.ignoresSafeArea())
         .background { WindowActionsPublisher { actions } }
-        .onChange(of: store.lastReopened?.id) {
-            if let id = store.lastReopened?.tabId { open(id) }
+        .onChange(of: store.lastOpened?.id) {
+            if let id = store.lastOpened?.tabId { open(id) }
         }
         // A docked sidebar shows a workspace beside its own canvas. One that slides over leaves the open thread alone
         // until the user picks an item.
@@ -200,8 +197,12 @@ struct WideLayout: View {
     private func space(_ tab: TabInfo) -> some View {
         let onClose: (() -> Void)? = spaceColumn ? nil : { setSpace(false) }
         return SpaceSheet(store: store, tab: tab, presentation: .panel(onClose: onClose)) {
-            store.setReviewScope(.git, for: tab.id)
-            nav.path.append(.review(tabId: tab.id, scope: .git))
+            nav.show(.review(.git), tabId: tab.id, on: store)
+        }
+        // A file opens in the thread's column, so details that slide over it go.
+        .environment(\.openTarget) { target in
+            if !spaceColumn { setSpace(false) }
+            nav.show(target, tabId: tab.id, on: store)
         }
         .environment(\.wideLayout, true)
         .frame(width: Self.spaceWidth)

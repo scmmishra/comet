@@ -28,7 +28,7 @@ struct ReviewTests {
         let reqId = try #require(store.reviews["t1"]).reqId
         let list = files ?? #"[{"path": "a.txt", "status": "modified", "additions": 1, "deletions": 1, "patch": "\#(patch)"}]"#
         store.handleIncoming(try JSONDecoder().decode(IncomingMessage.self, from: Data("""
-        {"type": "review", "tabId": "t1", "scope": "\(scope)", "rev": "\(rev)", "unchanged": \(unchanged), "reqId": "\(reqId)", "files": \(unchanged ? "[]" : list)}
+        {"type": "review", "tabId": "t1", "scope": "\(scope)", "dir": "/Users/me/desk", "rev": "\(rev)", "unchanged": \(unchanged), "reqId": "\(reqId)", "files": \(unchanged ? "[]" : list)}
         """.utf8)))
     }
 
@@ -75,7 +75,7 @@ struct ReviewTests {
         store.requestReview(tabId: "t1", scope: .git)
         let first = try #require(store.reviews["t1"]).reqId
         store.requestReview(tabId: "t1", scope: .git)
-        store.handleIncoming(.review(tabId: "t1", scope: "git", files: [], rev: "old", unchanged: false, reqId: first))
+        store.handleIncoming(.review(tabId: "t1", scope: "git", dir: "/Users/me/desk", files: [], rev: "old", unchanged: false, reqId: first))
         #expect(store.reviews["t1"]?.phase == .loading)
         try reply(store, scope: "turn", rev: "x")
         #expect(store.reviews["t1"]?.phase == .loading)

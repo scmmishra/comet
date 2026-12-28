@@ -21,7 +21,7 @@ public struct ModelChoice: Sendable, Equatable {
 
     public static func modes(for option: ModelOption?) -> [PermissionMode] {
         PermissionMode.allCases.filter { mode in
-            option.map { $0.permissionModes.contains(mode) } ?? (mode != .auto)
+            option.map { $0.permissionModes.contains(mode) } ?? (mode != .auto && mode != .plan)
         }
     }
 

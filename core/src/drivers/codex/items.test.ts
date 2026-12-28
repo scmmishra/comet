@@ -25,6 +25,13 @@ test("draws a show call as its visual, and one Comet cannot draw as a failed cal
   expect(threadItems(DIR, { ...call, server: "github" }, true, undefined, testToolPresenter)[0]).toMatchObject({ type: "tool", name: "github.show", label: `github.show ${JSON.stringify(call.arguments)}` })
 })
 
+test("a call that opens a file or Review says what it opens, and any other does not", () => {
+  const call = { type: "mcpToolCall", id: "m1", server: "comet", tool: "open_file", status: "completed", arguments: { path: "/p/src/login.ts" }, result: { content: [{ type: "text", text: "Opened" }] }, error: null } as const
+  expect(threadItems(DIR, call, true, undefined, testToolPresenter)).toMatchObject([{ opened: { kind: "file", path: "/p/src/login.ts" } }])
+  expect(threadItems(DIR, { ...call, tool: "open_diff", arguments: {} }, true, undefined, testToolPresenter)).toMatchObject([{ opened: { kind: "review", scope: "git" } }])
+  expect(threadItems(DIR, { ...call, tool: "list_agents", arguments: {} }, true, undefined, testToolPresenter)[0]).not.toHaveProperty("opened")
+})
+
 test("stamps an agent's text only once it is done", () => {
   const message = { type: "agentMessage", id: "a1", text: "Hi" } as const
   expect(threadItems(DIR, message, true, 1790295409000)).toEqual([{ type: "text", id: "a1", text: "Hi", done: true, at: 1790295409000 }])

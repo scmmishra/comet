@@ -139,6 +139,8 @@ test("a sidebar that cannot be drawn is closed, and a panel that cannot leaves t
 
 test("lays out a tab once when two sends overlap, from the later one", async () => {
   const { plugins, layouts, sent } = support()
+  await layouts.send("tab-1")
+  sent.length = 0
   await Promise.all([layouts.send("tab-1"), layouts.send("tab-1")])
   expect(sent.filter((message) => message.type === "layout")).toHaveLength(1)
   plugins.stop()
@@ -161,8 +163,98 @@ test("a reload lays out again each tab still open, and gives a card that failed 
   expect(errors().filter((error) => error.includes("support.faulty"))).toHaveLength(2)
   sent.length = 0
   await reload()
-  expect(sent.flatMap((message) => (message.type === "layout" ? [message.tabId] : []))).toEqual(["tab-1"])
+  expect([...new Set(sent.flatMap((message) => (message.type === "layout" ? [message.tabId] : [])))]).toEqual(["tab-1"])
   expect(errors().filter((error) => error.includes("support.faulty"))).toHaveLength(1)
+  plugins.stop()
+}, 20_000)
+
+const blocks = (ms: number) => `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${ms})`
+/** Its sidebar takes a while to draw, and its button keeps it busy. */
+const slow = (startMs: number, drawMs: number) => `
+import { definePlugin, Button, Text } from "@comet/plugin"
+${blocks(startMs)}
+export default definePlugin((comet) => {
+  comet.sidebar("side", { title: "Slow side", view: () => { ${blocks(drawMs)}; return <Button label="Work" onClick={() => { ${blocks(600)} }} /> } })
+  comet.panel("page", { title: "Slow page", view: () => <Text>page</Text> })
+  comet.setup("slow", { title: "Slow", sidebar: "slow.side", panels: ["support.notes", "slow.page"], hideCards: ["support.empty", "support.faulty"] })
+})
+`
+const SAVED = { sidebar: "slow.side", panels: [{ panel: "support.notes", params: {} }, { panel: "slow.page", params: {} }], hiddenCards: ["support.empty", "support.faulty"] }
+
+/** Beside a plugin that has started already. */
+async function withSlow(startMs: number, drawMs: number, options?: Parameters<typeof harness>[0]) {
+  installPlugin("support", SUPPORT)
+  installPlugin("slow", slow(startMs, drawMs))
+  turnOn({ everywhere: ["support"] })
+  const run = harness(options)
+  await run.offers(run.project)
+  turnOn({ everywhere: ["slow", "support"] })
+  run.saved["tab-1"] = SAVED
+  const shape = (message: CoreMessage) => (message.type === "layout" ? [{ ...run.ids(message.layout), lateSidebar: message.layout.lateSidebar, latePanels: message.layout.latePanels }] : [])
+  return { ...run, shapes: (messages: readonly CoreMessage[] = run.sent) => messages.flatMap(shape) }
+}
+const FIRST = { sidebar: undefined, panels: ["support.notes"], cards: ["support.status"], lateSidebar: "slow.side", latePanels: ["slow.page"] }
+const WHOLE = { sidebar: "slow.side", panels: ["support.notes", "slow.page"], cards: ["support.status"], lateSidebar: undefined, latePanels: undefined }
+
+for (const [what, startMs, drawMs] of [["start", 400, 0], ["draw", 0, 400]] as const) {
+  test(`a plugin slow to ${what} gets its views in a later layout for all, and what is saved stays`, async () => {
+    const { plugins, layouts, saved, errors, shapes } = await withSlow(startMs, drawMs)
+    const phone: CoreMessage[] = []
+    await layouts.send("tab-1", (message) => phone.push(message))
+    expect([shapes(phone), shapes()]).toEqual([[FIRST], [WHOLE]])
+    expect([saved["tab-1"], errors()]).toEqual([SAVED, []])
+    plugins.stop()
+  }, 20_000)
+}
+
+test("a client that got the first layout gets the rest, also when another client asks meanwhile", async () => {
+  const { plugins, layouts, shapes } = await withSlow(0, 400)
+  const phone: CoreMessage[] = [], tablet: CoreMessage[] = []
+  const first = layouts.send("tab-1", (message) => phone.push(message))
+  await until(() => phone.length === 1)
+  await Bun.sleep(250)
+  await Promise.all([first, layouts.send("tab-1", (message) => tablet.push(message))])
+  expect(shapes(phone)).toEqual([FIRST])
+  expect(shapes().at(-1)).toEqual(WHOLE)
+  plugins.stop()
+}, 20_000)
+
+test("a plugin that never draws is closed once its time is over, and only then", async () => {
+  const { plugins, layouts, saved, errors, shapes } = await withSlow(0, 1_000, { showTimeoutMs: 300 })
+  await layouts.send("tab-1")
+  expect(shapes()).toEqual([FIRST, { ...FIRST, lateSidebar: undefined, latePanels: undefined }])
+  expect(saved["tab-1"]).toEqual({ panels: [{ panel: "support.notes", params: {} }], hiddenCards: SAVED.hiddenCards })
+  expect(errors().map((error) => error.split(",")[0])).toEqual(["slow.side could not be drawn", "slow.page could not be drawn"])
+  plugins.stop()
+}, 20_000)
+
+test("views on screen stay while their plugin is busy, but not once it starts again", async () => {
+  const { plugins, layouts, sent, handler, layout, shapes, reload } = await withSlow(0, 0)
+  await layouts.send("tab-1")
+  await until(() => handler("slow", "button", "onClick") !== undefined)
+  const side = layout("tab-1")!.sidebar
+  await plugins.event("slow", handler("slow", "button", "onClick")!, [])
+  sent.length = 0
+  await layouts.openPanel("tab-1", "support.log", { id: 1 })
+  const log = panelInstanceId("support.log", { id: 1 }), more = { ...WHOLE, panels: [...WHOLE.panels, log] }
+  expect(shapes()).toEqual([more, more])
+  expect(sent.flatMap((message) => (message.type === "layout" ? [message.layout.sidebar] : []))).toEqual([side, side])
+
+  installPlugin("slow", slow(0, 400))
+  sent.length = 0
+  await reload()
+  expect(shapes()).toEqual([{ ...FIRST, panels: ["support.notes", log] }, more])
+  plugins.stop()
+}, 20_000)
+
+test("shows a panel only once a layout has it", async () => {
+  const { plugins, layouts, sent } = await withSlow(0, 400)
+  const order = () => sent.flatMap((message): (string | string[])[] => (message.type === "panel.show" ? [message.id] : message.type === "layout" ? [message.layout.panels.map((panel) => panel.id)] : []))
+  await layouts.openPanel("tab-1", "slow.page")
+  expect(order()).toEqual([["support.notes"], ["support.notes", "slow.page"], "slow.page"])
+  sent.length = 0
+  await layouts.openPanel("tab-1", "slow.page")
+  expect(order()).toEqual(["slow.page"])
   plugins.stop()
 }, 20_000)
 
@@ -223,16 +315,19 @@ test("a tab that moves while a plugin of its old folder still starts keeps the v
   plugins.stop()
 }, 20_000)
 
-test("a plugin that still starts draws only what the tab's last send asks for", async () => {
-  installPlugin("mover", MOVER)
+test("a plugin that still starts draws only what the tab's last send asks for, and nothing for a tab that closed", async () => {
+  installPlugin("mover", `await Bun.sleep(20)\n${MOVER}`)
   turnOn({ everywhere: ["mover"] })
-  const { plugins, project } = harness(), view = { key: "mover.side", kind: "sidebar" as const, name: "side" }
-  const offers = plugins.offers(project), sends = [project, "/work/side"].map((dir) => plugins.show("tab-1", dir, [view], []))
-  await offers
-  expect((await Promise.all(sends)).map((views) => views.size)).toEqual([0, 1])
-  const dropped = plugins.show("tab-1", project, [view], [])
-  plugins.dropTab("tab-1")
-  expect((await dropped).size).toBe(0)
+  const { plugins, layouts, project, folders, saved, sent, layout, textOf } = harness(), side = tempFolder("side")
+  saved["tab-1"] = saved["tab-2"] = { sidebar: "mover.side", panels: [], hiddenCards: [] }
+  const sends = [layouts.send("tab-1"), layouts.send("tab-2")]
+  folders["tab-1"] = side
+  sends.push(layouts.send("tab-1"))
+  plugins.dropTab("tab-2"); layouts.dropTab("tab-2")
+  await Promise.all(sends)
+  await until(() => textOf("mover", layout("tab-1")!.sidebar!.root) === side)
+  const texts = sent.flatMap((message) => (message.type === "plugin.ops" ? message.ops : [])).flatMap((op) => (op.op === "text" ? [op.text] : []))
+  expect([texts.includes(side), texts.includes(project)]).toEqual([true, false])
   plugins.stop()
 }, 20_000)
 

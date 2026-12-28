@@ -1,19 +1,19 @@
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import type { AgentVersion } from "@comet/protocol"
 import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { AntigravitySession } from "./session"
 import { tempFolder, until, useTempHome } from "../../test-support"
 import type { DriverHost, DriverReading } from "../../engine/driver"
-import { FAKE_OPTIONS } from "./test-agent"
+import { fakeAcpAgent, FAKE_OPTIONS } from "./test-agent"
 
 const makeHost = (publish: DriverHost["publish"] = () => {}): DriverHost => ({
   coreVersion: "0.0.0",
-  presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => `${t} ${s}`.trim() },
+  presenter: { serverName: "comet", visual: () => undefined, opened: () => undefined, summary: () => undefined, label: (t, s) => `${t} ${s}`.trim() },
   publish,
   compactIdle: () => false,
 })
-import { antigravityHome, EXECUTABLE, markInstalled, modelsPath, runtimeFolder, sessionLog } from "./home"
+import { antigravityHome, EXECUTABLE, markInstalled, modelsPath, runtimeFolder, sessionLog, signInFolder } from "./home"
 import { antigravityAgent } from "."
 import { ModelCache } from "./models"
 
@@ -52,7 +52,9 @@ test("reads where Antigravity stands from its files and the keychain, then offer
   expect(readings.at(-1)).toEqual({ version: checked })
 
   signedIn = true
-  const models = new ModelCache(modelsPath).learn(FAKE_OPTIONS, true)
+  const cache = new ModelCache(modelsPath)
+  cache.learn([{ ...FAKE_OPTIONS[0]!, currentValue: "claude-sonnet" }], false)
+  const models = cache.learn(FAKE_OPTIONS, true)
   await agent.inspect()
   expect(readings).toContainEqual({ state: "ready", problem: undefined, version, models })
   expect(agent.features).toEqual(["steer", "rewind", "restore-files", "fork", "rename", "delete", "install", "sign-in", "mcp", "slash-commands"])
@@ -61,6 +63,87 @@ test("reads where Antigravity stands from its files and the keychain, then offer
   expect(agent.features).not.toContain("native-restore-files")
   expect(await agent.commands!("/repo")).toEqual([])
   expect(agent.open("/repo", () => {}, { settings: { agent: "antigravity", model: "default", permissionMode: "default" }, onSessionId: () => {}, ephemeral: true })).toBeInstanceOf(AntigravitySession)
+})
+
+const LINK = "COMET_ANTIGRAVITY_SIGN_IN https://accounts.google.com/o/oauth2/v2/auth?response_type=code&state=abc&redirect_uri=http%3A%2F%2F127.0.0.1%3A40123%2F"
+
+/** Antigravity signed in from a terminal, whose models Comet has not seen. Each launch takes the next fake. */
+function signedInOutside(...fakes: ReturnType<typeof fakeAcpAgent>[]) {
+  rmSync(modelsPath(), { force: true })
+  install("1.5.8")
+  const readings: DriverReading[] = [], launched: string[] = []
+  const agent = antigravityAgent(makeHost((reading) => void readings.push(reading)), {
+    checkForUpdate: async (installed) => ({ installed, updateAvailable: false, updatable: true }), hasSignIn: async () => true,
+    launch: (dir) => (launched.push(dir), fakes[launched.length - 1]!.process),
+  })
+  return { agent, readings, launched, labels: () => readings.findLast((reading) => reading.models)?.models?.map((model) => model.label) }
+}
+
+test("reads the models of an agy signed in outside Comet in the background, once", async () => {
+  const id = "0b6f7c1e-8a2d-4c3b-9e1f-2a3b4c5d6e7f", log = sessionLog(id), opens = Promise.withResolvers<void>()
+  mkdirSync(join(log, ".."), { recursive: true })
+  writeFileSync(log, "")
+  const modes = { currentModeId: "default", availableModes: [{ id: "default" }, { id: "auto" }] }
+  const fake = fakeAcpAgent({ "session/new": async () => (await opens.promise, { sessionId: id, configOptions: FAKE_OPTIONS, modes }) })
+  const { agent, readings, launched, labels } = signedInOutside(fake)
+  await agent.inspect()
+  expect([readings[0]?.state, labels()]).toEqual(["ready", ["Default"]])
+  await agent.inspect()
+  opens.resolve()
+  await until(() => !existsSync(log))
+  expect(labels()).toEqual(["Default", "Gemini Pro", "Claude Sonnet"])
+  expect(readings.findLast((reading) => reading.models)?.models?.[1]).toMatchObject({ efforts: ["low", "high"], permissionModes: ["default", "auto"] })
+  expect(fake.sent("session/set_config_option").map(({ value }) => value)).toEqual(["claude-sonnet", "gemini-pro"])
+  expect(await fake.process.exited).toBe(1)
+  await agent.inspect()
+  expect(launched).toEqual([signInFolder()])
+})
+
+test("ends the background read when agy asks for a sign-in, and says nothing of it", async () => {
+  const fake = fakeAcpAgent({ authenticate: () => (fake.printError(LINK), new Promise(() => {})) })
+  const { agent, readings, labels, launched } = signedInOutside(fake)
+  await agent.inspect()
+  await fake.process.exited
+  await Bun.sleep(0)
+  expect([labels(), readings.some((reading) => reading.signInLink || reading.problem || reading.state === "signed-out")]).toEqual([["Default"], false])
+  await agent.inspect()
+  expect(launched).toHaveLength(1)
+})
+
+test("a background read that an update cut short runs again after it, also when it had learned some models", async () => {
+  const cut = fakeAcpAgent({ "session/set_config_option": () => new Promise(() => {}) }), whole = fakeAcpAgent()
+  const { agent, launched, readings } = signedInOutside(cut, whole)
+  const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"))
+  try {
+    await agent.inspect()
+    await until(() => cut.sent("session/set_config_option").length === 1)
+    await expect(agent.update!()).rejects.toThrow()
+  } finally { fetcher.mockRestore() }
+  await agent.inspect()
+  await whole.process.exited
+  expect(launched).toHaveLength(2)
+  expect(readings.findLast((reading) => reading.models)?.models?.map(({ label }) => label)).toEqual(["Default", "Gemini Pro", "Claude Sonnet"])
+  expect(new ModelCache(modelsPath).complete).toBe(true)
+})
+
+test("a sign-in waits until the background read's agy has exited, and a closed core starts no read", async () => {
+  const reading = fakeAcpAgent({ authenticate: () => new Promise(() => {}) }), signIn = fakeAcpAgent()
+  let readingExited = false
+  void reading.process.exited.then(() => (readingExited = true))
+  const { agent, launched, labels } = signedInOutside(reading, signIn)
+  await agent.inspect()
+  await until(() => reading.sent("authenticate").length === 1)
+  const signingIn = agent.signIn!(new AbortController().signal)
+  expect(launched).toHaveLength(1)
+  await signingIn
+  expect([readingExited, launched.length, labels()]).toEqual([true, 2, ["Default", "Gemini Pro", "Claude Sonnet"]])
+
+  const last = fakeAcpAgent({ authenticate: () => new Promise(() => {}) }), closing = signedInOutside(last)
+  await closing.agent.inspect()
+  closing.agent.close()
+  await last.process.exited
+  await closing.agent.inspect()
+  expect(closing.launched).toHaveLength(1)
 })
 
 test("offers no update for an agy that COMET_ANTIGRAVITY names, since Comet did not install it", async () => {

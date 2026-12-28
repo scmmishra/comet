@@ -42,6 +42,8 @@ struct ComposerCard<Context: View>: View {
     var canStop = false
     var followUp: FollowUpChoice?
     var canSend = true
+    // Set when something beside the draft goes with the message, so it can go without words.
+    var sendsBlank = false
     var focused: Binding<Bool>?
     let triggers: TriggerList?
     let onSend: (FollowUp?) -> Void
@@ -176,25 +178,8 @@ struct ComposerCard<Context: View>: View {
     }
 
     private var sendMode: SendButton.Mode {
-        if draft.hasContent { return canSend ? .send : .empty }
+        if draft.hasContent || sendsBlank { return canSend ? .send : .empty }
         return canStop ? .stop : .empty
-    }
-}
-
-extension ComposerCard where Context == EmptyView {
-    init(
-        draft: Binding<ComposerDraft>, placeholder: String, agent: AgentId, model: String, effort: String?, fast: Bool = false, hint: String?, canStop: Bool, followUp: FollowUpChoice?,
-        canSend: Bool = true, focused: Binding<Bool>, triggers: TriggerList?, onSend: @escaping (FollowUp?) -> Void, onStop: @escaping () -> Void, onRecall: @escaping (_ back: Bool) -> Bool,
-        onEscape: @escaping () -> Bool,
-        openModel: ModelOpener,
-        modelPopover: ModelSheet, onAttach: @escaping ([Data]) -> Void, onRemoveImage: @escaping (UUID) -> Void
-    ) {
-        self.init(
-            draft: draft, placeholder: placeholder, agent: agent, model: model, effort: effort, fast: fast, hint: hint, canStop: canStop, followUp: followUp, canSend: canSend, focused: focused,
-            triggers: triggers, onSend: onSend, onStop: onStop, onRecall: onRecall, onEscape: onEscape, openModel: openModel, modelPopover: modelPopover, onAttach: onAttach, onRemoveImage: onRemoveImage
-        ) {
-            EmptyView()
-        }
     }
 }
 

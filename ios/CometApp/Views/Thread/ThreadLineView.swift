@@ -35,6 +35,8 @@ struct ThreadLineView: View {
             GroupLine(label: label, kind: kind, running: running, thought: thought, open: open, onToggle: onToggle)
         case .working(let since, let stopping):
             WorkingLine(since: since, stopping: stopping)
+        case .targets(let targets):
+            OpenTargetButtons(targets: targets)
         }
     }
 }

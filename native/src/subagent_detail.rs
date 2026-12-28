@@ -1,15 +1,18 @@
 use crate::format;
-use crate::protocol::{ChangedFile, ClientMessage, Subagent, SubagentMeta, TabInfo, ThreadItem};
+use crate::protocol::{ChangedFile, ClientMessage, FORK_SUBAGENT, Subagent, SubagentMeta, TabInfo, ThreadItem};
 use crate::shell::Comet;
 use crate::subagents::{self, Status};
 use crate::theme;
-use rune::{Color, El, ScrollSpec, col, el, icon, memo, row, text};
+use crate::thread_find::Marks;
+use crate::thread_view::{BUBBLE_SHARE, bubble, error_view, notice_view, self_started_view, steer_mark, step_view};
+use rune::{Color, El, ScrollSpec, Tx, col, el, icon, memo, row, text};
 use rune_kit::{ButtonVariant, Kit, Link, LinkVariant, Placement, popover};
 use rune_theme_opencode::icons as ic;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::collections::HashSet;
 
 const WIDTH: f32 = 460.0;
 const PADDING: f32 = 16.0;
+const TEXT: f32 = 13.0;
 const TASK_LINES: usize = 3;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -24,6 +27,7 @@ pub struct Detail {
     id: String,
     from: From,
     whole_task: bool,
+    open_steps: HashSet<String>,
     /// The request for an earlier task's prompt and steps, and its answer.
     asked: Option<String>,
     loaded: Option<Subagent>,
@@ -37,7 +41,7 @@ impl Detail {
 
 impl Comet {
     pub fn open_subagent(&mut self, tab: &str, id: &str, from: From) {
-        self.detail = Some(Detail { tab: tab.to_owned(), id: id.to_owned(), from, whole_task: false, asked: None, loaded: None });
+        self.detail = Some(Detail { tab: tab.to_owned(), id: id.to_owned(), from, whole_task: false, open_steps: HashSet::new(), asked: None, loaded: None });
         self.cards.close_chip();
         self.sync_subagent();
     }
@@ -70,6 +74,11 @@ impl Comet {
         if let Some(detail) = &mut self.detail {
             detail.asked = None;
         }
+    }
+
+    // An agent's own subagent has no thread to copy.
+    fn can_continue_subagent(&self, subagent: &SubagentMeta) -> bool {
+        subagent.status != "running" && self.core_has(FORK_SUBAGENT) && subagent.agent.as_deref().is_some_and(|agent| self.account.can(agent, "fork"))
     }
 
     fn can_stop_subagent(&self, tab: &str, subagent: &SubagentMeta) -> bool {
@@ -113,7 +122,7 @@ fn content(s: &Comet, tab: &TabInfo, detail: &Detail, k: &Kit) -> Option<El> {
         .scroll(ScrollSpec { stick_bottom: true })
         .children(whole.and_then(|x| x.meta.prompt.as_deref()).map(|prompt| task(prompt, detail.whole_task, k)))
         .children(inside(s, tab, detail, &list, k))
-        .child(activity(s, meta, whole, k));
+        .child(activity(s, detail, meta, whole, k));
     Some(col().key("subagent-detail").w(WIDTH).max_h(560.0).child(header).child(body))
 }
 
@@ -142,8 +151,16 @@ fn title(s: &Comet, tab: &TabInfo, meta: &SubagentMeta, k: &Kit) -> El {
         let (tab_id, id) = (tab.id.clone(), meta.id.clone());
         theme::small_button("Stop").variant(ButtonVariant::Outline).icon(&ic::STOP).on_press(move |s: &mut Comet| s.tell(ClientMessage::TasksStop { tab_id: tab_id.clone(), ids: vec![id.clone()] })).build(k).key("detail-stop")
     });
+    let go_on = s.can_continue_subagent(meta).then(|| {
+        let (tab_id, id) = (tab.id.clone(), meta.id.clone());
+        let fork = move |s: &mut Comet| {
+            s.detail = None;
+            s.tell(ClientMessage::ThreadFork { tab_id: tab_id.clone(), message_id: None, subagent_id: Some(id.clone()) });
+        };
+        theme::small_button("Continue in a new tab").variant(ButtonVariant::Outline).on_press(fork).build(k).key("detail-continue")
+    });
     let words = text(format::one_line(&meta.description)).font(theme::medium(13.0)).color(k.c.text_base).wrap_anywhere().max_lines(3).grow(1.0).shrink().min_w(0.0);
-    row().w_full().gap(8.0).items_start().child(subagents::mark(meta, &tab.agent, 16.0, k).mt(1.75)).child(words).children(stop)
+    row().w_full().gap(8.0).items_start().child(subagents::mark(meta, &tab.agent, 16.0, k).mt(1.75)).child(words).children(stop).children(go_on)
 }
 
 fn facts(s: &Comet, tab: &TabInfo, detail: &Detail, meta: &SubagentMeta, parent: Option<&SubagentMeta>, k: &Kit) -> El {
@@ -205,11 +222,11 @@ fn inside(s: &Comet, tab: &TabInfo, detail: &Detail, list: &[&SubagentMeta], k: 
     (!nodes.is_empty()).then(|| col().w_full().child(section(subagents::heading("Subagents", &nodes), k)).child(col().ml(-8.0).mr(-8.0).children(rows.collect::<Vec<_>>())))
 }
 
-fn activity(s: &Comet, meta: &SubagentMeta, whole: Option<&Subagent>, k: &Kit) -> El {
+fn activity(s: &Comet, detail: &Detail, meta: &SubagentMeta, whole: Option<&Subagent>, k: &Kit) -> El {
     let faint = |words: &str| text(words.to_owned()).font(theme::text(13.0)).color(k.c.text_faint);
     let list = col().w_full().child(section("Activity", k));
     let Some(Subagent { items, .. }) = whole else { return list.child(faint("Loading the steps…")) };
-    let mut steps: Vec<El> = items.iter().filter_map(|item| step(s, meta, item, k)).collect();
+    let mut steps: Vec<El> = items.iter().filter_map(|item| step(s, detail, item, k)).collect();
     let told = items.iter().any(|item| matches!(item, ThreadItem::Text { .. } | ThreadItem::Error { .. }));
     let status = Status::of(meta);
     steps.extend(match (status, &meta.asks, &meta.summary) {
@@ -226,15 +243,41 @@ fn activity(s: &Comet, meta: &SubagentMeta, whole: Option<&Subagent>, k: &Kit) -
     list.children(steps).children((!files.is_empty()).then(|| col().w_full().child(section("Changes", k)).children(files.into_iter().map(|x| changed(x, k)).collect::<Vec<_>>())))
 }
 
-fn step(s: &Comet, meta: &SubagentMeta, item: &ThreadItem, k: &Kit) -> Option<El> {
+fn step(s: &Comet, detail: &Detail, item: &ThreadItem, k: &Kit) -> Option<El> {
+    let key = format!("subagent-step-{}-{}", detail.id, item.id());
     match item {
-        ThreadItem::Tool { label, .. } | ThreadItem::Thinking { label, .. } => Some(text(label.clone()).font(theme::text(13.0)).color(k.c.text_muted).truncate().h(24.0)),
-        ThreadItem::Text { id, text: words, .. } => {
-            let mut h = DefaultHasher::new();
-            (words.as_str(), theme::look_key(k, s.account.color_theme(), 13.0)).hash(&mut h);
-            Some(memo(format!("subagent-md-{}-{id}", meta.id), h.finish(), || crate::reply::document(words).style(theme::markdown(k, 13.0)).build(k).my(4.0)))
+        ThreadItem::Tool { id, .. } | ThreadItem::Thinking { id, .. } => {
+            let (step, row) = (id.clone(), key.clone());
+            let toggle = move |s: &mut Comet, tx: &mut Tx| {
+                let Some(Detail { open_steps, .. }) = &mut s.detail else { return };
+                if !open_steps.remove(&step) {
+                    open_steps.insert(step.clone());
+                }
+                // The steps stick to their end, so without this the one that opens would jump up.
+                tx.keep_on_screen(row.clone());
+            };
+            let open = detail.open_steps.contains(id);
+            let look = theme::look_key(k, s.account.color_theme(), TEXT);
+            Some(match item {
+                // The detail redraws every second while a subagent runs, and a large edit is slow to lay out.
+                ThreadItem::Tool { kind, label, file, edits: Some(edits), result, .. } if open => {
+                    memo(key, (kind, label, file, edits, result, look), || step_view(k, item, &Marks::default(), open, toggle))
+                }
+                _ => step_view(k, item, &Marks::default(), open, toggle).key(key),
+            })
         }
-        ThreadItem::Error { message, .. } => Some(ended(message, k.c.danger.fg)),
+        ThreadItem::Text { text: words, .. } => {
+            Some(memo(key, (words, theme::look_key(k, s.account.color_theme(), TEXT)), || crate::reply::document(words).style(theme::markdown(k, TEXT)).build(k).my(4.0)))
+        }
+        ThreadItem::Error { message, .. } => Some(error_view(k, TEXT, message, &Marks::default()).key(key).my(4.0)),
+        ThreadItem::User { text: words, self_started: true, .. } => Some(self_started_view(k, words, &Marks::default()).key(key).my(4.0)),
+        ThreadItem::User { text: words, task: true, .. } => Some(notice_view(k, words, false, &Marks::default()).key(key).my(4.0)),
+        // Only the thread itself can be rewound or forked at a message, so one to a task offers neither.
+        ThreadItem::User { text: words, steered, waiting, .. } => {
+            let bubble = bubble(k, TEXT, (WIDTH - 2.0 * PADDING) * BUBBLE_SHARE, words, &Marks::default());
+            Some(col().key(key).w_full().items_end().gap(4.0).my(8.0).children(steered.then(|| steer_mark(k, *waiting))).child(bubble))
+        }
+        ThreadItem::Notice { text: words, warning, .. } => Some(notice_view(k, words, *warning, &Marks::default()).key(key).my(4.0)),
         _ => None,
     }
 }
@@ -255,6 +298,7 @@ fn changed(file: &ChangedFile, k: &Kit) -> El {
 #[cfg(test)]
 mod tests {
     use crate::core::Event;
+    use crate::keyboard::tests::settle;
     use crate::shell::{Comet, CoreState, view};
     use rune::{Env, Runtime};
     use serde_json::{Value, json};
@@ -383,6 +427,80 @@ mod tests {
         assert!(has(&said, "Changes") && has(&said, "src/login.ts") && has(&said, "+1,200"), "{said:?}");
     }
 
+    fn press_words(rt: &mut Runtime<Comet>, words: &str) {
+        let [x, y, w, h] = rt.elements().into_iter().find(|e| e.text.as_deref() == Some(words)).unwrap_or_else(|| panic!("{words} shows")).rect;
+        rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        settle(rt);
+    }
+
+    fn command(id: &str, label: &str, output: &str, failed: bool) -> Value {
+        json!({ "type": "tool", "id": id, "name": "Bash", "summary": format!("run {id}"), "label": label, "kind": "command", "result": { "output": output, "isError": failed } })
+    }
+
+    #[test]
+    fn each_step_opens_on_its_own_as_it_does_in_a_thread() {
+        let (mut rt, first) = opened("a", json!({ "items": [
+            command("1", "Ran the tests", "812 pass", false),
+            command("2", "Failed the build", "no such crate", true),
+            { "type": "tool", "id": "3", "name": "Edit", "summary": "src/login.ts", "label": "Edited login.ts", "kind": "edit", "file": "src/login.ts", "edits": [{ "before": "a\nkept", "after": "b\nkept" }], "result": { "output": "ok", "isError": false } },
+            { "type": "thinking", "id": "4", "label": "Weighing two ways", "text": "Weighing two ways. The second one is smaller.", "kind": "thought" },
+            { "type": "thinking", "id": "5", "label": "Thinking", "kind": "thought" },
+            { "type": "notice", "id": "6", "text": "The context was compacted.", "warning": false },
+        ] }));
+        assert!(has(&first, "The context was compacted.") && !has(&first, "812 pass"), "{first:?}");
+        let button = |rt: &Runtime<Comet>, label: &str| {
+            let all = rt.elements();
+            let words = all.iter().find(|e| e.text.as_deref() == Some(label)).unwrap();
+            all.iter().find(|e| e.role == "button" && words.path.starts_with(&format!("{}/", e.path))).and_then(|e| e.expanded)
+        };
+        assert_eq!(button(&rt, "Thinking"), None, "a thought with no text has nothing to open");
+        for (label, inside) in [
+            ("Ran the tests", vec!["$ run 1", "812 pass"]),
+            ("Failed the build", vec!["$ run 2", "no such crate"]),
+            ("Edited login.ts", vec!["src/login.ts", "a", "b", "kept"]),
+            ("Weighing two ways", vec!["Weighing two ways. The second one is smaller."]),
+        ] {
+            assert_eq!(button(&rt, label), Some(false), "{label}");
+            press_words(&mut rt, label);
+            assert_eq!(button(&rt, label), Some(true), "{label}");
+            for words in &inside {
+                assert!(has(&said(&rt), words), "{words} in {:?}", said(&rt));
+            }
+            press_words(&mut rt, label);
+            assert!(!has(&said(&rt), inside[0]), "{label} closes again");
+        }
+    }
+
+    #[test]
+    fn a_follow_up_a_report_and_a_turn_of_its_own_show_among_the_steps_with_nothing_to_rewind() {
+        let (rt, said) = opened("a", json!({ "status": "running", "endedAt": null, "prompt": "Count them.", "items": [
+            { "type": "text", "id": "x", "text": "Two.", "done": true },
+            { "type": "user", "id": "u2", "text": "Skip the tests.", "steered": true },
+            { "type": "user", "id": "u3", "text": "Comet: The Codex subagent “Look” finished.", "task": true },
+            { "type": "user", "id": "u4", "text": "A command\nended", "selfStarted": true },
+        ] }));
+        for words in ["Two.", "Skip the tests.", "Steered", "Comet: The Codex subagent “Look” finished.", "A command ended"] {
+            assert!(has(&said, words), "{words} in {said:?}");
+        }
+        let left = |words: &str| rt.elements().into_iter().find(|e| e.text.as_deref() == Some(words)).unwrap().rect[0];
+        assert!(left("Skip the tests.") > left("Two."), "a message sits at the end of the line, as in a thread");
+        assert!(rt.elements().iter().all(|e| e.label.as_deref().is_none_or(|l| !l.contains("Rewind") && !l.contains("Fork"))));
+    }
+
+    #[test]
+    fn a_step_that_opens_at_the_end_stays_where_it_is() {
+        let steps: Vec<Value> = (0..40).map(|i| command(&i.to_string(), &format!("Step {i}"), &"out\n".repeat(30), false)).collect();
+        let (mut rt, _) = opened("a", json!({ "items": steps }));
+        let at = |rt: &Runtime<Comet>| rt.elements().into_iter().find(|e| e.text.as_deref() == Some("Step 38")).map(|e| e.rect[1]);
+        let before = at(&rt).expect("the last steps show");
+        for open in [true, false] {
+            press_words(&mut rt, "Step 38");
+            assert_eq!(has(&said(&rt), "$ run 38"), open);
+            assert!((at(&rt).unwrap() - before).abs() < 1.0, "it was at {before} and is at {:?}", at(&rt));
+        }
+    }
+
     #[test]
     fn a_long_task_opens_in_full_and_folds_again() {
         let (rt, _) = opened("a", json!({ "prompt": "One\nTwo\nThree" }));
@@ -407,6 +525,33 @@ mod tests {
                 assert!(rt.state.sent().iter().any(|x| x["type"] == "tasks.stop" && x["tabId"] == "a" && x["ids"] == json!(["s"])));
             }
         }
+    }
+
+    #[test]
+    fn a_task_that_does_not_run_goes_on_in_a_new_tab_if_its_agent_can_fork() {
+        let agents = json!({ "type": "agents", "agents": [
+            { "id": "claude", "name": "Claude Code", "state": "ready", "models": [], "features": [] },
+            { "id": "codex", "name": "Codex", "state": "ready", "models": [], "features": ["fork"] },
+        ] });
+        let offered = |fields: Value, core: crate::protocol::CoreInfo| {
+            let mut rt = window(&[subagent("a", fields)], &[]);
+            rt.update(|s, tx| s.receive_in(Event::Ready(core), tx));
+            hear(&mut rt, agents.clone());
+            press(&mut rt, "subagent-a");
+            let shows = rt.find("detail-continue").is_some();
+            (rt, shows)
+        };
+        let now = crate::shell::local_core;
+        assert!(!offered(json!({ "status": "running" }), now()).1, "it still works");
+        assert!(!offered(json!({ "agent": "claude" }), now()).1, "its agent cannot fork");
+        assert!(!offered(json!({ "agent": null }), now()).1, "an agent's own subagent has no thread");
+        assert!(!offered(json!({}), crate::protocol::CoreInfo { features: vec![], ..now() }).1, "an older core would fork the thread");
+        let (mut rt, shows) = offered(json!({ "status": "failed" }), now());
+        assert!(shows);
+        press(&mut rt, "detail-continue");
+        assert!(rt.state.detail.is_none());
+        let sent = rt.state.sent().into_iter().find(|m| m["type"] == "thread.fork");
+        assert_eq!(sent, Some(json!({ "type": "thread.fork", "tabId": "a", "subagentId": "a" })));
     }
 
     #[test]

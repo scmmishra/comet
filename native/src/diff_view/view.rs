@@ -54,6 +54,7 @@ pub struct DiffView<S> {
     section: Option<Rc<dyn Fn(&S, usize) -> El>>,
     syntax: Option<SyntaxTheme>,
     code_font: Option<TextStyle>,
+    marks: Option<Rc<dyn Fn(&S, usize, LineRef) -> Vec<(Range<usize>, bool)>>>,
     on_select: Option<Rc<dyn Fn(&mut S, Option<LineRange>, &mut Tx)>>,
     on_comment: Option<Rc<dyn Fn(&mut S, LineRange, &mut Tx)>>,
     on_visible_file: Option<Rc<dyn Fn(&mut S, usize)>>,
@@ -72,6 +73,7 @@ impl<S: 'static> DiffView<S> {
             section: None,
             syntax: None,
             code_font: None,
+            marks: None,
             on_select: None,
             on_comment: None,
             on_visible_file: None,
@@ -128,6 +130,12 @@ impl<S: 'static> DiffView<S> {
     }
     pub fn code_font(mut self, font: TextStyle) -> Self {
         self.code_font = Some(font);
+        self
+    }
+
+    /// The matches a search found in a line, and which one it is at.
+    pub fn marks(mut self, f: impl Fn(&S, usize, LineRef) -> Vec<(Range<usize>, bool)> + 'static) -> Self {
+        self.marks = Some(Rc::new(f));
         self
     }
 
@@ -204,6 +212,7 @@ struct Look {
     triangle_down: &'static Icon,
     triangle_right: &'static Icon,
     syntax: SyntaxTheme,
+    find: rune_kit::FindHighlightColors,
     version: u64,
 }
 
@@ -258,6 +267,7 @@ impl Look {
             triangle_down: k.glyph.triangle_down,
             triangle_right: k.glyph.triangle_right,
             syntax: syntax.unwrap_or_else(|| SyntaxTheme::from_kit(k)),
+            find: k.find_highlight_colors(),
             version: 0,
         };
         let mut h = std::hash::DefaultHasher::new();
@@ -361,10 +371,17 @@ impl<S: 'static> View<S> {
             }),
             _ if !st.annotations().is_empty() && self.d.annotation.is_some() && self.annotated(st, r) => self.line(s, st, i),
             _ => {
-                let version = (self.look.version, st.rev, st.row_selected(i, None), st.copy_side(), st.selection().map(|s| s.start.side));
+                let (a, b) = self.cells(st, r);
+                let marks = [a, b].map(|c| c.map(|c| self.marks(s, r.file(), &c)));
+                let version = (self.look.version, st.rev, st.row_selected(i, None), st.copy_side(), st.selection().map(|s| s.start.side), marks);
                 memo(key, version, || self.line(s, st, i))
             }
         }
+    }
+
+    fn marks(&self, s: &S, f: usize, c: &Cell<'_>) -> Vec<(Range<usize>, bool)> {
+        let (side, n) = c.source();
+        self.d.marks.as_ref().map_or_else(Vec::new, |marks| marks(s, f, LineRef::new(side, n)))
     }
 
     fn annotated(&self, st: &DiffState, r: Row) -> bool {
@@ -395,7 +412,7 @@ impl<S: 'static> View<S> {
         let (a, b) = self.cells(st, r);
         let Some(a) = a else { return col() };
         let line = match st.mode() {
-            DiffMode::Unified => self.unified(st, i, f, a),
+            DiffMode::Unified => self.unified(s, st, i, f, a),
             DiffMode::Split => {
                 let (old, new) = match (b, a.kind) {
                     (Some(b), _) => (Some(a), Some(b)),
@@ -403,7 +420,7 @@ impl<S: 'static> View<S> {
                     (None, LineKind::Added) => (None, Some(a)),
                     (None, LineKind::Context) => (Some(a), Some(a)),
                 };
-                self.split(st, i, f, old, new)
+                self.split(s, st, i, f, old, new)
             }
         };
         let Some(build) = self.d.annotation.as_ref() else { return line };
@@ -450,7 +467,7 @@ impl<S: 'static> View<S> {
         out
     }
 
-    fn unified(&self, st: &DiffState, i: usize, f: usize, c: Cell<'_>) -> El {
+    fn unified(&self, s: &S, st: &DiffState, i: usize, f: usize, c: Cell<'_>) -> El {
         let l = &self.look;
         let selected = st.row_selected(i, None);
         let tints = l.tints(c.kind);
@@ -489,10 +506,10 @@ impl<S: 'static> View<S> {
             .role("listitem")
             .label(c.label())
             .child(gutter)
-            .child(self.code(st, f, &c, copy, hover_side, &st.keys[i]).key("code"))
+            .child(self.code(s, st, f, &c, copy, hover_side, &st.keys[i]).key("code"))
     }
 
-    fn split<'a>(&self, st: &'a DiffState, i: usize, f: usize, old: Option<Cell<'a>>, new: Option<Cell<'a>>) -> El {
+    fn split<'a>(&self, s: &S, st: &'a DiffState, i: usize, f: usize, old: Option<Cell<'a>>, new: Option<Cell<'a>>) -> El {
         let digits = st.digits(f);
         let single = st.single_column(f);
         let half = |side: Side, c: Option<Cell<'a>>| -> El {
@@ -519,7 +536,7 @@ impl<S: 'static> View<S> {
                 .label(cell.label())
                 .child(self.bar(kind))
                 .child(self.number(st, i, f, n, side, kind, selected, digits).key("n"))
-                .child(self.code(st, f, &cell, copy, side, &st.keys[i]).key("code"));
+                .child(self.code(s, st, f, &cell, copy, side, &st.keys[i]).key("code"));
             if let (Some(n), true) = (n, self.d.on_comment.is_some()) {
                 h = h.child(self.plus(f, LineRef::new(side, n)).absolute(BAR + l.number_w(digits) - 10.0, 2.0));
             }
@@ -621,7 +638,8 @@ impl<S: 'static> View<S> {
             })
     }
 
-    fn code(&self, st: &DiffState, f: usize, c: &Cell<'_>, copy: bool, side: Side, row_key: &str) -> El {
+    #[allow(clippy::too_many_arguments)]
+    fn code(&self, s: &S, st: &DiffState, f: usize, c: &Cell<'_>, copy: bool, side: Side, row_key: &str) -> El {
         let l = &self.look;
         let (src, n) = c.source();
         let syntax: Vec<(Range<usize>, Color)> = st
@@ -630,9 +648,13 @@ impl<S: 'static> View<S> {
             .map(|(r, p)| (r, l.syntax.paint(p)))
             .collect();
         let word = l.tints(c.kind).map(|t| t.word);
-        let spans = layer(c.text.len(), &syntax, word.map_or(&[][..], |_| c.changes), word);
-        let (shown, spans, pads) = tabbed(c.text, spans, st.wraps());
-        let mut t = rich(shown, spans).font(l.font).color(l.text).key("text");
+        let mut spans = layer(c.text.len(), &syntax, word.map_or(&[][..], |_| c.changes), word);
+        // The matches go through the same shift as the colours.
+        let (colored, marks) = (spans.len(), self.marks(s, f, c));
+        spans.extend(marks.iter().map(|(r, _)| Span::new(r.start, r.end)));
+        let (shown, mut spans, pads) = tabbed(c.text, spans, st.wraps());
+        let marks = spans.split_off(colored).into_iter().zip(marks).map(|(at, (_, current))| (at.start as usize..at.end as usize, current));
+        let mut t = crate::find::marked(rich(shown, spans).font(l.font).color(l.text).key("text"), l.find, marks, 0..usize::MAX);
         t = if st.wraps() { t.w_full() } else { t.single_line() };
         if copy {
             t = t.selectable(true).selection_color(l.selection);

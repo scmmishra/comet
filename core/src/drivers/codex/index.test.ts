@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import type { ModelOption } from "@comet/protocol"
 import type { DriverReading } from "../../engine/driver"
 import { until } from "../../test-support"
 import { CodexMissing } from "./runtime"
@@ -12,7 +13,7 @@ function agent(launch?: Launch, options: CodexOptions = {}) {
   const codex = fakeAppServer()
   codex.answer("config/read", { config: {}, layers: null })
   const readings: DriverReading[] = []
-  const made = codexAgent({ coreVersion: "0.0.0", presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => `${t} ${s}`.trim() }, publish: (reading) => void readings.push(reading), compactIdle: () => false }, launch ?? codex.launch, { checkForUpdate: UNANSWERED, ...options })
+  const made = codexAgent({ coreVersion: "0.0.0", presenter: { serverName: "comet", visual: () => undefined, opened: () => undefined, summary: () => undefined, label: (t, s) => `${t} ${s}`.trim() }, publish: (reading) => void readings.push(reading), compactIdle: () => false }, launch ?? codex.launch, { checkForUpdate: UNANSWERED, ...options })
   return { codex, readings, agent: made }
 }
 
@@ -54,6 +55,24 @@ test("describes Default by the model the user's Codex config runs", async () => 
   await codexComet.inspect()
   expect(codex.sent("config/read")).toEqual([{ includeLayers: false }])
   expect(readings.at(-1)!.models![0]).toMatchObject({ value: "default", label: "Default", runs: "GPT-6-Luna", description: "GPT-6-Luna model" })
+})
+
+test("lists the models as a folder's own Codex config runs them, and none before Codex is ready or without its answer", async () => {
+  const { codex, readings, agent: codexComet } = agent()
+  expect(await codexComet.models!("/code/fast")).toBeNull()
+  codex.answer("account/read", { account: { type: "apiKey" }, requiresOpenaiAuth: true })
+  codex.answer("model/list", { data: [], nextCursor: null })
+  codex.answer("config/read", ({ cwd }: { cwd?: string }) => ({ config: cwd === "/code/fast" ? { service_tier: "fast", model_reasoning_effort: "high" } : {}, layers: null }))
+  await codexComet.inspect()
+  expect(await codexComet.models!("/code/fast")).toBeNull()
+  codex.answer("model/list", { data: MODELS, nextCursor: null })
+  await codexComet.inspect()
+  const shown = (models: readonly ModelOption[] | null | undefined) => models?.map((m) => [m.value, m.defaultFast, m.defaultEffort])
+  expect(shown(await codexComet.models!("/code/fast"))).toEqual([["default", true, "high"], ["gpt-6.1-sol", true, "low"], ["gpt-6-luna", undefined, "high"]])
+  expect(shown(await codexComet.models!("/code/plain"))).toEqual(shown(readings.at(-1)!.models))
+  expect(codex.sent("config/read").at(-1)).toEqual({ includeLayers: false, cwd: "/code/plain" })
+  codex.answer("config/read", () => { throw new Error("No such folder") })
+  expect(await codexComet.models!("/code/gone")).toBeNull()
 })
 
 test("reads the models once more after Codex has refreshed its catalog", async () => {

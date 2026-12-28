@@ -15,7 +15,6 @@ if (process.argv.includes("usage")) {
 }
 
 interface PersistedAgyState {
-  nextSession: number
   nextCall: number
 }
 
@@ -25,6 +24,7 @@ interface AgySessionRecord {
   mcp?: McpTarget
   mode: string
   cancelPrompt?: () => void
+  server?: string
 }
 
 const OPTIONS = [
@@ -59,7 +59,7 @@ const MODES = [
 ]
 
 const statePath = () => join(process.env.COMET_HOME || "/tmp", "fake-agy-state.json")
-let state = loadJsonState<PersistedAgyState>(statePath(), () => ({ nextSession: 0, nextCall: 0 }))
+let state = loadJsonState<PersistedAgyState>(statePath(), () => ({ nextCall: 0 }))
 const save = () => saveJsonState(statePath(), state)
 const sessions = new Map<string, AgySessionRecord>()
 
@@ -192,6 +192,10 @@ async function runPrompt(id: number | string, session: AgySessionRecord, rawText
   }
 
   if (directive.kind === "subagent") runSubagent(session)
+  // A dev server that outlives its turn, and ends with the next prompt.
+  if (session.server) notifyUpdate(session.id, { sessionUpdate: "tool_call_update", toolCallId: session.server, status: "completed" })
+  session.server = directive.kind === "serve" ? "server" : undefined
+  if (session.server) notifyUpdate(session.id, { sessionUpdate: "tool_call", toolCallId: session.server, title: "vite", kind: "execute", status: "in_progress", rawInput: { CommandLine: "vite", IsDaemon: true } })
   notifyUpdate(session.id, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "**Planning**" } })
   const prefix = parsed.hasContext ? "Context " : parsed.hasHandoff ? "Handoff " : ""
   const reply = `${prefix}Agy: ${parsed.userText}`
@@ -217,8 +221,7 @@ async function handleRequest(id: number | string, method: string, params: Record
     case "authenticate":
       return sendResult(id, {})
     case "session/new": {
-      const sessionId = `00000000-0000-4000-8000-${String(++state.nextSession).padStart(12, "0")}`
-      save()
+      const sessionId = crypto.randomUUID()
       const record: AgySessionRecord = {
         id: sessionId,
         cwd: String(params.cwd ?? process.cwd()),

@@ -1,5 +1,5 @@
 
-use crate::protocol::{CommandInfo, CommandSource, McpServer, PluginContributions, ProjectData, Skill, Space, ThreadSummary, Worktree};
+use crate::protocol::{CommandInfo, CommandSource, McpServer, ModelOption, PluginContributions, ProjectData, Skill, Space, ThreadSummary, Worktree};
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -12,6 +12,7 @@ pub struct Project {
     pub command_sources: Option<Vec<CommandSource>>,
     pub plugins: Option<PluginContributions>,
     pub icons: Option<Vec<String>>,
+    pub models: HashMap<String, Option<Vec<ModelOption>>>,
     pub mcp: Option<Option<Vec<McpServer>>>,
 }
 
@@ -56,6 +57,7 @@ impl Projects {
             ProjectData::Commands(commands) => project.commands = Some(commands),
             ProjectData::CommandSources(sources) => project.command_sources = Some(sources),
             ProjectData::Plugins(plugins) => project.plugins = Some(plugins),
+            ProjectData::Models(models) => project.models = models,
             ProjectData::Other => {}
         }
     }

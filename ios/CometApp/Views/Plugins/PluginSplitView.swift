@@ -20,7 +20,6 @@ struct PluginSplitView: View {
     let onSelectPanel: (String) -> Void
     let onClosePanel: (String) -> Void
     let onOpenSheet: (ActiveSheet) -> Void
-    let onReview: (ReviewScope) -> Void
 
     @State private var maximized = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -43,8 +42,9 @@ struct PluginSplitView: View {
     private var agentPane: some View {
         ThreadView(
             store: store, tabId: tabId, covered: covered, focusComposer: focusComposer, viewing: viewing, scrolledTo: scrolledTo,
-            jumpToEnd: jumpToEnd, leading: leading, spaceShown: nil, showsHeader: true, onOpenSheet: onOpenSheet, onReview: onReview
+            jumpToEnd: jumpToEnd, leading: leading, spaceShown: nil, showsHeader: true, onOpenSheet: onOpenSheet
         )
+        .linksOpenTargets()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 

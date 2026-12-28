@@ -235,12 +235,14 @@ fn background_card(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
     }
     let rows = thread.background.iter().map(|task| {
         let (tab, id) = (tab.to_owned(), task.id.clone());
-        let stop = IconButton::new(&ic::STOP)
-            .variant(IconButtonVariant::GhostMuted)
-            .label("Stop command")
-            .help("Stop")
-            .on_press(move |s: &mut Comet| s.tell(ClientMessage::TasksStop { tab_id: tab.clone(), ids: vec![id.clone()] }))
-            .build(k);
+        let stop = (task.can_stop != Some(false)).then(|| {
+            IconButton::new(&ic::STOP)
+                .variant(IconButtonVariant::GhostMuted)
+                .label("Stop command")
+                .help("Stop")
+                .on_press(move |s: &mut Comet| s.tell(ClientMessage::TasksStop { tab_id: tab.clone(), ids: vec![id.clone()] }))
+                .build(k)
+        });
         crate::keyboard::returning(row())
             .key(format!("background-{}", task.id))
             .w_full()
@@ -253,7 +255,7 @@ fn background_card(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
             .child(icon(&ic::OUTLINE_CONSOLE, icons::SIZE).color(k.c.text_muted))
             .child(text(task.label.clone()).font(crate::theme::text(13.0)).color(k.c.text_base).truncate().grow(1.0).min_w(0.0))
             .child(text(format::duration((s.now_ms - task.started_at).max(0.0))).font(crate::theme::text(12.0)).color(k.c.text_faint))
-            .child(stop)
+            .children(stop)
     });
     let waiting = (!thread.busy && s.tab_can(tab, "background-wake")).then(|| text(format!("{} picks up again when one finishes.", s.agent_name(s.tab_agent(tab)))).font(crate::theme::text(12.0)).color(k.c.text_faint).wrap().px(8.0).pt(4.0).pb(4.0));
     Some(
@@ -283,6 +285,23 @@ mod tests {
         assert!(background_card(&s, "t", k).is_some());
         s.receive(crate::core::Event::Message(tasks(serde_json::json!([])))).unwrap();
         assert!(background_card(&s, "t", k).is_none());
+    }
+
+    #[test]
+    fn the_background_card_offers_stop_only_for_a_command_that_can_be_stopped() {
+        let mut s = Comet::default();
+        s.status = crate::shell::CoreState::Ready;
+        let tab = serde_json::json!({ "type": "tabs", "active": "t", "tabs": [{ "id": "t", "title": "New", "project": "/code/web", "terminals": [], "agent": "antigravity", "model": "default", "permissionMode": "auto" }] });
+        let tasks = serde_json::json!([{ "id": "b1", "label": "npm run dev", "startedAt": 0.0 }, { "id": "b2", "label": "vite", "startedAt": 0.0, "canStop": false }]);
+        let mut rt = rune::Runtime::new(s, crate::shell::view, (1600.0, 820.0), rune::Env { system_dark: true, scale: 2.0 });
+        for msg in [tab, serde_json::json!({ "type": "session.event", "tabId": "t", "event": { "kind": "background", "tasks": tasks } })] {
+            let parsed: crate::protocol::CoreMessage = serde_json::from_value(msg).unwrap();
+            rt.update(move |s, tx| s.receive_in(crate::core::Event::Message(parsed), tx));
+        }
+        rt.frame(1.0);
+        let elements = rt.elements();
+        assert!(["npm run dev", "vite"].iter().all(|label| elements.iter().any(|e| e.text.as_deref() == Some(*label))));
+        assert_eq!(elements.iter().filter(|e| e.label.as_deref() == Some("Stop command")).count(), 1);
     }
 
     #[test]

@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test"
-import { DEFAULT_MODEL, PERMISSION_MODES } from "@comet/protocol"
+import { DEFAULT_MODEL, type PermissionMode } from "@comet/protocol"
 import { ModelCatalog, modelName, modelOptions, turnModel } from "./models"
 import type { CodexConfig, CodexModel } from "./protocol"
 import { AppServer } from "./server"
 import { fakeAppServer, MODELS } from "./test-app-server"
+
+const MODES: PermissionMode[] = ["default", "acceptEdits", "auto", "bypassPermissions"]
 
 test("reads Codex's models page by page, once, and again after a failed read", async () => {
   const codex = fakeAppServer()
@@ -25,17 +27,25 @@ test("reads Codex's models page by page, once, and again after a failed read", a
 
 test("lists Codex's default first, then every model Codex shows", () => {
   expect(modelOptions(MODELS)).toEqual([
-    { value: DEFAULT_MODEL, label: "Default", runs: "GPT-6.1-Sol", description: "GPT-6.1-Sol model", efforts: ["low", "high"], defaultEffort: "low", fast: true, permissionModes: PERMISSION_MODES },
-    { value: "gpt-6.1-sol", label: "GPT-6.1-Sol", description: "GPT-6.1-Sol model", efforts: ["low", "high"], defaultEffort: "low", fast: true, permissionModes: PERMISSION_MODES },
-    { value: "gpt-6-luna", label: "GPT-6-Luna", description: "GPT-6-Luna model", efforts: ["low", "high"], defaultEffort: "high", fast: false, permissionModes: PERMISSION_MODES },
+    { value: DEFAULT_MODEL, label: "Default", runs: "GPT-6.1-Sol", description: "GPT-6.1-Sol model", efforts: ["low", "high"], defaultEffort: "low", fast: true, permissionModes: MODES },
+    { value: "gpt-6.1-sol", label: "GPT-6.1-Sol", description: "GPT-6.1-Sol model", efforts: ["low", "high"], defaultEffort: "low", fast: true, permissionModes: MODES },
+    { value: "gpt-6-luna", label: "GPT-6-Luna", description: "GPT-6-Luna model", efforts: ["low", "high"], defaultEffort: "high", fast: false, permissionModes: MODES },
   ])
   const [, luna] = MODELS
   expect(modelOptions([{ ...luna!, serviceTiers: [{ id: "flex" }] }])).toEqual([expect.objectContaining({ value: "gpt-6-luna", fast: false })])
 })
 
 test("describes Default by the model in Codex's config, which it runs", () => {
-  expect(modelOptions(MODELS, { model: "gpt-6-luna" })[0]).toEqual({ value: DEFAULT_MODEL, label: "Default", runs: "GPT-6-Luna", description: "GPT-6-Luna model", efforts: ["low", "high"], defaultEffort: "high", fast: false, permissionModes: PERMISSION_MODES })
+  expect(modelOptions(MODELS, { model: "gpt-6-luna" })[0]).toEqual({ value: DEFAULT_MODEL, label: "Default", runs: "GPT-6-Luna", description: "GPT-6-Luna model", efforts: ["low", "high"], defaultEffort: "high", fast: false, permissionModes: MODES })
   expect(modelOptions(MODELS, { model: "gpt-7" })[0]).toMatchObject({ value: DEFAULT_MODEL, label: "Default", runs: "gpt-7", description: "The model set in Codex's config" })
+})
+
+test("shows the effort in Codex's config on Default when its model takes it, as a turn on Default runs", () => {
+  const efforts = (config: CodexConfig) => modelOptions(MODELS, config).map((o) => o.defaultEffort)
+  expect(efforts({ model_reasoning_effort: "high" })).toEqual(["high", "low", "high"])
+  expect(efforts({ model: "gpt-6-luna", model_reasoning_effort: "low" })).toEqual(["low", "low", "high"])
+  expect(efforts({ model: "gpt-7", model_reasoning_effort: "high" })).toEqual(["high", "low", "high"])
+  expect(efforts({ model_reasoning_effort: "xhigh" })).toEqual(["low", "low", "high"])
 })
 
 test("says which models run Fast when a tab picks no speed", () => {

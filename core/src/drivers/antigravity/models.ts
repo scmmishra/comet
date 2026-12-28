@@ -37,6 +37,8 @@ export class ModelCache {
   }
   learnModes = (modes: readonly string[]): ModelOption[] => this.write({ ...this.read(), modes })
   modes = (): readonly string[] | undefined => this.read().modes
+  /** Whether every model it lists has told its efforts. One that has none has an empty list. */
+  get complete() { const { models, efforts } = this.read(); return models.length > 0 && models.every(({ value }) => efforts[value]) }
   options = (): ModelOption[] => modelOptions(this.read())
   // agy's transcript puts the effort at the end of a model's id, as in `gemini-4-neon-high`.
   name = (id: string): string => {

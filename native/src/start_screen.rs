@@ -126,6 +126,7 @@ impl Comet {
         for part in crate::projects::START_PARTS {
             self.tell(ClientMessage::ProjectGet { project: wanted.1.clone(), part: part.into() });
         }
+        self.ask_models(wanted.1.clone());
         self.start.read_for = Some(wanted);
     }
 }

@@ -1,7 +1,7 @@
 use crate::agents::{self, mark, state_label};
 use crate::icons;
 use crate::models::{self, effort_label, option_label, permission, permission_for, permission_modes, runs_fast};
-use crate::protocol::{AgentInfo, AgentState, ModelOption, TabInfo};
+use crate::protocol::{AgentInfo, AgentState, ClientMessage, ModelOption, PROJECT_MODELS, TabInfo};
 use crate::shell::Comet;
 use crate::theme;
 use crate::workspace::Place;
@@ -27,8 +27,24 @@ pub struct Picker {
 }
 
 impl Comet {
+    // The models as the project's own config runs them, else the agent's own list.
+    fn models_in(&self, project: &str, agent: &str) -> &[ModelOption] {
+        let own = self.projects.get(project).and_then(|p| p.models.get(agent)?.as_deref());
+        own.or_else(|| Some(&self.account.agent(agent)?.models)).unwrap_or_default()
+    }
+
+    pub fn model_in(&self, project: &str, agent: &str, value: &str) -> Option<&ModelOption> {
+        self.models_in(project, agent).iter().find(|m| m.value == value)
+    }
+
+    pub fn ask_models(&mut self, project: String) {
+        if self.core_has(PROJECT_MODELS) {
+            self.tell(ClientMessage::ProjectGet { project, part: "models".into() });
+        }
+    }
+
     fn model_option(&self, tab: &TabInfo) -> Option<&ModelOption> {
-        self.account.model(&tab.agent, &tab.model)
+        self.model_in(&tab.project, &tab.agent, &tab.model)
     }
 
     fn viewed_agent<'a>(&'a self, tab: &'a TabInfo) -> &'a str {
@@ -36,12 +52,12 @@ impl Comet {
     }
 
     fn pick_model(&mut self, tab: &str, agent: &str, value: &str) {
-        let Some(option) = self.account.model(agent, value).cloned() else { return };
+        let Some(info) = self.workspace.tab(tab).cloned() else { return };
+        let Some(option) = self.model_in(&info.project, agent, value).cloned() else { return };
         let moving = self.tab_agent(tab) != agent;
         if moving && self.can_stop(tab) {
             return;
         }
-        let Some(info) = self.workspace.tab(tab).cloned() else { return };
         let mut info = if moving { self.on_agent(info, agent) } else { info };
         info.effort = models::effort_for(&option, info.effort.as_deref());
         info.fast = info.fast.filter(|_| option.fast);
@@ -60,7 +76,7 @@ impl Comet {
         }
         let Some(tab) = self.workspace.active_tab().cloned() else { return false };
         let agent = self.viewed_agent(&tab).to_owned();
-        let Some(value) = self.account.agent(&agent).and_then(|a| a.models.iter().filter(|o| !o.older).nth(index)).map(|o| o.value.clone()) else { return false };
+        let Some(value) = self.models_in(&tab.project, &agent).iter().filter(|o| !o.older).nth(index).map(|o| o.value.clone()) else { return false };
         self.pick_model(&tab.id, &agent, &value);
         true
     }
@@ -80,7 +96,12 @@ impl Comet {
 
     pub fn toggle_picker(&mut self) {
         let opening = !self.picker.open;
-        let older = self.workspace.active_tab().and_then(|t| self.model_option(t)).is_some_and(|o| o.older);
+        let tab = self.workspace.active_tab();
+        let older = tab.and_then(|t| self.model_option(t)).is_some_and(|o| o.older);
+        // The user may have changed the project's config since the last read.
+        if let Some(project) = tab.filter(|_| opening).map(|t| t.project.clone()) {
+            self.ask_models(project);
+        }
         self.picker = Picker { open: opening, viewing: None, show_older: opening && older, modes_open: false };
     }
 }
@@ -228,8 +249,9 @@ fn model_column(s: &Comet, tab: &TabInfo, viewed: &str, k: &Kit) -> El {
 
 fn model_list(s: &Comet, tab: &TabInfo, agent: &AgentInfo, k: &Kit) -> El {
     let locked = agent.id != tab.agent && s.can_stop(&tab.id);
-    let recent: Vec<&ModelOption> = agent.models.iter().filter(|o| !o.older).collect();
-    let shown: Vec<&ModelOption> = if s.picker.show_older { agent.models.iter().collect() } else { recent.clone() };
+    let models = s.models_in(&tab.project, &agent.id);
+    let recent: Vec<&ModelOption> = models.iter().filter(|o| !o.older).collect();
+    let shown: Vec<&ModelOption> = if s.picker.show_older { models.iter().collect() } else { recent.clone() };
     let check = || icon(&ic::CHECK, 15.0).color(k.c.text_base);
     let rows = shown.iter().map(|option| {
         let picked = agent.id == tab.agent && option.value == tab.model;
@@ -252,10 +274,10 @@ fn model_list(s: &Comet, tab: &TabInfo, agent: &AgentInfo, k: &Kit) -> El {
             .children(shortcut.map(|n| Keybind::new(&["⌘", n.as_str()]).variant(KeybindVariant::Ghost).build(k)));
         if locked { line } else { line.hover(k.c.hover).on_press(move |s: &mut Comet| s.pick_model(&id, &on, &value)) }
     });
-    let older = (!s.picker.show_older && agent.models.len() > recent.len()).then(|| {
+    let older = (!s.picker.show_older && models.len() > recent.len()).then(|| {
         row().key("show-older").h(ROW_HEIGHT).items_center().px(10.0).radius(7.0).hover(k.c.hover).role("button").on_press(|s: &mut Comet| s.picker.show_older = true).child(text("Show older models").font(crate::theme::text(13.0)).color(k.c.text_faint))
     });
-    let loading = agent.models.is_empty().then(|| row().px(10.0).py(8.0).child(text("Loading models…").font(crate::theme::text(13.0)).color(k.c.text_faint)));
+    let loading = models.is_empty().then(|| row().px(10.0).py(8.0).child(text("Loading models…").font(crate::theme::text(13.0)).color(k.c.text_faint)));
     let list = col().w_full().gap(1.0).padding(6.0).children(loading).children(rows).children(older);
     col()
         .w_full()
@@ -477,6 +499,41 @@ mod tests {
             rt.state.pick_model_by_number(1);
             assert_eq!(rt.state.workspace.active_tab().unwrap().agent, if locked { "claude" } else { "codex" }, "agent: {agent:?}, {status}");
         }
+    }
+
+    #[test]
+    fn a_projects_own_models_show_there_and_the_agents_everywhere_else() {
+        use crate::keyboard::tests::{click, get, message, sent, window};
+        let model = |fast: bool, effort: &str| serde_json::json!({ "value": "default", "label": "Default", "description": "", "efforts": ["low", "high"], "defaultEffort": effort, "fast": true, "defaultFast": fast, "permissionModes": ["default"] });
+        let speed = |rt: &rune::Runtime<Comet>| rt.elements().into_iter().find(|e| e.role == "radio" && e.item_selected).and_then(|e| e.label.clone());
+        let asked = |rt: &rune::Runtime<Comet>, project: &str| sent(rt, "project.get").iter().filter(|m| m["part"] == "models" && m["project"] == project).count();
+        let mut rt = window();
+        get(&mut rt, message(serde_json::json!({ "type": "agents", "agents": [{ "id": "claude", "name": "Claude Code", "state": "ready", "features": [], "models": [model(false, "low")] }] })));
+        rt.update(|s, _| s.edit(|w| w.show_tab("u")));
+        assert_eq!(asked(&rt, "/code/y"), 1, "with the start parts");
+        get(&mut rt, message(serde_json::json!({ "type": "project", "project": "/code/y", "part": "models", "value": { "claude": [model(true, "high")] } })));
+        click(&mut rt, "model-picker");
+        assert_eq!(asked(&rt, "/code/y"), 1, "again as the picker opens, since the config may have changed");
+        assert_eq!(speed(&rt).as_deref(), Some("Fast"));
+        assert!(rt.find("effort-high").is_some());
+        assert_eq!(rt.state.model_option(rt.state.workspace.active_tab().unwrap()).unwrap().default_effort.as_deref(), Some("high"));
+        get(&mut rt, message(serde_json::json!({ "type": "project", "project": "/code/y", "part": "models", "value": { "claude": null } })));
+        assert_eq!(speed(&rt).as_deref(), Some("Standard"), "the agent's own list stands while the project's cannot be read");
+        get(&mut rt, message(serde_json::json!({ "type": "project", "project": "/code/y", "part": "models", "value": { "claude": [model(true, "high")] } })));
+        click(&mut rt, "model-picker");
+        rt.update(|s, _| s.edit(|w| w.show_tab("t")));
+        click(&mut rt, "model-picker");
+        assert_eq!(speed(&rt).as_deref(), Some("Standard"), "another project keeps its own");
+    }
+
+    #[test]
+    fn a_core_that_lists_no_projects_models_is_not_asked_for_them() {
+        use crate::keyboard::tests::{click, get, window};
+        let mut rt = window();
+        get(&mut rt, crate::core::Event::Ready(crate::protocol::CoreInfo { features: vec![], ..crate::shell::local_core() }));
+        let _ = rt.state.sent();
+        click(&mut rt, "model-picker");
+        assert!(rt.state.sent().iter().all(|m| m["part"] != "models"));
     }
 
     #[test]

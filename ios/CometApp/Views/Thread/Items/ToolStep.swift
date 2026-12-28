@@ -23,7 +23,7 @@ struct ToolStep: View {
     let label: String
 
     var body: some View {
-        let diff = edits.isEmpty ? LineDiff(edits: []) : lineDiffs.diff(id: id, edits: edits)
+        let diff = edits.isEmpty ? LineDiff(edits: []) : lineDiffs.diff(id: id, edits: edits, path: file ?? summary)
         let failed = result.map { $0.isError && $0.stopped != true } ?? false
         let showsOutput = kind == "command" || !(result?.output.isEmpty ?? true)
         StepLine(

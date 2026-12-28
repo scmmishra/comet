@@ -153,6 +153,8 @@ struct PluginStoreTests {
         DrawnView(id: id, title: id, plugin: "p", root: root)
     }
 
+    private func layout(_ json: String) throws -> TabLayout { try JSONDecoder().decode(TabLayout.self, from: Data(json.utf8)) }
+
     private func changes(_ read: @escaping () -> Void, after write: () -> Void) -> Bool {
         let changed = Mutex(false)
         withObservationTracking(read) { changed.withLock { $0 = true } }
@@ -211,6 +213,36 @@ struct PluginStoreTests {
         #expect(store.activePanel["t1"] == "c")
         store.setLayout(tabId: "t1", layout: TabLayout())
         #expect(store.activePanel["t1"] == nil)
+    }
+
+    @Test func `a tab whose sidebar is late is a workspace from the start, and stays on its panel`() throws {
+        let store = PluginStore()
+        let late = try layout(#"{"panels": [], "cards": [], "lateSidebar": "side", "latePanels": ["b"]}"#)
+        store.setLayout(tabId: "t1", layout: late)
+        #expect(store.isWorkspace("t1"))
+        store.setLayout(tabId: "t1", layout: TabLayout(sidebar: view("side"), panels: [view("a"), view("b")]))
+        store.showPanel(tabId: "t1", id: "b")
+        for layout in [late, late] {
+            store.setLayout(tabId: "t1", layout: layout)
+            #expect(store.isWorkspace("t1"))
+            #expect(store.activePanel["t1"] == "b")
+        }
+        store.setLayout(tabId: "t1", layout: TabLayout(panels: [view("a")]))
+        #expect(!store.isWorkspace("t1"))
+        #expect(store.activePanel["t1"] == "a")
+    }
+
+    @Test func `a tab opens as a workspace with a sidebar or a panel, drawn or late, and is listed as one only with a sidebar`() throws {
+        let store = PluginStore()
+        for (json, listed, opened) in [
+            (#"{"panels": [], "cards": [], "lateSidebar": "side"}"#, true, true),
+            (#"{"panels": [], "cards": [], "latePanels": ["a"]}"#, false, true),
+            (#"{"panels": [{"id": "a", "title": "A", "plugin": "p", "root": 1}], "cards": []}"#, false, true),
+            (#"{"panels": [], "cards": [{"id": "c", "title": "C", "plugin": "p", "root": 1}]}"#, false, false),
+        ] {
+            store.setLayout(tabId: "t1", layout: try layout(json))
+            #expect([store.isWorkspace("t1"), store.showsWorkspace("t1")] == [listed, opened], "\(json)")
+        }
     }
 
     @Test func `text content joins a node's text in order`() {

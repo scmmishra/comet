@@ -22,7 +22,8 @@ pub fn effort_label(effort: &str) -> String {
     known.to_owned()
 }
 
-pub const PERMISSION: [(&str, &str, &str, &Icon); 4] = [
+pub const PERMISSION: [(&str, &str, &str, &Icon); 5] = [
+    ("plan", "Plan", "Plans first, and asks before it runs commands or changes files.", &ic::CHECKLIST),
     ("default", "Supervised", "Asks before commands and file changes.", &ic::LOCK),
     ("acceptEdits", "Auto-accept edits", "Makes edits, and asks before anything else.", &ic::EDIT),
     ("auto", "Auto", "Approves routine actions, asks about the rest.", &icons::SPARKLE),
@@ -30,7 +31,8 @@ pub const PERMISSION: [(&str, &str, &str, &Icon); 4] = [
 ];
 
 pub fn permission(mode: &str) -> (&'static str, &'static str, &'static Icon) {
-    let (_, label, description, icon) = PERMISSION.iter().find(|p| p.0 == mode).copied().unwrap_or(PERMISSION[0]);
+    let named = |mode: &str| PERMISSION.iter().find(|p| p.0 == mode);
+    let (_, label, description, icon) = named(mode).or_else(|| named("default")).expect("Supervised is in the list");
     (label, description, icon)
 }
 
@@ -43,7 +45,7 @@ pub fn runs_fast(option: Option<&ModelOption>, picked: Option<bool>) -> bool {
 }
 
 pub fn permission_modes(option: Option<&ModelOption>) -> impl Iterator<Item = &'static str> + '_ {
-    PERMISSION.iter().map(|p| p.0).filter(move |mode| option.map_or(*mode != "auto", |o| o.permission_modes.iter().any(|m| m == mode)))
+    PERMISSION.iter().map(|p| p.0).filter(move |mode| option.map_or(!matches!(*mode, "plan" | "auto"), |o| o.permission_modes.iter().any(|m| m == mode)))
 }
 
 pub fn permission_for(option: Option<&ModelOption>, mode: &str) -> String {
@@ -71,6 +73,16 @@ mod tests {
         assert_eq!(permission_for(None, "auto"), "default");
         assert_eq!(permission_for(None, "acceptEdits"), "acceptEdits");
         assert_eq!(permission_modes(Some(&some)).collect::<Vec<_>>(), ["default", "acceptEdits", "bypassPermissions"]);
+    }
+
+    #[test]
+    fn plan_mode_shows_where_a_model_takes_it_and_an_unknown_mode_reads_as_supervised() {
+        let claude = model("m", &["plan", "default", "someday"]);
+        assert_eq!(permission_modes(Some(&claude)).collect::<Vec<_>>(), ["plan", "default"]);
+        assert_eq!(permission_for(Some(&claude), "plan"), "plan");
+        assert_eq!(permission_for(Some(&model("m", &["default"])), "plan"), "default");
+        assert_eq!(permission_for(None, "plan"), "default", "only a model that lists it");
+        assert_eq!((permission("plan").0, permission("someday").0), ("Plan", "Supervised"));
     }
 
     #[test]

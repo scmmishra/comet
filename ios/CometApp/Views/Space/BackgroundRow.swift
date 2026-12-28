@@ -26,19 +26,21 @@ struct BackgroundRow: View {
             }
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button(action: onStop) {
-                Image(systemName: "stop.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(CometTheme.fg)
-                    .frame(width: 32, height: 32)
-                    .background(CometTheme.fill2, in: Circle())
-                    .contentShape(Circle())
+            if command.canStop {
+                Button(action: onStop) {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(CometTheme.fg)
+                        .frame(width: 32, height: 32)
+                        .background(CometTheme.fill2, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .opacity(canSend ? 1 : 0.45)
+                .hoverEffect(.highlight)
+                .accessibilityLabel("Stop \(command.label)")
             }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            .opacity(canSend ? 1 : 0.45)
-            .hoverEffect(.highlight)
-            .accessibilityLabel("Stop \(command.label)")
         }
         .padding(.leading, 16)
         .padding(.trailing, 12)

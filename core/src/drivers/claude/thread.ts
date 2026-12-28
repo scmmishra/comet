@@ -51,8 +51,9 @@ export function toolItem(dir: string, id: string, name: string, input: Record<st
     : name === "MultiEdit" && Array.isArray(input.edits) ? input.edits.map((e: Record<string, unknown>) => ({ before: String(e.old_string ?? ""), after: String(e.new_string ?? "") })) : undefined
   const field = SUMMARY_FIELDS.find((k) => typeof input[k] === "string"), comet = cometTool(name, presenter.serverName)
   const summary = (comet && presenter.summary(comet, input)) ?? proposedPlan(name, input) ?? (field ? relativeTo(dir, String(input[field])) : cutSummary(JSON.stringify(input)))
+  const opened = comet && presenter.opened(comet, input)
   const filePath = name === "NotebookEdit" ? (input.notebook_path ?? input.file_path) : input.file_path
-  return toolStep({ type: "tool", id, name, summary, ...(edits ? { file: relativeTo(dir, String(filePath ?? "")), edits } : {}) }, presenter)
+  return toolStep({ type: "tool", id, name, summary, ...(edits ? { file: relativeTo(dir, String(filePath ?? "")), edits } : {}), ...(opened ? { opened } : {}) }, presenter)
 }
 
 function updatePlan(tasks: Map<string, PlanItem>, name: string, input: Record<string, unknown>, text: string, structured: unknown): Map<string, PlanItem> | readonly PlanItem[] | undefined {

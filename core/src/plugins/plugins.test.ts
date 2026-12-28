@@ -1,11 +1,18 @@
 import { expect, test } from "bun:test"
-import { panelInstanceId, type CoreMessage } from "@comet/protocol"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { panelInstanceId, type CoreMessage, type PluginContributions } from "@comet/protocol"
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, until, useTempHome } from "../test-support"
 import { harness, installPlugin, turnOn } from "./test-plugins"
 
 useTempHome()
+
+/** The last answer of a call that tells more than once. */
+async function last<T>(call: (tell: (value: T) => void) => Promise<void>) {
+  let value: T | undefined
+  await call((told) => (value = told))
+  return value
+}
 
 const COUNTER = `
 import { definePlugin, Button, Stack, Text } from "@comet/plugin"
@@ -49,13 +56,13 @@ test("offers only the plugins on in a project, and lets the palette start what n
   installPlugin("inbox", INBOX)
   const here = tempFolder("here")
   turnOn({ everywhere: ["counter"], projects: { [here]: ["inbox"] } })
-  const { plugins } = harness()
+  const { plugins, offers } = harness()
 
-  const there = await plugins.offers(tempFolder("there"))
+  const there = await offers(tempFolder("there"))
   expect(there.panels.map((panel) => panel.id)).toEqual(["counter.main"])
   expect(there.sidebars).toEqual([])
 
-  const offered = await plugins.offers(here)
+  const offered = await offers(here)
   expect(offered.panels.map((panel) => panel.id)).toEqual(["counter.main", "inbox.item"])
   expect(offered.sidebars).toEqual([{ id: "inbox.list", title: "Inbox" }])
   expect(offered.cards).toEqual([{ id: "inbox.count", title: "Count" }])
@@ -64,7 +71,7 @@ test("offers only the plugins on in a project, and lets the palette start what n
   await expect(plugins.find(tempFolder("there"), "panels", "inbox.item")).rejects.toThrow("No plugin on in this project offers inbox.item.")
   await expect(plugins.event("nobody", 1, [])).rejects.toThrow("The plugin nobody is not running.")
 
-  expect(await plugins.contributions(here)).toEqual({
+  expect(await last((tell) => plugins.contributions(here, tell))).toEqual({
     panels: [{ id: "counter.main", title: "Counter" }],
     setups: [{ id: "inbox.triage", title: "Triage" }],
     commands: [{ id: "inbox.refresh", title: "Refresh", input: "Query" }],
@@ -187,9 +194,9 @@ test("sends a prop again when a store changes it in place", async () => {
 
 test("a plugin that is on but not installed is left out, reported once, and named as the cause", async () => {
   turnOn({ everywhere: ["missing"] })
-  const { plugins, project, errors } = harness()
-  expect((await plugins.offers(project)).panels).toEqual([])
-  await plugins.offers(project)
+  const { plugins, offers, project, errors } = harness()
+  expect((await offers(project)).panels).toEqual([])
+  await offers(project)
   expect(errors().filter((error) => error.includes("found no plugin"))).toHaveLength(1)
   await expect(plugins.find(project, "panels", "missing.main")).rejects.toThrow("found no plugin")
   plugins.stop()
@@ -205,8 +212,8 @@ test("refuses a plugin whose manifest names another plugin or needs another plug
   writeFileSync(join(process.env.COMET_HOME!, "plugins", "future", "package.json"), manifest("future", "^99.0.0"))
   writeFileSync(join(process.env.COMET_HOME!, "plugins", "fits", "package.json"), manifest("fits", "^0.2.0"))
   turnOn({ everywhere: ["renamed", "future", "fits"] })
-  const { plugins, project, errors } = harness()
-  expect((await plugins.offers(project)).panels.map((panel) => panel.id)).toEqual(["fits.main"])
+  const { plugins, offers, project, errors } = harness()
+  expect((await offers(project)).panels.map((panel) => panel.id)).toEqual(["fits.main"])
   expect(errors().some((error) => error.includes("is named other, not renamed"))).toBe(true)
   expect(errors().some((error) => error.includes("needs Comet's plugin API ^99.0.0"))).toBe(true)
   plugins.stop()
@@ -225,8 +232,8 @@ export default definePlugin((comet) => {
 })
 `)
   turnOn({ everywhere: ["late", "twice"] })
-  const { plugins, project, errors } = harness()
-  await plugins.offers(project)
+  const { plugins, offers, project, errors } = harness()
+  await offers(project)
   await until(() => errors().length >= 2)
   expect(errors().some((error) => error.includes("while setup runs"))).toBe(true)
   expect(errors().some((error) => error.includes("two things named inbox"))).toBe(true)
@@ -270,7 +277,7 @@ export default definePlugin((comet) => { comet.setup("gone", { title: "Gone" }) 
   const there = tempFolder("there")
   turnOn({ everywhere: ["comet"], projects: { [here]: ["inbox"], [join(there, "missing")]: ["inbox", "elsewhere"] } })
   const { plugins } = harness()
-  expect(await plugins.setups(there)).toEqual([
+  expect(await last((tell) => plugins.setups(there, tell))).toEqual([
     { project: there, id: "comet.focus", title: "Focus" },
     { project: here, id: "inbox.triage", title: "Triage" },
   ])
@@ -291,8 +298,8 @@ test("tells a plugin when a turn ends in a thread it opened, under its own key, 
   installPlugin("listener", LISTENER)
   installPlugin("counter", COUNTER)
   turnOn({ everywhere: ["listener", "counter"] })
-  const { plugins, project, sent, errors } = harness()
-  await plugins.offers(project)
+  const { plugins, offers, project, sent, errors } = harness()
+  await offers(project)
   const notices = () => sent.flatMap((message) => (message.type === "notice" ? [message.message] : []))
 
   plugins.turnEnded("tab-1", "listener.cw-conv-7", "interrupted")
@@ -475,7 +482,7 @@ export default definePlugin((comet) => {
 `)
   turnOn({ everywhere: ["loose"] })
   const { plugins, project, errors } = harness()
-  expect(await plugins.setups(project)).toEqual([])
+  expect(await last((tell) => plugins.setups(project, tell))).toEqual([])
   await until(() => errors().some((error) => error.includes("loose plugin could not start")))
   expect(errors().find((error) => error.includes("loose plugin"))).toContain("Plugin views are named <plugin>.<name>, not notes.")
   plugins.stop()
@@ -488,8 +495,8 @@ await new Promise(() => {})
 export default {}
 `)
   turnOn({ everywhere: ["slowboot"] })
-  const { plugins, project, errors } = harness({ startTimeoutMs: 100 })
-  expect((await plugins.offers(project)).panels).toEqual([])
+  const { plugins, offers, project, errors } = harness({ startTimeoutMs: 100 })
+  expect((await offers(project)).panels).toEqual([])
   await until(() => errors().some((error) => error.includes("took too long to start")))
   plugins.stop()
 }, 20_000)
@@ -506,6 +513,67 @@ export default definePlugin((comet) => {
   await layouts.send("tab-1")
   expect(layout("tab-1")!.cards).toEqual([])
   expect(errors().some((error) => error.includes("took too long to draw its views"))).toBe(true)
+  plugins.stop()
+}, 20_000)
+
+const blocks = (ms: number) => `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${ms})`
+const HANGS = `setInterval(() => {}, 1000)\nawait new Promise(() => {})\nexport default {}`
+
+test("a plugin that hangs as it starts holds up no command, panel or list of the others", async () => {
+  installPlugin("counter", COUNTER)
+  installPlugin("inbox", INBOX)
+  installPlugin("hangs", HANGS)
+  turnOn({ everywhere: ["hangs", "counter", "inbox"] })
+  const { plugins, layouts, project, sent, errors } = harness()
+  const offered: PluginContributions[] = [], setups: string[][] = []
+  void plugins.contributions(project, (value) => offered.push(value))
+  void plugins.setups(project, (value) => setups.push(value.map((setup) => setup.id)))
+  await plugins.command("tab-1", project, "inbox.refresh", "now")
+  void layouts.openPanel("tab-1", "counter.main")
+  await until(() => sent.some((message) => message.type === "notice" && message.message === "refreshed now") && offered.length > 0 && setups.length > 0)
+  await until(() => sent.some((message) => message.type === "panel.show"))
+  expect(offered.map((value) => [value.panels.map((panel) => panel.id), value.commands.map((command) => command.id)])).toEqual([[["counter.main"], ["inbox.refresh"]]])
+  expect(setups).toEqual([["inbox.triage"]])
+  expect(errors()).toEqual([])
+  plugins.stop()
+}, 20_000)
+
+test("a list tells more once a late plugin has started, and nothing when one fails", async () => {
+  installPlugin("counter", COUNTER)
+  installPlugin("late", `${blocks(300)}\n${INBOX}`)
+  installPlugin("fails", `${blocks(500)}\nexport default 42`)
+  turnOn({ everywhere: ["counter", "late", "fails"] })
+  const { plugins, project } = harness()
+  const offered: PluginContributions[] = []
+  await plugins.contributions(project, (value) => offered.push(value))
+  expect(offered.map((value) => [...value.panels, ...value.commands].map((entry) => entry.id))).toEqual([["counter.main"], ["counter.main", "late.refresh"]])
+  plugins.stop()
+}, 20_000)
+
+test("a plugin may wait for something as its module loads", async () => {
+  installPlugin("waits", `await Bun.sleep(300)\n${INBOX}`)
+  turnOn({ everywhere: ["waits"] })
+  const { plugins, offers, project, errors } = harness({ startTimeoutMs: 2_000 })
+  expect((await offers(project)).cards.map((card) => card.id)).toEqual(["waits.count"])
+  expect(errors()).toEqual([])
+  plugins.stop()
+}, 20_000)
+
+test("a busy plugin with no view in a tab does not hold the tab's layout", async () => {
+  installPlugin("counter", COUNTER)
+  installPlugin("busy", `
+import { definePlugin } from "@comet/plugin"
+export default definePlugin((comet) => comet.command("work", { title: "Work", run: () => { ${blocks(1_500)} } }))
+`)
+  turnOn({ everywhere: ["counter", "busy"] })
+  const { plugins, project, layouts, layout } = harness()
+  await layouts.openPanel("tab-1", "counter.main")
+  await plugins.command("tab-1", project, "busy.work")
+  const from = performance.now()
+  await layouts.closePanel("tab-1", "counter.main")
+  await layouts.openPanel("tab-1", "counter.main")
+  expect(layout("tab-1")!.panels).toHaveLength(1)
+  expect(performance.now() - from).toBeLessThan(1_000)
   plugins.stop()
 }, 20_000)
 
@@ -526,6 +594,100 @@ export default definePlugin((comet) => {
   await until(() => layout("tab-1")!.cards.length === 0)
   expect(Object.keys(nodes.silentexit ?? {})).toEqual([])
   expect(errors().some((error) => error.includes("silentexit plugin stopped"))).toBe(true)
+  plugins.stop()
+}, 20_000)
+
+const STARTS = (more = "") => `
+import { definePlugin } from "@comet/plugin"
+import { appendFileSync } from "node:fs"
+export default definePlugin((comet) => { appendFileSync(process.env.COMET_TEST_STARTS, "start\\n"); ${more} })
+`
+
+test("an install starts again only the plugins it changed, and the runs and views of the others go on", async () => {
+  installPlugin("counter", COUNTER)
+  installPlugin("runner", RUNNER)
+  installPlugin("edited", INBOX)
+  installPlugin("gone", INBOX)
+  installPlugin("fixed", "export default 42")
+  installPlugin("broken", "export default 42")
+  turnOn({ everywhere: ["counter", "runner", "edited", "gone", "fixed", "broken"] })
+  const { plugins, project, layouts, layout, sent, runs, textOf, handler, installChanged, errors } = harness()
+  await layouts.openPanel("tab-1", "counter.main")
+  const count = () => textOf("counter", layout("tab-1")!.panels[0]!.root)
+  await until(() => count().startsWith("Count 0"))
+  await plugins.event("counter", handler("counter", "button", "onClick")!, [])
+  await until(() => count().startsWith("Count 1"))
+  await plugins.command("tab-1", project, "runner.ask", "Go.")
+  await until(() => runs.length === 1)
+  expect(layout("tab-1")!.cards.map((card) => card.id)).toEqual(["edited.count", "gone.count"])
+
+  sent.length = 0
+  installPlugin("edited", INBOX.replace("1 open", "2 open"))
+  installPlugin("fixed", INBOX)
+  rmSync(join(process.env.COMET_HOME!, "plugins", "gone"), { recursive: true })
+  await installChanged()
+  expect(layout("tab-1")!.cards.map((card) => card.id)).toEqual(["edited.count", "fixed.count"])
+  await until(() => textOf("edited", layout("tab-1")!.cards[0]!.root) === "2 open")
+  expect(new Set(sent.flatMap((message) => (message.type === "plugin.ops" && message.reset ? [message.plugin] : [])))).toEqual(new Set(["edited", "gone"]))
+  expect([count(), runs[0]!.closed]).toEqual(["Count 1", false])
+  expect(errors().filter((error) => !error.includes("gone"))).toEqual([])
+  plugins.stop()
+}, 20_000)
+
+test("a plugin that failed with the files it has now stays failed when another one is installed", async () => {
+  process.env.COMET_TEST_STARTS = join(tempFolder("starts"), "log")
+  installPlugin("throws", STARTS(`throw new Error("no key")`))
+  turnOn({ everywhere: ["throws"] })
+  const { plugins, offers, project, errors, installChanged } = harness()
+  await offers(project)
+  installPlugin("counter", COUNTER)
+  await installChanged()
+  await offers(project)
+  expect([errors().length, readFileSync(process.env.COMET_TEST_STARTS, "utf8")]).toEqual([1, "start\n"])
+  plugins.stop()
+}, 20_000)
+
+test("a plugin that failed before it was built stays failed until a file of its own changes", async () => {
+  const folder = (name: string) => join(process.env.COMET_HOME!, "plugins", name)
+  installPlugin("syntax", `import { label } from "./label"\nexport const used = label\n${INBOX}`)
+  writeFileSync(join(folder("syntax"), "label.ts"), "export const label = (")
+  installPlugin("newer", INBOX)
+  writeFileSync(join(folder("newer"), "package.json"), JSON.stringify({ name: "comet-newer", version: "1.0.0", comet: { name: "newer", api: ">=99" } }))
+  turnOn({ everywhere: ["syntax", "newer", "missing"] })
+  const { plugins, offers, project, errors, installChanged } = harness()
+  await offers(project)
+  const failed = () => errors().map((error) => error.split(" ")[1]).sort()
+  expect(failed()).toEqual(["missing", "newer", "syntax"])
+  installPlugin("counter", COUNTER)
+  await installChanged()
+  await offers(project)
+  expect(failed()).toEqual(["missing", "newer", "syntax"])
+
+  writeFileSync(join(folder("syntax"), "label.ts"), `export const label = "Inbox"`)
+  writeFileSync(join(folder("newer"), "package.json"), JSON.stringify({ name: "comet-newer", version: "1.0.1", comet: { name: "newer", api: "*" } }))
+  installPlugin("missing", INBOX)
+  await installChanged()
+  expect((await offers(project)).cards.map((card) => card.id)).toEqual(["syntax.count", "newer.count", "missing.count"])
+  expect(failed()).toHaveLength(3)
+  plugins.stop()
+}, 20_000)
+
+test("a reload while a plugin is built starts it once, and one that turns it off does not start it", async () => {
+  process.env.COMET_TEST_STARTS = join(tempFolder("starts"), "log")
+  installPlugin("starts", STARTS(`comet.card("main", { title: "Main", view: () => null })`))
+  turnOn({ everywhere: ["starts"] })
+  const { plugins, offers, project, reload, configChanged } = harness()
+  const first = offers(project)
+  await reload()
+  expect((await first).cards.map((card) => card.id)).toEqual(["starts.main"])
+  expect(readFileSync(process.env.COMET_TEST_STARTS, "utf8")).toBe("start\n")
+
+  await reload()
+  const last = offers(project)
+  turnOn({})
+  await configChanged()
+  expect((await last).cards).toEqual([])
+  expect(readFileSync(process.env.COMET_TEST_STARTS, "utf8")).toBe("start\n")
   plugins.stop()
 }, 20_000)
 

@@ -11,7 +11,7 @@ import { Agents, type AgentSettings } from "./registry"
 import { LoopStore, loopDbPath } from "./store"
 
 export const ENGINE_TOOLS: readonly CometTool[] = [MCP_SEARCH, MCP_DESCRIBE, MCP_CALL, MCP_READ_RESOURCE, MOVE_TO_WORKTREE]
-export interface EngineOptions { readonly makers?: Partial<Record<AgentId, (host: DriverHost) => Driver>>; readonly tools?: readonly CometTool[]; readonly legacyAntigravityDir?: string }
+export interface EngineOptions { readonly makers?: Partial<Record<AgentId, (host: DriverHost) => Driver>>; readonly tools?: readonly CometTool[]; readonly legacyAntigravityDir?: string; readonly modelsChanged?: () => void }
 
 export class Engine {
   readonly store: LoopStore
@@ -30,7 +30,7 @@ export class Engine {
     this.sweepTimer = setTimeout(() => { this.sweepTimer = undefined; if (!this.closed) void this.store.sweepBlobs().catch(() => undefined) }, 5_000)
     this.sweepTimer.unref()
     this.toolRegistry = new ToolRegistry([...ENGINE_TOOLS, ...(options.tools ?? [])])
-    this.agents = new Agents(broadcast, settings, options.makers, { store: this.store, presenter: this.toolRegistry })
+    this.agents = new Agents(broadcast, settings, options.makers, { store: this.store, presenter: this.toolRegistry, modelsChanged: options.modelsChanged })
     // A Comet with its own COMET_HOME, as in tests, keeps sign-ins in memory and leaves the Keychain alone.
     this.mcp = new McpGateway({ autoImport: !process.env.COMET_HOME, credentials: process.env.COMET_HOME ? memoryCredentials() : keychainCredentials() })
     this.tools = new ToolSessions(() => this.toolsUrl, this.toolRegistry)

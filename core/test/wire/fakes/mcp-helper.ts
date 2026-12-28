@@ -20,6 +20,7 @@ export type PromptDirective =
   | { readonly kind: "reroute" }
   | { readonly kind: "sign-out" }
   | { readonly kind: "subagent" }
+  | { readonly kind: "serve" }
   | { readonly kind: "echo" }
 
 export function parsePromptInput(raw: string): {
@@ -68,6 +69,9 @@ export function parsePromptInput(raw: string): {
   }
   if (userText === "[subagent]") {
     return { userText, hasContext, hasHandoff, directive: { kind: "subagent" } }
+  }
+  if (userText === "[serve]") {
+    return { userText, hasContext, hasHandoff, directive: { kind: "serve" } }
   }
   if (userText === "[fail]") {
     return { userText, hasContext, hasHandoff, directive: { kind: "fail" } }

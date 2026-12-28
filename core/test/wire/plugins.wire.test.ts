@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
-import { applyOps, PROTOCOL_FEATURES, REQUEST_DONE, type CoreMessage, type TabInfo, type UiNode } from "@comet/protocol"
+import { applyOps, PARTIAL_LAYOUTS, PROTOCOL_FEATURES, REQUEST_DONE, type CoreMessage, type TabInfo, type UiNode } from "@comet/protocol"
+import type { ReferenceWireClient } from "./client"
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { startWireWorld, type WireTestWorld } from "./harness"
@@ -7,7 +8,20 @@ import { startWireWorld, type WireTestWorld } from "./harness"
 let world: WireTestWorld | undefined
 afterEach(async () => { await world?.stop(); world = undefined })
 
-const COUNTER_PLUGIN = join(import.meta.dir, "fakes", "counter-plugin"), WHERE_PLUGIN = join(import.meta.dir, "fakes", "where-plugin")
+const COUNTER_PLUGIN = join(import.meta.dir, "fakes", "counter-plugin"), WHERE_PLUGIN = join(import.meta.dir, "fakes", "where-plugin"), SLOW_PLUGIN = join(import.meta.dir, "fakes", "slow-plugin")
+
+/** What the plugin has drawn for a client, over all of its tabs. */
+function drawn(c: ReferenceWireClient, plugin: string) {
+  const nodes: Record<number, UiNode> = {}
+  for (const m of c.received as readonly CoreMessage[]) {
+    if (m.type !== "plugin.ops" || m.plugin !== plugin) continue
+    if (m.reset) for (const id of Object.keys(nodes)) delete nodes[Number(id)]
+    applyOps(nodes, m.ops)
+  }
+  return Object.values(nodes)
+}
+const press = (c: ReferenceWireClient, plugin: string) => c.send({ type: "plugin.event", plugin, handler: (drawn(c, plugin).find((node) => node.type === "button")!.props.onClick as { handler: number }).handler, args: [] })
+const newTab = (project: string): TabInfo => ({ id: "t1", title: "New session", project, terminals: [], agent: "codex", model: "default", permissionMode: "default" })
 
 test("a plugin installed from a folder is built, drawn and clicked after a restart", async () => {
   world = await startWireWorld()
@@ -18,27 +32,72 @@ test("a plugin installed from a folder is built, drawn and clicked after a resta
   installer.send({ type: "plugin.toggle", name: "counter", on: true })
   await installer.waitFor(() => listed()?.everywhere === true, 5000, "the plugin turned on")
 
-  // An install reloads the plugins a moment later, which would drop a panel opened right after it.
   await world.restart()
   const c = await world.connect()
-  const tab: TabInfo = { id: "t1", title: "New session", project: world.repoDir, terminals: [], agent: "codex", model: "default", permissionMode: "default" }
-  c.send({ type: "tabs.save", tabs: [tab], active: "t1" })
+  c.send({ type: "tabs.save", tabs: [newTab(world.repoDir)], active: "t1" })
   c.send({ type: "panel.open", tabId: "t1", panel: "counter.main" })
-
-  const nodes = () => {
-    const drawn: Record<number, UiNode> = {}
-    for (const m of c.received as readonly CoreMessage[]) {
-      if (m.type !== "plugin.ops" || m.plugin !== "counter") continue
-      if (m.reset) for (const id of Object.keys(drawn)) delete drawn[Number(id)]
-      applyOps(drawn, m.ops)
-    }
-    return Object.values(drawn)
-  }
-  await c.waitFor(() => nodes().some((node) => node.text === "Count 0"), 10_000, "the drawn panel")
-  const { handler } = nodes().find((node) => node.type === "button")!.props.onClick as { handler: number }
-  c.send({ type: "plugin.event", plugin: "counter", handler, args: [] })
-  await c.waitFor(() => nodes().some((node) => node.text === "Count 1"), 5000, "the click")
+  await c.waitFor(() => drawn(c, "counter").some((node) => node.text === "Count 0"), 10_000, "the drawn panel")
+  press(c, "counter")
+  await c.waitFor(() => drawn(c, "counter").some((node) => node.text === "Count 1"), 5000, "the click")
 }, 30_000)
+
+test("an open view keeps what it holds while another plugin is installed, changed and removed", async () => {
+  world = await startWireWorld()
+  const plugins = join(world.cometHome, "plugins"), other = join(world.home, "other"), counts = () => drawn(c, "counter").map((node) => node.text)
+  cpSync(COUNTER_PLUGIN, join(plugins, "counter"), { recursive: true })
+  cpSync(WHERE_PLUGIN, other, { recursive: true })
+  writeFileSync(join(other, "package.json"), JSON.stringify({ name: "comet-where", version: "1.0.0", comet: { name: "where", api: "*" } }))
+  writeFileSync(join(world.cometHome, "plugins.json"), JSON.stringify({ everywhere: ["counter", "where"] }))
+  const c = await world.connect()
+  const cards = () => c.received.findLast((m) => m.type === "layout")?.layout.cards.map((card) => card.id).join()
+  c.send({ type: "tabs.save", tabs: [newTab(world.repoDir)], active: "t1" })
+  c.send({ type: "panel.open", tabId: "t1", panel: "counter.main" })
+  await c.waitFor(() => counts().includes("Count 0"), 10_000, "the counter")
+  press(c, "counter")
+  await c.waitFor(() => counts().includes("Count 1"), 5000, "the click")
+  const from = c.received.length, resets = (plugin: string) => c.received.slice(from).filter((m) => m.type === "plugin.ops" && m.plugin === plugin && m.reset).length
+
+  expect(await c.request({ type: "plugin.add", source: other }, 10_000)).toMatchObject({ type: "done" })
+  await c.waitFor(() => cards() === "where.main", 10_000, "the installed plugin's card")
+  // What `bun update` leaves behind: a new package, and its lock file written again.
+  const lock = join(world.cometHome, "packages", "bun.lock"), installed = join(world.cometHome, "packages", "node_modules", "comet-where", "package.json")
+  writeFileSync(installed, readFileSync(installed, "utf8").replace("1.0.0", "1.0.1"))
+  writeFileSync(lock, readFileSync(lock))
+  await c.waitFor(() => resets("where") > 0, 10_000, "the changed plugin's restart")
+  await c.waitFor(() => cards() === "where.main", 10_000, "its card again")
+  expect(await c.request({ type: "plugin.remove", name: "where" }, 10_000)).toMatchObject({ type: "done" })
+  await c.waitFor(() => cards() === "", 10_000, "the card gone")
+  expect([resets("counter"), counts().includes("Count 1")]).toEqual([0, true])
+}, 60_000)
+
+test("the panel of a quick plugin shows while a slow one still starts, and the slow one's card comes later", async () => {
+  world = await startWireWorld()
+  for (const [name, folder] of [["counter", COUNTER_PLUGIN], ["slow", SLOW_PLUGIN]] as const) cpSync(folder, join(world.cometHome, "plugins", name), { recursive: true })
+  writeFileSync(join(world.cometHome, "plugins.json"), JSON.stringify({ everywhere: ["slow", "counter"] }))
+  await world.restart()
+  const older = await world.connect({ features: PROTOCOL_FEATURES.filter((f) => f !== PARTIAL_LAYOUTS) })
+  const c = await world.connect(), late = await world.connect(), project = world.repoDir
+  c.send({ type: "tabs.save", tabs: [newTab(project)], active: "t1" })
+  c.send({ type: "panel.open", tabId: "t1", panel: "counter.main" })
+  c.send({ type: "project.get", project, part: "plugins" })
+  c.send({ type: "setups.get", project, reqId: "s-1" })
+  const layouts = (of: typeof c) => of.received.flatMap((m) => (m.type === "layout" ? [[...m.layout.panels, ...m.layout.cards].map((view) => view.id)] : []))
+  const offered = () => c.received.flatMap((m) => (m.type === "project" && m.part === "plugins" ? [[...m.value.panels, ...m.value.setups].map((entry) => entry.id)] : []))
+  const setups = () => c.received.flatMap((m) => (m.type === "setups" ? [[m.reqId, ...m.setups.map((setup) => setup.id)]] : []))
+  await c.waitFor(() => c.received.some((m) => m.type === "panel.show") && offered().at(-1)?.length === 1 && setups().length === 1, 10_000, "the quick plugin")
+  expect([layouts(c).at(-1), offered().at(-1), setups()]).toEqual([["counter.main"], ["counter.main"], [["s-1"]]])
+  await c.waitFor(() => drawn(c, "counter").some((node) => node.text === "Count 0"), 5000, "the drawn panel")
+  older.send({ type: "layout.get", tabId: "t1" })
+  await Bun.sleep(400)
+  expect(layouts(older), "an older client takes only whole layouts").toEqual([])
+
+  writeFileSync(join(world.cometHome, "start-slow"), "")
+  await c.waitFor(() => offered().length > 1 && setups().length > 1 && layouts(late).at(-1)?.length === 2, 10_000, "the slow plugin")
+  expect([layouts(c).at(-1), offered().at(-1), setups().at(-1)]).toEqual([["counter.main", "slow.main"], ["counter.main", "slow.slow"], ["s-1", "slow.slow"]])
+  await older.waitFor(() => layouts(older).length > 0, 5000, "the whole layout")
+  expect(layouts(older).filter((ids) => ids.length !== 2)).toEqual([])
+  expect(c.errors).toEqual([])
+}, 40_000)
 
 test("a setting the core refuses is answered to the client that asked, with its request", async () => {
   world = await startWireWorld()
@@ -117,7 +176,7 @@ test("a plugin on in a project is on in its worktree too, and its views follow t
   const c = await world.connect()
   c.send({ type: "tabs.save", tabs: [{ id: "t1", title: "New session", project: world.repoDir, terminals: [], agent: "codex", model: "default", permissionMode: "default" }], active: "t1" })
   c.send({ type: "layout.get", tabId: "t1" })
-  const layouts = () => c.received.flatMap((m) => (m.type === "layout" ? [m.layout.cards.map((card) => card.id)] : []))
+  const layouts = () => c.received.flatMap((m) => (m.type === "layout" && m.layout.cards.length ? [m.layout.cards.map((card) => card.id)] : []))
   await c.waitFor(() => layouts().length === 1, 10_000, "the card")
   c.send({ type: "tab.move", tabId: "t1", project: side })
   await c.waitFor(() => layouts().length === 2, 10_000, "the card in the worktree")

@@ -281,6 +281,10 @@ describe("Wire Protocol v2 black-box suite", () => {
     expect(shown.line).toBe(1)
     await client.waitFor(() => !client.tab("t1").busy, 5000, "open_file turn idle")
     client.assertConsistent("t1")
+    const late = await world.connect()
+    await late.waitFor(() => late.tab("t1").items.some((i) => i.type === "tool" && i.name === "comet.open_file"), 8000, "the call in the history of a client that was away")
+    expect(late.fileShows).toEqual([])
+    expect(late.tab("t1").items.find((i) => i.type === "tool" && i.name === "comet.open_file")).toMatchObject({ opened: { kind: "file", path: "README.md", line: 1 }, result: { isError: false } })
   }, 15_000)
 
   test("open_file opens a file from the worktree the thread is about to move to", async () => {
@@ -354,6 +358,27 @@ describe("Wire Protocol v2 black-box suite", () => {
     expect(speeds()).toEqual(["Speed: priority", "Speed: standard", "Speed: priority"])
   }, 15_000)
 
+  test("Journey 7d2: says which speed and effort a project's own Codex settings give, which a turn there runs", async () => {
+    world = await startWireWorld()
+    world.writeRepoFile(".codex/config.json", JSON.stringify({ service_tier: "fast", model_reasoning_effort: "high" }))
+    const client = await world.connect(), project = world.repoDir
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project })], active: "t1" })
+    const lists = (dir: string) => client.received.flatMap((m) => (m.type === "project" && m.part === "models" && m.project === dir ? [m.value] : []))
+    const codexIn = (dir: string) => lists(dir).at(-1)?.codex?.map((m) => [m.value, m.defaultFast, m.defaultEffort])
+    // Asked for or not, the list of an open project comes again once Codex has listed its models.
+    await client.waitFor(() => codexIn(project)?.length, 8000, "the project's models")
+    expect(codexIn(project)).toEqual([["default", true, "high"], ["gpt-6.1-sol", true, "low"], ["gpt-6-luna", undefined, "high"]])
+    expect(client.agents.get("codex")!.models.some((m) => m.defaultFast)).toBe(false)
+    client.send({ type: "project.get", project: world.home, part: "models" })
+    await client.waitFor(() => codexIn(world!.home), 8000, "another folder's models")
+    expect(codexIn(world.home)!.some(([, fast]) => fast)).toBe(false)
+    expect(Object.keys(lists(world.home).at(-1)!)).toEqual(["codex"])
+
+    client.send({ type: "session.send", tabId: "t1", text: "[speed]" })
+    await client.waitFor(() => !client.tab("t1").busy && textMessages(client.tab("t1").items).some((m) => m.done && m.text === "Speed: priority"), 8000, "a Fast turn")
+  }, 15_000)
+
   test("Journey 7e: names the model Codex runs with the context numbers, through a change in the middle of a turn", async () => {
     world = await startWireWorld()
     const client = await world.connect()
@@ -407,6 +432,22 @@ describe("Wire Protocol v2 black-box suite", () => {
     const path = join(world.repoDir, ".agents", "skills", "ship", "SKILL.md")
     expect(await skillsOf(world.repoDir)).toEqual([goal, { name: "ship", description: "Runs ship", path, ownProject: true, group: "Project" }])
     expect(await skillsOf(world.home)).toEqual([goal])
+  }, 15_000)
+
+  test("Journey 7i: a dev server Antigravity leaves running is in the background list, also for a client that comes later, until it ends", async () => {
+    world = await startWireWorld()
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir, agent: "antigravity" })], active: "t1" })
+    await client.runTurn("t1", "[serve]")
+    const lists = (of: typeof client) => of.received.flatMap((m) => (m.type === "session.event" && m.event.kind === "background" ? [m.event.tasks] : []))
+    const server = [{ id: "server", label: "vite", startedAt: expect.any(Number), canStop: false }]
+    expect(lists(client)).toEqual([server])
+    const late = await world.connect()
+    await late.waitFor(() => lists(late).length > 0, 8000, "the list on the second client")
+    expect(lists(late)).toEqual([server])
+    await client.runTurn("t1", "Stop the server")
+    expect(lists(client)).toEqual([server, []])
   }, 15_000)
 
   test("Journey 7h: each step of Antigravity's own subagent says how it ended, with its output, and only its own words show as messages", async () => {

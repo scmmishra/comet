@@ -29,9 +29,19 @@ export const REQUEST_DONE = "request-done"
 // A core that lists this takes `merge` in a project's change. An older core reads such a change as an empty `settings`,
 // which clears the project's settings.
 export const PROJECT_MERGE = "project-merge"
+// A core that lists this answers `project.get` for the `models` part. An older core answers a part it does not know with an error.
+export const PROJECT_MODELS = "project-models"
+// A core that lists this takes `subagentId` in `thread.fork`. An older core would fork the tab's own thread.
+export const FORK_SUBAGENT = "fork-subagent"
+// A core that lists this names the tabs of a deleted thread anew. With an older core the client that deletes it does.
+export const DELETE_RETITLES = "delete-retitles"
+// A client that lists this in its hello takes a layout whose `lateSidebar` and `latePanels` are still to come. Another gets only whole layouts.
+export const PARTIAL_LAYOUTS = "partial-layouts"
+// A client that lists this in its hello knows the permission mode `plan`. Any other reads `default` in its place.
+export const PLAN_MODE = "plan-mode"
 // A core that lists `thread-load` answers `thread.load`. A core that lists `thread-pages` sends a thread in pages.
 // A core that lists `send-client-id` echoes a client's `clientId` on `session.send` user items, queue entries, and `session.unsent`.
-export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE] as const
+export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages", "send-client-id", REQUEST_DONE, PROJECT_MERGE, PROJECT_MODELS, FORK_SUBAGENT, PARTIAL_LAYOUTS, DELETE_RETITLES, PLAN_MODE] as const
 
 export interface ProtocolRange {
   readonly min: number
@@ -119,6 +129,11 @@ export interface ImageAttachment {
   readonly data: string
 }
 
+/** What a call of `open_file` or `open_diff` opens. `file.show` and `review.show` reach only the clients connected at that moment. */
+export type Opened =
+  | { readonly kind: "file"; readonly path: string; readonly line?: number }
+  | { readonly kind: "review"; readonly scope: ReviewScope; readonly path?: string }
+
 export type ThreadItem =
   | {
       readonly type: "user"
@@ -145,6 +160,7 @@ export type ThreadItem =
       readonly result?: { readonly output: string; readonly isError: boolean; readonly stopped?: boolean }
       readonly kind: StepKind
       readonly label: string
+      readonly opened?: Opened
     }
   | {
       readonly type: "permission"
@@ -242,6 +258,8 @@ export interface BackgroundTask {
   readonly id: string
   readonly label: string
   readonly startedAt: number
+  /** False if its agent cannot end one command. Absent means that `tasks.stop` stops it. */
+  readonly canStop?: boolean
 }
 
 export interface Subagent {
@@ -318,10 +336,11 @@ export const DEFAULT_MODEL = "default"
 
 export type Effort = string
 
-export const PERMISSION_MODES = ["default", "acceptEdits", "auto", "bypassPermissions"] as const
+// From the narrowest to the widest.
+export const PERMISSION_MODES = ["plan", "default", "acceptEdits", "auto", "bypassPermissions"] as const
 export type PermissionMode = (typeof PERMISSION_MODES)[number]
 /** What every client and the core call each mode. The Mac and iOS tests compare their own copies with it. */
-export const PERMISSION_NAMES: Readonly<Record<PermissionMode, string>> = { default: "Supervised", acceptEdits: "Auto-accept edits", auto: "Auto", bypassPermissions: "Full access" }
+export const PERMISSION_NAMES: Readonly<Record<PermissionMode, string>> = { plan: "Plan", default: "Supervised", acceptEdits: "Auto-accept edits", auto: "Auto", bypassPermissions: "Full access" }
 
 export interface RunSettings {
   readonly agent: AgentId
@@ -406,6 +425,8 @@ export interface ThreadSummary {
   readonly updatedAt: number
   readonly project: string
   readonly forkedFrom?: string
+  /** The agent the source runs on. An older core leaves it out. */
+  readonly forkedFromAgent?: AgentId
 }
 
 export interface Worktree {
@@ -570,6 +591,8 @@ export interface ProjectParts {
   readonly icons: readonly string[]
   readonly skills: Readonly<Partial<Record<AgentId, readonly Skill[] | null>>>
   readonly plugins: PluginContributions
+  /** Only an agent whose models run by a project's own config is here. Null means its own list stands. */
+  readonly models: Readonly<Partial<Record<AgentId, readonly ModelOption[] | null>>>
 }
 export type ProjectPart = keyof ProjectParts
 
@@ -619,6 +642,9 @@ export interface TabLayout {
   readonly sidebar?: DrawnView
   readonly panels: readonly DrawnView[]
   readonly cards: readonly DrawnView[]
+  /** The tab's sidebar and panels whose plugin is not ready yet, by id. A later layout has them. */
+  readonly lateSidebar?: string
+  readonly latePanels?: readonly string[]
 }
 
 export interface TerminalInfo {
@@ -835,9 +861,10 @@ export type ClientMessage =
   | { readonly type: "cancel"; readonly reqId: string }
   | { readonly type: "thread.clear"; readonly tabId: string }
   | { readonly type: "thread.rename"; readonly tabId: string; readonly title: string }
-  | { readonly type: "thread.fork"; readonly tabId: string; readonly messageId?: string }
+  | { readonly type: "thread.fork"; readonly tabId: string; readonly messageId?: string; /** Forks the whole thread of this delegated task instead. */ readonly subagentId?: string }
   | { readonly type: "thread.rewind"; readonly tabId: string; readonly messageId: string; readonly restoreFiles: boolean }
-  | { readonly type: "thread.delete"; readonly tabId: string }
+  /** `sessionId` names the thread the user was asked about. The core refuses if the tab shows another one by then. */
+  | { readonly type: "thread.delete"; readonly tabId: string; readonly sessionId?: string }
   | { readonly type: "permission.answer"; readonly tabId: string; readonly requestId: string; readonly answer: PermissionAnswer }
   | { readonly type: "question.answer"; readonly tabId: string; readonly requestId: string; readonly answers?: Readonly<Record<string, string>> }
   | { readonly type: "layout.get"; readonly tabId: string }
@@ -1042,7 +1069,7 @@ export type CoreMessage =
   | { readonly type: "session.rows"; readonly tabId: string; readonly rows: readonly ThreadRow[] }
   | { readonly type: "session.rows.patch"; readonly tabId: string; readonly from: number; readonly rows: readonly ThreadRow[] }
   // `older` is set when the core holds items above these. A client sends it back in `thread.older`.
-  | { readonly type: "session.history"; readonly tabId: string; readonly items: readonly ThreadItem[]; readonly context?: ContextReading; readonly forkedFrom?: string; readonly rows?: readonly ThreadRow[]; readonly older?: string }
+  | { readonly type: "session.history"; readonly tabId: string; readonly items: readonly ThreadItem[]; readonly context?: ContextReading; readonly forkedFrom?: string; readonly forkedFromAgent?: AgentId; readonly rows?: readonly ThreadRow[]; readonly older?: string }
   // The items just above `before`, oldest first. Every field comes before `items`, so a client that cannot read the
   // frame still finds them in its head.
   | { readonly type: "session.older"; readonly tabId: string; readonly before: string; readonly older?: string; readonly items: readonly ThreadItem[] }
@@ -1056,7 +1083,7 @@ export type CoreMessage =
   | { readonly type: "tab.mode"; readonly tabId: string; readonly permissionMode: PermissionMode }
   | { readonly type: "thread.session"; readonly tabId: string; readonly sessionId?: string; readonly agent?: AgentId }
   | { readonly type: "thread.rewound"; readonly tabId: string; readonly messageId: string }
-  | { readonly type: "thread.forked"; readonly tabId: string; readonly agent: AgentId; readonly threadId: string; readonly title: string }
+  | { readonly type: "thread.forked"; readonly tabId: string; readonly agent: AgentId; readonly threadId: string; readonly title: string; /** The folder the copy works in, if it may not be the tab's. */ readonly project?: string }
   // A request with a `reqId` ends with one answer to the client that asked: its reply, an `error`, or `done`.
   | { readonly type: "error"; readonly message: string; readonly detail?: string; readonly reqId?: string }
   | { readonly type: "done"; readonly reqId: string }

@@ -201,6 +201,34 @@ struct DemoFixture {
         ]
     }
 
+    // Every file of the demo's projects, as the file screen shows it.
+    static func file(_ path: String) -> FileContent {
+        .text("""
+        // \(path)
+        import SwiftUI
+
+        struct TabsHomeView: View {
+            @Bindable var store: CometStore
+            static let rowHeight: CGFloat = 54
+
+            var body: some View {
+                ForEach(store.groups) { group in
+                    ProjectHeader(name: group.name, count: group.tabs.count)
+                    ForEach(group.tabs) { tab in
+                        TabRow(tab: tab)
+                            .swipeActions { closeButton(tab) }
+                    }
+                }
+            }
+
+            /* A short pull shows Close. A long one closes the thread. */
+            private func closeButton(_ tab: TabInfo) -> some View {
+                Button("Close", role: .destructive) { store.closeTab(tab.id) }
+            }
+        }
+        """, truncated: false)
+    }
+
     // A past thread opened in demo mode: its first message and a short reply.
     static func pastSession(_ thread: ThreadSummary) -> TabSessionState {
         var s = TabSessionState()

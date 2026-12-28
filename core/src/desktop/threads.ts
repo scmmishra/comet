@@ -1,5 +1,5 @@
 import type { ThreadItem, ThreadSummary } from "@comet/protocol"
-import { requireFeature, type Rewound } from "../engine/driver"
+import { requireFeature, type Driver, type Rewound } from "../engine/driver"
 import type { Handlers, Send } from "../platform/handlers"
 import { capture, captureRestoreBackup, restoreCheckpoint } from "../engine/git/checkpoints"
 import type { MirroredThreadMeta } from "../engine/store"
@@ -15,6 +15,8 @@ import type { Tabs } from "./tabs"
 import type { Transcripts } from "./transcripts"
 import type { Turns } from "./turns"
 
+// The Mac names a tab after its first message only while the tab has this title (`NEW_TAB_TITLE` in `native/src/workspace.rs`).
+const NEW_THREAD_TITLE = "New thread"
 const memo = <K, V>(fn: (k: K) => V) => { const c = new Map<K, V>(); return (k: K) => (c.has(k) ? c.get(k)! : (c.set(k, fn(k)), c.get(k)!)) }
 const listed = (files: readonly string[]) => {
   const named = files.slice(0, 3), rest = files.length - named.length
@@ -32,14 +34,14 @@ export class Threads {
     },
     "thread.clear": ({ tabId }) => this.startOver([tabId]),
     "thread.rename": ({ tabId, title }) => this.rename(tabId, title),
-    "thread.fork": ({ tabId, messageId }, reply) => this.fork(tabId, reply, messageId),
+    "thread.fork": ({ tabId, messageId, subagentId }, reply) => (subagentId ? this.forkTask(tabId, subagentId, reply) : this.fork(tabId, reply, messageId)),
     "thread.rewind": ({ tabId, messageId, restoreFiles }, reply) => this.rewind(tabId, messageId, restoreFiles, reply),
-    "thread.delete": ({ tabId }) => this.delete(tabId),
+    "thread.delete": ({ tabId, sessionId }) => this.delete(tabId, sessionId),
     "branch.restore": ({ tabId }) => this.restoreBranch(tabId),
   }
   constructor(
     private readonly store: Store, private readonly sessions: Sessions, private readonly turns: Turns,
-    private readonly transcripts: Transcripts, private readonly tabs: Pick<Tabs, "resumed">, private readonly hooks: Pick<SessionHooks, "broadcast" | "agents" | "delegations" | "stale">,
+    private readonly transcripts: Transcripts, private readonly tabs: Pick<Tabs, "resumed" | "reload">, private readonly hooks: Pick<SessionHooks, "broadcast" | "agents" | "delegations" | "stale">,
   ) {}
 
   /** Takes the tabs off the thread they show. A plugin's thread passes its key and the user's queued messages on to the next. */
@@ -57,13 +59,18 @@ export class Threads {
     requireFeature(agent, "rename", "rename a thread")
     if (agent.threads.rename && row.nativeSessionId) await agent.threads.rename(project, row.nativeSessionId, name)
     this.store.loopStore.updateThreadById(row.id, { title: name })
-    for (const { id } of this.store.tabsShowing(row.id)) { this.store.patchTab(id, { title: name }); this.hooks.broadcast({ type: "tab.title", tabId: id, title: name }) }
+    this.retitle(this.store.tabsShowing(row.id).map((t) => t.id), name)
     this.listsStale(project)
   }
-  private async delete(tabId: string) {
+  private retitle(tabIds: readonly string[], title: string) {
+    for (const tabId of tabIds) { this.store.patchTab(tabId, { title }); this.hooks.broadcast({ type: "tab.title", tabId, title }) }
+  }
+  private async delete(tabId: string, sessionId?: string) {
     const { agent, project, row } = this.started(tabId)
+    if (sessionId && this.store.loopStore.resolveThread(agent.id, sessionId)?.id !== row.id) throw new Error("This tab shows another thread now, so Comet deleted nothing.")
     requireFeature(agent, "delete", "delete a thread")
-    this.startOver([tabId, ...this.store.tabsShowing(row.id).flatMap((t) => (t.id === tabId ? [] : [t.id]))])
+    const tabIds = [tabId, ...this.store.tabsShowing(row.id).flatMap((t) => (t.id === tabId ? [] : [t.id]))] as const
+    this.startOver(tabIds); this.retitle(tabIds, NEW_THREAD_TITLE)
     await this.deleteWithTasks({ ...row, agent: agent.id, project })
   }
   // An agent refuses to delete a session it no longer has, and a slow one may never answer. Neither must keep the thread, so the rows go first.
@@ -107,10 +114,25 @@ export class Threads {
   }
 
   private async fork(tabId: string, reply: Send, messageId?: string) {
-    const ls = this.store.loopStore, { agent, project, row } = this.started(tabId)
+    const { agent, project, row } = this.started(tabId)
     requireFeature(agent, "fork", "fork a thread")
     if (messageId) await this.requireSinceHandoff(tabId, messageId, "fork")
     const title = `${this.store.tab(tabId).title} (fork)`
+    reply({ type: "thread.forked", tabId, agent: agent.id, threadId: await this.copy({ agent, project, row, title, forkedFrom: row.id }, messageId), title })
+  }
+  // The copy is a thread of its own. The task stays under the thread that delegated it, and only its agents write to it.
+  private async forkTask(tabId: string, subagentId: string, reply: Send) {
+    const { threadId, task: row } = this.sessions.taskOf(tabId, subagentId), { project, title } = row
+    const agent = this.hooks.agents.get(row.agent!)
+    requireFeature(agent, "fork", "fork a thread")
+    if (this.hooks.delegations.running(row.id)) throw new Error("This subagent is still working. Continue it in a new tab once it has ended.")
+    if (!publicSessionId(row)) throw new Error("This subagent never started, so it has nothing to continue.")
+    if (!isProjectFolder(project)) throw new Error(`This subagent cannot continue, since its folder ${project} is gone.`)
+    // Its own row shows in no list, so the copy names the thread at the top.
+    reply({ type: "thread.forked", tabId, agent: agent.id, threadId: await this.copy({ agent, project, row, title, forkedFrom: threadId }), title, project })
+  }
+  private async copy({ agent, project, row, title, forkedFrom }: { readonly agent: Driver; readonly project: string; readonly row: MirroredThreadMeta; readonly title: string; readonly forkedFrom: string }, messageId?: string): Promise<string> {
+    const ls = this.store.loopStore
     let upTo = messageId
     if (!upTo && row.rewind) {
       const items = await this.transcripts.readThread(row.id, agent.id, project, row.nativeSessionId), cut = items.findIndex((i) => i.id === row.rewind!.from)
@@ -119,14 +141,14 @@ export class Threads {
     let publicForkId: string
     if (agent.threads.fork && row.nativeSessionId) {
       publicForkId = await agent.threads.fork(project, row.nativeSessionId, { title, ...(upTo ? { messageId: upTo } : {}) })
-      const forkId = ls.createThread({ project, agent: agent.id, nativeSessionId: publicForkId, title, branch: row.branch, forkedFrom: row.id, handoff: row.handoff })
+      const forkId = ls.createThread({ project, agent: agent.id, nativeSessionId: publicForkId, title, branch: row.branch, forkedFrom, handoff: row.handoff })
       if (!upTo || ls.hasMessageById(row.id, upTo)) ls.copyItemsById(row.id, forkId, upTo)
     } else {
       await this.transcripts.readThread(row.id, agent.id, project, row.nativeSessionId)
-      publicForkId = ls.createFork(row.id, { agent: agent.id, project, title, upToMessageId: upTo, replayReason: "fork", handoff: row.handoff })
+      publicForkId = ls.createFork(row.id, { agent: agent.id, project, title, forkedFrom, upToMessageId: upTo, replayReason: "fork", handoff: row.handoff })
     }
     this.listsStale(project)
-    reply({ type: "thread.forked", tabId, agent: agent.id, threadId: publicForkId, title })
+    return publicForkId
   }
 
   private async rewind(tabId: string, messageId: string, restoreFiles: boolean, reply: Send) {
@@ -194,11 +216,7 @@ export class Threads {
       for (const { id } of tabs) this.store.bindThread(id, next)
     } else this.store.updateThread(tabId, { threadStart, turnFrom: undefined, turnTo, rewind: rewound.resumeAt ? { at: rewound.resumeAt, from: messageId } : undefined, context: undefined })
     reply({ type: "thread.rewound", tabId, messageId })
-    for (const { id } of tabs) {
-      if (!this.store.findTab(id)) continue
-      this.hooks.broadcast(this.transcripts.message(id, await this.transcripts.read(id)))
-      this.sessions.catchUp(id, this.hooks.broadcast)
-    }
+    for (const { id } of tabs) if (this.store.findTab(id)) await this.tabs.reload(id, this.hooks.broadcast)
     return mirrorRewind ? { row, emptied: rewound.empty } : undefined
   }
 
@@ -219,17 +237,17 @@ export class Threads {
     for (const { agent, folder, thread: { dir, ...thread }, ref } of native) {
       if (found.has(ref)) continue
       const m = mirroredByRef.get(ref) ?? elsewhere.get(ref)
-      const moved = m?.project && isFolder(m.project) ? m.project : undefined, forkedFrom = m?.forkedFrom ? this.store.resolvePublicId(m.forkedFrom) : undefined
-      found.set(ref, { ...thread, agent: agent.id, project: moved ?? ours(dir) ?? folder, ...(forkedFrom ? { forkedFrom } : {}) })
+      const moved = m?.project && isFolder(m.project) ? m.project : undefined
+      found.set(ref, { ...thread, agent: agent.id, project: moved ?? ours(dir) ?? folder, ...this.store.forkSource(m) })
     }
     const available = new Set(agents.map((a) => a.id))
     for (const row of mirroredRows) {
       const pid = row.agent && available.has(row.agent) ? publicSessionId(row) : undefined
       if (!pid || this.deleting.has(threadRef(row.agent!, pid))) continue
-      const ref = threadRef(row.agent!, pid), forkedFrom = row.forkedFrom ? this.store.resolvePublicId(row.forkedFrom) : undefined, existing = found.get(ref)
+      const ref = threadRef(row.agent!, pid), source = this.store.forkSource(row), existing = found.get(ref)
       found.set(ref, existing
-        ? { ...existing, updatedAt: Math.max(existing.updatedAt, row.updatedAt), ...(existing.title || !row.title ? {} : { title: row.title }), ...(existing.forkedFrom || !forkedFrom ? {} : { forkedFrom }) }
-        : { id: pid, title: row.title, updatedAt: row.updatedAt, agent: row.agent!, project: ours(row.project) ?? (isFolder(row.project) ? row.project : undefined) ?? ours(row.originProject) ?? folders[0]!, ...(row.branch ? { branch: row.branch } : {}), ...(forkedFrom ? { forkedFrom } : {}) })
+        ? { ...existing, updatedAt: Math.max(existing.updatedAt, row.updatedAt), ...(existing.title || !row.title ? {} : { title: row.title }), ...(existing.forkedFrom ? {} : source) }
+        : { id: pid, title: row.title, updatedAt: row.updatedAt, agent: row.agent!, project: ours(row.project) ?? (isFolder(row.project) ? row.project : undefined) ?? ours(row.originProject) ?? folders[0]!, ...(row.branch ? { branch: row.branch } : {}), ...source })
     }
     return [...found.values()].sort((a, b) => b.updatedAt - a.updatedAt)
   }

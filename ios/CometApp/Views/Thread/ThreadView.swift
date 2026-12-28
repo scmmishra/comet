@@ -28,7 +28,6 @@ struct ThreadView: View {
     let spaceShown: Bool?
     let showsHeader: Bool
     let onOpenSheet: (ActiveSheet) -> Void
-    let onReview: (ReviewScope) -> Void
 
     @State private var position: ScrollPosition
     @State private var pinned: Bool
@@ -46,12 +45,14 @@ struct ThreadView: View {
     @State private var parsedMarkdown = ParsedMarkdown()
     @State private var keeper = LineKeeper()
     @State private var choosingModel = false
+    @State private var asking: ThreadDialog?
     @Environment(\.wideLayout) private var wide
+    @Environment(\.openTarget) private var openTarget
 
     init(
         store: CometStore, tabId: String, covered: Bool, focusComposer: Bool = false, viewing: ImageGallery? = nil, scrolledTo: ScrollPosition? = nil,
         jumpToEnd: Duration? = nil, leading: ThreadHeader.Leading, spaceShown: Bool? = nil, showsHeader: Bool = true,
-        onOpenSheet: @escaping (ActiveSheet) -> Void, onReview: @escaping (ReviewScope) -> Void
+        onOpenSheet: @escaping (ActiveSheet) -> Void
     ) {
         self.store = store
         self.tabId = tabId
@@ -60,7 +61,6 @@ struct ThreadView: View {
         self.spaceShown = spaceShown
         self.showsHeader = showsHeader
         self.onOpenSheet = onOpenSheet
-        self.onReview = onReview
         _composerFocused = State(initialValue: focusComposer)
         _gallery = State(initialValue: viewing)
         _position = State(initialValue: scrolledTo ?? ScrollPosition(edge: .bottom))
@@ -112,9 +112,12 @@ struct ThreadView: View {
                 needYou: session.subagents.needYou,
                 attention: store.otherAttention(excluding: tabId),
                 canStop: session.canStop,
+                actions: tab.flatMap(store.threadActions),
                 leading: leading,
                 spaceShown: spaceShown,
                 onDetails: { onOpenSheet(.space(tabId: tabId)) },
+                onAsk: { asking = $0 },
+                onFork: { store.forkThread(tabId: tabId) },
                 onStop: { store.interrupt(tabId: tabId) },
                 onClear: { store.clearThread(tabId: tabId) }
             )
@@ -135,6 +138,7 @@ struct ThreadView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .background { EdgeSwipeBack().frame(width: 0, height: 0) }
+        .modifier(ThreadDialogs(store: store, tab: tab, asking: $asking))
         .fullScreenCover(item: $gallery) { gallery in
             ImageViewer(gallery: gallery) {
                 // The viewer has already slid away with the finger, so the cover goes without its own animation.
@@ -156,6 +160,9 @@ struct ThreadView: View {
         keeper.see(lines.map(\.id))
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: Self.lineSpacing) {
+                if session.forkedFrom != nil, let tab {
+                    ForkedFromLine(store: store, tab: tab).threadLine()
+                }
                 // Older items are still coming from the Mac.
                 if session.older != nil {
                     Spinner()
@@ -168,7 +175,7 @@ struct ThreadView: View {
                     ThreadLineView(
                         line: line,
                         changesExpanded: openBinding(line.id),
-                        onReview: line.id == latestChanges ? { onReview(.turn) } : nil,
+                        onReview: line.id == latestChanges ? { openTarget?(.review(.turn)) } : nil,
                         onToggle: { toggle(line.id) },
                         onAction: { store.sendMessage(tabId: tabId, text: $0) }
                     ) { images, start in
@@ -204,6 +211,7 @@ struct ThreadView: View {
         .environment(\.parsedMarkdown, parsedMarkdown)
         .environment(\.agents, store.agents)
         .environment(\.assetContext, AssetContext(store: store, project: tab?.project))
+        .environment(\.messageMenu, MessageMenuContext(store: store, tabId: tabId) { onOpenSheet(.rewind(tabId: tabId, messageId: $0)) })
         .environment(\.skillNames, Set(tab.map { store.skills(project: $0.project, agent: $0.agent).map(\.name) } ?? []))
         .scrollPosition($position)
         // A debug scene's stand-in for a tap on the scroll-to-end button.

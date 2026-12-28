@@ -3,8 +3,15 @@ import Foundation
 public enum Route: Hashable, Sendable {
     case workspaceSidebar(String)
     case thread(String)
-    case review(tabId: String, scope: ReviewScope)
+    case review(tabId: String, scope: ReviewScope, path: String? = nil)
     case subagent(tabId: String, id: String)
+    case file(tabId: String, FileReference)
+
+    public var tabId: String {
+        switch self {
+        case .workspaceSidebar(let id), .thread(let id), .review(let id, _, _), .subagent(let id, _), .file(let id, _): id
+        }
+    }
 }
 
 // Where the app is, read by the phone layout and the wide layout alike, so a change of window width keeps it. A new
@@ -33,7 +40,7 @@ public struct Navigation<Sheet: Hashable>: Equatable {
         }
     }
 
-    // Review and subagents, over the open workspace or thread.
+    // Review, subagents and files, over the open workspace or thread.
     public var over: [Route] {
         get { Array(path.dropFirst(roots.count)) }
         set { path = roots + newValue }
@@ -43,7 +50,7 @@ public struct Navigation<Sheet: Hashable>: Equatable {
         Array(path.prefix {
             switch $0 {
             case .workspaceSidebar, .thread: true
-            case .review, .subagent: false
+            case .review, .subagent, .file: false
             }
         })
     }
@@ -99,6 +106,18 @@ public struct Navigation<Sheet: Hashable>: Equatable {
         }
         pastThreads = nil
         searching = true
+    }
+
+    // The store keeps the scope a review shows, so the one asked for replaces the last one picked.
+    @MainActor
+    public mutating func show(_ target: OpenTarget, tabId: String, on store: CometStore) {
+        switch target {
+        case .file(let file):
+            path.append(.file(tabId: tabId, file))
+        case .review(let scope, let file):
+            store.setReviewScope(scope, for: tabId)
+            path.append(.review(tabId: tabId, scope: scope, path: file))
+        }
     }
 
     // One that is the screen below, as the subagent that started this one may be, goes back.

@@ -419,9 +419,9 @@ export class LoopStore implements ThreadMirror {
     else this.q("UPDATE threads SET updated_at = ? WHERE id = ?").run(now, threadId)
   }
 
-  createFork(sourceThreadId: string, opts: { readonly agent: AgentId; readonly nativeSessionId?: string; readonly project: string; readonly title: string; readonly upToMessageId?: string; readonly replayReason?: ReplayReason; readonly handoff?: StoredHandoff }): string {
+  createFork(sourceThreadId: string, opts: { readonly agent: AgentId; readonly nativeSessionId?: string; readonly project: string; readonly title: string; readonly forkedFrom?: string; readonly upToMessageId?: string; readonly replayReason?: ReplayReason; readonly handoff?: StoredHandoff }): string {
     this.assertOpen()
-    const forkId = this.createThread({ ...opts, branch: this.getThreadById(sourceThreadId)?.branch, forkedFrom: sourceThreadId })
+    const forkId = this.createThread({ forkedFrom: sourceThreadId, ...opts, branch: this.getThreadById(sourceThreadId)?.branch })
     this.copyItemsById(sourceThreadId, forkId, opts.upToMessageId)
     return forkId
   }

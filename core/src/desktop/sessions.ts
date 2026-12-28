@@ -48,7 +48,7 @@ interface Starting extends Message { newWorktree?: boolean; settled?: "removed" 
 class Unsent extends Error { constructor(override readonly cause: unknown, readonly settled?: "waits" | Starting["settled"]) { super(errorMessage(cause)) } }
 export interface SessionHooks {
   readonly broadcast: Send; readonly agents: Pick<Agents, "get" | "all"> & { readonly store?: LoopStore }
-  readonly delegations: Pick<Delegations, "open" | "closeUnder" | "workingIn" | "closeIn">; readonly tools: Pick<ToolSessions, "open">; readonly mcpGateway?: McpGateway
+  readonly delegations: Pick<Delegations, "open" | "closeUnder" | "workingIn" | "closeIn" | "running">; readonly tools: Pick<ToolSessions, "open">; readonly mcpGateway?: McpGateway
   readonly stale: (project: string, part: ProjectPart) => void; readonly turnEnded: (tabId: string, threadKey: string, outcome: TurnOutcome) => void
   readonly projectClosed?: (project: string) => void
   readonly onActiveTurnsChanged?: () => void
@@ -59,6 +59,8 @@ const movable = (agent: Driver, key: string | undefined) => !!agent.movesThreads
 // A task handed off from the session runs on after its call returns, and closing the session stops it.
 const busy = (live: Live) => live.session.busy || live.handoffs.running()
 const shut = (live: Live) => { live.closing = true; live.session.close(); live.receipts.clear(); live.handoffs.close(); live.tools.close() }
+
+const NO_SUBAGENT = "Comet could not find that subagent in this thread."
 
 export class Sessions {
   // By thread id. A session goes on while no tab shows its thread, until its turn and its tasks have ended.
@@ -84,7 +86,7 @@ export class Sessions {
     "tasks.stop": async ({ tabId, ids }) => { const l = this.liveOf(tabId); if (!l) return; const rest = ids.filter((id) => !l.handoffs.stopTask(id)); this.syncCanStop(l); if (rest.length) await l.session.stopTasks?.(rest) },
     "subagent.load": ({ tabId, id }, reply) => {
       const threadId = this.store.threadIdOf(tabId), subagent = this.liveOf(tabId)?.liveState.subagents.get(id) ?? (threadId && this.savedInFull(threadId, [id])[0])
-      if (!subagent) throw new Error("Comet could not find that subagent in this thread.")
+      if (!subagent) throw new Error(NO_SUBAGENT)
       reply({ type: "subagent.loaded", tabId, subagent })
     },
     "permission.answer": ({ tabId, requestId, answer }) => { const l = this.liveOf(tabId); if (l && !l.handoffs.answerPermission(requestId, answer)) l.session.answerPermission(requestId, answer) },
@@ -112,6 +114,12 @@ export class Sessions {
   /** The row whose tasks a thread takes once its next agent takes over, so one that goes back first still has them. A thread still open in another tab keeps them. */
   private takesFrom(threadId: string) { const row = this.store.loopStore.getThreadById(threadId), from = row && tasksFrom(row); return from && !this.sessions.has(from) ? from : undefined }
   private taskOwners(threadId: string) { return [this.takesFrom(threadId) ?? [], threadId].flat() }
+  /** A task under the tab's thread, at any depth. */
+  taskOf(tabId: string, id: string) {
+    const threadId = this.store.threadIdOf(tabId), task = threadId && this.taskOwners(threadId).flatMap((owner) => this.store.loopStore.tasksUnder(owner)).find((row) => row.id === id)
+    if (!threadId || !task) throw new Error(NO_SUBAGENT)
+    return { threadId, task }
+  }
   private savedInFull(threadId: string, ids: readonly string[]) { return this.taskOwners(threadId).flatMap((owner) => savedInFull(this.store.loopStore, owner, ids)) }
   private savedList(threadId: string) { return new SubagentList(this.taskOwners(threadId).flatMap((owner) => savedSubagents(this.store.loopStore, owner)), (ids) => this.savedInFull(threadId, ids)) }
   // Sends the session's state that no item carries, and the record of earlier turns also when no session is open. A client drops that state with every `session.history`, so each one
@@ -354,12 +362,14 @@ export class Sessions {
     if (!this.store.shownElsewhere(from, tabId)) this.store.loopStore.moveQueue(from, to)
     this.store.bindThread(tabId, to)
   }
+  private failed = (message: string) => (e: unknown) => this.hooks.broadcast({ type: "error", message, detail: errorMessage(e) })
+  private followMode(live: Live) { live.handoffs.followMode().catch(this.failed("Comet could not change how the thread’s subagents run")) }
   configure(tab: TabInfo) {
-    const live = this.liveOf(tab.id), failed = (message: string) => (e: unknown) => this.hooks.broadcast({ type: "error", message, detail: errorMessage(e) })
+    const live = this.liveOf(tab.id)
     if (live) {
       live.settings = tab
-      live.session.configure(tab).catch(failed("Comet could not change how the thread runs"))
-      live.handoffs.followMode().catch(failed("Comet could not change how the thread’s subagents run"))
+      live.session.configure(tab).catch(this.failed("Comet could not change how the thread runs"))
+      this.followMode(live)
     }
     const row = this.store.threadRow(tab.id)
     if (row?.handoff && !publicSessionId(row)) void this.showAgain(tab.id)
@@ -470,6 +480,7 @@ export class Sessions {
       onRenamed: (title) => onceReady(() => eachTab((tabId) => { this.store.patchTab(tabId, { title }); this.hooks.broadcast({ type: "tab.title", tabId, title }) })),
       onModeChanged: (permissionMode) => onceReady((live) => {
         live.settings = { ...live.settings, permissionMode }
+        this.followMode(live)
         eachTab((tabId) => { this.store.patchTab(tabId, { permissionMode }); this.hooks.broadcast({ type: "tab.mode", tabId, permissionMode }) })
       }),
       ...(movable(agent, key) ? { onMoved: (dir: string) => onceReady((live) => void (current() && this.askMove(live, dir))) } : {}),

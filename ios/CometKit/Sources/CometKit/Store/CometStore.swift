@@ -60,7 +60,8 @@ public enum Attention: Sendable, Equatable {
     case unread
 }
 
-public struct ReopenedTab: Sendable, Equatable {
+// A tab the store opened for the user, such as a fork. The app goes to it.
+public struct OpenedTab: Sendable, Equatable {
     public let id: UUID
     public let tabId: String
 
@@ -167,6 +168,8 @@ public struct TabSessionState: Sendable, Equatable {
     public var unread: Bool = false
     public var history: History = .notLoaded
     public var historyError: String?
+    // The thread this one is a fork of.
+    public var forkedFrom: ForkSource?
     // What the phone sends back for the items the Mac holds above these. Nil once the thread is whole.
     public var older: String?
     // The page asked for and not yet answered. A page that answers anything else is stale.
@@ -292,6 +295,16 @@ public struct TabSessionState: Sendable, Equatable {
         "Background · \(background.count) running"
     }
 
+    // Demo mode's own rewind and fork.
+    mutating func cut(from id: String) {
+        items = Array(items.prefix { $0.id != id })
+        rows = rows.map { Array($0.prefix { $0.id != id }) }
+    }
+
+    func userMessage(after id: String) -> String? {
+        items.drop { $0.id != id }.dropFirst().first { if case .user = $0 { true } else { false } }?.id
+    }
+
     mutating func apply(subagentEvent event: ThreadEvent) {
         switch event {
         case .subagent(let subagent):
@@ -369,9 +382,14 @@ public final class CometStore {
         didSet { draftsChanged() }
     }
     public private(set) var projectSkills: [String: [AgentId: [Skill]]] = [:]
+    private var projectModels: [String: [AgentId: [ModelOption]]] = [:]
     public private(set) var projectCommands: [String: [CommandInfo]] = [:]
     public private(set) var reviews: [String: ReviewState] = [:]
     public private(set) var reviewScopes: [String: ReviewScope] = [:]
+    // Comments on lines of a review, by tab, until the next message takes them.
+    private var diffComments: [String: [DiffComment]] = [:]
+    // The files read last, the newest at the end.
+    private var files: [FileRead] = []
     // By request id, so a half-written answer outlives the view that shows it.
     public var questionDrafts: [String: QuestionDraft] = [:]
     // By the project the list was asked for. A thread's own `project` may be another worktree of it.
@@ -399,13 +417,14 @@ public final class CometStore {
 
     public let credentials: CredentialStoring
     public let assets = AssetStore()
-    public private(set) var lastReopened: ReopenedTab?
+    public private(set) var lastOpened: OpenedTab?
     private var transport: RemoteConnection?
     // The thread on the phone's screen.
     private var viewedTabId: String?
     private var coreFeatures: Set<String> = []
     // The turns at the end of a thread that come first. The rest follow in pages.
     static let firstPageTurns = 10
+    static let keptFiles = 4
     static let unreachable = "Can’t reach your Mac. Check that it is awake and on Tailscale."
     // The viewed thread asks for its history again once the new connection's tabs say it is still open.
     private var reloadViewedOnTabs = false
@@ -432,6 +451,18 @@ public final class CometStore {
     // A past thread opened in a tab, until its history comes. A nil `reqId` is not sent on this connection yet.
     // `bound` says the core's `thread.session` named the thread, so the resume reached the core.
     private var resumes: [String: (agent: AgentId, threadId: String, reqId: String?, bound: Bool)] = [:]
+    // The messages rewinds were asked to, until the core says it rewound. It can refuse.
+    private var askedRewinds: [AskedRewind] = []
+    private struct AskedRewind {
+        let tabId: String
+        let messageId: String
+        let text: String
+        let images: [ImageAttachment]
+        // The items before the message, which a rewind leaves in the thread.
+        let earlier: Set<String>
+        // The connection that asked is gone, and the answer with it.
+        var unanswered = false
+    }
     private var demoPastThreads: [String: [ThreadSummary]] = [:]
     private var demoPastThreadsAnswer: DemoPastThreads = .listed
     // Tests read the messages the store sends here, in order, instead of over a connection.
@@ -674,7 +705,7 @@ public final class CometStore {
         }
         if sess.busy {
             switch sess.items.last {
-            case .tool(_, _, _, _, _, _, _, let label), .thinking(_, _, _, let label): return .working(label)
+            case .tool(_, _, _, _, _, _, _, let label, _), .thinking(_, _, _, let label): return .working(label)
             default: return .working(nil)
             }
         }
@@ -703,6 +734,17 @@ public final class CometStore {
 
     public func agent(_ id: AgentId) -> AgentInfo? {
         agents.first { $0.id == id }
+    }
+
+    // An agent with its models as the project's own config runs them, else with its own list.
+    public func agent(_ id: AgentId, in project: String?) -> AgentInfo? {
+        guard var info = agent(id) else { return nil }
+        if let models = project.flatMap({ projectModels[$0]?[id] }) { info.models = models }
+        return info
+    }
+
+    public func agents(in project: String?) -> [AgentInfo] {
+        agents.compactMap { agent($0.id, in: project) }
     }
 
     public func agentName(_ id: AgentId) -> String {
@@ -744,7 +786,7 @@ public final class CometStore {
 
     public func leaveTab() {
         viewedTabId = nil
-        lastReopened = nil
+        lastOpened = nil
     }
 
     // MARK: - New Thread
@@ -752,9 +794,10 @@ public final class CometStore {
     // A project header names its project. The + on home keeps the draft's project, else takes the most recent one.
     public func startNewThread(in project: String? = nil) {
         let agent = settings?.threads.agent ?? .claude
+        let starting = project ?? savedNewThread?.project ?? recentProjects.first
         var draft = newThread ?? NewThreadDraft(
-            project: savedNewThread?.project,
-            choice: .starting(on: agent, info: self.agent(agent), defaults: settings?.agents[agent.rawValue])
+            project: starting,
+            choice: .starting(on: agent, info: self.agent(agent, in: starting), defaults: settings?.agents[agent.rawValue])
         )
         if newThread == nil, let saved = savedNewThread {
             draft.message = saved.message.draft
@@ -786,7 +829,7 @@ public final class CometStore {
     }
 
     public func pickNewThreadModel(agent: AgentId, model: String) {
-        guard let draft = newThread, let info = self.agent(agent),
+        guard let draft = newThread, let info = self.agent(agent, in: draft.project),
               let next = draft.choice.picking(model, on: info, defaults: settings?.agents[agent.rawValue]) else { return }
         newThread?.choice = next
     }
@@ -929,7 +972,9 @@ public final class CometStore {
             tabSessions.removeValue(forKey: id)
             resumes.removeValue(forKey: id)
             reviewScopes.removeValue(forKey: id)
+            diffComments.removeValue(forKey: id)
         }
+        askedRewinds.removeAll { ids.contains($0.tabId) }
         outboundSends.removeTabs(ids)
         watchedReviews = watchedReviews.filter { !ids.contains($0.value.tabId) }
         pruneQuestionDrafts()
@@ -951,11 +996,33 @@ public final class CometStore {
 
     // A follow-up left out takes the main choice.
     public func sendDraft(tabId: String, followUp: FollowUp? = nil) {
-        guard canSend, let draft = drafts[tabId], draft.hasContent else { return }
+        guard canSend, canSendDraft(tabId: tabId) else { return }
+        let draft = draft(.thread(tabId))
         let images = draft.images.map(\.attachment)
         guard checkImageBudget(images) else { return }
+        let text = (comments(tabId: tabId).map(\.message) + [draft.text.trimmingCharacters(in: .whitespacesAndNewlines)].filter { !$0.isEmpty }).joined(separator: "\n\n")
         drafts[tabId] = nil
-        sendMessage(tabId: tabId, text: draft.text, images: images, followUp: followUp)
+        diffComments[tabId] = nil
+        if !text.isEmpty, let index = tabs.firstIndex(where: { $0.id == tabId }), NewThreadDraft.isUntitled(tabs[index].title) {
+            tabs[index].title = NewThreadDraft.title(for: text)
+            if !demoMode { saveTabs() }
+        }
+        sendMessage(tabId: tabId, text: text, images: images, followUp: followUp)
+    }
+
+    // Comments on a review are enough to send, as on the Mac.
+    public func canSendDraft(tabId: String) -> Bool {
+        drafts[tabId]?.hasContent == true || !comments(tabId: tabId).isEmpty
+    }
+
+    public func comments(tabId: String) -> [DiffComment] { diffComments[tabId] ?? [] }
+
+    public func addComment(_ comment: DiffComment, tabId: String) {
+        diffComments[tabId, default: []].append(comment)
+    }
+
+    public func removeComment(_ id: DiffComment.ID, tabId: String) {
+        diffComments[tabId]?.removeAll { $0.id == id }
     }
 
     private func checkImageBudget(_ images: [ImageAttachment]) -> Bool {
@@ -1239,6 +1306,117 @@ public final class CometStore {
         sendOutbound { try OutboundMessage.threadClear(tabId: tabId) }
     }
 
+    // MARK: - Thread Actions
+
+    // Nil until the thread has a session.
+    public func threadActions(for tab: TabInfo) -> ThreadActions? {
+        tabSessions[tab.id].map { ThreadActions(sessionId: $0.sessionId, agent: agent(tab.agent)) }
+    }
+
+    public func messageActions(tabId: String, messageId: String) -> MessageActions? {
+        guard tabSessions[tabId] != nil, let tab = tabs.first(where: { $0.id == tabId }) else { return nil }
+        return session(for: tabId).messageActions(messageId, agent: agent(tab.agent))
+    }
+
+    public func rewindQuestion(tabId: String, messageId: String) -> RewindQuestion? {
+        guard let tab = tabs.first(where: { $0.id == tabId }) else { return nil }
+        return session(for: tabId).rewindQuestion(messageId, agent: agent(tab.agent), name: agentName(tab.agent), inGitRepo: spaces[tab.project] != nil)
+    }
+
+    public func renameThread(tabId: String, title: String) {
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        if demoMode { return handleIncoming(.tabTitle(tabId: tabId, title: name)) }
+        ask { try OutboundMessage.threadRename(tabId: tabId, title: name) }
+    }
+
+    public func forkThread(tabId: String, from messageId: String? = nil) {
+        if demoMode { return forkDemoThread(tabId: tabId, from: messageId) }
+        ask { try OutboundMessage.threadFork(tabId: tabId, messageId: messageId) }
+    }
+
+    public func rewindThread(tabId: String, to messageId: String, restoreFiles: Bool) {
+        let items = session(for: tabId).items
+        guard let at = items.firstIndex(where: { $0.id == messageId }), case .user(_, let text, let images, _, _, _, _) = items[at] else { return }
+        if !demoMode {
+            guard ask({ try OutboundMessage.threadRewind(tabId: tabId, messageId: messageId, restoreFiles: restoreFiles) }) else { return }
+        }
+        askedRewinds.removeAll { $0.tabId == tabId && $0.messageId == messageId }
+        askedRewinds.append(AskedRewind(tabId: tabId, messageId: messageId, text: text, images: images, earlier: Set(items[..<at].map(\.id))))
+        if demoMode {
+            handleIncoming(.threadRewound(tabId: tabId, messageId: messageId))
+            sessions.mutate(tabId) { $0.cut(from: messageId) }
+        }
+    }
+
+    private func returnRewound(_ asked: AskedRewind) {
+        askedRewinds.removeAll { $0.tabId == asked.tabId }
+        editDraft(.thread(asked.tabId)) { $0.append(text: asked.text, images: asked.images, skills: skillNames(for: asked.tabId)) }
+    }
+
+    // The core rewinds also when the phone that asked is gone by then. So the first history on the next connection says
+    // whether it did: the thread ends before the message. A thread cleared or replaced meanwhile has none of its items.
+    private func settleRewinds(tabId: String, with history: [ThreadItem]) {
+        let ids = Set(history.map(\.id))
+        let gone = askedRewinds.filter {
+            $0.tabId == tabId && $0.unanswered && !ids.contains($0.messageId) && ($0.earlier.isEmpty ? ids.isEmpty : !ids.isDisjoint(with: $0.earlier))
+        }
+        // One the core refused may have asked for a later message, which the rewind then took too.
+        if let done = gone.min(by: { $0.earlier.count < $1.earlier.count }) { returnRewound(done) }
+        askedRewinds.removeAll { $0.tabId == tabId && $0.unanswered }
+    }
+
+    // The tab stays, as on the Mac. The core empties it and gives it the name of a new one. It refuses if the tab no
+    // longer shows the thread the user was asked about.
+    public func deleteThread(tabId: String, sessionId: String) {
+        if demoMode {
+            tabSessions[tabId] = nil
+            handleIncoming(.sessionHistory(tabId: tabId, items: [], context: nil, rows: nil))
+            return handleIncoming(.tabTitle(tabId: tabId, title: NewThreadDraft.untitled))
+        }
+        guard ask({ try OutboundMessage.threadDelete(tabId: tabId, sessionId: sessionId) }), !coreFeatures.contains(CometProtocol.deleteRetitles) else { return }
+        handleIncoming(.tabTitle(tabId: tabId, title: NewThreadDraft.untitled))
+        saveTabs()
+    }
+
+    @discardableResult
+    private func ask(_ message: @escaping () throws -> String) -> Bool {
+        guard connectionState.isConnected else {
+            report(Self.unreachable)
+            return false
+        }
+        return sendOutbound(message)
+    }
+
+    private func forkDemoThread(tabId: String, from messageId: String?) {
+        guard let source = tabs.first(where: { $0.id == tabId }), let running = tabSessions[tabId] else { return }
+        let id = "demo-fork-\(UUID().uuidString.prefix(8))"
+        handleIncoming(.threadForked(tabId: tabId, agent: source.agent, threadId: id, title: "\(source.title) (fork)", project: nil))
+        guard let fork = lastOpened?.tabId else { return }
+        var copy = session(for: tabId)
+        if let messageId, let next = copy.userMessage(after: messageId) { copy.cut(from: next) }
+        copy.forkedFrom = ForkSource(id: running.sessionId, agent: source.agent)
+        sessions[fork] = copy
+        demoPastThreads[source.project, default: []].append(ThreadSummary(id: running.sessionId, agent: source.agent, title: source.title, updatedAt: 0, project: source.project))
+        loadPastThreads(project: source.project)
+    }
+
+    // The list of the thread's project, which the core also sends after a thread changes. Nil while no list holds it.
+    public func forkSource(of tab: TabInfo) -> ThreadSummary? {
+        guard let source = session(for: tab.id).forkedFrom else { return nil }
+        return pastThreadLists[tab.project]?.threads.first { $0.id == source.id && $0.agent == source.agent ?? tab.agent }
+    }
+
+    public func openForkSource(of tab: TabInfo) {
+        if let source = forkSource(of: tab), let opened = openPastThread(source) { lastOpened = OpenedTab(tabId: opened) }
+    }
+
+    public func loadForkSource(of tab: TabInfo) {
+        let phase = pastThreadLists[tab.project]?.phase
+        guard session(for: tab.id).forkedFrom != nil, forkSource(of: tab) == nil, phase != .loading, phase != .loaded else { return }
+        loadPastThreads(project: tab.project)
+    }
+
     public func answerPermission(tabId: String, requestId: String, answer: PermissionAnswer) {
         if !demoMode {
             guard sendOutbound({ try OutboundMessage.permissionAnswer(tabId: tabId, requestId: requestId, answer: answer) }) else { return }
@@ -1320,14 +1498,14 @@ public final class CometStore {
 
     // The model a tab runs and its effort, as the composer's chip and the Space sheet name them.
     public func modelLabel(for tab: TabInfo) -> (name: String, effort: String?) {
-        let option = agent(tab.agent)?.model(tab.model)
+        let option = agent(tab.agent, in: tab.project)?.model(tab.model)
         return (option?.name ?? tab.model, modelChoice(for: tab).shownEffort(of: option).map(ModelOption.effortLabel))
     }
 
     // A model of another agent hands the thread over, which the core does when the saved tab names a new agent.
     // The core refuses that while the turn or a delegated task runs, so the thread keeps its agent until they stop.
     public func pickModel(tabId: String, agent: AgentId, model: String) {
-        guard let tab = tabs.first(where: { $0.id == tabId }), let info = self.agent(agent) else { return }
+        guard let tab = tabs.first(where: { $0.id == tabId }), let info = self.agent(agent, in: tab.project) else { return }
         if agent != tab.agent && session(for: tabId).canStop { return }
         guard let next = modelChoice(for: tab).picking(model, on: info, defaults: settings?.agents[agent.rawValue]) else { return }
         applyChoice(next, to: tabId)
@@ -1348,7 +1526,7 @@ public final class CometStore {
     }
 
     public func isFast(for tab: TabInfo) -> Bool {
-        modelChoice(for: tab).isFast(of: agent(tab.agent)?.model(tab.model))
+        modelChoice(for: tab).isFast(of: agent(tab.agent, in: tab.project)?.model(tab.model))
     }
 
     public func setPermissionMode(tabId: String, _ mode: PermissionMode) {
@@ -1376,6 +1554,12 @@ public final class CometStore {
     // Skills come from the agent, so they are asked for each time the list opens, as on the Mac.
     public func requestSkills(project: String) {
         if !demoMode { sendOutbound { try OutboundMessage.projectGet(project: project, part: "skills") } }
+    }
+
+    // Asked for with a project's first read, and as the picker opens, since the project's config may have changed.
+    public func requestModels(project: String) {
+        guard !demoMode, coreFeatures.contains(CometProtocol.projectModels) else { return }
+        sendOutbound { try OutboundMessage.projectGet(project: project, part: "models") }
     }
 
     public func commandSections(project: String, agent id: AgentId, commands: [CometCommand], trigger: ComposerTrigger) -> [CommandSection] {
@@ -1454,6 +1638,7 @@ public final class CometStore {
             { try OutboundMessage.projectGet(project: project, part: "space") },
             { try OutboundMessage.projectGet(project: project, part: "commands") }
         )
+        requestModels(project: project)
     }
 
     public func commandEntries(project: String) -> [CommandEntry] {
@@ -1483,7 +1668,7 @@ public final class CometStore {
     public func requestReview(tabId: String, scope: ReviewScope) {
         let reqId = "review-\(UUID().uuidString.prefix(8))"
         let shown = reviews[tabId].flatMap { $0.scope == scope ? $0 : nil }
-        var review = shown ?? ReviewState(scope: scope, phase: .loading, files: [], rev: nil, reqId: reqId)
+        var review = shown ?? ReviewState(scope: scope, phase: .loading, files: [], dir: "", rev: nil, reqId: reqId)
         review.reqId = reqId
         if case .failed = review.phase { review.phase = .loading }
         reviews[tabId] = review
@@ -1520,6 +1705,7 @@ public final class CometStore {
         switch demoReview {
         case .changes:
             reviews[tabId]?.files = demoReviews[project] ?? []
+            reviews[tabId]?.dir = project
             reviews[tabId]?.phase = .loaded
         case .empty:
             reviews[tabId]?.files = []
@@ -1529,6 +1715,35 @@ public final class CometStore {
         case .failed:
             reviews[tabId]?.phase = .failed("Review could not read the changes. git diff exited with code 128: fatal: unable to read tree 3f2a91c")
         }
+    }
+
+    public func file(project: String, path: String) -> FileRead? {
+        files.first { $0.project == project && $0.path == path }
+    }
+
+    // A file already read stays on screen while the core reads it again.
+    public func loadFile(project: String, path: String) {
+        var read = file(project: project, path: path) ?? FileRead(project: project, path: path)
+        let reqId = "file-\(UUID().uuidString.prefix(8))"
+        read.reqId = reqId
+        if case .failed = read.phase { read.phase = .loading }
+        if demoMode {
+            read.phase = .loaded(DemoFixture.file(path), stamp: nil)
+        } else if !connectionState.isConnected, read.phase == .loading {
+            read.phase = .failed(Self.unreachable)
+        }
+        files.removeAll { $0.project == project && $0.path == path }
+        files = files.suffix(Self.keptFiles - 1) + [read]
+        guard !demoMode else { return }
+        sendOutbound { try OutboundMessage.fileFind(project: project, path: path, reqId: reqId) }
+    }
+
+    @discardableResult
+    private func answerFile(_ reqId: String?, _ change: (inout FileRead) -> Void) -> Bool {
+        guard let reqId, let index = files.firstIndex(where: { $0.reqId == reqId }) else { return false }
+        files[index].reqId = nil
+        change(&files[index])
+        return true
     }
 
     public func browseFolder(path: String? = nil) {
@@ -1712,12 +1927,16 @@ public final class CometStore {
     // Returns the tab at once. Its history comes in pages, as an open thread's does, and a failed resume shows the
     // thread's error with Retry. The Mac's front tab stays as it is. With no connection it opens nothing and says so.
     public func openPastThread(_ thread: ThreadSummary) -> String? {
+        open(thread, at: tabs.endIndex)
+    }
+
+    private func open(_ thread: ThreadSummary, at index: Int) -> String? {
         if let open = tab(running: thread) { return open.id }
         guard connectionState.isConnected else {
             report(Self.unreachable)
             return nil
         }
-        let choice = ModelChoice.starting(on: thread.agent, info: agent(thread.agent), defaults: settings?.agents[thread.agent.rawValue])
+        let choice = ModelChoice.starting(on: thread.agent, info: agent(thread.agent, in: thread.project), defaults: settings?.agents[thread.agent.rawValue])
         let tab = TabInfo(
             id: UUID().uuidString.lowercased(),
             title: thread.shownTitle,
@@ -1728,7 +1947,7 @@ public final class CometStore {
             fast: choice.fast,
             permissionMode: choice.permissionMode
         )
-        tabs.append(tab)
+        tabs.insert(tab, at: index)
         tabSessions[tab.id] = (thread.id, thread.agent)
         if demoMode {
             sessions[tab.id] = DemoFixture.pastSession(thread)
@@ -1752,7 +1971,7 @@ public final class CometStore {
     public func openSetup(project: String, setupId: String, title: String) -> String? {
         guard connectionState.isConnected || demoMode else { return nil }
         let agent = settings?.threads.agent ?? .claude
-        let choice = ModelChoice.starting(on: agent, info: self.agent(agent), defaults: settings?.agents[agent.rawValue])
+        let choice = ModelChoice.starting(on: agent, info: self.agent(agent, in: project), defaults: settings?.agents[agent.rawValue])
         let tab = TabInfo(
             id: UUID().uuidString.lowercased(),
             title: title,
@@ -1871,6 +2090,7 @@ public final class CometStore {
         demoPastThreads = demo.pastThreads
         demoPastThreadsAnswer = pastThreads
         macHome = demo.home
+        for tab in tabs where !NewThreadDraft.isUntitled(tab.title) { tabSessions[tab.id] = ("demo-\(tab.id)", nil) }
         if plugins {
             PluginDemoFixture.populate(into: self, project: demo.recentProjects.dropFirst().first ?? demo.recentProjects.first ?? "", now: Date())
         }
@@ -1904,6 +2124,7 @@ public final class CometStore {
             let ids = Set(nextTabs.map(\.id))
             tabSessions = tabSessions.filter { ids.contains($0.key) }
             resumes = resumes.filter { ids.contains($0.key) }
+            askedRewinds.removeAll { !ids.contains($0.tabId) }
             plugins.prune(keepingTabIds: ids)
             fetchedLayouts.formIntersection(ids)
             if drafts.keys.contains(where: { !ids.contains($0) }) {
@@ -1911,6 +2132,7 @@ public final class CometStore {
             }
             watchedReviews = watchedReviews.filter { ids.contains($0.value.tabId) }
             reviewScopes = reviewScopes.filter { ids.contains($0.key) }
+            diffComments = diffComments.filter { ids.contains($0.key) }
             pruneQuestionDrafts()
             // The thread on screen loads before the rest is asked for.
             if reloadViewedOnTabs {
@@ -1953,6 +2175,9 @@ public final class CometStore {
         case .projectSkills(let project, let skills):
             projectSkills[project] = skills
 
+        case .projectModels(let project, let models):
+            projectModels[project] = models
+
         case .projectCommands(let project, let commands):
             projectCommands[project] = commands
 
@@ -1980,9 +2205,19 @@ public final class CometStore {
             tabSessions[tabId] = sessionId.map { ($0, agent) }
             if let resume = resumes[tabId], resume.threadId == sessionId { resumes[tabId]?.bound = true }
 
-        case .review(let tabId, let scope, let files, let rev, let unchanged, let reqId):
+        case .threadForked(let tabId, let agent, let threadId, let title, let project):
+            guard let source = tabs.firstIndex(where: { $0.id == tabId }) else { break }
+            let fork = ThreadSummary(id: threadId, agent: agent, title: title, updatedAt: 0, project: project ?? tabs[source].project)
+            if let opened = open(fork, at: source + 1) { lastOpened = OpenedTab(tabId: opened) }
+
+        case .threadRewound(let tabId, let messageId):
+            guard let asked = askedRewinds.first(where: { $0.tabId == tabId && $0.messageId == messageId }) else { break }
+            returnRewound(asked)
+
+        case .review(let tabId, let scope, let dir, let files, let rev, let unchanged, let reqId):
             guard var review = reviews[tabId], review.scope.rawValue == scope, reqId == nil || reqId == review.reqId else { break }
             if !unchanged { review.files = files }
+            review.dir = dir
             if let rev { review.rev = rev }
             review.phase = .loaded
             reviews[tabId] = review
@@ -1994,17 +2229,19 @@ public final class CometStore {
         case .filesFound(let project, let query, let paths, let reqId):
             fileSearch.take(project: project, query: query, paths: paths, reqId: reqId)
 
-        case .sessionHistory(let tabId, let items, let context, let rows, let older):
+        case .sessionHistory(let tabId, let items, let context, let rows, let older, let forkedFrom):
             sessions.mutate(tabId) { s in
                 s.forgetWork()
                 s.take(history: items, older: older)
                 s.rows = rows
                 s.context = context
+                s.forkedFrom = forkedFrom
                 s.history = .loaded
                 s.historyError = nil
                 s.olderRequest = nil
             }
             resumes.removeValue(forKey: tabId)
+            settleRewinds(tabId: tabId, with: items)
             reconcileSends(tabId: tabId, arrivedClientIds: Self.userClientIds(in: items).union(session(for: tabId).queued.compactMap(\.clientId)), historyComplete: true)
             awaitedQuestions = awaitedQuestions.filter { $0.value != tabId }
             pruneQuestionDrafts()
@@ -2070,7 +2307,7 @@ public final class CometStore {
                 requestLayoutIfNeeded(tab.id)
                 requestProjectPluginsIfNeeded(tab.project)
             }
-            lastReopened = ReopenedTab(tabId: tab.id)
+            lastOpened = OpenedTab(tabId: tab.id)
 
         case .tabMode(let tabId, let mode):
             if let idx = tabs.firstIndex(where: { $0.id == tabId }) {
@@ -2091,6 +2328,17 @@ public final class CometStore {
             fsEntries = entries
             fsError = error
 
+        case .fileFound(let file, let reqId):
+            guard let reqId, let index = files.firstIndex(where: { $0.reqId == reqId }) else { break }
+            files[index].file = file
+            let read = files[index]
+            sendOutbound { try OutboundMessage.fileRead(project: read.project, path: file, stamp: read.stamp, reqId: reqId) }
+
+        case .file(let view, let reqId):
+            answerFile(reqId) { read in
+                if let content = view.content { read.phase = .loaded(content, stamp: view.stamp) }
+            }
+
         case .asset(let key, let mediaType, let data, let missing, _):
             sendAssetRequests(assets.receive(key: key, mediaType: mediaType, data: data, missing: missing))
 
@@ -2109,6 +2357,7 @@ public final class CometStore {
                 }
                 break
             }
+            if answerFile(reqId, { $0.phase = .failed(message) }) { break }
             if let reqId, reqId == folderRequest?.reqId {
                 fsLoading = false
                 fsError = message
@@ -2272,6 +2521,7 @@ public final class CometStore {
             resumes = resumes.filter { !$0.value.bound || failedResumes.contains($0.key) }
             tabSessions = tabSessions.filter { resumes[$0.key] != nil }
             for id in resumes.keys { resumes[id]?.reqId = nil }
+            for index in askedRewinds.indices { askedRewinds[index].unanswered = true }
             // A list or a file search the old connection did not answer is asked for again.
             let unanswered = pastThreadRequests.keys
             pastThreadRequests = [:]
@@ -2383,6 +2633,7 @@ public final class CometStore {
     private func requestSpaceIfNeeded(_ project: String) {
         guard fetchedSpaces.insert(project).inserted else { return }
         sendOutbound { try OutboundMessage.projectGet(project: project, part: "space") }
+        requestModels(project: project)
     }
 
     private func requestLayoutIfNeeded(_ tabId: String) {
@@ -2434,8 +2685,11 @@ public final class CometStore {
         sessions.replace(with: [:])
         restoreDrafts()
         projectSkills = [:]
+        projectModels = [:]
         projectCommands = [:]
         reviews = [:]
+        diffComments = [:]
+        files = []
         watchedReviews = [:]
         reviewScopes = [:]
         reloadWatchedReviewsOnTabs = false
@@ -2453,6 +2707,7 @@ public final class CometStore {
         pastThreadLists = [:]
         pastThreadRequests = [:]
         tabSessions = [:]
+        askedRewinds = []
         resumes = [:]
         fetchedSpaces = []
         plugins.clear()
@@ -2461,6 +2716,6 @@ public final class CometStore {
         fetchedProjectPlugins = []
         lastPluginVisible = nil
         viewedTabId = nil
-        lastReopened = nil
+        lastOpened = nil
     }
 }

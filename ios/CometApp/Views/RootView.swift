@@ -7,6 +7,7 @@ enum ActiveSheet: Hashable, Identifiable {
     case space(tabId: String)
     case model(tabId: String, agent: AgentId? = nil)
     case newThreadModel(agent: AgentId? = nil)
+    case rewind(tabId: String, messageId: String)
     case folders
     case settings(page: SettingsPage? = nil)
     case customizeDock
@@ -106,8 +107,7 @@ struct RootView: View {
                         nav.openSubagent(id, tabId: tabId)
                     }) {
                         nav.sheet = nil
-                        store.setReviewScope(.git, for: tabId)
-                        nav.path.append(.review(tabId: tabId, scope: .git))
+                        nav.show(.review(.git), tabId: tabId, on: store)
                     }
                 }
             case .model(let tabId, let agent):
@@ -120,6 +120,9 @@ struct RootView: View {
                     ModelSheet(newThread: draft, store: store, viewing: agent)
                         .presentationSizing(.form.fitted(horizontal: false, vertical: true))
                 }
+            case .rewind(let tabId, let messageId):
+                RewindSheet(store: store, tabId: tabId, messageId: messageId)
+                    .presentationSizing(.form.fitted(horizontal: false, vertical: true))
             case .folders:
                 FolderBrowser(store: store)
                     .presentationSizing(.form)
@@ -152,8 +155,9 @@ struct RootView: View {
             #if DEBUG
             if let scene = DebugScene.current {
                 if let tabId = scene.tabId {
-                    nav.path = [.thread(tabId)] + (scene.review.map { [.review(tabId: tabId, scope: $0)] } ?? [])
+                    nav.path = [.thread(tabId)] + (scene.review.map { [.review(tabId: tabId, scope: $0, path: scene.reviewPath)] } ?? [])
                         + (scene.subagent.map { [.subagent(tabId: tabId, id: $0)] } ?? [])
+                        + (scene.file.map { [.file(tabId: tabId, $0)] } ?? [])
                 }
                 nav.composing = scene.composing
                 scanning = scene.scanning
@@ -197,8 +201,8 @@ struct RootView: View {
             }
         }
         .background { WindowActionsPublisher { phoneActions } }
-        .onChange(of: store.lastReopened?.id) {
-            if let id = store.lastReopened?.tabId { nav.open(id) }
+        .onChange(of: store.lastOpened?.id) {
+            if let id = store.lastOpened?.tabId { nav.open(id) }
         }
     }
 

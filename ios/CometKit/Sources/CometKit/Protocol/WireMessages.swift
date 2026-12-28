@@ -18,8 +18,16 @@ public enum CometProtocol {
     public static let threadPages = "thread-pages"
     // A core whose welcome lists this echoes a client's `clientId` on `session.send` user items, queue entries, and `session.unsent`.
     public static let sendClientId = "send-client-id"
+    // A core whose welcome lists this answers `project.get` for the `models` part.
+    public static let projectModels = "project-models"
+    // A core whose welcome lists this names the tab of a deleted thread anew.
+    public static let deleteRetitles = "delete-retitles"
     // Said in the hello, so the core sends a thread's history only when the phone asks for it.
     public static let historyOnRequest = "history-on-request"
+    // Said in the hello, so the core sends a layout before every plugin is ready, and names what is still to come.
+    public static let partialLayouts = "partial-layouts"
+    // Said in the hello by an app that knows the permission mode `plan`. The core sends any other `default` in its place.
+    public static let planMode = "plan-mode"
 }
 
 // MARK: - Lossless JSONValue (preserves desktop-only TabInfo fields)
@@ -91,6 +99,7 @@ public enum AgentId: String, Codable, Sendable, CaseIterable, Identifiable {
 }
 
 public enum PermissionMode: String, Codable, Sendable, CaseIterable, Identifiable {
+    case plan
     case `default`
     case acceptEdits
     case auto
@@ -98,9 +107,15 @@ public enum PermissionMode: String, Codable, Sendable, CaseIterable, Identifiabl
 
     public var id: String { rawValue }
 
+    // A mode of a newer core reads as Supervised, so the message that names it still loads.
+    public init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .default
+    }
+
     // Words as the Mac app's `models::PERMISSION` puts them.
     public var displayName: String {
         switch self {
+        case .plan: "Plan"
         case .default: "Supervised"
         case .acceptEdits: "Auto-accept edits"
         case .auto: "Auto"
@@ -110,6 +125,7 @@ public enum PermissionMode: String, Codable, Sendable, CaseIterable, Identifiabl
 
     public var summary: String {
         switch self {
+        case .plan: "Plans first, and asks before it runs commands or changes files."
         case .default: "Asks before commands and file changes."
         case .acceptEdits: "Makes edits, and asks before anything else."
         case .auto: "Approves routine actions, asks about the rest."
@@ -286,7 +302,7 @@ public enum ThreadItem: Identifiable, Sendable, Equatable {
     case taskReport(id: String, text: String)
     case text(id: String, text: String, done: Bool, at: Double?, interrupted: Bool?)
     case thinking(id: String, text: String?, kind: String, label: String)
-    case tool(id: String, name: String, summary: String, file: String?, edits: [TextEditItem]?, result: ToolResult?, kind: String, label: String)
+    case tool(id: String, name: String, summary: String, file: String?, edits: [TextEditItem]?, result: ToolResult?, kind: String, label: String, opened: OpenTarget? = nil)
     case permission(id: String, requestId: String, tool: String, kind: String, detail: String, reason: String?, allowSession: Bool, answered: Bool?)
     case question(id: String, requestId: String, questions: [Question], answered: Bool?)
     case compaction(id: String, status: String, preTokens: Int?, postTokens: Int?, error: String?)
@@ -305,7 +321,7 @@ public enum ThreadItem: Identifiable, Sendable, Equatable {
         case .taskReport(let id, _): return id
         case .text(let id, _, _, _, _): return id
         case .thinking(let id, _, _, _): return id
-        case .tool(let id, _, _, _, _, _, _, _): return id
+        case .tool(let id, _, _, _, _, _, _, _, _): return id
         case .permission(let id, _, _, _, _, _, _, _): return id
         case .question(let id, _, _, _): return id
         case .compaction(let id, _, _, _, _): return id
@@ -349,7 +365,7 @@ extension ThreadItem: Decodable {
         case requestId, tool, detail, reason, allowSession, answered
         case questions, status, preTokens, postTokens, error
         case durationMs, isError, stopped, message, warning, stopsTurn, files
-        case from, to, agent, model, selfStarted, task, title, parts
+        case from, to, agent, model, selfStarted, task, title, parts, opened
     }
 
     private struct HandoffEnd: Decodable {
@@ -400,7 +416,9 @@ extension ThreadItem: Decodable {
                 edits: try c.decodeIfPresent([TextEditItem].self, forKey: .edits),
                 result: try c.decodeIfPresent(ToolResult.self, forKey: .result),
                 kind: try c.decodeIfPresent(String.self, forKey: .kind) ?? "other",
-                label: try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+                label: try c.decodeIfPresent(String.self, forKey: .label) ?? "",
+                // One of a kind a newer core has leaves the step as it is.
+                opened: try? c.decodeIfPresent(OpenTarget.self, forKey: .opened)
             )
         case "permission":
             self = .permission(
@@ -606,6 +624,12 @@ public struct ThreadPullRequest: Decodable, Sendable, Equatable {
     public let url: String
 }
 
+// The thread a fork came from. An older core leaves the agent out, and so does an agent the app does not know.
+public struct ForkSource: Sendable, Equatable {
+    public let id: String
+    public let agent: AgentId?
+}
+
 // A saved thread of a project, as the core lists them. `updatedAt` is in milliseconds, and 0 when no agent said when.
 public struct ThreadSummary: Decodable, Sendable, Equatable, Identifiable {
     public let id: String
@@ -679,7 +703,7 @@ public struct CommandInfo: Decodable, Sendable, Equatable, Identifiable {
     }
 }
 
-public enum ReviewScope: String, Sendable, Equatable, Hashable, CaseIterable {
+public enum ReviewScope: String, Decodable, Sendable, Equatable, Hashable, CaseIterable {
     case thread
     case git
     case branch
@@ -969,6 +993,15 @@ public struct CometSettings: Codable, Sendable, Equatable {
 
 // MARK: - Incoming Server Messages
 
+private extension KeyedDecodingContainer {
+    // An agent whose list could not be read is null, and one this app does not know is dropped.
+    func decodeByAgent<T: Decodable>(forKey key: Key) throws -> [AgentId: [T]] {
+        try decode([String: [T]?].self, forKey: key).reduce(into: [:]) { result, entry in
+            if let agent = AgentId(rawValue: entry.key), let list = entry.value { result[agent] = list }
+        }
+    }
+}
+
 public enum IncomingMessage: Sendable, Decodable {
     // Pre-auth remote bridge messages
     case remoteChallenge(nonce: String, serverId: String, hostname: String)
@@ -985,6 +1018,7 @@ public enum IncomingMessage: Sendable, Decodable {
     case agentPatch(AgentPatch)
     case projectSpace(project: String, space: Space?)
     case projectSkills(project: String, skills: [AgentId: [Skill]])
+    case projectModels(project: String, models: [AgentId: [ModelOption]])
     case projectCommands(project: String, commands: [CommandInfo])
     case projectThreads(project: String, threads: [ThreadSummary])
     case projectPlugins(project: String, plugins: PluginContributions)
@@ -992,10 +1026,10 @@ public enum IncomingMessage: Sendable, Decodable {
     case layout(tabId: String, layout: TabLayout)
     case pluginOps(plugin: String, ops: [UiOp], reset: Bool)
     case panelShow(tabId: String, id: String)
-    case review(tabId: String, scope: String, files: [ReviewFile], rev: String?, unchanged: Bool, reqId: String?)
+    case review(tabId: String, scope: String, dir: String, files: [ReviewFile], rev: String?, unchanged: Bool, reqId: String?)
     case filesFound(project: String, query: String, paths: [String], reqId: String?)
     // `older` is set when the core holds items above these, and is what the phone sends back for them.
-    case sessionHistory(tabId: String, items: [ThreadItem], context: ContextReading?, rows: [ThreadRow]?, older: String? = nil)
+    case sessionHistory(tabId: String, items: [ThreadItem], context: ContextReading?, rows: [ThreadRow]?, older: String? = nil, forkedFrom: ForkSource? = nil)
     case sessionOlder(tabId: String, before: String, older: String?, items: [ThreadItem])
     case sessionRows(tabId: String, rows: [ThreadRow])
     case sessionRowsPatch(tabId: String, from: Int, rows: [ThreadRow])
@@ -1010,8 +1044,13 @@ public enum IncomingMessage: Sendable, Decodable {
     case threadBranch(tabId: String, branch: String?)
     // The saved thread a tab runs. Nil while the tab has none.
     case threadSession(tabId: String, sessionId: String?, agent: AgentId?)
+    // A core that forks into another folder than the source's names it.
+    case threadForked(tabId: String, agent: AgentId, threadId: String, title: String, project: String?)
+    case threadRewound(tabId: String, messageId: String)
     case fsEntries(path: String, parent: String?, home: String, entries: [FsEntry], error: String?, reqId: String?)
     case asset(key: String, mediaType: String?, data: String?, missing: Bool, reqId: String?)
+    case fileFound(file: String, reqId: String?)
+    case file(FileView, reqId: String?)
     case error(message: String, detail: String?, reqId: String?)
     case notice(message: String)
     case unknown(type: String)
@@ -1025,10 +1064,11 @@ public enum IncomingMessage: Sendable, Decodable {
         case tabId, items, context, event, messages, held, title, permissionMode, branch
         case text, images, newWorktree, clientId
         case path, parent, entries, error, reqId, message, detail, query, paths, sessionId, agent
-        case scope, files, rev, unchanged, rows, from, older, before, subagent
+        case scope, dir, files, rev, unchanged, rows, from, older, before, subagent
         case setups, layout, plugin, ops, reset
         case key, mediaType, data, missing
         case tab, index
+        case threadId, messageId, forkedFrom, forkedFromAgent, file
     }
 
     public init(from decoder: Decoder) throws {
@@ -1082,12 +1122,9 @@ public enum IncomingMessage: Sendable, Decodable {
             if part == "space" {
                 self = .projectSpace(project: proj, space: try c.decodeIfPresent(Space.self, forKey: .value))
             } else if part == "skills" {
-                // An agent whose skills could not be read is null, and one the core does not know is dropped.
-                let raw = try c.decode([String: [Skill]?].self, forKey: .value)
-                let skills = raw.reduce(into: [AgentId: [Skill]]()) { result, entry in
-                    if let agent = AgentId(rawValue: entry.key), let list = entry.value { result[agent] = list }
-                }
-                self = .projectSkills(project: proj, skills: skills)
+                self = .projectSkills(project: proj, skills: try c.decodeByAgent(forKey: .value))
+            } else if part == "models" {
+                self = .projectModels(project: proj, models: try c.decodeByAgent(forKey: .value))
             } else if part == "commands" {
                 self = .projectCommands(project: proj, commands: try c.decode([CommandInfo].self, forKey: .value))
             } else if part == "threads" {
@@ -1120,6 +1157,7 @@ public enum IncomingMessage: Sendable, Decodable {
             self = .review(
                 tabId: try c.decode(String.self, forKey: .tabId),
                 scope: try c.decode(String.self, forKey: .scope),
+                dir: try c.decode(String.self, forKey: .dir),
                 files: try c.decode([FileChange].self, forKey: .files).map(ReviewFile.init),
                 rev: try c.decodeIfPresent(String.self, forKey: .rev),
                 unchanged: try c.decodeIfPresent(Bool.self, forKey: .unchanged) ?? false,
@@ -1131,7 +1169,8 @@ public enum IncomingMessage: Sendable, Decodable {
                 items: try c.decode([ThreadItem].self, forKey: .items),
                 context: try c.decodeIfPresent(ContextReading.self, forKey: .context),
                 rows: try c.decodeIfPresent([ThreadRow].self, forKey: .rows),
-                older: try c.decodeIfPresent(String.self, forKey: .older)
+                older: try c.decodeIfPresent(String.self, forKey: .older),
+                forkedFrom: try c.decodeIfPresent(String.self, forKey: .forkedFrom).map { ForkSource(id: $0, agent: try? c.decode(AgentId.self, forKey: .forkedFromAgent)) }
             )
         case "session.older":
             self = .sessionOlder(
@@ -1198,6 +1237,19 @@ public enum IncomingMessage: Sendable, Decodable {
                 sessionId: try c.decodeIfPresent(String.self, forKey: .sessionId),
                 agent: try? c.decodeIfPresent(AgentId.self, forKey: .agent)
             )
+        case "thread.forked":
+            self = .threadForked(
+                tabId: try c.decode(String.self, forKey: .tabId),
+                agent: try c.decode(AgentId.self, forKey: .agent),
+                threadId: try c.decode(String.self, forKey: .threadId),
+                title: try c.decode(String.self, forKey: .title),
+                project: try c.decodeIfPresent(String.self, forKey: .project)
+            )
+        case "thread.rewound":
+            self = .threadRewound(
+                tabId: try c.decode(String.self, forKey: .tabId),
+                messageId: try c.decode(String.self, forKey: .messageId)
+            )
         case "fs.entries":
             self = .fsEntries(
                 path: try c.decode(String.self, forKey: .path),
@@ -1228,6 +1280,10 @@ public enum IncomingMessage: Sendable, Decodable {
                 paths: try c.decode([String].self, forKey: .paths),
                 reqId: try c.decodeIfPresent(String.self, forKey: .reqId)
             )
+        case "file.found":
+            self = .fileFound(file: try c.decode(String.self, forKey: .file), reqId: try c.decodeIfPresent(String.self, forKey: .reqId))
+        case "file":
+            self = .file(try c.decode(FileView.self, forKey: .file), reqId: try c.decodeIfPresent(String.self, forKey: .reqId))
         case "error":
             self = .error(
                 message: try c.decode(String.self, forKey: .message),
@@ -1270,7 +1326,7 @@ public enum OutboundMessage {
             let `protocol` = CometProtocol.version
             let minProtocol = CometProtocol.minVersion
             let appVersion: String
-            let features = [CometProtocol.historyOnRequest]
+            let features = [CometProtocol.historyOnRequest, CometProtocol.partialLayouts, CometProtocol.planMode]
         }
         return try encodeEncodable(Payload(appVersion: appVersion))
     }
@@ -1391,12 +1447,50 @@ public enum OutboundMessage {
         try encodeJSON(["type": "files.search", "project": project, "query": query, "reqId": reqId])
     }
 
+    public static func fileFind(project: String, path: String, reqId: String) throws -> String {
+        try encodeJSON(["type": "file.find", "project": project, "path": path, "reqId": reqId])
+    }
+
+    public static func fileRead(project: String, path: String, stamp: String?, reqId: String) throws -> String {
+        struct Payload: Encodable {
+            let type = "file.read"
+            let project: String
+            let path: String
+            let stamp: String?
+            let reqId: String
+        }
+        return try encodeEncodable(Payload(project: project, path: path, stamp: stamp, reqId: reqId))
+    }
+
     public static func threadClear(tabId: String) throws -> String {
         try encodeJSON(["type": "thread.clear", "tabId": tabId])
     }
 
     public static func threadRename(tabId: String, title: String) throws -> String {
         try encodeJSON(["type": "thread.rename", "tabId": tabId, "title": title])
+    }
+
+    public static func threadFork(tabId: String, messageId: String?) throws -> String {
+        struct Payload: Encodable {
+            let type = "thread.fork"
+            let tabId: String
+            let messageId: String?
+        }
+        return try encodeEncodable(Payload(tabId: tabId, messageId: messageId))
+    }
+
+    public static func threadRewind(tabId: String, messageId: String, restoreFiles: Bool) throws -> String {
+        struct Payload: Encodable {
+            let type = "thread.rewind"
+            let tabId: String
+            let messageId: String
+            let restoreFiles: Bool
+        }
+        return try encodeEncodable(Payload(tabId: tabId, messageId: messageId, restoreFiles: restoreFiles))
+    }
+
+    public static func threadDelete(tabId: String, sessionId: String) throws -> String {
+        try encodeJSON(["type": "thread.delete", "tabId": tabId, "sessionId": sessionId])
     }
 
     public static func threadResume(tabId: String, agent: AgentId, threadId: String, reqId: String) throws -> String {

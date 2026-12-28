@@ -29,6 +29,15 @@ test("lists the account's default first, then each model, and learns thinking le
   expect(cache.learn([], false)).toEqual(learned)
 })
 
+test("is complete once every model it lists has told its thinking levels, also one that has none", () => {
+  const path = join(tempFolder("antigravity-models"), "models.json"), cache = new ModelCache(() => path), [model] = FAKE_OPTIONS
+  expect(cache.complete).toBe(false)
+  cache.learn(FAKE_OPTIONS, true)
+  expect(cache.complete).toBe(false)
+  cache.learn([{ ...model!, currentValue: "claude-sonnet" }], false)
+  expect([cache.complete, new ModelCache(() => path).complete]).toEqual([true, true])
+})
+
 test("names no default before a session opens, and gives a model without thinking levels none", () => {
   const path = join(tempFolder("antigravity-models"), "models.json")
   const cache = new ModelCache(() => path)

@@ -64,8 +64,9 @@ struct CometStoreThreadTests {
     }
 
     @Test func `the permission modes read as the Mac app names them`() {
-        #expect(PermissionMode.allCases.map(\.displayName) == ["Supervised", "Auto-accept edits", "Auto", "Full access"])
+        #expect(PermissionMode.allCases.map(\.displayName) == ["Plan", "Supervised", "Auto-accept edits", "Auto", "Full access"])
         #expect(PermissionMode.allCases.map(\.summary) == [
+            "Plans first, and asks before it runs commands or changes files.",
             "Asks before commands and file changes.",
             "Makes edits, and asks before anything else.",
             "Approves routine actions, asks about the rest.",
@@ -141,6 +142,33 @@ struct CometStoreThreadTests {
         let later = ComposerTrigger(kind: .command, start: 6, query: "")
         #expect(store.commandSections(project: desk, agent: .claude, commands: CometCommand.allCases, trigger: later).map(\.title) == ["User"], "Comet's own commands run only from the start")
         #expect(store.commandSections(project: desk, agent: .codex, commands: CometCommand.allCases, trigger: later).isEmpty)
+    }
+
+    @Test func `a project's own models show there, and the agent's everywhere else`() throws {
+        let store = try connected(features: [CometProtocol.projectModels])
+        let asked = { store.sentForTesting!.filter { $0.contains(#""part":"models""#) }.count }
+        store.sentForTesting = []
+        store.handleIncoming(.tabs(tabs: [TabInfo(id: "t1", title: "One", project: desk, agent: .codex, model: "gpt-5-codex"), TabInfo(id: "t2", title: "Two", project: "/repo/web", agent: .codex, model: "gpt-5-codex")], active: "t1"))
+        store.requestModels(project: desk)
+        #expect(asked() >= 1)
+        store.handleIncoming(try decode("""
+        {"type": "project", "project": "\(desk)", "part": "models", "value": {"newcomer": [], "claude": null, "codex": [
+          {"value": "gpt-5-codex", "label": "GPT-5 Codex", "description": "Coding", "efforts": ["low", "medium"], "defaultEffort": "low", "fast": true, "defaultFast": true, "permissionModes": ["default"]}
+        ]}}
+        """))
+        #expect(store.tabs.map(store.isFast(for:)) == [true, false])
+        #expect(store.tabs.map { store.modelLabel(for: $0).effort } == ["Low", "Medium"])
+        #expect(store.agents(in: desk).map(\.models.count) == [4, 1, 0], "an agent the project says nothing about keeps its own list")
+        store.pickModel(tabId: "t1", agent: .codex, model: "gpt-5-codex")
+        store.setFast(tabId: "t1", false)
+        #expect(store.tabs[0].fast == false)
+        store.handleIncoming(try decode(#"{"type": "project", "project": "\#(desk)", "part": "models", "value": {"codex": null}}"#))
+        #expect(store.modelLabel(for: store.tabs[0]).effort == "Medium")
+
+        let older = try connected(features: [])
+        older.sentForTesting = []
+        older.requestModels(project: desk)
+        #expect(older.sentForTesting == [], "an older core answers a part it does not know with an error")
     }
 
     @Test func `a file search keeps the last answer while the next one comes`() throws {
@@ -304,6 +332,20 @@ struct CometStoreThreadTests {
         #expect(!store.isFast(for: store.tabs[0]))
     }
 
+    @Test func `a mode this app does not know reads as Supervised, and the agents and tabs still load`() throws {
+        let store = try store()
+        store.handleIncoming(try decode(#"{"type": "agents", "agents": [{"id": "claude", "name": "Claude Code", "state": "ready", "features": [], "models": [{"value": "opus", "label": "Opus", "description": "", "efforts": [], "fast": false, "permissionModes": ["plan", "default", "someday"]}]}]}"#))
+        #expect(ModelChoice.modes(for: store.agent(.claude)?.model("opus")) == [.plan, .default])
+        #expect(ModelChoice.modes(for: nil) == [.default, .acceptEdits, .bypassPermissions], "only a model that lists plan mode has it")
+        store.handleIncoming(try decode(#"{"type": "tab.mode", "tabId": "t1", "permissionMode": "plan"}"#))
+        store.handleIncoming(try decode(#"{"type": "tab.mode", "tabId": "t2", "permissionMode": "someday"}"#))
+        #expect(store.tabs.prefix(2).map(\.permissionMode) == [.plan, .default])
+    }
+
+    @Test func `the hello says that this app knows plan mode`() throws {
+        #expect(try OutboundMessage.hello().contains(#""plan-mode""#))
+    }
+
     @Test func `the permission modes have the names the core uses`() throws {
         let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../../protocol/src/index.ts").standardized
         let names = try #require(try String(contentsOf: file, encoding: .utf8).firstMatch(of: #/PERMISSION_NAMES: .*? = \{(.*?)\}/#)?.output.1)
@@ -429,15 +471,15 @@ struct CometStoreThreadTests {
         let reopened = TabInfo(id: "t9", title: "Restored", project: desk, agent: .claude)
         store.handleIncoming(.tabReopened(tab: reopened, index: 99))
         #expect(store.tabs.map(\.id) == ["t1", "t2", "t3", "t9"])
-        #expect(store.lastReopened?.tabId == "t9")
+        #expect(store.lastOpened?.tabId == "t9")
         let saved = try #require(store.sentForTesting?.first.flatMap { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] })
         #expect(saved["type"] as? String == "tabs.save")
 
-        let previousId = store.lastReopened?.id
+        let previousId = store.lastOpened?.id
         store.sentForTesting = []
         store.handleIncoming(.tabReopened(tab: reopened, index: 0))
         #expect(store.tabs.map(\.id) == ["t1", "t2", "t3", "t9"])
-        #expect(store.lastReopened?.id != previousId)
+        #expect(store.lastOpened?.id != previousId)
         #expect(store.sentForTesting?.isEmpty == true)
     }
 

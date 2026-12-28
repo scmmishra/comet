@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import type { TabInfo, ThreadItem } from "@comet/protocol"
+import type { Subagent, TabInfo, ThreadItem } from "@comet/protocol"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { startWireWorld, type WireTestWorld } from "./harness"
@@ -145,6 +145,48 @@ describe("delegate over the wire", () => {
     client.send({ type: "worktree.remove", tabId: "t2" })
     await client.waitFor(() => client.received.some((m) => m.type === "worktree.removed"), 8000, "the removal")
     expect(existsSync(dir!)).toBe(false)
+  }, 30_000)
+
+  test("a message to a task shows among its steps as it was written, live and once the task is an earlier one", async () => {
+    world = await startWireWorld()
+    const client = await world.connect()
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir })], active: "t1" })
+    await client.runTurn("t1", '[call-mcp delegate {"agent":"codex","task":"Quick one","title":"Look","mode":"wait"}]')
+    const id = [...client.tab("t1").subagents.keys()][0]!
+    await client.runTurn("t1", `[call-mcp task_send {"task":"${id}","message":"And another","outputSchema":{"type":"object"}}]`)
+    const task = () => client.tab("t1").subagents.get(id)
+    await client.waitFor(() => task()?.status !== "running" && userTexts(task()?.items ?? []).length > 0 && !client.tab("t1").busy, 8000, "the follow-up")
+    expect(userTexts(task()!.items)).toEqual(["And another"])
+    await client.waitFor(() => client.tab("t1").items.some((item) => item.type === "user" && item.task) && !client.tab("t1").busy, 8000, "its report")
+    client.send({ type: "session.send", tabId: "t1", text: "Thanks" })
+    await client.waitFor(() => client.tab("t1").earlier.length > 0, 8000, "the record")
+    const { subagent } = await client.request({ type: "subagent.load", tabId: "t1", id }) as { subagent: Subagent }
+    expect([subagent.prompt, userTexts(subagent.items)]).toEqual(["Quick one", ["And another"]])
+  }, 20_000)
+
+  test("a task goes on in a new tab once it has ended, in its own worktree, and stays as it was", async () => {
+    world = await startWireWorld()
+    const client = await world.connect(), t1 = tab({ id: "t1", project: world.repoDir, permissionMode: "auto" })
+    client.send({ type: "tabs.save", tabs: [t1], active: "t1" })
+    client.send({ type: "session.send", tabId: "t1", text: '[call-mcp delegate {"agent":"codex","task":"[delay 1500 Found the bug]","title":"Look","mode":"async","isolation":"worktree"}]' })
+    const task = () => [...client.tab("t1").subagents.values()][0]!, fork = () => client.request({ type: "thread.fork", tabId: "t1", subagentId: task().id })
+    await client.waitFor(task, 8000, "the task")
+    await expect(fork()).rejects.toThrow("still working")
+    const ended = await client.waitFor(() => task().status === "completed" && !client.tab("t1").busy && task(), 8000, "the task ends")
+    client.send({ type: "thread.fork", tabId: "t1", subagentId: ended.id })
+    const { agent, threadId, title, project } = await client.waitFor(() => client.forked[0], 5000, "the fork")
+    expect([agent, title, project]).toEqual(["codex", "Look", ended.dir])
+    client.send({ type: "tabs.save", tabs: [t1, tab({ id: "t2", project: project!, title })], active: "t2" })
+    client.send({ type: "thread.resume", tabId: "t2", agent, threadId })
+    await client.waitFor(() => doneTexts(client.tab("t2").items).includes("Reply: Found the bug"), 8000, "the copy's history")
+    const source = { forkedFrom: client.tab("t1").sessionId, forkedFromAgent: "codex" }
+    expect(client.received.findLast((m) => m.type === "session.history" && m.tabId === "t2")).toMatchObject(source)
+    client.send({ type: "project.get", project: project!, part: "threads" })
+    const listed = () => client.received.flatMap((m) => (m.type === "project" && m.part === "threads" ? m.value : [])).findLast((t) => t.id === threadId)
+    expect(await client.waitFor(listed, 5000, "the copy in the list")).toMatchObject(source)
+    await client.runTurn("t2", "Go on")
+    expect(await client.request({ type: "subagent.load", tabId: "t1", id: ended.id })).toMatchObject({ subagent: ended })
+    expect(client.errors.map((e) => e.message).filter((m) => !m.includes("still working"))).toEqual([])
   }, 30_000)
 
   test("a task leaves the list on the next turn for the earlier record, whose items load on request, and a client hears it with no session open, also after the core restarts", async () => {

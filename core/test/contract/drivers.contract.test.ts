@@ -533,7 +533,7 @@ function makeAntigravityHarness(opts?: { readonly resume?: string; readonly perm
 
 function probeDriver(make: (host: DriverHost) => Driver, signOut: () => void): DriverProbe {
   let known: DriverReading = {}
-  const presenter = { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (tool: string) => tool }
+  const presenter = { serverName: "comet", visual: () => undefined, opened: () => undefined, summary: () => undefined, label: (tool: string) => tool }
   const driver = make({ coreVersion: "0.0.0", presenter, compactIdle: () => false, publish: (reading) => void (known = { ...known, ...reading }) })
   return { driver, known: () => known, signOut }
 }

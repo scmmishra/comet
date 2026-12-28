@@ -90,6 +90,14 @@ test("answers go back as AskUserQuestion's input, and a dismissal declines it", 
   expect(questionResult(input, undefined)).toMatchObject({ behavior: "deny" })
 })
 
+test("approves each plan on its own, so no later plan passes unasked, and into Supervised whatever the mode before", () => {
+  const plan = { plan: "Fix it." }, item = permissionItem("ExitPlanMode", plan, options())
+  expect(item.allowSession).toBe(false)
+  const allowed = { behavior: "allow", updatedInput: plan, updatedPermissions: [{ type: "setMode", mode: "default", destination: "session" }] }
+  for (const answer of ["allow", "allow-session"] as const) expect(permissionResult(answer, "ExitPlanMode", plan, undefined)).toEqual(allowed as never)
+  for (const answer of ["decline", "cancel"] as const) expect(permissionResult(answer, "ExitPlanMode", plan, undefined)).not.toHaveProperty("updatedPermissions")
+})
+
 test("asks to approve a plan with the plan itself, whatever its length", () => {
   const plan = `# Plan\n\n1. Read the parser\n2. ${"Fix it. ".repeat(100)}`
   expect(permissionItem("ExitPlanMode", { plan }, options({ title: "Claude wants to exit plan mode" })).detail).toBe(plan)

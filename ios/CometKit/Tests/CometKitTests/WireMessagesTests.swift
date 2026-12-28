@@ -55,7 +55,7 @@ final class WireMessagesTests: XCTestCase {
         }
         """
         let msg = try decoder.decode(IncomingMessage.self, from: Data(json.utf8))
-        guard case .sessionHistory(let tabId, let items, _, _, _) = msg else {
+        guard case .sessionHistory(let tabId, let items, _, _, _, _) = msg else {
             return XCTFail("Expected session.history")
         }
         XCTAssertEqual(tabId, "t1")
@@ -78,7 +78,7 @@ final class WireMessagesTests: XCTestCase {
         }
         """
         let msg = try decoder.decode(IncomingMessage.self, from: Data(json.utf8))
-        guard case .sessionHistory(_, let items, _, _, _) = msg else {
+        guard case .sessionHistory(_, let items, _, _, _, _) = msg else {
             return XCTFail("Expected session.history")
         }
         XCTAssertEqual(items, [.visual(id: "v1", title: "Flow", parts: [.markdown("```mermaid\nflowchart TD\n```"), .actions(["Ship it", "Wait"]), .unknown])])
@@ -156,7 +156,7 @@ final class WireMessagesTests: XCTestCase {
         XCTAssertEqual(trackedObj["clientId"] as? String, "cid-1")
 
         let history = try decoder.decode(IncomingMessage.self, from: Data(#"{"type":"session.history","tabId":"t1","items":[{"type":"user","id":"u1","text":"Hi","clientId":"cid-1"}]}"#.utf8))
-        guard case .sessionHistory(_, let items, _, _, _) = history,
+        guard case .sessionHistory(_, let items, _, _, _, _) = history,
               case .user(_, _, _, _, _, _, let itemClientId) = items.first else {
             return XCTFail("Expected user item")
         }

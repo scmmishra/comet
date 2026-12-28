@@ -3,6 +3,7 @@ import type { Handlers, Send } from "../platform/handlers"
 import { cannotOpen, isProjectFolder } from "../engine/project/project-path"
 import { isInside } from "../platform/checkouts"
 import { removeWorktree, requireRemovable, worktreeLosses } from "../engine/git/worktrees"
+import { savedMode } from "./plan-mode"
 import type { Sessions } from "./sessions"
 import { paneWidths, sameRunSettings, type ClosedTab } from "./state"
 import type { Store } from "./store"
@@ -14,6 +15,7 @@ const sameTabs = (a: readonly TabInfo[], b: readonly TabInfo[]) => a.length === 
 
 export interface TabHooks {
   readonly tabClosed: (tabId: string) => void; readonly projectClosed?: (project: string) => void; readonly worktreeGoing: (root: string) => void; readonly stale?: (project: string, part: ProjectPart) => void
+  readonly knowsPlanMode?: (reply: Send) => boolean
   // Seeds the rows the client's live row patches count from with the whole thread, when the client gets only a page of it.
   readonly seedRows?: (reply: Send, tabId: string, items: readonly ThreadItem[]) => readonly ThreadRow[] | undefined
 }
@@ -98,16 +100,24 @@ export class Tabs {
     const running = shown.finally(() => { if (state.inFlight.get(tabId) === running) state.inFlight.delete(tabId) })
     state.inFlight.set(tabId, running); return running
   }
-  // A client that does not ask gets the resumed thread whole. A client that asks gets nothing until it loads the tab,
-  // and then the first page. One that held the tab before gets the first page again, with the turns it asked for.
   async resumed(tabId: string, reply: Send) {
-    const still = this.store.watch(tabId)
     const reading = this.transcripts.readOrThrow(tabId).then((items) => {
       // The first turn of a thread another tab runs may have saved nothing yet.
       if (!items.length && !this.sessions.hasLive(tabId)) throw new Error(GONE)
       return items
     })
-    const read = reading.then(() => true, () => false)
+    if (await this.resend(tabId, reply, reading)) this.transcripts.fillContext(tabId)
+  }
+  /** Sends the thread again to the clients that hold it, once what it already sent them is no longer what the thread says. */
+  async reload(tabId: string, reply: Send) {
+    // A page still on its way was read before the change.
+    await Promise.all([...this.clients.values()].map((state) => state.inFlight.get(tabId)))
+    await this.resend(tabId, reply, this.transcripts.readOrThrow(tabId))
+  }
+  // A client that does not ask gets the thread whole. A client that asks gets nothing until it loads the tab, and
+  // then the first page. One that held the tab before gets the first page again, with the turns it asked for.
+  private async resend(tabId: string, reply: Send, reading: Promise<readonly ThreadItem[]>): Promise<boolean> {
+    const still = this.store.watch(tabId), read = reading.then(() => true, () => false)
     this.resuming.set(tabId, read)
     const holders: { readonly client: Send; readonly state: ClientHydration; readonly turns?: number }[] = []
     for (const [client, state] of this.clients) {
@@ -120,21 +130,24 @@ export class Tabs {
     const current = () => { if (this.resuming.get(tabId) === read) this.resuming.delete(tabId); return still() }
     let items: readonly ThreadItem[]
     try { items = await reading } catch (error) {
-      if (!current()) return
+      if (!current()) return false
       whole([])
       for (const { client, state, turns } of holders) { state.hydrated.set(tabId, turns); show(client, []) }
-      return reply(this.transcripts.unreadable(tabId, error))
+      reply(this.transcripts.unreadable(tabId, error))
+      return false
     }
-    if (!current()) return
-    whole(items); this.transcripts.fillContext(tabId)
+    if (!current()) return false
+    whole(items)
     for (const { client, state, turns } of holders) if (this.clients.get(client) === state) void this.hydrateOne(client, state, tabId, turns)
+    return true
   }
   private send(reply: Send) { const { tabs, active } = this.store.saved; reply({ type: "recent", projects: this.store.recent() }); reply({ type: "tabs", tabs, active }) }
 
   private save(listed: readonly TabInfo[], front: string | undefined, reply: Send) {
     const ls = this.store.loopStore, { saved } = this.store, before = new Map(saved.tabs.map((t) => [t.id, t]))
     const known = new Map([...saved.closed.map(({ tab }) => [tab.id, tab] as const), ...before])
-    const placed = listed.map((t) => ({ ...t, project: known.get(t.id)?.project ?? t.project }))
+    const knowsPlan = this.hooks.knowsPlanMode?.(reply) ?? true
+    const placed = listed.map((t) => { const held = known.get(t.id); return { ...t, project: held?.project ?? t.project, permissionMode: knowsPlan ? t.permissionMode : savedMode(t, held) } })
     const refused = placed.filter((t) => !before.has(t.id) && !isProjectFolder(t.project))
     const tabs = placed.filter((t) => !refused.includes(t)), active = refused.some((t) => t.id === front) ? saved.active : front, now = new Set(tabs.map((t) => t.id))
     const closing: ClosedTab[] = saved.tabs.flatMap((tab, index) =>

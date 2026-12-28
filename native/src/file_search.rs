@@ -1,75 +1,90 @@
-
 use crate::protocol::ClientMessage;
 use std::time::{Duration, Instant};
 
 const ANSWERS_IN: Duration = Duration::from_secs(2);
 
+enum State {
+    Searching(Instant),
+    Done,
+    Failed(String),
+}
+
+struct Asked {
+    project: String,
+    query: String,
+    req_id: String,
+    state: State,
+}
+
 #[derive(Default)]
 pub struct FileSearch {
-    asked: Option<(String, String, Instant, String)>,
-    found: Option<(String, String, Vec<String>)>,
-    failed: Option<String>,
-    seq: u64,
+    asked: Option<Asked>,
+    found: Option<(String, Vec<String>)>,
 }
 
 impl FileSearch {
-    pub fn ask(&mut self, project: &str, query: &str) -> Option<ClientMessage> {
-        if self.asked_at(project, query).is_some() {
-            return None;
-        }
-        self.seq += 1;
-        let req_id = format!("fs-{}", self.seq);
-        self.failed = None;
-        self.asked = Some((project.to_owned(), query.to_owned(), Instant::now(), req_id.clone()));
-        Some(ClientMessage::FilesSearch { project: project.to_owned(), query: query.to_owned(), req_id: Some(req_id) })
+    fn state(&self, project: &str, query: &str) -> Option<&State> {
+        self.asked.as_ref().filter(|asked| asked.project == project && asked.query == query).map(|asked| &asked.state)
     }
 
-    fn asked_at(&self, project: &str, query: &str) -> Option<Instant> {
-        self.asked.as_ref().filter(|(p, q, ..)| p == project && q == query).map(|(_, _, at, _)| *at)
+    pub fn unasked(&self, project: &str, query: &str) -> bool {
+        self.state(project, query).is_none()
+    }
+
+    pub fn ask(&mut self, project: &str, query: &str, req_id: String) -> ClientMessage {
+        self.asked = Some(Asked { project: project.to_owned(), query: query.to_owned(), req_id: req_id.clone(), state: State::Searching(Instant::now()) });
+        ClientMessage::FilesSearch { project: project.to_owned(), query: query.to_owned(), req_id: Some(req_id) }
     }
 
     pub fn take_req(&mut self, project: &str, query: &str, paths: &[String], req_id: Option<&str>) {
-        let matches = self.asked.as_ref().is_some_and(|(p, q, _, asked_id)| match req_id {
-            Some(id) => id == asked_id,
-            None => p == project && q == query,
-        });
-        if matches {
-            self.failed = None;
-            self.found = Some((project.to_owned(), query.to_owned(), paths.to_vec()));
+        let Some(asked) = &mut self.asked else { return };
+        let answers = match req_id {
+            Some(id) => id == asked.req_id,
+            None => asked.project == project && asked.query == query,
+        };
+        if answers {
+            asked.state = State::Done;
+            self.found = Some((project.to_owned(), paths.to_vec()));
         }
     }
 
-    pub fn fail(&mut self, req_id: &str) -> bool {
-        if self.asked.as_ref().is_some_and(|(.., id)| id == req_id) {
-            self.failed = Some(req_id.to_owned());
-            true
-        } else {
-            false
-        }
+    pub fn fail(&mut self, req_id: &str, reason: &str) -> bool {
+        let Some(asked) = self.asked.as_mut().filter(|asked| asked.req_id == req_id) else { return false };
+        asked.state = State::Failed(reason.to_owned());
+        true
+    }
+
+    pub fn forget_unanswered(&mut self) {
+        self.asked.take_if(|asked| !matches!(asked.state, State::Done));
     }
 
     pub fn answered(&self, project: &str, query: &str) -> bool {
-        self.found.as_ref().is_some_and(|(p, q, _)| p == project && q == query)
+        matches!(self.state(project, query), Some(State::Done))
+    }
+
+    pub fn failed(&self, project: &str, query: &str) -> Option<&str> {
+        match self.state(project, query) {
+            Some(State::Failed(reason)) => Some(reason),
+            _ => None,
+        }
     }
 
     pub fn answers_in(&self, project: &str, query: &str) -> Option<Duration> {
-        if self.answered(project, query) {
-            return None;
-        }
-        if self.asked.as_ref().is_some_and(|(p, q, _, id)| p == project && q == query && self.failed.as_deref() == Some(id.as_str())) {
-            return None;
-        }
-        let waited = self.asked_at(project, query).map_or(Duration::ZERO, |at| at.elapsed());
+        let waited = match self.state(project, query) {
+            None => Duration::ZERO,
+            Some(State::Searching(at)) => at.elapsed(),
+            Some(State::Done | State::Failed(_)) => return None,
+        };
         ANSWERS_IN.checked_sub(waited).filter(|left| !left.is_zero())
     }
 
     pub fn last(&self, project: &str) -> &[String] {
-        self.found.as_ref().filter(|(p, ..)| p == project).map_or(&[], |(_, _, paths)| paths)
+        self.found.as_ref().filter(|(p, _)| p == project).map_or(&[], |(_, paths)| paths)
     }
 
     #[cfg(test)]
     pub fn run_out(&mut self) {
-        if let Some((_, _, at, _)) = &mut self.asked {
+        if let Some(Asked { state: State::Searching(at), .. }) = &mut self.asked {
             *at -= ANSWERS_IN;
         }
     }
@@ -82,20 +97,36 @@ mod tests {
     #[test]
     fn another_query_or_project_is_asked_and_the_same_one_once() {
         let mut search = FileSearch::default();
-        assert!(search.ask("/code/x", "lo").is_some());
-        assert!(search.ask("/code/x", "lo").is_none(), "the core answers it already");
-        assert!(search.ask("/code/x", "log").is_some(), "the next letter is a new query");
-        assert!(search.ask("/code/y", "log").is_some(), "another project has its own files");
+        assert!(search.unasked("/code/x", "lo"));
+        search.ask("/code/x", "lo", "1".into());
+        assert!(!search.unasked("/code/x", "lo"), "the core answers it already");
+        assert!(search.unasked("/code/x", "log"), "the next letter is a new query");
+        assert!(search.unasked("/code/y", "lo"), "another project has its own files");
     }
 
     #[test]
-    fn correlated_error_ends_search_wait_at_once() {
+    fn a_failed_search_waits_no_longer_and_is_asked_again_only_once_forgotten() {
         let mut search = FileSearch::default();
-        let Some(ClientMessage::FilesSearch { req_id: Some(req_id), .. }) = search.ask("/missing", "a") else {
-            panic!("expected files.search with reqId");
-        };
+        search.ask("/missing", "a", "1".into());
         assert!(search.answers_in("/missing", "a").is_some());
-        assert!(search.fail(&req_id));
-        assert!(search.answers_in("/missing", "a").is_none());
+        assert!(!search.fail("another", "No folder."));
+        assert!(search.fail("1", "No folder."));
+        assert_eq!(search.failed("/missing", "a"), Some("No folder."));
+        assert!(search.answers_in("/missing", "a").is_none() && !search.unasked("/missing", "a"));
+        search.forget_unanswered();
+        assert!(search.unasked("/missing", "a"));
+    }
+
+    #[test]
+    fn the_last_files_stay_through_a_lost_connection() {
+        let mut search = FileSearch::default();
+        search.ask("/code/x", "lo", "1".into());
+        search.take_req("/code/x", "lo", &["lo.rs".into()], Some("1"));
+        search.forget_unanswered();
+        assert!(search.answered("/code/x", "lo"));
+        search.ask("/code/x", "log", "2".into());
+        search.forget_unanswered();
+        assert!(search.unasked("/code/x", "log"));
+        assert_eq!(search.last("/code/x"), ["lo.rs"]);
     }
 }

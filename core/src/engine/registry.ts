@@ -1,4 +1,4 @@
-import { AGENTS, type AgentId, type AgentInfo, type AgentPatch, type CoreMessage, type Skill } from "@comet/protocol"
+import { AGENTS, type AgentId, type AgentInfo, type AgentPatch, type CoreMessage, type ModelOption, type Skill } from "@comet/protocol"
 import { errorMessage } from "../platform/errors"
 import { NULL_PRESENTER, type CometToolPresenter, type Driver, type DriverHost, type DriverReading } from "./driver"
 import { SessionRunner } from "./session"
@@ -36,7 +36,7 @@ export class CommandLists {
 }
 
 export type AgentSettings = Omit<DriverHost, "publish" | "presenter" | "mirror">
-export interface AgentsOptions { readonly store: LoopStore; readonly presenter?: CometToolPresenter }
+export interface AgentsOptions { readonly store: LoopStore; readonly presenter?: CometToolPresenter; readonly modelsChanged?: () => void }
 
 export class Agents {
   readonly store: LoopStore
@@ -46,7 +46,7 @@ export class Agents {
   private inspected = false
   private readonly commandLists = new CommandLists()
 
-  constructor(private readonly broadcast: Send, settings: AgentSettings, makers: Partial<Record<AgentId, (host: DriverHost) => Driver>> = {}, options: AgentsOptions) {
+  constructor(private readonly broadcast: Send, settings: AgentSettings, makers: Partial<Record<AgentId, (host: DriverHost) => Driver>> = {}, private readonly options: AgentsOptions) {
     this.store = options.store
     const made = AGENTS.flatMap((id): Driver[] => {
       const make = makers[id]
@@ -81,6 +81,10 @@ export class Agents {
     return Object.fromEntries(await Promise.all(this.all().map(async (agent) => [agent.id, await this.commandLists.of(agent, dir)] as const)))
   }
 
+  async models(dir: string): Promise<Partial<Record<AgentId, readonly ModelOption[] | null>>> {
+    return Object.fromEntries(await Promise.all(this.all().flatMap((agent) => (agent.models ? [agent.models(dir).then((models) => [agent.id, models] as const)] : []))))
+  }
+
   async run(id: AgentId, action: AgentAction) {
     const agent = this.get(id), { name, state, run } = ACTIONS[action]
     if (!agent[action]) throw new Error(`${agent.name} has no ${name} Comet can run.`)
@@ -112,6 +116,7 @@ export class Agents {
       else if (CLEARABLE.has(k as keyof DriverReading)) patch[k] = null
     }
     this.broadcast({ type: "agent.patch", ...(patch as unknown as AgentPatch) })
+    if (reading.models && this.get(id).models) this.options.modelsChanged?.()
   }
 }
 

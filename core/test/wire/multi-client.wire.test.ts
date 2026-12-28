@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { HISTORY_ON_REQUEST, PROJECT_MERGE, PROTOCOL_FEATURES, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
+import { HISTORY_ON_REQUEST, PLAN_MODE, PROJECT_MERGE, PROTOCOL_FEATURES, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
 import { startWireWorld, type WireTestWorld } from "./harness"
 
 let world: WireTestWorld | undefined
@@ -76,6 +76,35 @@ describe("wire: several clients on one core", () => {
     clientA.assertConsistent("t1")
     clientB.assertConsistent("t1")
   }, 30_000)
+
+  test("a client from before plan mode reads Supervised for it, and what it saves takes no thread out of plan mode", async () => {
+    world = await startWireWorld()
+    const [now, old] = [await world.connect(), await world.connect({ features: PROTOCOL_FEATURES.filter((f) => f !== PLAN_MODE) })]
+    const plan = tab({ id: "t1", project: world.repoDir, agent: "claude", permissionMode: "plan" })
+    const tabsOf = (client: typeof now) => client.received.flatMap((m) => (m.type === "tabs" ? [m.tabs] : [])).at(-1)
+    const modes = (client: typeof now) => tabsOf(client)?.map((t) => [t.title, t.permissionMode])
+    now.send({ type: "tabs.save", tabs: [plan], active: "t1" })
+    await old.waitFor(() => tabsOf(old)?.length === 1, 5000, "the plan thread")
+    expect(modes(old)).toEqual([["New session", "default"]])
+    now.send({ type: "settings.update", change: { agent: { id: "claude", defaults: { permissionMode: "plan" } } } })
+    await now.waitFor(() => now.settings?.agents.claude.permissionMode === "plan", 5000, "the default")
+    await old.waitFor(() => old.received.filter((m) => m.type === "settings").length === 2, 5000, "the old client's settings")
+    expect(old.settings?.agents.claude.permissionMode).toBe("default")
+
+    const seen = (title: string) => () => modes(now)?.[0]?.[0] === title
+    await old.request({ type: "tabs.save", tabs: [{ ...tabsOf(old)![0]!, title: "Renamed" }], active: "t1" })
+    await now.waitFor(seen("Renamed"), 5000, "the rename")
+    expect(modes(now)).toEqual([["Renamed", "plan"]])
+    await old.request({ type: "tabs.save", tabs: [{ ...plan, title: "Edits", permissionMode: "acceptEdits" }], active: "t1" })
+    await now.waitFor(seen("Edits"), 5000, "a mode it knows")
+    expect(modes(now)).toEqual([["Edits", "acceptEdits"]])
+
+    now.send({ type: "tabs.save", tabs: [{ ...plan, title: "Plans" }], active: "t1" })
+    await old.waitFor(() => modes(old)?.[0]?.[0] === "Plans", 5000, "plan again")
+    await now.request({ type: "tabs.save", tabs: [{ ...plan, title: "Supervised", permissionMode: "default" }], active: "t1" })
+    await old.waitFor(() => modes(old)?.[0]?.[0] === "Supervised", 5000, "a client that knows plan leaves it")
+    expect((await world.connect().then((c) => c.waitFor(() => tabsOf(c), 5000, "the tabs")))[0]!.permissionMode).toBe("default")
+  }, 20_000)
 
   test("a client loads a background thread for itself without moving the other clients' active tab", async () => {
     world = await startWireWorld()
@@ -167,6 +196,59 @@ describe("wire: several clients on one core", () => {
     }
     expect(clientA.errors).toEqual([])
     expect(clientB.errors).toEqual([])
+  }, 30_000)
+
+  test("a rewind sends the first page to a client that reads in pages, nothing to one that never loaded the thread, and the whole thread to the rest", async () => {
+    world = await startWireWorld()
+    const mac = await world.connect()
+    await mac.waitFor(() => mac.agents.size > 0 && tabsCount(mac) > 0, 8000, "agents and tabs")
+    mac.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir })], active: "t1" })
+    for (let n = 1; n <= 4; n++) {
+      mac.send({ type: "session.send", tabId: "t1", text: `Message ${n}` })
+      await mac.waitFor(() => !mac.tab("t1").busy && mac.tab("t1").items.some((i) => i.type === "text" && i.done && i.text.includes(`Reply: Message ${n}`)), 8000, `turn ${n}`)
+    }
+    const features = [...PROTOCOL_FEATURES, HISTORY_ON_REQUEST]
+    const [phone, idle] = [await world.connect({ features }), await world.connect({ features })]
+    for (const client of [phone, idle]) await client.waitFor(() => tabsCount(client) > 0, 8000, "the phone's tabs")
+    const histories = (client: { received: readonly CoreMessage[] }) => client.received.filter((m): m is Extract<CoreMessage, { type: "session.history" }> => m.type === "session.history")
+    const sent = (items: readonly ThreadItem[]) => items.flatMap((i) => (i.type === "user" ? [i.text] : []))
+    phone.send({ type: "thread.load", tabId: "t1", turns: 2 })
+    await phone.waitFor(() => histories(phone).length === 1, 8000, "the first page")
+
+    const last = mac.tab("t1").items.findLast((i) => i.type === "user")!
+    phone.send({ type: "thread.rewind", tabId: "t1", messageId: last.id, restoreFiles: false })
+    await Promise.all([phone, mac].map((client) => client.waitFor(() => { const h = histories(client).at(-1); return h && !sent(h.items).includes("Message 4") }, 8000, "the rewound thread")))
+    expect(sent(histories(phone)[1]!.items)).toEqual(["Message 2", "Message 3"])
+    expect(histories(phone)[1]!.older).toBeDefined()
+    expect(phone.rewound).toMatchObject([{ tabId: "t1", messageId: last.id }])
+    expect(sent(histories(mac).at(-1)!.items)).toEqual(["Message 1", "Message 2", "Message 3"])
+    expect(histories(mac).at(-1)!.older).toBeUndefined()
+    idle.send({ type: "agents.get" })
+    const seen = idle.received.filter((m) => m.type === "agents").length
+    await idle.waitFor(() => idle.received.filter((m) => m.type === "agents").length > seen, 8000, "a reply after the rewind")
+    expect(histories(idle)).toEqual([])
+    mac.assertConsistent("t1")
+    expect([...phone.errors, ...mac.errors, ...idle.errors]).toEqual([])
+  }, 60_000)
+
+  test("a deleted thread leaves its tab open, empty and with the title of a new one, on every client", async () => {
+    world = await startWireWorld()
+    const [mac, phone] = [await world.connect(), await world.connect()]
+    for (const client of [mac, phone]) await client.waitFor(() => client.agents.size > 0 && tabsCount(client) > 0, 8000, "agents and tabs")
+    mac.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir, title: "Fix the login form" })], active: "t1" })
+    mac.send({ type: "session.send", tabId: "t1", text: "Hello" })
+    await phone.waitFor(() => !phone.tab("t1").busy && phone.tab("t1").items.some((i) => i.type === "text" && i.done), 8000, "the turn")
+    const named = phone.received.findLast((m) => m.type === "thread.session" && m.tabId === "t1") as Extract<CoreMessage, { type: "thread.session" }>
+    phone.send({ type: "thread.delete", tabId: "t1", sessionId: "another-thread" })
+    await phone.waitFor(() => phone.errors.length > 0, 8000, "the refusal")
+    expect(phone.tab("t1").items.length).toBeGreaterThan(0)
+    phone.send({ type: "thread.delete", tabId: "t1", sessionId: named.sessionId! })
+    for (const client of [mac, phone]) {
+      await client.waitFor(() => client.tab("t1").title === "New thread", 8000, "the title of a new thread")
+      await client.waitFor(() => client.tab("t1").items.length === 0, 8000, "the empty thread")
+    }
+    const later = await world.connect()
+    await later.waitFor(() => later.tabs.some((t) => t.id === "t1" && t.title === "New thread"), 8000, "the saved title")
   }, 30_000)
 
   describe("a resume by a client that asks for each history", () => {

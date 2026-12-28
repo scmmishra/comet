@@ -19,6 +19,8 @@ export interface ViewPaneHost {
 }
 
 const lineOf = (input: Record<string, unknown>) => (typeof input.line === "number" && Number.isInteger(input.line) && input.line > 0 ? input.line : undefined)
+const pathOf = (input: Record<string, unknown>) => (typeof input.path === "string" && input.path.trim()) || undefined
+const scopeOf = (input: Record<string, unknown>) => (input.scope === undefined ? DEFAULT_SCOPE : REVIEW_SCOPES.find((s) => s === input.scope))
 
 export const OPEN_FILE: CometTool = {
   name: "open_file", autoApproved: true,
@@ -29,6 +31,7 @@ export const OPEN_FILE: CometTool = {
   },
   summary: (input) => `${basename(String(input.path ?? ""))}${lineOf(input) ? `:${lineOf(input)}` : ""}`,
   label: (summary, done) => `${done ? "Opened" : "Opening"} ${summary}`,
+  opened: (input) => { const path = pathOf(input), line = lineOf(input); return path ? { kind: "file", path, ...(line ? { line } : {}) } : undefined },
 }
 
 export const OPEN_DIFF: CometTool = {
@@ -43,24 +46,25 @@ export const OPEN_DIFF: CometTool = {
   },
   summary: (input) => (typeof input.path === "string" && input.path ? basename(input.path) : ""),
   label: (summary, done) => (summary ? `${done ? "Opened the diff of" : "Opening the diff of"} ${summary}` : done ? "Opened Review" : "Opening Review"),
+  opened: (input) => { const path = pathOf(input), scope = scopeOf(input); return scope ? { kind: "review", scope, ...(path ? { path } : {}) } : undefined },
 }
 
 export const viewPaneTools = (host: ViewPaneHost): ToolGroup => ({
   instructions: INSTRUCTIONS, tools: [OPEN_FILE, OPEN_DIFF],
   call: async (name, input) => {
     if (name === OPEN_FILE.name) {
-      const path = typeof input.path === "string" ? input.path.trim() : ""
+      const path = pathOf(input)
       if (!path) throw new Error("`path` names the file to open. It cannot be empty.")
       const file = openableFile(host.project(), path)
       if (!file) throw new Error(`No file is at ${path}.`)
       host.showFile(file, lineOf(input))
       return { text: "Opened in the view pane." }
     }
-    const scope = input.scope === undefined ? DEFAULT_SCOPE : REVIEW_SCOPES.find((s) => s === input.scope)
+    const scope = scopeOf(input)
     if (!scope) throw new Error(`\`scope\` is one of: ${REVIEW_SCOPES.join(", ")}.`)
     const changes = await host.changes(scope)
     if (!changes.length) throw new Error(`There are no ${SCOPE_WORDS[scope]}.`)
-    const path = typeof input.path === "string" && input.path.trim() ? input.path.trim() : undefined
+    const path = pathOf(input)
     if (!path) { host.showReview(scope, undefined); return { text: "Opened Review in the view pane." } }
     const folder = host.reviewFolder(scope), wanted = relative(checkoutRoot(folder) ?? folder, resolve(folder, path))
     const change = changes.find((f) => f.path === wanted) ?? changes.find((f) => f.path === path)

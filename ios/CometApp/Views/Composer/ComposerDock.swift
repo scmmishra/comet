@@ -141,6 +141,7 @@ struct ComposerDock: View {
                     canStop: session.canStop,
                     followUp: store.followUpChoice(tabId: tab.id),
                     canSend: store.canSend,
+                    sendsBlank: store.canSendDraft(tabId: tab.id),
                     focused: $focused,
                     triggers: triggers,
                     onSend: { store.sendDraft(tabId: tab.id, followUp: $0) },
@@ -151,7 +152,12 @@ struct ComposerDock: View {
                     modelPopover: ModelSheet(store: store, tab: tab, presentation: .popover),
                     onAttach: { photos in Task { await store.attachImages(photos, to: .thread(tab.id)) } },
                     onRemoveImage: { store.removeImage($0, from: .thread(tab.id)) }
-                )
+                ) {
+                    let comments = store.comments(tabId: tab.id)
+                    if !comments.isEmpty {
+                        DraftComments(comments: comments) { store.removeComment($0, tabId: tab.id) }
+                    }
+                }
             }
             .animation(Self.rowIn, value: session.queued.map(\.id))
         }

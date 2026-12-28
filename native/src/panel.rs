@@ -9,8 +9,10 @@ use rune_kit::{ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, S
 use rune_theme_opencode::icons as ic;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
 
 mod comments;
+pub mod find;
 
 const SCOPES: [(&str, &str, &str); 4] = [
     ("thread", "Thread changes", "This thread has not changed any files."),
@@ -21,6 +23,7 @@ const SCOPES: [(&str, &str, &str); 4] = [
 const OPEN_FILE_LIMIT: usize = 8;
 const HEADER_HEIGHT: f32 = 46.0;
 const REVIEW_TAB: &str = "review";
+const BODY: &str = "panel-body-";
 const LINE_HEIGHT: f32 = 20.0;
 const MARKDOWN_EXTENSIONS: [&str; 2] = ["md", "markdown"];
 
@@ -38,7 +41,7 @@ pub struct Review {
 
 struct ShownFile {
     file: FileView,
-    lines: Vec<std::ops::Range<usize>>,
+    lines: Vec<Range<usize>>,
     highlights: std::rc::Rc<[rune_kit::syntax::Highlight]>,
     picture: std::cell::OnceCell<rune::Image>,
     before: Option<rune::Image>,
@@ -134,7 +137,11 @@ pub struct Panel {
     stage_size: [f32; 2],
     split: bool,
     scope_open: bool,
-    followed: Option<(String, String)>,
+    /// What the open pane last had in front: the tab, the panel and Review's scope.
+    followed: Option<(String, String, Option<String>)>,
+    find: Option<find::PaneFind>,
+    /// Goes up when what a search reads may have changed.
+    content: u64,
     review_reads: HashMap<String, Read>,
     file_reads: HashMap<(String, String), Read>,
     comments: comments::Comments,
@@ -142,12 +149,13 @@ pub struct Panel {
 
 pub fn follow_active(s: &mut Comet, tx: &mut Tx) {
     let open = s.workspace.active_tab().filter(|tab| tab.panel_open == Some(true));
-    let front = open.map(|tab| (tab.id.clone(), tab.panel_active.clone().unwrap_or_else(|| REVIEW_TAB.to_owned())));
+    let front = open.map(|tab| (tab.id.clone(), tab.panel_active.clone().unwrap_or_else(|| REVIEW_TAB.to_owned()), s.panel.reviewing().map(str::to_owned)));
     if front != s.panel.followed {
-        if let Some((_, id)) = &front {
+        if let Some((_, id, _)) = &front {
             tx.scroll_into_view_in("panel-tabs", format!("panel-{id}"));
         }
         s.panel.followed = front;
+        s.panel.find = None;
     }
     s.reveal_file_line(tx);
 }
@@ -192,6 +200,7 @@ impl Comet {
                 review.rev = rev;
             }
             Some(review) => {
+                self.panel.content += 1;
                 let diffs = diffs(&files);
                 let collapsed = starts_folded(&diffs);
                 review.diff.update_files(diffs, collapsed);
@@ -201,6 +210,7 @@ impl Comet {
                 self.show_comments(&tab);
             }
             None => {
+                self.panel.content += 1;
                 let diff = self.panel.diff_state(diffs(&files));
                 self.panel.reviews.insert(tab.clone(), Review { scope, dir, rev, files, diff });
                 self.show_comments(&tab);
@@ -235,6 +245,7 @@ impl Comet {
             shown.before = old.picture.into_inner().filter(rune::Image::is_ready).or(old.before);
         }
         self.panel.files.insert(key, shown);
+        self.panel.content += 1;
         true
     }
 
@@ -254,7 +265,7 @@ impl Comet {
         let drawn = self.plugins.layouts.get(&tab.id).is_some_and(|l| l.panels.iter().any(|p| Some(&p.id) == active));
         let file = tab.files.iter().find(|f| Some(&f.id) == active);
         let view = match file {
-            _ if drawn || tab.terminals.iter().any(|t| Some(&t.id) == active) => View::Other,
+            _ if drawn || awaits_plugin(self, &tab) || tab.terminals.iter().any(|t| Some(&t.id) == active) => View::Other,
             Some(file) => View::File(file.id.clone()),
             None => View::Review { scope: Comet::scope(&tab).to_owned(), thread: self.threads.get(&tab.id).and_then(|t| t.session_id.clone()) },
         };
@@ -409,9 +420,12 @@ impl Comet {
 
     fn show_panel_tab(&mut self, tab: &str, panel: Option<String>, tx: &mut Tx) {
         let terminal = panel.clone().filter(|id| self.workspace.tab(tab).is_some_and(|t| t.terminals.iter().any(|x| x.id == *id)));
+        let body = body_key(panel.as_deref());
         self.edit(|w| w.show_panel_tab(tab, panel));
         if let Some(id) = terminal {
             self.type_in_terminal(&id, tx);
+        } else if tx.focused().is_some_and(is_body) || tx.focus_within(find::BAR) {
+            tx.focus(body, false);
         }
         tx.instant();
     }
@@ -435,6 +449,14 @@ fn review_in_pane(w: &mut Workspace, tab: &str, scope: &str) {
 }
 
 impl Panel {
+    /// The scope of the review in front in the pane.
+    pub fn reviewing(&self) -> Option<&str> {
+        match &self.shown.as_ref()?.view {
+            View::Review { scope, .. } => Some(scope),
+            _ => None,
+        }
+    }
+
     pub fn mark_stale(&mut self) {
         self.stale = true;
     }
@@ -496,6 +518,10 @@ pub fn toggle(open: bool, k: &Kit) -> El {
     crate::keyboard::returning(button)
 }
 
+fn awaits_plugin(s: &Comet, tab: &TabInfo) -> bool {
+    s.plugins.layouts.get(&tab.id).is_some_and(|l| l.late_panels.iter().any(|id| Some(id) == tab.panel_active.as_ref()))
+}
+
 pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
     let shown = tab.files.iter().find(|f| Some(&f.id) == tab.panel_active.as_ref());
     let terminal = tab.terminals.iter().find(|t| Some(&t.id) == tab.panel_active.as_ref());
@@ -517,7 +543,8 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
             .child(on)
     };
     let review_id = tab.id.clone();
-    let on_review = shown.is_none() && terminal.is_none() && plugin_panel.is_none();
+    let late = awaits_plugin(s, tab);
+    let on_review = shown.is_none() && terminal.is_none() && plugin_panel.is_none() && !late;
     let review = tab_button(
         format!("panel-{REVIEW_TAB}"),
         row().gap(7.0).items_center().child(icon(&ic::REVIEW, 15.0).color(k.c.text_muted)).child(text("Review").font(crate::theme::medium(13.0)).color(if on_review { k.c.text_base } else { k.c.text_muted })),
@@ -614,15 +641,30 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(toggle(true, k).ml(7.0));
     // Each tab of the pane is its own element, which swaps in at once: unkeyed, Rune would morph one tab's
     // parts into the next one's, and keyed with its default fade, it would crossfade them.
-    let body_key = format!("panel-body-{}", tab.panel_active.as_deref().unwrap_or(REVIEW_TAB));
     let body = match (terminal, shown) {
         _ if plugin_panel.is_some() => col().w_full().grow(1.0).min_h(0.0).child(crate::plugins::view(s, plugin_panel.expect("checked"), &tab.project, crate::plugins::Frame::Panel, k)),
+        _ if late => centred(k, "Waiting for the plugin…"),
         (Some(t), _) => crate::terminal_view::terminal(s, &t.id, k, layer),
         (None, Some(file)) => file_view(s, tab, file, k),
         (None, None) => review_view(s, tab, k, layer),
     };
-    let body = col().key(body_key).transition(rune::Transition::none()).w_full().grow(1.0).min_h(0.0).child(body);
+    let body = col().key(body_key(tab.panel_active.as_deref())).transition(rune::Transition::none()).w_full().grow(1.0).min_h(0.0).child(body);
+    // Review and a file take the keyboard from a click, as a terminal does, so ⌘F finds in them.
+    let body = if terminal.is_some() || plugin_panel.is_some() || late {
+        body
+    } else {
+        body.focusable(true).no_focus_ring().label(shown.map_or("Review", |file| file.path.as_str()))
+    };
     col().key("panel").w_full().h_full().min_h(0.0).child(header).child(body)
+}
+
+fn body_key(panel: Option<&str>) -> String {
+    format!("{BODY}{}", panel.unwrap_or(REVIEW_TAB))
+}
+
+/// Whether the keyboard is in Review or a file and in none of their controls. They take ⌘F, and leave typing to the composer.
+pub fn is_body(key: &str) -> bool {
+    key.starts_with(BODY)
 }
 
 fn review_view(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
@@ -678,9 +720,10 @@ fn review_view(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
         Some(_) => {
             let (get, get_mut) = (tab.id.clone(), tab.id.clone());
             let mut view = DiffView::new(move |s: &Comet| &s.panel.reviews[&get].diff, move |s: &mut Comet| &mut s.panel.reviews.get_mut(&get_mut).expect("a review that showed").diff)
-                .key(format!("review-{}", tab.id))
+                .key(review_key(&tab.id))
                 .file_header(file_header(tab.id.clone(), k.dark))
                 .annotation(comments::annotation(tab.id.clone(), k.dark))
+                .marks(|s: &Comet, file, at| s.pane_marks(find::At::Line(file, at)))
                 .syntax_theme(crate::theme::code_colors(k.dark))
                 .code_font(crate::theme::mono(12.0));
             if let Some(f) = comments::on_comment(s, &tab.id) {
@@ -691,7 +734,15 @@ fn review_view(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
                 .min_h(0.0)
         }
     };
-    col().w_full().grow(1.0).min_h(0.0).child(controls).child(content)
+    col().w_full().grow(1.0).min_h(0.0).child(controls).child(searched(s, content, k))
+}
+
+fn review_key(tab: &str) -> String {
+    format!("review-{tab}")
+}
+
+fn searched(s: &Comet, content: El, k: &Kit) -> El {
+    col().w_full().grow(1.0).min_h(0.0).child(content).children(find::bar(s, k))
 }
 
 fn file_header(tab: String, dark: bool) -> impl Fn(&Comet, usize, bool) -> El + 'static {
@@ -713,13 +764,14 @@ fn file_header(tab: String, dark: bool) -> impl Fn(&Comet, usize, bool) -> El + 
                 review.diff.set_collapsed(f, !collapsed);
             }
         };
-        diff_file_header(k, file, collapsed, toggle, Some(open))
+        diff_file_header(k, file, collapsed, s.pane_marks(find::At::Header(f)), toggle, Some(open))
     }
 }
 
-pub fn diff_file_header(k: &Kit, file: &FileDiff, collapsed: bool, toggle: impl Fn(&mut Comet) + 'static, trailing: Option<El>) -> El {
+pub fn diff_file_header(k: &Kit, file: &FileDiff, collapsed: bool, marks: Vec<(Range<usize>, bool)>, toggle: impl Fn(&mut Comet) + 'static, trailing: Option<El>) -> El {
     let path = file.path().to_owned();
-    let (dir, name) = path.rsplit_once('/').map_or((None, path.as_str()), |(d, n)| (Some(d), n));
+    let (dir, name) = path.split_at(path.rfind('/').map_or(0, |at| at + 1));
+    let piece = |words: &str, from: usize| crate::find::marked(text(words.to_owned()).font(crate::theme::text(13.0)), k.find_highlight_colors(), marks.clone(), from..from + words.len());
     let status = match file.status {
         FileStatus::Added => Some("added"),
         FileStatus::Deleted => Some("deleted"),
@@ -748,8 +800,8 @@ pub fn diff_file_header(k: &Kit, file: &FileDiff, collapsed: bool, toggle: impl 
             row()
                 .min_w(0.0)
                 .shrink()
-                .children(dir.map(|d| text(format!("{d}/")).font(crate::theme::text(13.0)).color(k.c.text_faint).truncate_head().min_w(0.0).shrink()))
-                .child(text(name.to_owned()).font(crate::theme::text(13.0)).color(k.c.text_base).truncate().min_w(0.0).shrink()),
+                .children((!dir.is_empty()).then(|| piece(dir, 0).color(k.c.text_faint).truncate_head().min_w(0.0).shrink()))
+                .child(piece(name, dir.len()).color(k.c.text_base).truncate().min_w(0.0).shrink()),
         )
         .children(status.map(|w| text(w).font(crate::theme::text(13.0)).color(k.c.text_faint)))
         .child(row().grow(1.0))
@@ -820,7 +872,7 @@ fn file_view(s: &Comet, tab: &TabInfo, file: &FileTabInfo, k: &Kit) -> El {
             col().w_full().grow(1.0).min_h(0.0).children(truncated).child(content)
         }
     };
-    col().w_full().grow(1.0).min_h(0.0).child(head).child(body)
+    col().w_full().grow(1.0).min_h(0.0).child(head).child(searched(s, body, k))
 }
 
 fn image_view(s: &Comet, path: &str, shown: &ShownFile, k: &Kit) -> El {
@@ -839,18 +891,23 @@ fn image_view(s: &Comet, path: &str, shown: &ShownFile, k: &Kit) -> El {
 }
 
 fn preview(s: &Comet, tab: &TabInfo, path: &str, shown: &ShownFile, k: &Kit) -> El {
-    let id = format!("preview-{}-{path}", tab.id);
+    let id = preview_key(&tab.id, path);
+    let marks = s.pane_prose_marks();
     let copied = crate::reply::copied_for(s.copied.key(), &id);
     let text_str = shown.file.text.as_deref().unwrap_or("");
     let text_size = s.account.text_size();
     let mut h = DefaultHasher::new();
-    (text_str, crate::theme::look_key(k, s.account.color_theme(), text_size), copied).hash(&mut h);
+    (text_str, crate::theme::look_key(k, s.account.color_theme(), text_size), copied, &marks).hash(&mut h);
     let document = memo(format!("{id}-md"), h.finish(), || {
         let document = rune_kit::Markdown::new(text_str).scroll_wide(true);
         let folder = path.rsplit_once('/').map(|(folder, _)| folder);
-        crate::reply::interactive(document, &tab.id, &id, folder, copied, k).style(crate::theme::markdown(k, text_size)).selectable(true).build(k)
+        crate::reply::interactive(document, &tab.id, &id, folder, copied, k).highlights(marks.into_iter().map(|(ranges, current)| (ranges, crate::find::prose_mark(current)))).style(crate::theme::markdown(k, text_size)).selectable(true).build(k)
     });
     col().key(id).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(col().w_full().px(12.0).pb(16.0).child(document))
+}
+
+fn preview_key(tab: &str, path: &str) -> String {
+    format!("preview-{tab}-{path}")
 }
 
 fn code_key(tab: &str, path: &str) -> String {
@@ -868,6 +925,7 @@ fn code(tab: &TabInfo, path: &str, shown: &ShownFile, line: Option<u32>, k: &Kit
     let dim = ink.mix(k.c.bg_base, 0.35);
     let mono = crate::theme::mono(12.0);
     let syntax = crate::theme::code_colors(dark);
+    let find = k.find_highlight_colors();
     // Rune virtualizes a list only on an element that grows.
     let rows = col().w_full().growth(rune::GrowthSpec::default()).virtual_rows(
         count,
@@ -884,7 +942,7 @@ fn code(tab: &TabInfo, path: &str, shown: &ShownFile, line: Option<u32>, k: &Kit
                 .items_center()
                 .fill(if line == Some(number) { mark } else { rune::Color::TRANSPARENT })
                 .child(row().w(width).pr(CH).justify_end().child(text(number.to_string()).font(mono).color(dim)))
-                .child(text(words).spans(spans).font(mono).color(ink).selectable(true).pl(CH))
+                .child(crate::find::marked(text(words).spans(spans), find, s.pane_marks(find::At::Row(i)), 0..usize::MAX).font(mono).color(ink).selectable(true).pl(CH))
         },
     );
     col().key(code_key(&tab.id, path)).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(rows)
@@ -1446,6 +1504,25 @@ mod tests {
         click(&mut rt, "panel-review");
         assert_eq!(sent(&rt, "review.get").len(), 1);
         assert!(shows_key(&rt, "review-scope-trigger"), "Review draws beside the plugin's tab");
+    }
+
+    #[test]
+    fn a_plugin_panel_whose_plugin_is_late_keeps_the_front() {
+        use crate::keyboard::tests::{get, message, sent, window};
+        let layout = |panels: serde_json::Value, late: serde_json::Value| message(serde_json::json!({ "type": "layout", "tabId": "t", "layout": { "panels": panels, "cards": [], "latePanels": late } }));
+        let guide = || layout(serde_json::json!([{ "id": "guide.p", "title": "Guide", "plugin": "guide", "root": 1 }]), serde_json::json!([]));
+        let mut rt = window();
+        get(&mut rt, guide());
+        get(&mut rt, message(serde_json::json!({ "type": "panel.show", "tabId": "t", "id": "guide.p" })));
+        let _ = rt.state.sent();
+        get(&mut rt, layout(serde_json::json!([]), serde_json::json!(["guide.p"])));
+        assert!(!shows_key(&rt, "review-scope-trigger"), "Review does not take the late panel's place");
+        assert!(sent(&rt, "review.get").is_empty());
+        get(&mut rt, layout(serde_json::json!([]), serde_json::json!([])));
+        assert!(shows_key(&rt, "review-scope-trigger"), "a panel that is gone gives way to Review");
+        assert_eq!(sent(&rt, "review.get").len(), 1);
+        get(&mut rt, guide());
+        assert!(!shows_key(&rt, "review-scope-trigger"));
     }
 
     #[test]

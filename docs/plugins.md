@@ -52,7 +52,7 @@ A plugin runs code as you, with your files and your environment. Install only a 
 
 ## Manage plugins
 
-`comet plugin` works on the files in `~/.comet`. A running Comet sees the change.
+`comet plugin` works on the files in `~/.comet`. A running Comet sees the change. It starts again only the plugins that changed, so the others keep their views and runs.
 
 ```sh
 comet plugin add github:someone/comet-plugin-reviews   # or an npm name, a git URL, a tarball or a folder
@@ -212,7 +212,7 @@ const generate = () =>
 - Codex needs `additionalProperties: false` on every object, and every property in `required`.
 - `signal` is an `AbortSignal` that stops the run.
 - The run is in Supervised mode, and Comet declines each request the agent makes. The agent can still read files and run commands it treats as read-only.
-- The promise rejects if the run fails, if `signal` aborts or if the tab closes. If the plugins reload, the run ends and the promise never settles.
+- The promise rejects if the run fails, if `signal` aborts or if the tab closes. If the plugin starts again, as after an update, the run ends and the promise never settles.
 - Each run uses the user's plan. Start one when the user asks for it, not when a view shows.
 
 ## Draw a view
@@ -247,4 +247,6 @@ import logo from "./logo.svg"
 <Diff sections={[{ label: "Login", title: "Check attempts first", note: "Login asks the limiter first.", patch }]} />
 ```
 
-If a view cannot be drawn, Comet shows the error and closes the sidebar or panel, or leaves out the card. If a plugin fails to start or stops, Comet shows the error, and the plugin stays off until the plugins reload.
+Each plugin's views show as soon as they are ready. A plugin that takes longer to start or draw does not hold up the others, and its views come later. A plugin has 15 seconds to start, and 10 seconds to draw its views for a tab.
+
+If a view cannot be drawn or takes too long, Comet shows the error and closes the sidebar or panel, or leaves out the card. If a plugin fails to start or stops, Comet shows the error, and the plugin stays off until its files change or the plugins reload.

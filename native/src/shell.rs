@@ -216,6 +216,8 @@ impl Comet {
         self.plugins.forget_asked();
         self.forget_subagent_load();
         self.start.forget_read();
+        self.drafts.forget_file_search();
+        self.forget_palette_files();
         self.resync_folder_picker();
         self.sync_panel();
         self.sync_start();
@@ -462,7 +464,7 @@ impl Comet {
                     self.set_agent(&tab_id, &agent);
                 }
             }
-            CoreMessage::ThreadForked { tab_id, agent, thread_id, title } => self.open_fork(&tab_id, &agent, &thread_id, &title),
+            CoreMessage::ThreadForked { tab_id, agent, thread_id, title, project } => self.open_fork(&tab_id, project, &agent, &thread_id, &title),
             CoreMessage::ThreadRewound { tab_id, message_id } => self.rewound(&tab_id, &message_id),
             CoreMessage::ThreadBranch { tab_id, branch } => {
                 changed = self.workspace.active.as_deref() == Some(tab_id.as_str());
@@ -477,7 +479,7 @@ impl Comet {
                 changed = self.workspace.active.as_deref() == Some(tab_id.as_str());
                 self.tab_moving(&tab_id, project);
             }
-            CoreMessage::SessionHistory { tab_id, items, context, forked_from, rows } => {
+            CoreMessage::SessionHistory { tab_id, items, context, forked_from, forked_from_agent, rows } => {
                 let active = self.workspace.active.as_deref() == Some(tab_id.as_str());
                 let before_state = self.threads.get(&tab_id).and_then(crate::threads::Thread::state);
                 self.changing_field(&tab_id, |s| {
@@ -486,7 +488,7 @@ impl Comet {
                         s.threads.rows(&tab_id, rows);
                     }
                 });
-                self.threads.get_mut(&tab_id).forked_from = forked_from;
+                self.threads.get_mut(&tab_id).forked_from = forked_from.map(|id| (id, forked_from_agent));
                 let after_state = self.threads.get(&tab_id).and_then(crate::threads::Thread::state);
                 changed = active || before_state != after_state;
             }
@@ -572,9 +574,9 @@ impl Comet {
             CoreMessage::ReviewShow { tab_id, scope, path } => self.show_review(&tab_id, &scope, path),
             CoreMessage::Setups { setups, req_id } => self.take_setups_req(setups, req_id),
             CoreMessage::Error { message, detail, req_id } => {
+                let mut listed = false;
                 if let Some(id) = req_id.as_deref() {
-                    self.drafts.fail_file_search(id);
-                    self.fail_palette_files(id);
+                    listed = self.drafts.fail_file_search(id, &message) || self.fail_palette_files(id, &message);
                     self.fail_panel_req(id, &message);
                     self.fail_worktree_check(id);
                     self.fail_setups_req(id);
@@ -582,7 +584,9 @@ impl Comet {
                     self.fail_subagent_load(id);
                     self.fail_folder_listing(id, &message);
                 }
-                self.toasts.error(message, detail);
+                if !listed {
+                    self.toasts.error(message, detail);
+                }
             }
             CoreMessage::Done { req_id } => self.settle_setting(&req_id, true),
             CoreMessage::Notice { message } => self.toasts.show(message, false),
@@ -721,7 +725,7 @@ pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     crate::window_frame::poll(s, tx);
     crate::appearance::poll(s, tx);
     crate::panes::poll(s, tx);
-    let composed = composer::poll(s, tx) | crate::keyboard::answers_poll(s, tx) | s.copied.state.poll(clock) | toasts_poll(s, tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | crate::approvals::poll(s, clock, tx) | s.images.landed() | s.viewer.zoom.poll(clock, tx) | tab_numbers_poll(s, clock, tx);
+    let composed = composer::poll(s, tx) | crate::keyboard::answers_poll(s, tx) | s.copied.state.poll(clock) | toasts_poll(s, tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | s.pane_find_on() | crate::approvals::poll(s, clock, tx) | s.images.landed() | s.viewer.zoom.poll(clock, tx) | tab_numbers_poll(s, clock, tx);
     if s.status == CoreState::Ready {
         let next = s.refresh_usage();
         tx.wake_after(next);
@@ -810,7 +814,7 @@ fn local_uid() -> u32 {
 
 #[cfg(test)]
 pub fn local_core() -> crate::protocol::CoreInfo {
-    crate::protocol::CoreInfo { uid: Some(local_uid()), features: vec![crate::protocol::REQUEST_DONE.into(), crate::protocol::PROJECT_MERGE.into()], ..Default::default() }
+    crate::protocol::CoreInfo { uid: Some(local_uid()), features: [crate::protocol::REQUEST_DONE, crate::protocol::PROJECT_MERGE, crate::protocol::PROJECT_MODELS, crate::protocol::FORK_SUBAGENT, crate::protocol::DELETE_RETITLES].map(Into::into).to_vec(), ..Default::default() }
 }
 
 pub fn ime(s: &mut Comet, event: &rune::Ime, _: &mut Tx) -> bool {
@@ -1178,7 +1182,7 @@ mod tests {
         let mut rt = runtime(vec![tab("a", "/mcp")], "a");
         assert!(rt.find("project-switcher").is_some(), "a new tab can change its project");
         rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::ThreadSession { tab_id: "a".into(), session_id: Some("s1".into()), agent: Some("claude".into()) }), tx));
-        rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::SessionHistory { tab_id: "a".into(), items: vec![], context: None, forked_from: None, rows: None }), tx));
+        rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::SessionHistory { tab_id: "a".into(), items: vec![], context: None, forked_from: None, forked_from_agent: None, rows: None }), tx));
         rt.frame(1.0);
         assert!(rt.find("project-switcher").is_none(), "a started thread keeps its project");
     }
@@ -1344,7 +1348,7 @@ mod tests {
             thread.busy = true;
             thread.stopping = Some(crate::threads::Stopping { since: 0.0, unresponsive: true, forcing: false });
             thread.retry = Some(crate::protocol::Retry { attempt: 1, max_retries: None, delay_ms: 0.0, error: "busy".into() });
-            thread.background = vec![crate::protocol::BackgroundTask { id: "bg".into(), label: "npm test".into(), started_at: 0.0 }];
+            thread.background = vec![crate::protocol::BackgroundTask { id: "bg".into(), label: "npm test".into(), started_at: 0.0, can_stop: None }];
             thread.subagents = vec![subagent.clone()];
             assert_eq!(thread.state(), Some(crate::threads::ThreadState::Waiting));
         }
