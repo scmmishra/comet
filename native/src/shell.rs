@@ -333,6 +333,7 @@ impl Comet {
     fn change(&mut self, change: impl FnOnce(&mut Tabs)) {
         let mut gone: Vec<String> = self.workspace.tabs.iter().map(|t| t.id.clone()).collect();
         change(&mut self.workspace);
+        crate::pane_tabs::place(&mut self.workspace.list, &self.plugins.layouts);
         gone.retain(|id| self.workspace.tab(id).is_none());
         for id in gone {
             self.forget_tab(&id);
@@ -566,7 +567,7 @@ impl Comet {
             CoreMessage::PluginOps { plugin, ops, reset } => self.take_plugin_ops(&plugin, &ops, reset),
             CoreMessage::Layout { tab_id, layout } => {
                 changed = self.workspace.active.as_deref() == Some(tab_id.as_str());
-                self.plugins.layouts.insert(tab_id, layout);
+                self.take_layout(tab_id, layout);
             }
             CoreMessage::PanelShow { tab_id, id } => self.panel_shown(&tab_id, &id),
             CoreMessage::FileShow { tab_id, path, line } => self.show_file(&tab_id, &path, line),

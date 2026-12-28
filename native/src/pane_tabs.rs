@@ -1,9 +1,11 @@
-use crate::protocol::{ClientMessage, DrawnView, FileTabInfo, PageTabInfo, TabInfo, TerminalInfo};
+use crate::protocol::{ClientMessage, DrawnView, FileTabInfo, PageTabInfo, TabInfo, TabLayout, TerminalInfo};
 use crate::shell::Comet;
 use crate::strip_drag::StripDrag;
+use crate::workspace::Workspace;
 use rune::{Cx, Drag, El, PointerPress, Tx, icon, row, text};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, MenuItem, context_menu};
 use rune_theme_opencode::icons as ic;
+use std::collections::HashMap;
 
 pub const REVIEW: &str = "review";
 pub const FILES: &str = "files";
@@ -66,6 +68,24 @@ impl Comet {
         tabs
     }
 
+    pub fn take_layout(&mut self, tab: String, layout: TabLayout) {
+        let before = self.plugins.layouts.insert(tab.clone(), layout.clone()).unwrap_or_default();
+        if panel_ids(&before).eq(panel_ids(&layout)) {
+            return;
+        }
+        self.edit(|w| {
+            w.change_tab(&tab, |t| {
+                // A panel that a tab has only once takes the place of the one it replaces, which has other parameters.
+                for new in panel_ids(&layout).filter(|new| panel_ids(&before).all(|id| id != *new)) {
+                    let replaced = panel_ids(&before).find(|id| panel_name(id) == panel_name(new) && panel_ids(&layout).all(|open| open != *id));
+                    if let Some(place) = replaced.and_then(|id| t.panel_tabs.iter_mut().find(|placed| *placed == id)) {
+                        *place = new.to_owned();
+                    }
+                }
+            });
+        });
+    }
+
     /// The tab in front. If the one the thread's tab names is not open, Review is, else the first one.
     pub fn pane_front<'a>(&'a self, tab: &'a TabInfo) -> PaneTab<'a> {
         let named = tab.panel_active.as_deref();
@@ -126,7 +146,7 @@ impl Comet {
     /// Moves a tab to the place another one has now.
     fn move_pane_tab(&mut self, tab: &str, id: &str, place_of: &str) {
         let Some(info) = self.workspace.tab(tab) else { return };
-        let mut ids: Vec<String> = self.pane_tabs(info).into_iter().map(|open| open.id().to_owned()).collect();
+        let mut ids = info.panel_tabs.clone();
         let at = |id: &str| ids.iter().position(|open| open == id);
         let (Some(from), Some(to)) = (at(id), at(place_of)) else { return };
         let moved = ids.remove(from);
@@ -141,6 +161,26 @@ impl Comet {
         {
             self.move_pane_tab(tab, &id, place_of);
         }
+    }
+}
+
+fn panel_ids(layout: &TabLayout) -> impl Iterator<Item = &str> {
+    layout.panels.iter().map(|panel| panel.id.as_str()).chain(layout.late_panels.iter().map(String::as_str))
+}
+
+/// A panel's id without its parameters.
+fn panel_name(id: &str) -> &str {
+    id.split_once('?').map_or(id, |(name, _)| name)
+}
+
+/// Gives each open tab of the pane a place in the saved order, and a new one the last. An id that is not open keeps its
+/// place, since a late plugin's panel comes back to it.
+pub fn place(w: &mut Workspace, layouts: &HashMap<String, TabLayout>) {
+    for tab in &mut w.tabs {
+        let own = tab.terminals.iter().map(|t| &t.id).chain(tab.files.iter().map(|f| &f.id)).chain(tab.pages.iter().map(|p| &p.id));
+        let open = own.map(String::as_str).chain(layouts.get(&tab.id).into_iter().flat_map(panel_ids));
+        let new: Vec<String> = open.filter(|id| !tab.panel_tabs.iter().any(|placed| placed == id)).map(str::to_owned).collect();
+        tab.panel_tabs.extend(new);
     }
 }
 
@@ -328,6 +368,44 @@ mod tests {
         assert_eq!(open(&rt), [REVIEW, &files[0]]);
         layout(&mut rt, &["guide.a"]);
         assert_eq!(open(&rt), ["guide.a", REVIEW, &files[0]]);
+    }
+
+    #[test]
+    fn a_drag_keeps_the_place_of_a_panel_that_does_not_show() {
+        let (mut rt, files) = with_files(2);
+        layout(&mut rt, &["guide.a"]);
+        drag(&mut rt, "guide.a", REVIEW);
+        layout(&mut rt, &[]);
+        drag(&mut rt, &files[1], &files[0]);
+        layout(&mut rt, &["guide.a"]);
+        assert_eq!(open(&rt), ["guide.a", REVIEW, &files[1], &files[0]]);
+    }
+
+    #[test]
+    fn a_tab_that_comes_to_the_front_moves_no_tab() {
+        let (mut rt, files) = with_files(3);
+        let mut saved = tab(&rt).clone();
+        saved.panel_tabs = vec![REVIEW.into()];
+        rt.update(move |s, _| s.take_tabs(vec![saved], Some("t".into())));
+        layout(&mut rt, &["guide.a", "guide.b"]);
+        let before = open(&rt);
+        for id in ["guide.b".to_owned(), files[2].clone()] {
+            let shown = id.clone();
+            rt.update(move |s, tx| s.show_pane_tab("t", &shown, tx));
+            assert_eq!((front(&rt), open(&rt)), (id, before.clone()));
+        }
+    }
+
+    #[test]
+    fn a_panel_with_new_parameters_takes_the_place_of_the_one_it_replaces() {
+        let (mut rt, files) = with_files(1);
+        layout(&mut rt, &["guide.a?page=1", "guide.b"]);
+        drag(&mut rt, "guide.a?page=1", REVIEW);
+        layout(&mut rt, &["guide.a?page=2", "guide.b"]);
+        assert_eq!(open(&rt), ["guide.a?page=2", REVIEW, &files[0], "guide.b"]);
+        assert_eq!(tab(&rt).panel_tabs, open(&rt), "the one it replaces leaves no place");
+        layout(&mut rt, &["guide.a?page=2", "guide.b", "guide.a?page=3"]);
+        assert_eq!(open(&rt).last().unwrap(), "guide.a?page=3", "one beside it goes last");
     }
 
     #[test]
