@@ -847,7 +847,8 @@ export type ClientMessage =
   | { readonly type: "file.open"; readonly project: string; readonly path: string; readonly line?: number }
   | { readonly type: "file.find"; readonly project: string; readonly path: string; readonly reqId?: string }
   | { readonly type: "file.read"; readonly project: string; readonly path: string; readonly stamp?: string; readonly reqId?: string }
-  | { readonly type: "asset.get"; readonly key: string; readonly kind: AssetKind; readonly project?: string; readonly path: string; readonly reqId?: string }
+  /** `raster` is for a client that cannot draw an SVG. The core then sends one as a PNG, when it can draw it. */
+  | { readonly type: "asset.get"; readonly key: string; readonly kind: AssetKind; readonly project?: string; readonly path: string; readonly raster?: boolean; readonly reqId?: string }
   /** Lists the folders inside a folder on the core's machine. No path means the home folder. */
   | { readonly type: "fs.list"; readonly path?: string; readonly includeHidden?: boolean; readonly reqId?: string }
   | { readonly type: "file.check"; readonly project?: string; readonly path: string; readonly reqId?: string }

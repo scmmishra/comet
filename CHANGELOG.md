@@ -2,6 +2,12 @@
 
 All notable changes to Comet are listed here. Changes go under `## Unreleased` until they ship. The release workflow publishes the section for the version in `native/Cargo.toml` as that release's notes.
 
+## Unreleased
+
+### Fixed
+
+- On iPhone and iPad, a project's icon now shows when it is an SVG file. Before, the project's letter stood in for it. The Mac must run this version too, since it draws the icon for the phone.
+
 ## 0.8.1
 
 ### Fixed

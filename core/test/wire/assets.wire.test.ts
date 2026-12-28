@@ -39,6 +39,18 @@ describe("wire: assets", () => {
     expect((await icon("../secret.png")).data).toBeUndefined()
   })
 
+  // Only macOS has the tool that draws an SVG.
+  test.skipIf(process.platform !== "darwin")("asset.get sends an SVG as a PNG to a client that cannot draw one", async () => {
+    const { world, client } = await assetWorld()
+    writeFileSync(join(world.repoDir, "mark.svg"), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="red"/></svg>')
+    const icon = (path: string, raster?: boolean) => client.request<Asset>({ type: "asset.get", key: path, kind: "project-icon", project: world.repoDir, path, ...(raster ? { raster } : {}) })
+    const drawn = await icon("mark.svg", true)
+    expect([drawn.mediaType, Buffer.from(drawn.data!, "base64").subarray(1, 4).toString()]).toEqual(["image/png", "PNG"])
+    expect((await icon("mark.svg")).mediaType).toBe("image/svg+xml")
+    // An SVG that cannot be drawn goes as it is, and the client shows what stands in for it.
+    expect(await icon("logo.svg", true)).toMatchObject({ mediaType: "image/svg+xml", data: Buffer.from("<svg/>").toString("base64") })
+  })
+
   test("asset.get sends an image file by absolute, project and home path", async () => {
     const { world, client } = await assetWorld()
     const image = (path: string, project?: string) => client.request<Asset>({ type: "asset.get", key: `image:${path}`, kind: "image", path, ...(project ? { project } : {}) })

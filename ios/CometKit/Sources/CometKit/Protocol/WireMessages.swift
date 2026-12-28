@@ -1691,6 +1691,8 @@ public enum OutboundMessage {
             let kind: String
             let project: String?
             let path: String
+            // The phone cannot draw an SVG, so the core sends one as a PNG.
+            let raster = true
             let reqId: String?
         }
         return try encodeEncodable(Payload(key: key, kind: kind, project: project, path: path, reqId: reqId))

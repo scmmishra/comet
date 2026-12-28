@@ -192,6 +192,7 @@ final class WireMessagesTests: XCTestCase {
         XCTAssertEqual(obj["kind"] as? String, "image")
         XCTAssertEqual(obj["project"] as? String, "/repo")
         XCTAssertEqual(obj["path"] as? String, "shot.png")
+        XCTAssertEqual(obj["raster"] as? Bool, true)
         XCTAssertEqual(obj["reqId"] as? String, "r1")
 
         let ready = try decoder.decode(IncomingMessage.self, from: Data(#"{"type":"asset","key":"k","mediaType":"image/png","data":"YQ==","reqId":"r1"}"#.utf8))

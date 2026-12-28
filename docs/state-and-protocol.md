@@ -61,7 +61,7 @@ Each device keeps this state. It never goes through the core.
 - The client connects with a WebSocket over a Unix domain socket. The installed Comet uses `~/.comet/run/core.sock`. Dev Comet uses `~/.comet/native/run/core.sock`. `COMET_SOCKET` names another socket.
 - The socket has mode `0600`, in a `run` folder with mode `0700`. Only this user can connect, so the connection carries no token.
 - If no core answers on the socket, the app starts one.
-- Every request goes over this one connection. That includes `asset.get` for project icons and images, `fs.list` for the folder browser, `file.check`, and `launch.consume` for a prompt from `comet "<prompt>"`.
+- Every request goes over this one connection. That includes `asset.get` for project icons and images, `fs.list` for the folder browser, `file.check`, and `launch.consume` for a prompt from `comet "<prompt>"`. A client that cannot draw an SVG sets `raster` on `asset.get`, and the core sends the image as a PNG when macOS can draw it.
 - MCP sign-in also goes over it. The client sends `mcp.server.signIn` with a `redirectUri`, opens the browser, catches the answer and sends `mcp.server.signInComplete`.
 - Its first message must be `hello`, with `minProtocol`, `protocol` and `appVersion`.
 - The core picks the highest protocol both sides speak, and answers `welcome` with `ok: true`. The welcome also carries the core version, home folder, hostname, instance and features.

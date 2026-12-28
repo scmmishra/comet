@@ -32,6 +32,7 @@ import { skillManager } from "./engine/skills/manage"
 import { errorMessage } from "./platform/errors"
 import type { Socket } from "./platform/clients"
 import { dispatch, type Handlers, type Send } from "./platform/handlers"
+import { rasterized } from "./platform/raster"
 import { PowerAssertion, type PowerAssertionOptions } from "./platform/power"
 import { updateFor, watchReleases, type ReleaseSource } from "./platform/releases"
 import { DeviceStore } from "./platform/remote/auth"
@@ -257,6 +258,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
       try {
         if (m.kind === "project-icon") asset = project ? await readIconAsset(project, m.path) : undefined
         else asset = await readImageAsset(m.path, project)
+        if (asset && m.raster) asset = await rasterized(asset)
       } catch {
         asset = undefined
       }
