@@ -19,6 +19,22 @@ Pair it with Comet on the Mac as you would a phone, or turn on Settings → Demo
 3. Select your iPhone and press **Run** (`⌘R`).
 4. On your Mac in Comet Settings → Devices, enable **Allow my other devices**, click **Add a device**, and scan the QR code from the iPhone app.
 
+## Send a build to TestFlight
+
+```sh
+mise run testflight
+```
+
+It builds what is on `origin/main`, in a copy of the repo of its own, so work in progress in the checkout never reaches a build. It tests `CometKit`, raises the build number, archives the app, pushes the new number to `main` and uploads. Once Apple has processed the build, it adds the build to the Friends group and submits it for review. "What to Test" lists the `feat(ios)`, `fix(ios)` and `perf(ios)` commits since the last build in the group. The testers get the build once Apple approves it.
+
+Apple reviews one build of a version at a time, so the command stops at once while an earlier build is still in review.
+
+The upload uses the Apple account signed in to Xcode. The rest uses an App Store Connect API key, which you set up once:
+
+1. In App Store Connect, open Users and Access → Integrations → App Store Connect API → Team Keys, and make a key with the App Manager role.
+2. Move the downloaded file to `~/.appstoreconnect/private_keys/AuthKey_<key id>.p8`, and run `chmod 600` on it. Apple lets you download it only once.
+3. Write the key ID and the issuer ID from the same page to `~/.appstoreconnect/comet.json`: `{ "keyId": "…", "issuerId": "…" }`.
+
 ## Scenes (Debug builds)
 
 A Debug build opens in a fixed state, with demo data and no Mac, when `COMET_SCENE` names a scene. It uses no Keychain and makes no connection. `COMET_SCENE_WORST=1` swaps in long names, counts, descriptions and commands. A thread scene draws the rows the core would send for its items. `thread-rich`, `thread-working` and `thread-system` have no rows, as from a core that sends none, so they draw their items flat.
