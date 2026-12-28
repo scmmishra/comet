@@ -57,6 +57,7 @@ mod session_menu;
 mod settings;
 mod shell;
 mod start_screen;
+mod strip_drag;
 mod subagent_detail;
 mod subagents;
 mod tab_bar;

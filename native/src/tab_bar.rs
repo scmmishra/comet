@@ -1,9 +1,10 @@
 //! Rune's TabStrip sets its titles in the kit's medium weight and shrinks its tabs to fit, so Comet draws its own.
 
 use crate::shell::{Comet, tab_mark};
+use crate::strip_drag::StripDrag;
 use crate::threads::{Thread, ThreadState};
 use crate::workspace::Place;
-use rune::{Anim, Color, Drag, El, Phase, Tx, el, row, text};
+use rune::{Color, Drag, El, Phase, Tx, el, row, text};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Spinner};
 use rune_theme_opencode::icons as ic;
 
@@ -11,8 +12,6 @@ const TAB_WIDTH: f32 = 210.0;
 const TAB_HEIGHT: f32 = 32.0;
 const TAB_RADIUS: f32 = 8.0;
 pub const GAP: f32 = 4.0;
-const DRAG_THRESHOLD: f32 = 4.0;
-const PITCH: f32 = TAB_WIDTH + GAP;
 const TITLE_FADE: f32 = 30.0;
 
 const MARK: f32 = 14.0;
@@ -20,36 +19,12 @@ const DOT: f32 = 7.0;
 
 #[derive(Default)]
 pub struct TabBar {
-    drag: Option<TabDrag>,
-    pressed: bool,
+    drag: StripDrag,
     shown: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct TabDrag {
-    id: String,
-    from: usize,
-    to: usize,
-    dx: f32,
-}
-
-impl TabDrag {
-    fn shift(&self, index: usize) -> f32 {
-        let (from, to) = (self.from, self.to);
-        if index == from {
-            self.dx
-        } else if from < index && index <= to {
-            -PITCH
-        } else if to <= index && index < from {
-            PITCH
-        } else {
-            0.0
-        }
-    }
-}
-
 pub fn follow_active(s: &mut Comet, tx: &mut Tx) {
-    if s.workspace.active != s.tab_bar.shown && !s.tab_bar.pressed {
+    if s.workspace.active != s.tab_bar.shown && !s.tab_bar.drag.pressed() {
         s.tab_bar.shown = s.workspace.active.clone();
         if let Some(id) = &s.tab_bar.shown {
             tx.scroll_into_view_in("tabs", format!("tab-{id}"));
@@ -77,7 +52,7 @@ fn words(state: ThreadState) -> &'static str {
 pub fn tab_bar(s: &Comet, k: &Kit) -> El {
     let w = &s.workspace;
     let shown = w.active.as_deref().filter(|_| w.settings_page.is_none());
-    let dragging = s.tab_bar.drag.as_ref();
+    let count = w.tabs.len();
     let numbered = s.tab_numbers.shown() && !s.digits_pick_models();
     let tabs = w.tabs.iter().enumerate().map(|(index, tab)| {
         let active = shown == Some(tab.id.as_str());
@@ -113,8 +88,7 @@ pub fn tab_bar(s: &Comet, k: &Kit) -> El {
             .child(title)
             .children(state.map(|state| mark(state, k)));
         let id = tab.id.clone();
-        let lifted = dragging.is_some_and(|d| d.id == tab.id);
-        let mut slot = row()
+        let slot = row()
             .key(format!("tab-{}", tab.id))
             .w(TAB_WIDTH)
             .h(TAB_HEIGHT)
@@ -128,22 +102,16 @@ pub fn tab_bar(s: &Comet, k: &Kit) -> El {
             })
             .no_window_drag()
             .preserve_focus_on_press(true)
-            .opacity(if lifted { 0.7 } else { 1.0 })
-            .motion(if dragging.is_some() { rune::tok::motion::SNAP } else { rune::tok::motion::REFLOW })
-            .offset(dragging.map_or(0.0, |d| d.shift(index)), 0.0)
-            .on_drag(move |s: &mut Comet, d: &mut Drag, _: &mut Tx| drag(s, &id, index, d))
+            .on_drag(move |s: &mut Comet, d: &mut Drag, _: &mut Tx| drag(s, &id, index, count, d))
             .on_middle_press(move |s: &mut Comet, tx: &mut Tx| s.close_tab_in(&middle_id, tx))
             .child(body)
             .child(close);
-        if lifted {
-            slot = slot.raise().offset_motion(Anim::INSTANT);
-        }
-        slot = if active {
+        let slot = s.tab_bar.drag.place(&tab.id, index, slot);
+        if active {
             slot.fill(crate::theme::tab(k.dark)).border(1.0, crate::theme::outline(k.dark))
         } else {
             slot.hover(crate::theme::tab_hover(k.dark))
-        };
-        slot
+        }
     });
     let plus = IconButton::new(&ic::PLUS)
         .control_size(ControlSize::Large)
@@ -168,58 +136,22 @@ pub fn tab_bar(s: &Comet, k: &Kit) -> El {
         .child(el().grow(1.0).h_full().fill(Color::TRANSPARENT))
 }
 
-fn drag(s: &mut Comet, id: &str, index: usize, d: &mut Drag) {
-    match d.phase {
-        Phase::Down => {
-            s.tab_bar.pressed = true;
-            s.edit(|w| w.show_tab(id));
-        }
-        Phase::Move => {
-            if s.tab_bar.drag.is_none() && d.dx.abs() < DRAG_THRESHOLD {
-                return;
-            }
-            s.tab_bar.drag = Some(follow(index, s.workspace.tabs.len(), id, d.dx));
-        }
-        Phase::Up => {
-            s.tab_bar.pressed = false;
-            let Some(drag) = s.tab_bar.drag.take().filter(|_| !d.cancelled()) else { return };
-            if let Some(from) = s.workspace.tabs.iter().position(|t| t.id == drag.id) {
-                let to = drag.to.min(s.workspace.tabs.len().saturating_sub(1));
-                s.edit(|w| w.reorder(from, to));
-            }
-        }
+fn drag(s: &mut Comet, id: &str, index: usize, count: usize, d: &mut Drag) {
+    if d.phase == Phase::Down {
+        s.edit(|w| w.show_tab(id));
     }
-}
-
-fn follow(from: usize, count: usize, id: &str, dx: f32) -> TabDrag {
-    let last = count.saturating_sub(1);
-    let dx = dx.clamp(-(from as f32) * PITCH, last.saturating_sub(from) as f32 * PITCH);
-    let to = (from as f32 + (dx / PITCH).round()).clamp(0.0, last as f32) as usize;
-    TabDrag { id: id.to_owned(), from, to, dx }
+    let Some((id, to)) = s.tab_bar.drag.follow(id, index, &vec![TAB_WIDTH; count], GAP, d) else { return };
+    if let Some(from) = s.workspace.tabs.iter().position(|t| t.id == id) {
+        let to = to.min(s.workspace.tabs.len() - 1);
+        s.edit(|w| w.reorder(from, to));
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn tabs_between_the_place_and_the_target_step_aside() {
-        let d = follow(1, 5, "t", 1.6 * PITCH);
-        assert_eq!(d.to, 3);
-        let shifts: Vec<f32> = (0..5).map(|i| d.shift(i)).collect();
-        assert_eq!(shifts, [0.0, 1.6 * PITCH, -PITCH, -PITCH, 0.0]);
-        let d = follow(3, 5, "t", -1.4 * PITCH);
-        assert_eq!(d.to, 2, "a tab moves once it passes the middle of the next");
-        assert_eq!(d.shift(2), PITCH);
-    }
-
-    #[test]
-    fn the_dragged_tab_stays_inside_the_strip() {
-        let d = follow(1, 3, "t", -5.0 * PITCH);
-        assert_eq!((d.to, d.dx), (0, -PITCH));
-        let d = follow(1, 3, "t", 5.0 * PITCH);
-        assert_eq!((d.to, d.dx), (2, PITCH));
-    }
+    const PITCH: f32 = TAB_WIDTH + GAP;
 
     use crate::keyboard::tests::{press, run, settle, window};
     use rune::{PointerButton, Runtime};
@@ -355,7 +287,7 @@ mod tests {
         settle(&mut rt);
         rt.pointer_up(x, y);
         settle(&mut rt);
-        assert!(!rt.state.tab_bar.pressed);
+        assert!(!rt.state.tab_bar.drag.pressed());
     }
 
     #[test]
