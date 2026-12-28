@@ -109,8 +109,8 @@ impl Comet {
 
 pub fn on_key(s: &mut Comet, event: &KeyEvent, tx: &mut Tx) -> bool {
     let Mods { cmd, ctrl, logo, .. } = event.mods;
-    // ⌘F and ⌘G find in the thread, or in Review or a file with the keyboard. A terminal takes them before this.
-    if s.workspace.settings_page.is_none() && (tx.focus_within("panel") && s.pane_find_key(event, tx) || s.thread_find_key(event, tx) || s.pane_find_key(event, tx)) {
+    // ⌘F and ⌘G find in the thread, or in what the pane shows if that has the keyboard, as its page has more ⌘ keys. A terminal takes them before this.
+    if s.workspace.settings_page.is_none() && (tx.focus_within("panel") && s.page_key(event, tx) || s.thread_find_key(event, tx) || s.pane_find_key(event, tx)) {
         return true;
     }
     // Some keyboards, such as the French one, type a number with Shift.
@@ -180,7 +180,7 @@ pub fn poll(s: &mut Comet, tx: &mut Tx) {
     let started = s.threads.shown(&tab);
     let before = s.keyboard.at.replace((tab.clone(), started));
     let stayed = before.as_ref().is_some_and(|(was, _)| *was == tab);
-    let in_field = tx.focus_within("panel") && (s.types_in_plugin() || s.finds_in_terminal() || tx.focus_within(crate::panel::find::BAR));
+    let in_field = tx.focus_within("panel") && (s.types_in_plugin() || s.finds_in_terminal() || tx.focus_within(crate::panel::find::BAR) || tx.focus_within(crate::panel::browser::BAR));
     s.keyboard.types_in = (in_field || s.keyboard.terminal.is_some()).then_some(tab);
     if let Some(id) = wanted {
         tx.focus(terminal_view::key(&id), false);

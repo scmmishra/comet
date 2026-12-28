@@ -1,4 +1,5 @@
 mod account;
+mod address;
 mod agents;
 mod answers;
 mod appearance;
@@ -139,7 +140,7 @@ fn main() {
         on_key: Some(keyboard::on_key),
         setup: Some(|s: &mut Comet, waker| {
             s.images.setup(waker.clone());
-            s.panel.page.setup(waker);
+            s.panel.pages.setup(waker);
         }),
         scenes: scenes::SCENES,
         ..AppSpec::new("Comet", (1280.0, 820.0), Comet::default, shell::view)

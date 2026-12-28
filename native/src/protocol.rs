@@ -90,6 +90,12 @@ pub struct FileTabInfo {
     pub line: Option<u32>,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct PageTabInfo {
+    pub id: String,
+    pub url: String,
+}
+
 pub fn review_open() -> Vec<String> {
     vec![crate::pane_tabs::REVIEW.to_owned()]
 }
@@ -110,6 +116,8 @@ pub struct TabInfo {
     pub permission_mode: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<FileTabInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<PageTabInfo>,
     #[serde(default = "review_open")]
     pub panel_tabs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -135,7 +143,7 @@ impl TabInfo {
 #[cfg(test)]
 impl TabInfo {
     pub fn test(id: &str, project: &str) -> TabInfo {
-        TabInfo { id: id.into(), title: id.into(), project: project.into(), terminals: vec![], agent: "claude".into(), model: "default".into(), effort: None, fast: None, permission_mode: "auto".into(), files: vec![], panel_tabs: review_open(), panel_active: None, review_scope: None, panel_open: None, rest: Map::new() }
+        TabInfo { id: id.into(), title: id.into(), project: project.into(), terminals: vec![], agent: "claude".into(), model: "default".into(), effort: None, fast: None, permission_mode: "auto".into(), files: vec![], pages: vec![], panel_tabs: review_open(), panel_active: None, review_scope: None, panel_open: None, rest: Map::new() }
     }
 }
 

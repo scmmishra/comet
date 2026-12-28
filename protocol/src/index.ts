@@ -670,6 +670,12 @@ export interface FileTabInfo {
   readonly line?: number
 }
 
+// A tab of the pane's browser. A new one has an empty address.
+export interface PageTabInfo {
+  readonly id: string
+  readonly url: string
+}
+
 export interface FileView {
   readonly path: string
   readonly text?: string
@@ -691,7 +697,8 @@ export interface TabInfo extends RunSettings {
   readonly project: string
   readonly terminals: readonly TerminalInfo[]
   readonly files?: readonly FileTabInfo[]
-  // The pane's tabs in order, by id: `review`, and the ids of terminals, files and plugin panels. One not listed goes last.
+  readonly pages?: readonly PageTabInfo[]
+  // The pane's tabs in order, by id: `review`, and the ids of terminals, files, pages and plugin panels. One not listed goes last.
   readonly panelTabs?: readonly string[]
   readonly panelActive?: string
   readonly reviewScope?: ReviewScope

@@ -1,4 +1,4 @@
-use crate::protocol::{ClientMessage, DrawnView, FileTabInfo, TabInfo, TerminalInfo};
+use crate::protocol::{ClientMessage, DrawnView, FileTabInfo, PageTabInfo, TabInfo, TerminalInfo};
 use crate::shell::Comet;
 use crate::strip_drag::StripDrag;
 use rune::{Cx, Drag, El, PointerPress, Tx, icon, row, text};
@@ -9,6 +9,7 @@ pub const REVIEW: &str = "review";
 /// The start page is in front while `panel_active` names it. It is never in `panel_tabs`, so it goes as another tab comes.
 pub const START: &str = "start";
 const GAP: f32 = 4.0;
+const TITLE_WIDTH: f32 = 180.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PaneTab<'a> {
@@ -16,6 +17,7 @@ pub enum PaneTab<'a> {
     Review,
     Terminal(&'a TerminalInfo),
     File(&'a FileTabInfo),
+    Page(&'a PageTabInfo),
     Plugin(&'a DrawnView),
     /// A plugin's panel whose plugin has yet to draw it.
     Late(&'a str),
@@ -28,6 +30,7 @@ impl<'a> PaneTab<'a> {
             PaneTab::Review => REVIEW,
             PaneTab::Terminal(terminal) => &terminal.id,
             PaneTab::File(file) => &file.id,
+            PaneTab::Page(page) => &page.id,
             PaneTab::Plugin(panel) => &panel.id,
             PaneTab::Late(id) => id,
         }
@@ -52,6 +55,7 @@ impl Comet {
         let mut tabs: Vec<PaneTab> = tab.panel_tabs.iter().any(|id| id == REVIEW).then_some(PaneTab::Review).into_iter().collect();
         tabs.extend(tab.terminals.iter().map(PaneTab::Terminal));
         tabs.extend(tab.files.iter().map(PaneTab::File));
+        tabs.extend(tab.pages.iter().map(PaneTab::Page));
         tabs.extend(layout.into_iter().flat_map(|l| &l.panels).map(PaneTab::Plugin));
         tabs.extend(layout.into_iter().flat_map(|l| &l.late_panels).map(|id| PaneTab::Late(id)));
         tabs.sort_by_key(|open| tab.panel_tabs.iter().position(|id| id == open.id()).unwrap_or(usize::MAX));
@@ -97,6 +101,7 @@ impl Comet {
             w.change_tab(tab, |t| {
                 t.terminals.retain(|terminal| terminal.id != id);
                 t.files.retain(|file| file.id != id);
+                t.pages.retain(|page| page.id != id);
                 t.panel_tabs.retain(|open| open != id);
                 if next.is_some() {
                     t.panel_active = next;
@@ -160,6 +165,7 @@ pub fn strip(s: &Comet, tab: &TabInfo, front: PaneTab, cx: &Cx<Comet>, k: &Kit, 
                 PaneTab::Review => (Some(icon(&ic::REVIEW, 15.0).color(k.c.text_muted)), "Review".to_owned()),
                 PaneTab::Terminal(terminal) => (Some(icon(&ic::TERMINAL, 15.0).color(k.c.text_muted)), names.get(&terminal.id).unwrap_or(&terminal.title).clone()),
                 PaneTab::File(file) => (Some(icon(crate::icons::file_icon(&file.path), 14.0)), file_name(&file.path).to_owned()),
+                PaneTab::Page(page) => (Some(icon(&ic::GLOBE, 15.0).color(k.c.text_muted)), s.browser_title(page).to_owned()),
                 PaneTab::Plugin(panel) => (None, panel.title.clone()),
                 PaneTab::Late(id) => (None, (*id).to_owned()),
             };
@@ -192,7 +198,7 @@ pub fn strip(s: &Comet, tab: &TabInfo, front: PaneTab, cx: &Cx<Comet>, k: &Kit, 
                 .fill(if active { k.c.layer_02 } else { rune::Color::TRANSPARENT })
                 .hover(k.c.hover)
                 .children(mark)
-                .child(text(title).font(crate::theme::medium(13.0)).color(if active { k.c.text_base } else { k.c.text_muted }))
+                .child(text(title).max_w(TITLE_WIDTH).truncate().font(crate::theme::medium(13.0)).color(if active { k.c.text_base } else { k.c.text_muted }))
                 .children(close);
             if *open == PaneTab::Start {
                 return button;
@@ -231,11 +237,15 @@ fn menu(s: &Comet, tab: &TabInfo, open: PaneTab, others: bool, button: El, k: &K
     if others {
         menu = menu.item(item("Close others", Comet::close_other_pane_tabs));
     }
-    if let PaneTab::File(file) = open {
-        let path = file.path.clone();
-        menu = menu.separator().item(MenuItem::new("Copy path").on_select_tx(move |s: &mut Comet, tx| {
+    let copied = match open {
+        PaneTab::File(file) => Some(("Copy path", file.path.clone())),
+        PaneTab::Page(page) if !page.url.is_empty() => Some(("Copy address", page.url.clone())),
+        _ => None,
+    };
+    if let Some((title, words)) = copied {
+        menu = menu.separator().item(MenuItem::new(title).on_select_tx(move |s: &mut Comet, tx| {
             s.panel.strip.menu = None;
-            tx.copy(path.clone());
+            tx.copy(words.clone());
         }));
     }
     menu.on_close(|s: &mut Comet| s.panel.strip.menu = None).build(k, layer)

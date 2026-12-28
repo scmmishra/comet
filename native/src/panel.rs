@@ -15,6 +15,7 @@ use std::ops::Range;
 
 mod comments;
 pub mod find;
+pub mod browser;
 pub mod page;
 
 const SCOPES: [(&str, &str, &str); 4] = [
@@ -120,6 +121,7 @@ impl Read {
 enum View {
     Review { scope: String, thread: Option<String> },
     File(String),
+    Page(String),
     Start,
     Other,
 }
@@ -136,7 +138,7 @@ pub struct Panel {
     to_line: HashSet<(String, String)>,
     /// Whether a file with a preview shows its source, by the id of its tab, once the user chose.
     source_shown: HashMap<String, bool>,
-    pub page: page::PageHost,
+    pub pages: page::Pages,
     stage: rune_kit::StageZoom,
     stage_size: [f32; 2],
     split: bool,
@@ -281,6 +283,11 @@ impl Comet {
             PaneTab::Start => (View::Start, None),
             PaneTab::Review => (View::Review { scope: Comet::scope(&tab).to_owned(), thread: self.threads.get(&tab.id).and_then(|t| t.session_id.clone()) }, None),
             PaneTab::File(file) => (View::File(file.id.clone()), Some(file.clone())),
+            PaneTab::Page(page) => {
+                let page = page.clone();
+                self.keep_browser(&page);
+                (View::Page(page.id), None)
+            }
             PaneTab::Terminal(_) | PaneTab::Plugin(_) | PaneTab::Late(_) => (View::Other, None),
         };
         let shown = Shown { tab: tab.id.clone(), project: tab.project.clone(), view };
@@ -503,7 +510,7 @@ impl Panel {
         self.file_reads.retain(|key, _| open(key));
         self.to_line.retain(|(tab, path)| tabs.iter().any(|t| t.id == *tab && t.files.iter().any(|f| f.path == *path)));
         self.source_shown.retain(|id, _| tabs.iter().any(|t| t.files.iter().any(|f| f.id == *id)));
-        self.page.keep(|path| tabs.iter().any(|t| t.files.iter().any(|f| f.path == path)));
+        self.pages.keep(tabs);
     }
 
     pub fn diff_mode(&self) -> DiffMode {
@@ -552,6 +559,7 @@ pub fn panel(s: &Comet, tab: &TabInfo, cx: &Cx<Comet>, k: &Kit, layer: &mut Vec<
         PaneTab::Start => crate::pane_start::page(s, tab, k),
         PaneTab::Review => review_view(s, tab, k, layer),
         PaneTab::File(file) => file_view(s, tab, file, k),
+        PaneTab::Page(page) => browser::view(s, page, k),
         PaneTab::Terminal(terminal) => crate::terminal_view::terminal(s, &terminal.id, k, layer),
         PaneTab::Plugin(panel) => col().w_full().grow(1.0).min_h(0.0).child(crate::plugins::view(s, panel, &tab.project, crate::plugins::Frame::Panel, k)),
         PaneTab::Late(_) => centred(k, "Waiting for the plugin…"),
@@ -563,7 +571,7 @@ pub fn panel(s: &Comet, tab: &TabInfo, cx: &Cx<Comet>, k: &Kit, layer: &mut Vec<
     let body = match front {
         PaneTab::Review => body.focusable(true).no_focus_ring().label("Review"),
         PaneTab::File(file) if !matches!(s.file_shown_as(file), FileKind::Page | FileKind::Pdf) => body.focusable(true).no_focus_ring().label(file.path.as_str()),
-        PaneTab::File(_) | PaneTab::Start | PaneTab::Terminal(_) | PaneTab::Plugin(_) | PaneTab::Late(_) => body,
+        PaneTab::File(_) | PaneTab::Page(_) | PaneTab::Start | PaneTab::Terminal(_) | PaneTab::Plugin(_) | PaneTab::Late(_) => body,
     };
     col().key("panel").w_full().h_full().min_h(0.0).child(header).child(body)
 }
@@ -783,11 +791,7 @@ fn file_view(s: &Comet, tab: &TabInfo, file: &FileTabInfo, k: &Kit) -> El {
             .variant(IconButtonVariant::GhostMuted)
             .label("Reload")
             .help("Reload")
-            .on_press(|s: &mut Comet| {
-                if let Some(web) = s.panel.page.web() {
-                    web.reload();
-                }
-            })
+            .on_press(|s: &mut Comet| s.reload_file_page())
             .build(k)
             .key("page-reload")
     });

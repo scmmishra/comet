@@ -139,6 +139,30 @@ impl Workspace {
         });
     }
 
+    pub fn open_page_tab(&mut self, id: &str, url: &str) {
+        let page = crate::protocol::PageTabInfo { id: ids::uuid(), url: url.to_owned() };
+        let page_id = page.id.clone();
+        self.change_tab(id, |t| t.pages.push(page));
+        self.front_in_pane(id, &page_id);
+    }
+
+    pub fn front_in_pane(&mut self, id: &str, open: &str) {
+        self.change_tab(id, |t| {
+            t.front_pane_tab(open);
+            t.panel_open = Some(true);
+        });
+    }
+
+    pub fn page(&self, id: &str) -> Option<&crate::protocol::PageTabInfo> {
+        self.tabs.iter().flat_map(|t| &t.pages).find(|page| page.id == id)
+    }
+
+    pub fn move_page(&mut self, id: &str, url: &str) {
+        if let Some(page) = self.tabs.iter_mut().flat_map(|t| &mut t.pages).find(|page| page.id == id) {
+            page.url = url.to_owned();
+        }
+    }
+
     pub fn new_terminal(&mut self, id: &str) -> Option<String> {
         let terminal = ids::uuid();
         self.change_tab(id, |t| {

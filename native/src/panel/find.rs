@@ -99,6 +99,7 @@ impl Comet {
                 let text = shown.file.text.as_deref()?;
                 Some(if shown_as == FileKind::Markdown { Searched::Preview(text) } else { Searched::Source(shown) })
             }
+            View::Page(_) => Some(Searched::Page),
             View::Start | View::Other => None,
         }
     }
@@ -147,7 +148,7 @@ impl Comet {
     }
 
     fn find_on_page(&self, from: FindFrom) {
-        if let (Some(find), Some(web)) = (&self.panel.find, self.panel.page.web()) {
+        if let (Some(find), Some(web)) = (&self.panel.find, self.front_web_view()) {
             web.find(&find.edit.text, from);
         }
     }

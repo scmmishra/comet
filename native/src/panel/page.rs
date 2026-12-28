@@ -1,34 +1,48 @@
+use super::browser::Browser;
 use super::FileKind;
 use crate::pane_tabs::PaneTab;
+use crate::protocol::TabInfo;
 use crate::shell::Comet;
-use crate::web_view::{Page, WebEvent, WebView};
-use rune::{El, Tx, Waker, col};
-use std::time::Duration;
+use crate::web_view::{WebEvent, WebKind, WebView};
+use rune::{El, KeyEvent, Tx, Waker, col};
+use std::collections::HashMap;
 
 pub const PAGE: &str = "pane-page";
-/// The slot enters the window with the first frame that draws it. Nothing says so, so Comet looks again after one.
-const FIRST_FRAME: Duration = Duration::from_millis(50);
 
-/// The one web view the pane's pages share. It keeps its page until that file closes, so coming back to it is instant.
-#[derive(Default)]
-pub struct PageHost {
-    waker: Option<Waker>,
-    web: Option<WebView>,
+/// A file as a web view shows it. Another stamp means that the file changed.
+#[derive(Clone, Debug, PartialEq)]
+struct Page {
+    path: String,
+    /// What the page may read: the project it is in, or its own folder.
+    folder: String,
+    stamp: Option<String>,
 }
 
-impl PageHost {
+struct FilePage {
+    web: WebView,
+    shown: Option<Page>,
+}
+
+/// The web views of the pane. Every file shares one, which keeps its page until that file closes. Each browser tab has
+/// its own, which keeps its history until the tab closes.
+#[derive(Default)]
+pub struct Pages {
+    waker: Option<Waker>,
+    file: Option<FilePage>,
+    pub(super) browsers: HashMap<String, Browser>,
+}
+
+impl Pages {
     pub fn setup(&mut self, waker: Waker) {
         self.waker = Some(waker);
     }
 
-    pub fn web(&self) -> Option<&WebView> {
-        self.web.as_ref()
-    }
-
-    pub fn keep(&mut self, open: impl Fn(&str) -> bool) {
-        if self.web.as_ref().and_then(WebView::page).is_some_and(|page| !open(&page.path)) {
-            self.web = None;
+    pub fn keep(&mut self, tabs: &[TabInfo]) {
+        let open = |path: &str| tabs.iter().any(|t| t.files.iter().any(|f| f.path == path));
+        if self.file.as_ref().and_then(|file| file.shown.as_ref()).is_some_and(|page| !open(&page.path)) {
+            self.file = None;
         }
+        self.browsers.retain(|id, _| tabs.iter().any(|t| t.pages.iter().any(|page| page.id == *id)));
     }
 }
 
@@ -45,26 +59,54 @@ impl Comet {
         Some(Page { path: file.path.clone(), folder: folder.to_owned(), stamp: shown.file.stamp.clone() })
     }
 
-    pub fn sync_page(&mut self, tx: &mut Tx) -> bool {
-        let Some(waker) = self.panel.page.waker.clone() else { return false };
-        let mut changed = false;
-        if let Some(page) = self.page_in_front() {
-            let web = self.panel.page.web.get_or_insert_with(|| {
-                changed = true;
-                tx.wake_after(FIRST_FRAME);
-                WebView::new()
-            });
-            web.show(&page, &waker);
+    pub(super) fn front_web_view(&self) -> Option<&WebView> {
+        match self.pane_front(self.workspace.active_tab()?) {
+            PaneTab::File(_) => self.page_in_front().and(self.panel.pages.file.as_ref()).map(|file| &file.web),
+            PaneTab::Page(page) => self.panel.pages.browsers.get(&page.id).map(|browser| &browser.web),
+            _ => None,
         }
-        let events = self.panel.page.web().map(WebView::take_events).unwrap_or_default();
-        changed |= !events.is_empty();
-        for event in events {
-            self.take_web_event(event, tx);
+    }
+
+    pub fn poll_pages(&mut self, tx: &mut Tx) -> bool {
+        let Some(waker) = self.panel.pages.waker.clone() else { return false };
+        let mut changed = self.take_page_events(tx);
+        if let Some(page) = self.page_in_front() {
+            changed |= self.panel.pages.file.is_none();
+            let file = self.panel.pages.file.get_or_insert_with(|| FilePage { web: WebView::new(), shown: None });
+            if file.web.ready(WebKind::File, &waker, tx) && file.shown.as_ref() != Some(&page) {
+                match &file.shown {
+                    Some(shown) if (&shown.path, &shown.folder) == (&page.path, &page.folder) => file.web.reload(),
+                    _ => file.web.load_file(&page.path, &page.folder),
+                }
+                file.shown = Some(page);
+            }
+        }
+        self.load_browser(&waker, tx);
+        changed
+    }
+
+    fn take_page_events(&mut self, tx: &mut Tx) -> bool {
+        let mut events: Vec<(Option<String>, WebEvent)> = self.panel.pages.file.iter().flat_map(|file| file.web.take_events()).map(|event| (None, event)).collect();
+        for (id, browser) in &self.panel.pages.browsers {
+            events.extend(browser.web.take_events().into_iter().map(|event| (Some(id.clone()), event)));
+        }
+        let changed = !events.is_empty();
+        for (browser, event) in events {
+            // A page behind another one may change, but it opens nothing and takes no key.
+            let front = match &browser {
+                Some(id) => self.pane_shows(id),
+                None => self.page_in_front().is_some(),
+            };
+            match (event, browser) {
+                (event @ (WebEvent::Address(_) | WebEvent::Title(_) | WebEvent::State(_) | WebEvent::Failed(_)), Some(id)) => self.take_browser_event(&id, event),
+                (event, _) if front => self.take_page_event(event, tx),
+                _ => {}
+            }
         }
         changed
     }
 
-    fn take_web_event(&mut self, event: WebEvent, tx: &mut Tx) {
+    fn take_page_event(&mut self, event: WebEvent, tx: &mut Tx) {
         match event {
             WebEvent::OpenFile(path) => {
                 if let Some(tab) = self.workspace.active.clone() {
@@ -73,15 +115,32 @@ impl Comet {
             }
             WebEvent::OpenUrl(url) => crate::reply::open_link(self, &url, tx),
             WebEvent::Found { words, found } => self.page_searched(&words, found),
-            WebEvent::FindOpen => self.open_pane_find(tx),
-            WebEvent::FindStep { forward } => self.pane_find_step(forward, tx),
+            WebEvent::Key(event) => {
+                self.page_key(&event, tx);
+            }
+            WebEvent::Address(_) | WebEvent::Title(_) | WebEvent::State(_) | WebEvent::Failed(_) => {}
+        }
+    }
+
+    /// A ⌘ key for the page or the file in front, from the page itself or from what is around it.
+    pub fn page_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        self.pane_find_key(event, tx) || self.browser_key(event, tx)
+    }
+
+    pub fn reload_file_page(&self) {
+        if let Some(file) = &self.panel.pages.file {
+            file.web.reload();
         }
     }
 }
 
 pub fn view(s: &Comet, path: &str) -> El {
-    let slot = col().key(PAGE).w_full().grow(1.0).min_h(0.0).label(path);
-    match s.panel.page.web() {
+    slot(s.panel.pages.file.as_ref().map(|file| &file.web), path)
+}
+
+pub(super) fn slot(web: Option<&WebView>, label: &str) -> El {
+    let slot = col().key(PAGE).w_full().grow(1.0).min_h(0.0).label(label);
+    match web {
         Some(web) => slot.native_view(&web.slot),
         None => slot,
     }
@@ -93,6 +152,10 @@ mod tests {
     use crate::keyboard::tests::{click, get, message, run, sent, settle, window};
     use rune::Runtime;
     use serde_json::{Value, json};
+
+    fn command(key: char) -> KeyEvent {
+        KeyEvent { key: rune::Key::Command(key), mods: rune::Mods { cmd: true, ..rune::Mods::default() } }
+    }
 
     fn opened(path: &'static str, line: Option<u32>, file: Value) -> Runtime<Comet> {
         let mut rt = window();
@@ -161,16 +224,16 @@ mod tests {
     #[test]
     fn what_a_page_asks_for_opens_in_the_pane() {
         let mut rt = opened("/code/x/a.html", None, json!({ "text": "<p>", "stamp": "1" }));
-        run(&mut rt, |s, tx| s.take_web_event(WebEvent::FindOpen, tx));
+        run(&mut rt, |s, tx| s.take_page_event(WebEvent::Key(command('f')), tx));
         assert!(rt.find("pane-find-bar").is_some());
         crate::keyboard::tests::type_words(&mut rt, "x");
         let status = |rt: &Runtime<Comet>| rt.elements().into_iter().find(|e| e.role == "status" && e.path.contains("pane-find-bar")).and_then(|e| e.label);
         assert_eq!(status(&rt), None, "WebKit gives no count");
-        run(&mut rt, |s, tx| s.take_web_event(WebEvent::Found { words: "before".into(), found: false }, tx));
+        run(&mut rt, |s, tx| s.take_page_event(WebEvent::Found { words: "before".into(), found: false }, tx));
         assert_eq!(status(&rt), None, "an answer to earlier words");
-        run(&mut rt, |s, tx| s.take_web_event(WebEvent::Found { words: "x".into(), found: false }, tx));
+        run(&mut rt, |s, tx| s.take_page_event(WebEvent::Found { words: "x".into(), found: false }, tx));
         assert_eq!(status(&rt).as_deref(), Some("No matches"));
-        run(&mut rt, |s, tx| s.take_web_event(WebEvent::OpenFile("/code/x/b.html".into()), tx));
+        run(&mut rt, |s, tx| s.take_page_event(WebEvent::OpenFile("/code/x/b.html".into()), tx));
         assert_eq!(rt.state.workspace.tabs[0].files.len(), 2);
         click(&mut rt, "pane-new");
         assert!(rt.state.page_in_front().is_none());

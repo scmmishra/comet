@@ -24,7 +24,7 @@ impl Comet {
             effort: None,
             fast: None,
             permission_mode: String::new(),
-            files: vec![], panel_tabs: crate::protocol::review_open(), panel_active: None, review_scope: None, panel_open: None, rest: Map::new(),
+            files: vec![], pages: vec![], panel_tabs: crate::protocol::review_open(), panel_active: None, review_scope: None, panel_open: None, rest: Map::new(),
         };
         self.on_agent(tab, self.account.default_agent())
     }

@@ -723,7 +723,7 @@ pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     crate::window_frame::poll(s, tx);
     crate::appearance::poll(s, tx);
     crate::panes::poll(s, tx);
-    let composed = composer::poll(s, tx) | crate::keyboard::answers_poll(s, tx) | s.copied.state.poll(clock) | toasts_poll(s, tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | s.sync_page(tx) | s.pane_find_on() | crate::approvals::poll(s, clock, tx) | s.images.landed() | s.viewer.zoom.poll(clock, tx) | tab_numbers_poll(s, clock, tx);
+    let composed = composer::poll(s, tx) | crate::keyboard::answers_poll(s, tx) | s.copied.state.poll(clock) | toasts_poll(s, tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | s.poll_pages(tx) | s.pane_find_on() | crate::approvals::poll(s, clock, tx) | s.images.landed() | s.viewer.zoom.poll(clock, tx) | tab_numbers_poll(s, clock, tx);
     if s.status == CoreState::Ready {
         let next = s.refresh_usage();
         tx.wake_after(next);

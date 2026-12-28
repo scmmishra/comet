@@ -46,13 +46,14 @@ pub fn button(tab: &TabInfo, k: &Kit) -> El {
 
 /// What the pane can open: the built-in views, the panels the project's plugins offer, and the files closed last.
 pub fn page(s: &Comet, tab: &TabInfo, k: &Kit) -> El {
-    let review = tab.id.clone();
+    let (review, browser) = (tab.id.clone(), tab.id.clone());
     let panels = s.projects.get(&tab.project).and_then(|p| p.plugins.as_ref()).map_or(&[][..], |offered| &offered.panels);
     let views = col()
         .w_full()
         .gap(8.0)
         .child(launcher("terminal", &ic::TERMINAL, "Terminal", None, k, |s, tx| s.new_terminal(tx)))
         .child(launcher("review", &ic::REVIEW, "Review", None, k, move |s, tx| s.show_pane_tab(&review, REVIEW, tx)))
+        .child(launcher("browser", &ic::GLOBE, "Browser", None, k, move |s, tx| s.open_browser(&browser, tx)))
         .child(launcher("file", &ic::MAGNIFYING_GLASS, "Open file…", Some(commands::keys::SEARCH_FILES), k, commands::search_files))
         .children(panels.iter().map(|panel| {
             let (tab_id, id) = (tab.id.clone(), panel.id.clone());

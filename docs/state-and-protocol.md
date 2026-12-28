@@ -10,7 +10,7 @@ Every connected client mirrors this state. A change from one client reaches the 
 
 | State | Where it lives |
 | --- | --- |
-| Tabs: the list, the order and the active tab. Per tab: project, agent, model, effort, fast, permission mode, terminals, open files, `panelTabs` (the order of the pane's tabs), `panelActive`, `reviewScope` and `panelOpen` | `window.json`, one per core instance |
+| Tabs: the list, the order and the active tab. Per tab: project, agent, model, effort, fast, permission mode, terminals, open files, `pages` (the tabs of the pane's browser), `panelTabs` (the order of the pane's tabs), `panelActive`, `reviewScope` and `panelOpen` | `window.json`, one per core instance |
 | Closed tabs, recent projects, tab to thread bindings, plugin layouts | `window.json` |
 | Threads, messages, items, checkpoints, turn changes, queues | `comet.db` |
 | Image blobs | `blobs/` |
