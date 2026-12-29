@@ -82,15 +82,7 @@ pub fn usage_button(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
 }
 
 fn meter(value: f32, k: &Kit) -> El {
-    row()
-        .w(26.0)
-        .h(5.0)
-        .radius(999.0)
-        .fill(k.c.layer_01)
-        .clip_rounded(2.5)
-        .role("progressbar")
-        .label("Plan usage")
-        .child(el().h_full().w_frac(value.clamp(0.0, 1.0)).radius(999.0).fill(k.c.text_muted))
+    Progress::new(Some(value)).height(5.0).color(k.c.text_muted).track_color(k.c.layer_01).build(k).w(26.0).label("Plan usage")
 }
 
 fn usage_popover(read: &[(&AgentInfo, &PlanUsage)], k: &Kit) -> El {
