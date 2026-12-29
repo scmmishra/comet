@@ -19,6 +19,7 @@ Every connected client mirrors this state. A change from one client reaches the 
 | Skills | the global skill library, managed with `npx skills` |
 | MCP servers | `mcp.json` |
 | MCP sign-ins | `mcp-sign-ins.json`, sealed with a Keychain key |
+| Whether remote access is on, the paired devices, and the push registration of each | `devices.json`, one per core instance |
 | Live agent sessions, subagents, background tasks, terminals, Space commands | core memory |
 | The screen of each terminal, which answers what its program asks the terminal, and which a window that opens the terminal starts from | core memory |
 
@@ -109,6 +110,13 @@ Each device keeps this state. It never goes through the core.
 - `text` holds the last 500 rows of the screen in use and its history, one line for each row, without the blank rows at the end. A row that wrapped is more than one line.
 - The only codes in `text` are styles, `ESC [ 0 ; ... m`. Each starts with 0, so it replaces the style before it, and none goes on past the end of its line. The 256 palette colours keep their numbers, as `38;5;n`, `48;5;n` and `58;5;n`. A client draws 0 to 15 in its own colours. An underline that is not a plain one is `4:2` to `4:5`.
 - `rev` changes each time the screen may have changed. A client that sends the last one back gets `unchanged: true` and an empty `text` if it did not. `cols`, `rows` and `running` are right in every answer.
+
+## Push registration
+
+- A paired device sends `push.register`, only if the core's `welcome` lists `push`. The core takes the device from the connection, not from the message. It refuses the message from a client on the Mac.
+- `push` holds the device's token, the key that encrypts the text, `finished` and `phone`. The core refuses a token that is not 64 to 200 hex characters, and a key that is not 32 bytes in base64. A refused `push` changes nothing, and the error does not repeat it.
+- A message with no `push` removes the saved one. Removing the device removes it too.
+- `devices.state` never carries the registration.
 
 ## Core lifecycle
 
