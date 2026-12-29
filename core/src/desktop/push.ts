@@ -1,0 +1,104 @@
+import type { PushRegistration } from "@comet/protocol"
+import { isAway, readPresence, type Presence } from "../platform/presence"
+import { textStart } from "../platform/text"
+
+export const PUSH_RELAY = "https://comet-push.shivam.dev/v1/push"
+const TICK_MS = 5_000
+const TIMEOUT_MS = 10_000
+const RETRY_AFTER_MS = 30_000
+const SOUND_EVERY_MS = 2 * 60_000
+const TITLE_LIMIT = 100
+const BODY_LIMIT = 200
+
+export type NoticeKind = "approval" | "question" | "failed" | "finished"
+export interface Notice {
+  readonly id: string; readonly tabId: string; readonly kind: NoticeKind; readonly thread: string; readonly project: string
+  /** False while it has to wait. It is then not sent, but one that was sent before must not go out again once it is due. */
+  readonly due: boolean
+}
+interface Text { readonly title: string; readonly body: string }
+
+const WORDS: Record<NoticeKind, string> = { approval: "Approval needed", question: "Question for you", failed: "Stopped on an error", finished: "Finished" }
+
+export const textFor = ({ kind, thread, project }: Notice): Text => ({ title: textStart(`${WORDS[kind]} · ${project}`, TITLE_LIMIT), body: textStart(thread, BODY_LIMIT) })
+
+/** Base64 of the nonce, the ciphertext and the tag, which CryptoKit's `AES.GCM.SealedBox(combined:)` reads as it is. `tabId` is authenticated with it. */
+export async function seal(key: string, tabId: string, { title, body }: Text): Promise<string> {
+  const nonce = crypto.getRandomValues(new Uint8Array(12)), encoder = new TextEncoder()
+  const aes = await crypto.subtle.importKey("raw", Buffer.from(key, "base64"), "AES-GCM", false, ["encrypt"])
+  const sealed = await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: encoder.encode(tabId) }, aes, encoder.encode(JSON.stringify({ title, body })))
+  return Buffer.concat([nonce, Buffer.from(sealed)]).toString("base64")
+}
+
+export interface PushSource {
+  readonly url: string
+  readonly fetcher?: (url: string, init: RequestInit) => Promise<Response>
+  readonly presence?: () => Promise<Presence | undefined>
+}
+export interface PusherHooks extends PushSource {
+  readonly notices: () => readonly Notice[]
+  readonly devices: () => readonly { readonly id: string; readonly push?: PushRegistration | undefined }[]
+  readonly dropPush: (deviceId: string) => void
+  /** Called after each tick, since the hold on the Mac's sleep may have ended. */
+  readonly changed: () => void
+  readonly now?: () => number
+}
+interface Target { readonly id: string; readonly push: PushRegistration }
+
+const wants = ({ push }: Target, { kind }: Notice) => kind !== "finished" || push.finished
+const pairKey = (device: Target, notice: Notice) => `${device.id}\0${notice.id}`
+
+/** Compares what the user may need to hear of with what each device was told, and sends what is missing while the user is away. */
+export class Pusher {
+  // By device and notice: true once the device was told, else the time of the next try.
+  private readonly told = new Map<string, true | number>()
+  private readonly rang = new Map<string, number>()
+  private sending = false
+  private timer?: ReturnType<typeof setInterval>
+  private readonly hooks: Required<PusherHooks>
+
+  constructor(hooks: PusherHooks) { this.hooks = { fetcher: fetch, presence: readPresence, now: Date.now, ...hooks } }
+
+  start() { this.timer = setInterval(() => void this.tick(), TICK_MS); this.timer.unref() }
+  stop() { clearInterval(this.timer) }
+
+  /** Whether the end of a turn still has to reach a device. The Mac must not sleep before. */
+  holding(): boolean { return this.pairs().some(({ device, notice }) => (notice.kind === "failed" || notice.kind === "finished") && notice.due && wants(device, notice) && this.told.get(pairKey(device, notice)) !== true) }
+
+  async tick(): Promise<void> {
+    try {
+      if (this.sending) return
+      this.sending = true
+      try { await this.sendDue() } finally { this.sending = false }
+    } finally { this.hooks.changed() }
+  }
+
+  private targets(): Target[] { return this.hooks.devices().flatMap(({ id, push }) => (push ? [{ id, push }] : [])) }
+  private pairs() {
+    const targets = this.targets(), notices = targets.length ? this.hooks.notices() : []
+    return targets.flatMap((device) => notices.map((notice) => ({ device, notice })))
+  }
+
+  private async sendDue() {
+    const { presence, now } = this.hooks, pairs = this.pairs(), open = new Set(pairs.map(({ device, notice }) => pairKey(device, notice)))
+    for (const key of this.told.keys()) if (!open.has(key)) this.told.delete(key)
+    const due = pairs.filter(({ device, notice }) => {
+      const told = this.told.get(pairKey(device, notice))
+      return notice.due && wants(device, notice) && told !== true && (told === undefined || told <= now())
+    })
+    if (!due.length || !isAway(await presence())) return
+    for (const { device, notice } of due) await this.send(device, notice)
+  }
+
+  private async send(device: Target, notice: Notice) {
+    const { url, fetcher, now, dropPush } = this.hooks, { id, push } = device, key = pairKey(device, notice), rang = this.rang.get(id)
+    const silent = (rang !== undefined && now() - rang < SOUND_EVERY_MS) || (!push.phone && this.targets().some((other) => other.push.phone))
+    const body = JSON.stringify({ token: push.token, tabId: notice.tabId, box: await seal(push.key, notice.tabId, textFor(notice)), ...(silent ? { silent } : {}) })
+    const status = await fetcher(url, { method: "POST", headers: { "content-type": "application/json" }, body, signal: AbortSignal.timeout(TIMEOUT_MS) }).then((res) => res.status, () => undefined)
+    this.told.set(key, status === 200 || status === 400 || now() + RETRY_AFTER_MS)
+    if (status === 200 && !silent) this.rang.set(id, now())
+    if (status === 400) console.error("Comet's push relay refused a notification with status 400.")
+    // The device may have sent a new token meanwhile.
+    if (status === 410 && this.targets().some((saved) => saved.id === id && saved.push.token === push.token)) dropPush(id)
+  }
+}
