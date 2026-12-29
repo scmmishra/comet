@@ -1,8 +1,9 @@
 import type { ImageAttachment, ThreadItem } from "@comet/protocol"
 import QuickLRU from "quick-lru"
-import { existsSync, readFileSync } from "node:fs"
-import { readdir, rm, stat } from "node:fs/promises"
+import { existsSync, readFileSync, rmSync, statSync, utimesSync } from "node:fs"
+import { readdir } from "node:fs/promises"
 import { join } from "node:path"
+import { setImmediate } from "node:timers/promises"
 import { cometHome, writeFileAtomic } from "../platform/data-files"
 
 export interface BlobRef { readonly id: string; readonly mediaType: ImageAttachment["mediaType"]; readonly path: string; readonly bytes: number }
@@ -22,7 +23,9 @@ export class BlobStore {
     const bytes = Buffer.from(image.data, "base64")
     const id = `${Bun.CryptoHasher.hash("sha256", bytes, "hex")}.${EXTENSIONS[image.mediaType]}`
     const path = join(this.dir(), id)
-    if (!existsSync(path)) writeFileAtomic(path, bytes)
+    // The new date keeps the file from a sweep that runs now and has not seen this reference.
+    const now = new Date()
+    try { utimesSync(path, now, now) } catch { writeFileAtomic(path, bytes) }
     if (bytes.byteLength <= MAX_CACHED_BYTES) this.base64Cache.set(id, image.data)
     return { id, mediaType: image.mediaType, path, bytes: bytes.byteLength }
   }
@@ -74,17 +77,21 @@ export class BlobStore {
     return images.length ? { ...rest, images } : rest
   }
 
-  async sweep(referencedIds: ReadonlySet<string>, minAgeMs = 60 * 60_000): Promise<number> {
-    const folder = this.dir(), cutoff = Date.now() - minAgeMs
+  async sweep(referencedIds: ReadonlySet<string>, cutoff: number): Promise<number> {
+    const folder = this.dir()
     let deleted = 0
     for (const name of await readdir(folder).catch(() => [])) {
       if (!BLOB_ID.test(name) || referencedIds.has(name)) continue
-      const target = join(folder, name), info = await stat(target).catch(() => undefined)
-      // Skip files newer than minAgeMs, so active uploads never race cleanup.
-      if (!info?.isFile() || info.mtimeMs >= cutoff) continue
-      await rm(target, { force: true }).catch(() => undefined)
+      const target = join(folder, name)
+      try {
+        // Skip files newer than the cutoff, so active uploads never race cleanup. `put` could renew the file between the check and the removal, so there is no await there.
+        const info = statSync(target)
+        if (!info.isFile() || info.mtimeMs >= cutoff) continue
+        rmSync(target)
+      } catch { continue }
       this.base64Cache.delete(name)
       deleted++
+      await setImmediate()
     }
     return deleted
   }

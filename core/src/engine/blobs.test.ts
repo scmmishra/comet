@@ -53,7 +53,7 @@ test("externalizes and hydrates user items while gracefully skipping missing blo
   expect(store.hydrateItem(textItem)).toEqual(textItem)
 })
 
-test("sweeps only unreferenced blobs older than minAgeMs and leaves non-blob files alone", async () => {
+test("sweeps only unreferenced blobs older than the cutoff and leaves non-blob files alone", async () => {
   const store = new BlobStore()
   const kept = store.put({ mediaType: "image/png", data: PNG_BASE64 })
   const stale = store.put({ mediaType: "image/webp", data: WEBP_BASE64 })
@@ -68,10 +68,19 @@ test("sweeps only unreferenced blobs older than minAgeMs and leaves non-blob fil
   writeFileSync(noteFile, "keep me")
   utimesSync(noteFile, twoHoursAgo, twoHoursAgo)
 
-  const deleted = await store.sweep(new Set([kept.id]), 60 * 60_000)
+  const deleted = await store.sweep(new Set([kept.id]), Date.now() - 60 * 60_000)
   expect(deleted).toBe(1)
   expect(existsSync(stale.path)).toBe(false)
   expect(existsSync(kept.path)).toBe(true)
   expect(existsSync(fresh.path)).toBe(true)
   expect(existsSync(noteFile)).toBe(true)
+})
+
+test("a blob saved again gets a new date, so a sweep that began before leaves it alone", async () => {
+  const store = new BlobStore(), image: ImageAttachment = { mediaType: "image/png", data: PNG_BASE64 }
+  const { path } = store.put(image), cutoff = Date.now() - 60 * 60_000
+  utimesSync(path, new Date(0), new Date(0))
+  store.put(image)
+  expect(await store.sweep(new Set(), cutoff)).toBe(0)
+  expect(existsSync(path)).toBe(true)
 })

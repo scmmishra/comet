@@ -1,10 +1,10 @@
-import { expect, spyOn, test, afterEach } from "bun:test"
+import { describe, expect, spyOn, test, afterEach } from "bun:test"
 import type { ImageAttachment, ThreadItem } from "@comet/protocol"
 import { Database } from "bun:sqlite"
-import { existsSync, mkdirSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, useTempHome } from "../test-support"
-import { blobsDir } from "./blobs"
+import { BlobStore, blobsDir } from "./blobs"
 import { handoffPrompt } from "./handoff"
 import { LoopStore, threadKey, type StoredTask, type StoredTaskResult } from "./store"
 
@@ -497,6 +497,107 @@ test("sweepBlobs derives live references from items and queues without blob_refs
   expect(store.removeQueueItem("tab:2", "q1")).toBe("empty")
   expect(await store.sweepBlobs(60 * 60_000)).toBe(1)
   expect(existsSync(join(blobsDir(), queueRef!.id))).toBe(false)
+})
+
+describe("a blob sweep reads the items in slices", () => {
+  const image = (n: number): ImageAttachment => ({ mediaType: "image/png", data: Buffer.from([137, 80, 78, 71, n >> 8, n & 255]).toString("base64") })
+  const idOf = (img: ImageAttachment) => new BlobStore(() => tempFolder("ids")).put(img).id
+  const fill = (store: LoopStore, id: string, from: number, count: number) => {
+    for (let i = from; i < from + count; i++) store.upsertItemById(id, { type: "text", id: `fill-${i}`, text: 'Says "blobs"', done: true })
+  }
+  /** Items that take several slices. The first message is in the first slice and the last message in the last. */
+  const manySlices = () => {
+    const folder = tempFolder("sweep"), path = join(folder, "comet.db"), blobs = join(folder, "blobs")
+    const store = new LoopStore(path, new BlobStore(() => blobs)), id = store.createThread({ project: "/repo", agent: "codex" })
+    stores.push(store)
+    const files = () => readdirSync(blobs).toSorted(), age = () => { for (const name of files()) utimesSync(join(blobs, name), new Date(0), new Date(0)) }
+    store.upsertItemById(id, { type: "user", id: "first", text: "First" })
+    fill(store, id, 0, 250)
+    store.upsertItemById(id, { type: "user", id: "last", text: "Last", images: [image(1)] })
+    return { store, id, path, files, age }
+  }
+
+  test("it keeps what one read of all the items finds, and deletes the rest", async () => {
+    const { store, id, files, age } = manySlices()
+    store.upsertItemById(id, { type: "user", id: "first", text: "First", images: [image(2), image(3)] })
+    const fork = store.createFork(id, { agent: "codex", project: "/repo", title: "Fork" })
+    const task = store.createThread({ project: "/repo", agent: "claude", parentThreadId: fork, task: TASK })
+    store.importItemsById(task, [{ type: "user", id: "u", text: "Imported", images: [image(4)] }])
+    store.appendItemsById(task, [{ type: "user", id: "v", text: "Appended", images: [image(5)] }], 1)
+    const gone = store.createThread({ project: "/repo", agent: "codex" })
+    store.upsertItemById(gone, { type: "user", id: "u", text: "Deleted", images: [image(6)] })
+    store.deleteById(gone)
+    store.setQueue("tab", [{ id: "q", text: "Queued", images: [image(7)] }], false)
+    store.moveQueue("tab", "thread")
+    store.deleteById(id)
+    store.blobs.externalize([image(8)])
+    age()
+
+    const whole = store.db.query<{ payload_json: string }, []>("SELECT payload_json FROM items WHERE payload_json LIKE '%\"blobs\"%'").all().flatMap((r) => store.blobs.storedItemBlobIds(JSON.parse(r.payload_json)))
+    const queued = store.db.query<{ blobs_json: string }, []>("SELECT blobs_json FROM queue").all().flatMap((r) => (JSON.parse(r.blobs_json) as { id: string }[]).map((ref) => ref.id))
+    await store.sweepBlobs()
+    expect(files()).toEqual([...new Set([...whole, ...queued])].toSorted())
+    expect(files()).toEqual([1, 2, 3, 4, 5, 7].map((n) => idOf(image(n))).toSorted())
+    expect(store.getItemsById(fork)[0]).toMatchObject({ id: "first", images: [image(2), image(3)] })
+  })
+
+  test("other work runs after each slice", async () => {
+    const { store } = manySlices(), query = store.db.query.bind(store.db)
+    let slices = 0, inOneGo = 0, most = 0, sweeping = true
+    const spy = spyOn(store.db, "query").mockImplementation(((sql: string) => {
+      if (sql.includes("payload_json LIKE")) { slices++; most = Math.max(most, ++inOneGo) }
+      return query(sql)
+    }) as typeof store.db.query)
+    const work = () => { inOneGo = 0; if (sweeping) setImmediate(work) }
+    setImmediate(work)
+    await store.sweepBlobs()
+    sweeping = false
+    spy.mockRestore()
+    expect(slices).toBeGreaterThan(5)
+    expect(most).toBe(1)
+  })
+
+  test("it keeps an old image that a message in a slice already read gets while it runs", async () => {
+    const { store, id, files, age } = manySlices()
+    store.blobs.externalize([image(9)])
+    age()
+    const sweep = store.sweepBlobs()
+    store.upsertItemById(id, { type: "user", id: "first", text: "First", images: [image(9)] })
+    expect(await sweep).toBe(0)
+    expect(files()).toContain(idOf(image(9)))
+  })
+
+  test("it keeps the image of a thread forked and then deleted while it runs", async () => {
+    const { store, id, age } = manySlices()
+    age()
+    const sweep = store.sweepBlobs(), fork = store.createFork(id, { agent: "codex", project: "/repo", title: "Fork" })
+    store.deleteById(id)
+    expect(await sweep).toBe(0)
+    expect(store.getItemsById(fork).at(-1)).toMatchObject({ images: [image(1)] })
+  })
+
+  test("it keeps the images of messages that an older Comet sends from the queue, or puts back in it, while it runs", async () => {
+    const { store, id, path, files, age } = manySlices()
+    store.setQueue("thread", [{ id: "q", text: "Queued", images: [image(10)] }], false)
+    age()
+    const sweep = store.sweepBlobs(), other = new Database(path)
+    other.query("UPDATE items SET payload_json = json_set(payload_json, '$.blobs', json((SELECT blobs_json FROM queue))) WHERE thread_id = ? AND id = 'first'").run(id)
+    other.query("UPDATE queue SET blobs_json = (SELECT payload_json -> 'blobs' FROM items WHERE thread_id = ? AND id = 'last')").run(id)
+    other.exec("DELETE FROM items WHERE id = 'last'")
+    other.close()
+    expect(await sweep).toBe(0)
+    expect(files()).toEqual([image(1), image(10)].map(idOf).toSorted())
+  })
+
+  test("it deletes nothing if the store closes before it has read every item", async () => {
+    const { store, files, age } = manySlices()
+    store.blobs.externalize([image(11)])
+    age()
+    const sweep = store.sweepBlobs()
+    store.close()
+    expect(await sweep).toBe(0)
+    expect(files()).toHaveLength(2)
+  })
 })
 
 test("hasMessageById distinguishes user turns from non-user items, unknown IDs, and closed stores", () => {

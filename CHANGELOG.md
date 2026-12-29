@@ -31,6 +31,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - What an agent opens in the view pane no longer covers a comment while you write it. Before, the keys you typed next went to the message.
 - A search for a file no longer offers files you deleted.
 - A link in an error keeps a square or curly bracket at its end if the link opened it, as in `http://[::1]`.
+- Comet no longer freezes for a second or more, 5 seconds after its core starts. It looked for images no message uses, and read every stored item in one go. Now it reads them in small steps, so terminals, tabs and replies go on.
 
 ## 0.8.2
 
