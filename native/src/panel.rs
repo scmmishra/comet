@@ -569,11 +569,8 @@ pub fn panel(s: &Comet, tab: &TabInfo, cx: &Cx<Comet>, k: &Kit, layer: &mut Vec<
     let body = col().key(body_key(front.id())).transition(rune::Transition::none()).w_full().grow(1.0).min_h(0.0).child(body);
     // Review and a file take the keyboard from a click, as a terminal does, so ⌘F finds in them.
     let body = match front {
-        PaneTab::Review => source::with_keys(s, body, &tab.id, Code::Review).focusable(true).no_focus_ring().label("Review"),
-        PaneTab::File(file) if !matches!(s.file_shown_as(file), FileKind::Page | FileKind::Pdf) => {
-            let body = if s.file_shown_as(file) == FileKind::Plain { source::with_keys(s, body, &tab.id, Code::File(file.path.clone())) } else { body };
-            body.focusable(true).no_focus_ring().label(file.path.as_str())
-        }
+        PaneTab::Review => source::with_keys(s, body).focusable(true).no_focus_ring().label("Review"),
+        PaneTab::File(file) if !matches!(s.file_shown_as(file), FileKind::Page | FileKind::Pdf) => source::with_keys(s, body).focusable(true).no_focus_ring().label(file.path.as_str()),
         PaneTab::Files | PaneTab::File(_) | PaneTab::Page(_) | PaneTab::Start | PaneTab::Terminal(_) | PaneTab::Plugin(_) | PaneTab::Late(_) => body,
     };
     col().key("panel").w_full().h_full().min_h(0.0).child(header).child(body)

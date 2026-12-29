@@ -121,10 +121,12 @@ impl Comet {
 
     /// Letters go to the message box, Escape to the agent, and the page keys scroll. So the lines take only the arrows
     /// and Enter.
-    fn line_key(&mut self, tab: &str, code: &Code, event: &KeyEvent, tx: &mut Tx) -> bool {
+    fn line_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         if !tx.key_on_focused() || !matches!(event.key, Key::Up | Key::Down | Key::Left | Key::Right | Key::Enter) {
             return false;
         }
+        let Some((tab, code)) = self.shown_code() else { return false };
+        let (tab, code) = (tab.as_str(), &code);
         let Some(diff) = self.panel.diff_mut(tab, code) else { return false };
         // After a scroll the arrows start from what shows, not from where the cursor was.
         let row = diff.cursor().and_then(|line| diff.row_of_line(line.file, line.at.side, line.at.line));
@@ -168,12 +170,11 @@ pub(super) fn go_back(tab: &str, code: Code) -> impl Fn(&mut Comet, &mut Tx) + '
     }
 }
 
-/// Lets the keyboard reach the lines from the body of the pane, which has the focus. rune-kit names the button that
-/// comments on a line only on the line its cursor is on.
-pub(super) fn with_keys(s: &Comet, body: El, tab: &str, code: Code) -> El {
-    let cursor = s.panel.diff(tab, &code).and_then(DiffState::cursor_key);
-    let tab = tab.to_owned();
-    let body = body.on_key(move |s: &mut Comet, event: &KeyEvent, tx| s.line_key(&tab, &code, event, tx));
+/// Lets the keyboard reach the lines that show from the body of the pane, which has the focus. rune-kit names the
+/// button that comments on a line only on the line its cursor is on.
+pub(super) fn with_keys(s: &Comet, body: El) -> El {
+    let cursor = s.shown_code().and_then(|(tab, code)| s.panel.diff(&tab, &code)?.cursor_key());
+    let body = body.on_key(|s: &mut Comet, event: &KeyEvent, tx| s.line_key(event, tx));
     match cursor {
         Some(line) => body.active_descendant(line),
         None => body,

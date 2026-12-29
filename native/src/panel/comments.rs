@@ -477,6 +477,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_keys_reach_no_lines_while_another_scope_s_changes_load() {
+        let mut rt = review();
+        rt.update(|s, _| s.open_review("t", "git"));
+        settle(&mut rt);
+        assert!(rt.presented("review-t").is_none(), "the thread's changes left the pane");
+        rt.update(|_, tx| tx.focus(super::super::body_key(crate::pane_tabs::REVIEW), false));
+        settle(&mut rt);
+        for key in [Key::Down, Key::Down, Key::Enter] {
+            press(&mut rt, key);
+        }
+        assert!(rt.state.panel.comments.tabs.get("t").is_none_or(|t| t.drafts.is_empty()), "no comment starts on lines that do not show");
+    }
+
     const FILE: &str = "/code/x/src/a.rs";
 
     fn read(rt: &mut Runtime<Comet>, text: &str) {
