@@ -154,7 +154,7 @@ export class Tabs {
     const placed = listed.map((t) => {
       const held = known.get(t.id)
       // An iPhone sends no `panelTabs`, since it draws no pane. What only the pane shows stays as the Mac saved it.
-      const { panelTabs, pages } = t.panelTabs ? t : held ?? t
+      const { panelTabs = held?.panelTabs, pages = t.panelTabs ? undefined : held?.pages } = t
       return { ...t, project: held?.project ?? t.project, permissionMode: knowsPlan ? t.permissionMode : savedMode(t, held), ...(panelTabs ? { panelTabs } : {}), ...(pages ? { pages } : {}) }
     })
     const refused = placed.filter((t) => !before.has(t.id) && !isProjectFolder(t.project))

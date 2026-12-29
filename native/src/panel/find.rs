@@ -158,6 +158,13 @@ impl Comet {
         }
     }
 
+    /// The page shows something else now, so what WebKit found before says nothing about it.
+    pub fn page_changed(&mut self) {
+        if let Some(find) = &mut self.panel.find {
+            find.on_page = None;
+        }
+    }
+
     pub fn pane_find_step(&mut self, forward: bool, tx: &mut Tx) {
         self.typed_in_pane();
         if self.searches_page() {

@@ -248,6 +248,8 @@ test("keeps the browser tabs and the order of the pane when a client that draws 
   const { window } = open({ tabs: [held], active: "a", threads: {}, recent: [] })
   await saveTabs(window, [{ ...tab("a", project), title: "Renamed" }], "a")
   expect(saved().tabs).toEqual([{ ...held, title: "Renamed" }])
+  await saveTabs(window, [{ ...tab("a", project), pages: [] }], "a")
+  expect(saved().tabs).toEqual([{ ...held, pages: [] }])
   await saveTabs(window, [{ ...tab("a", project), panelTabs: [] }], "a")
   expect(saved().tabs).toEqual([{ ...tab("a", project), panelTabs: [] }])
 })

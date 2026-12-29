@@ -1,6 +1,7 @@
-import { expect, setSystemTime, test } from "bun:test"
+import { expect, setSystemTime, spyOn, test } from "bun:test"
 import { readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import * as gitModule from "../git/git"
 import { listFiles, searchFiles } from "./project-files"
 import { gitRepo, tempFolder, useTempHome } from "../../test-support"
 
@@ -57,6 +58,22 @@ test("sends the list of files again only once it changed, and never an earlier o
   expect([...next.paths].sort()).toEqual(["a.md", "c.md", "src/b.ts"])
   expect(next.stamp).not.toBe(first.stamp)
   expect((await searchFiles(dir, "c.md"))[0]).toBe("c.md")
+})
+
+test("search keeps the list read last, whichever read ends first", async () => {
+  const { dir } = gitRepo({ "a.md": "" }), old = Promise.withResolvers<string>()
+  setSystemTime(Date.now())
+  const spy = spyOn(gitModule, "git").mockImplementationOnce(() => old.promise)
+  try {
+    const first = listFiles(dir), second = listFiles(dir)
+    expect((await second).paths).toEqual(["a.md"])
+    old.resolve("? old.md\0")
+    expect((await first).paths).toEqual(["old.md"])
+    expect(await searchFiles(dir, "")).toEqual(["a.md"])
+  } finally {
+    spy.mockRestore()
+    setSystemTime()
+  }
 })
 
 test("lists only files that are there, and no submodule", async () => {
