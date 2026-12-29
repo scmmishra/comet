@@ -27,10 +27,6 @@ run = "scripts/package.sh"
 description = "Build Comet.app and install it in /Applications, or update the running Comet"
 run = "scripts/install.sh"
 
-[tasks.testflight]
-description = "Send the iOS app on origin/main to the testers in TestFlight, as a new build"
-run = "bun scripts/testflight.ts"
-
 [tasks.icons]
 description = "Render assets/logo.svg into the macOS and iOS app icons"
 run = "scripts/icons.sh"
