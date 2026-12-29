@@ -9,7 +9,7 @@ const serverTool = (i: Record<string, unknown>) => [trimString(i.server), trimSt
 export const MCP_SEARCH: CometTool = {
   name: "mcp_search", autoApproved: true,
   description: "Lists enabled external MCP servers and searches their tools and resources. Call this before `mcp_describe` or `mcp_call`.",
-  inputSchema: schema({ query: str("Optional keywords to filter tool and resource names or descriptions."), server: str("Optional server name to inspect.") }),
+  inputSchema: schema({ query: str("Optional keywords to filter tool and resource names or descriptions."), server: str("Optional server name to inspect. Waits for a server that is still connecting.") }),
   summary: (i) => (trimString(i.query) ? textStart(firstLine(trimString(i.query)!), 60) : (trimString(i.server) ?? "")),
   label: (s, done) => (s ? `${done ? "Searched" : "Searching"} MCP for ${s}` : done ? "Listed MCP tools" : "Listing MCP tools"),
 }

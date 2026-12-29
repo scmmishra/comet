@@ -738,3 +738,91 @@ test("Settings shows and starts the user's server, not a project's own one of th
     gateway.close()
   }
 })
+
+/** Servers that each start when the test says so. The wait of a search is over at once, unless `searchWaitMs` says otherwise. */
+function starting(names: readonly string[], searchWaitMs = 0) {
+  writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: Object.fromEntries(names.map((name) => [name, { command: name }])) }))
+  const world = { now: 1_000_000 }, starts: { readonly name: string; readonly signal: AbortSignal; connect(): void; fail(error: Error): void; end(error: Error): void }[] = []
+  const gateway = new McpGateway({
+    autoImport: false,
+    searchWaitMs,
+    now: () => world.now,
+    connect: (entry, _cwd, options) => {
+      const name = targetOf(entry), { promise, resolve, reject } = Promise.withResolvers<UpstreamClient>()
+      starts.push({ name, signal: options!.signal!, connect: () => resolve(fakeClient([{ name: `${name}_tool`, description: "Works." }])), fail: reject, end: options!.onClosed! })
+      return promise
+    },
+  })
+  return Object.assign(world, { gateway, starts, start: (name: string) => starts.findLast((s) => s.name === name)! })
+}
+
+test("a search does not wait for a server that never answers, and says that its tools are missing", async () => {
+  const dir = tempFolder("gw-silent"), names = [...Array(9)].map((_, i) => `good${i}`), { gateway, starts, start } = starting([...names, "silent"], 20)
+  try {
+    const both = [gateway.search(dir), gateway.search(dir, "no_such_tool")]
+    for (const name of names) start(name).connect()
+    const [all, none] = await Promise.all(both)
+    for (const name of names) expect(all).toContain(`tool \`${name}_tool\``)
+    for (const found of [all, none]) {
+      expect(found).toContain("## silent (still connecting)")
+      expect(found).toContain('call `mcp_search` with `server` set to "silent"')
+    }
+    expect(starts).toHaveLength(10)
+    expect(start("silent").signal.aborted).toBe(false)
+  } finally {
+    gateway.close()
+  }
+})
+
+test("a server that connects after a search stopped waiting is in the next one, with no new start", async () => {
+  const dir = tempFolder("gw-late"), { gateway, starts, start } = starting(["late"])
+  try {
+    expect(await gateway.search(dir)).toContain("still connecting")
+    start("late").connect()
+    await until(() => gateway.stateOf("late", { command: "late" }).status === "connected")
+    expect(await gateway.search(dir)).toContain("late_tool")
+    expect(starts).toHaveLength(1)
+  } finally {
+    gateway.close()
+  }
+})
+
+test("a search that names a server waits until it connects, also after another search gave up on it", async () => {
+  const dir = tempFolder("gw-named"), { gateway, starts, start } = starting(["late"])
+  try {
+    expect(await gateway.search(dir)).toContain("still connecting")
+    let done = false
+    const named = gateway.search(dir, undefined, "late").finally(() => (done = true))
+    await Bun.sleep(20)
+    expect(done).toBe(false)
+    start("late").connect()
+    expect(await named).toContain("late_tool")
+    expect(starts).toHaveLength(1)
+  } finally {
+    gateway.close()
+  }
+})
+
+test("a search waits for a server's next start only if its last one did not outlast the wait", async () => {
+  const dir = tempFolder("gw-again"), world = starting(["flaky"], 200), { gateway, start } = world
+  const searchAfter = async (settle: () => void) => { const found = gateway.search(dir); settle(); return found }
+  const fail = async () => { start("flaky").fail(new Error("No answer.")); await until(() => gateway.stateOf("flaky", { command: "flaky" }).status === "failed"); world.now += RETRY_WAIT_MS }
+  try {
+    expect(await gateway.search(dir)).toContain("still connecting")
+    await Bun.sleep(5)
+    await fail()
+    expect(await gateway.search(dir)).toContain("The last try to connect failed: No answer.")
+    start("flaky").connect()
+    await until(() => gateway.stateOf("flaky", { command: "flaky" }).status === "connected")
+
+    start("flaky").end(new Error("Crashed."))
+    expect(await searchAfter(() => start("flaky").connect())).toContain("flaky_tool")
+
+    start("flaky").end(new Error("Crashed."))
+    expect(await searchAfter(() => start("flaky").fail(new Error("Offline.")))).toContain("## flaky (failed): Offline.")
+    world.now += RETRY_WAIT_MS
+    expect(await searchAfter(() => start("flaky").connect())).toContain("flaky_tool")
+  } finally {
+    gateway.close()
+  }
+})
