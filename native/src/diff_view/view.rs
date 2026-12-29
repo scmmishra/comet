@@ -147,7 +147,7 @@ impl<S: 'static> DiffView<S> {
         if !wrap && let Some(r) = rune::memo::layout(&format!("{key}/scroll")) {
             st.set_viewport(r);
         }
-        let v = Rc::new(View { look, d: self });
+        let v = Rc::new(View { look, dark: k.dark, d: self });
         let count = st.rows.len();
         // Comet's change: rows that leave, as when unchanged lines fold away, go with a quick fade, and the
         // list closes up on a faster spring than rune-kit's 0.32. Files fold at once, from Comet's header.
@@ -335,6 +335,7 @@ impl Cell<'_> {
 
 struct View<S> {
     d: DiffView<S>,
+    dark: bool,
     look: Look,
 }
 
@@ -770,14 +771,13 @@ impl<S: 'static> View<S> {
     fn file_header(&self, s: &S, st: &DiffState, f: usize, sticky: bool) -> El {
         let l = &self.look;
         if let Some(custom) = &self.d.file_header {
-            let line = |key: &'static str, c: Color| col().key(key).w_full().h(0.5).fill(c).a11y_hidden();
-            let mut h = col().w_full().h(HEADER_H).fill(l.header_bg).role("heading").label(st.files()[f].path().to_owned());
+            let mut h = col().w_full().h(HEADER_H).role("heading").label(st.files()[f].path().to_owned());
             if let (false, Some(w)) = (sticky, self.view_w(st, false)) {
                 h = h.w(w).sticky_left(0.0);
             }
+            h = h.child(row().key("inner").w_full().grow(1.0).min_h(0.0).child(custom(s, f, st.collapsed(f))));
             let divided = f > 0 && !sticky && !st.collapsed(f - 1);
-            h = h.child(line("top", if divided { l.border } else { l.header_bg }));
-            return h.child(row().key("inner").w_full().grow(1.0).min_h(0.0).child(custom(s, f, st.collapsed(f)))).child(line("bottom", l.border));
+            return if divided { h.child(crate::panel::hairline(self.dark).pin(Some(0.0), Some(0.0), Some(0.0), None)) } else { h };
         }
         let file = &st.files()[f];
         let collapsed = st.collapsed(f);

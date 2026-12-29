@@ -679,7 +679,7 @@ pub fn diff_file_header(k: &Kit, file: &FileDiff, collapsed: bool, marks: Vec<(R
         FileStatus::Copied => Some("copied"),
         FileStatus::Modified | FileStatus::Unchanged => None,
     };
-    row()
+    let header = row()
         .key("review-file-header")
         .w_full()
         .h_full()
@@ -706,7 +706,13 @@ pub fn diff_file_header(k: &Kit, file: &FileDiff, collapsed: bool, marks: Vec<(R
         .children(status.map(|w| text(w).font(crate::theme::text(13.0)).color(k.c.text_faint)))
         .child(row().grow(1.0))
         .child(crate::ui::diff_changes(k, file.additions() as u32, file.deletions() as u32))
-        .children(trailing)
+        .children(trailing);
+    // The code scrolls under the header that stays at the top, so it has a fill and a line of its own.
+    col().w_full().h_full().fill(k.c.bg_base).child(header).child(hairline(k.dark).pin(Some(0.0), None, Some(0.0), Some(0.0)))
+}
+
+pub fn hairline(dark: bool) -> El {
+    el().h(0.5).fill(crate::theme::outline(dark)).a11y_hidden()
 }
 
 fn centred(k: &Kit, words: &str) -> El {
