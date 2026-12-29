@@ -1,17 +1,21 @@
 name: CI
 
-# Runs 4 parallel jobs: OS-independent Bun checks on fast Linux runners alongside macOS
-# native checks/tests, CometKit's tests and macOS app packaging on Avrea's macOS 26 runners.
+# Runs OS-independent Bun checks on Linux alongside macOS native checks/tests (plus CometKit when iOS or
+# shared protocol/theme files change) on MacRunner. Full macOS app packaging runs nightly on macos-26.
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -23,6 +27,12 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
 
       - run: bun install --frozen-lockfile
 
@@ -36,9 +46,23 @@ jobs:
       - run: bun test core protocol
 
   native-test:
-    runs-on: avrea-macos-26-8-vcpu
+    runs-on: macrunner
     steps:
       - uses: actions/checkout@v6
+        with:
+          # `paths-filter` reads git history on push events; pull requests use the GitHub API.
+          fetch-depth: ${{ github.event_name == 'push' && 20 || 1 }}
+
+      - id: ios
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            changed:
+              - 'ios/**'
+              - 'protocol/**'
+              - 'native/src/theme.rs'
+              - '.github/workflows/ci.yml'
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -48,10 +72,17 @@ jobs:
         with:
           components: clippy
 
-      # Rune and its dependencies take minutes to build from nothing.
+      # Rune and its dependencies take minutes to build from nothing. PRs restore main's cache without uploading.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
 
       - run: bun install --frozen-lockfile
 
@@ -71,18 +102,14 @@ jobs:
       # Some tests start a real core, which the bun install above makes ready.
       - run: cargo test --manifest-path native/Cargo.toml
 
-  ios-kit:
-    runs-on: avrea-macos-26-8-vcpu
-    steps:
-      - uses: actions/checkout@v6
-
-      - run: sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
-
       # CometKit builds for the Mac too, so its tests need no simulator.
-      - run: swift test --package-path ios/CometKit
+      - name: Run CometKit tests
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.ios.outputs.changed == 'true'
+        run: swift test --package-path ios/CometKit
 
   package:
-    runs-on: avrea-macos-26-8-vcpu
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v6
 
@@ -100,8 +127,13 @@ jobs:
         with:
           workspaces: native
 
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
       - uses: ./.github/actions/vt
-        with: { core: "false" }
 
       - run: scripts/package.sh
 
