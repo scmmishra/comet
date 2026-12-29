@@ -97,8 +97,8 @@ test.each([
   [429, "TooManyRequests", 503],
   [500, "InternalServerError", 503],
   [503, "ServiceUnavailable", 503],
-  [400, "PayloadEmpty", 400],
-  [403, "InvalidProviderToken", 400],
+  [400, "PayloadEmpty", 503],
+  [403, "InvalidProviderToken", 503],
 ])("APNs' %i %s answers %i", async (status, reason, expected) => {
   expect(await relay(request(PUSH), { apns: apnsError(status, reason) })).toMatchObject({ status: expected, body: { error: reason } })
 })
@@ -154,10 +154,10 @@ test("the limit counts by IP address, and answers 503 when it is reached", async
   expect(keys).toEqual(["192.0.2.1"])
 })
 
-test("a relay key that cannot be read answers 400", async () => {
+test("a relay key that cannot be read answers 503, so no notice is given up for it", async () => {
   const now = () => (START_S + 90 * MINUTE_S) * 1000
   const response = await handle(request(PUSH), { ...env, APNS_KEY: "not a key" }, { fetch: async () => new Response(), now })
-  expect(response.status).toBe(400)
+  expect(response.status).toBe(503)
   expect(await response.json()).toEqual({ error: "BadRelayKey" })
 })
 
@@ -176,8 +176,10 @@ test("a request that is refused counts against the limit", async () => {
   expect([status, counted]).toEqual([400, 1])
 })
 
-test("a body that says it is over 3 KB is refused unread", async () => {
-  const req = request(PUSH, { headers: { "content-length": "4096" } })
-  const { status, calls } = await relay(req)
-  expect([status, calls.length, req.bodyUsed]).toEqual([400, 0, false])
+test("a body without end is refused once it passes 3 KB, and read no further", async () => {
+  let pulled = 0, cancelled = false
+  const body = new ReadableStream<Uint8Array>({ pull: (controller) => { pulled++; controller.enqueue(new Uint8Array(1024)) }, cancel: () => { cancelled = true } })
+  const { status, calls } = await relay(new Request(URL_, { method: "POST", body }))
+  expect([status, calls.length, cancelled]).toEqual([400, 0, true])
+  expect(pulled).toBeLessThan(8)
 })

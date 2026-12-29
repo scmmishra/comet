@@ -40,13 +40,12 @@ export async function handle(request: Request, env: Env, deps: Deps): Promise<Re
   // The limit comes before the body is read, so a request that is refused counts too.
   const { success } = await env.LIMIT.limit({ key: network(request.headers.get("cf-connecting-ip") ?? "") })
   if (!success) return failure(503, "RateLimited")
-  if (Number(request.headers.get("content-length")) > MAX_REQUEST_BYTES) return failure(400, "BadRequest")
-  const push = parse(await request.text())
+  const push = parse(await start(request))
   if (!push) return failure(400, "BadRequest")
 
   const now = Math.floor(deps.now() / 1000)
   const bearer = await providerToken(env, now).catch(() => undefined)
-  if (!bearer) return failure(400, "BadRelayKey")
+  if (!bearer) return failure(503, "BadRelayKey")
   let response: Response
   try {
     response = await deps.fetch(APNS + push.token, {
@@ -68,7 +67,20 @@ export async function handle(request: Request, env: Env, deps: Deps): Promise<Re
   if (response.status === 200) return Response.json({ ok: true })
   const { reason = "Unknown" } = (await response.json().catch(() => ({}))) as { reason?: string }
   if (response.status === 410 || (response.status === 400 && DEAD_TOKEN_REASONS.includes(reason))) return failure(410, reason)
-  return failure(response.status === 429 || response.status >= 500 ? 503 : 400, reason)
+  // The relay makes every header and the payload's frame itself. So any other refusal is the relay's own fault, such as a
+  // wrong key, and the notice must wait for its repair and not be given up.
+  return failure(503, reason)
+}
+
+/** The body, or nothing if it is longer than a push can be. It stops reading there, whatever the request says of its length. */
+async function start(request: Request): Promise<string | undefined> {
+  const decoder = new TextDecoder()
+  let size = 0, text = ""
+  for await (const chunk of request.body ?? []) {
+    if ((size += chunk.length) > MAX_REQUEST_BYTES) return
+    text += decoder.decode(chunk, { stream: true })
+  }
+  return text + decoder.decode()
 }
 
 const failure = (status: number, error: string) => Response.json({ error }, { status })
@@ -82,8 +94,8 @@ export function network(ip: string): string {
   return [...start, ...zeros, ...end].slice(0, 4).map((group) => group.replace(/^0+(?=.)/, "").toLowerCase()).join(":")
 }
 
-function parse(text: string): Push | undefined {
-  if (new TextEncoder().encode(text).length > MAX_REQUEST_BYTES) return
+function parse(text: string | undefined): Push | undefined {
+  if (text === undefined) return
   let body: Partial<Record<keyof Push, unknown>> | null
   try {
     body = JSON.parse(text)

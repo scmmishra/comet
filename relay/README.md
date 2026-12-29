@@ -10,8 +10,8 @@ Request: `{ "token": "<device token, hex>", "tabId": "<id>", "box": "<base64>", 
 |---|---|
 | `200` | APNs took the push. |
 | `410` | The device token is dead. Drop it. |
-| `503` | Try later. APNs is busy or did not answer, or this IP address sent more than about 60 requests in a minute. |
-| `400` | Anything else, which is a bug in the request or in the relay's setup. |
+| `503` | Try later. APNs is busy, did not answer or refused the relay itself, such as its key. Or this IP address sent more than about 60 requests in a minute. |
+| `400` | The relay refused the request as it came, which is a bug in the sender. |
 
 An answer other than `200` has an `error`, which is APNs' reason if APNs gave one. Another method or path gets `404`.
 
@@ -47,7 +47,7 @@ curl -i https://comet-push.shivam.dev/v1/push \
 ```
 
 - `410` with `BadDeviceToken` is right. The relay reached APNs, and APNs should have taken the key too.
-- `400` with `InvalidProviderToken` means that the key, its id or the team is wrong, or that `APNS_KEY_ID` is missing.
-- `400` with `BadRelayKey` means that `APNS_KEY` is missing or is not a `.p8` file.
+- `503` with `InvalidProviderToken` means that the key, its id or the team is wrong, or that `APNS_KEY_ID` is missing.
+- `503` with `BadRelayKey` means that `APNS_KEY` is missing or is not a `.p8` file.
 
 It does not prove the bundle id. Only a push to a real device does.
