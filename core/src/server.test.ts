@@ -829,13 +829,14 @@ test("keeps the Mac awake after a turn until the end reached the device, or the 
     })
     const client = await connect(true)
     client.send({ type: "tabs.save", tabs: [{ ...tab(dir), agent: "codex" }], active: "t1" })
-    const status = (activeTurns: number) => until(() => client.messages.some((m) => m.type === "core.status" && m.activeTurns === activeTurns), 8000)
+    // A fake turn can start and end in one batch of messages, so the two are read from one list, in order.
     const runTurn = async (text: string) => {
+      const from = client.messages.length
       client.send({ type: "session.send", tabId: "t1", text, newWorktree: false })
-      await status(1)
-      client.messages.length = 0
-      await status(0)
-      client.messages.length = 0
+      await until(() => {
+        const turns = client.messages.slice(from).flatMap((m) => (m.type === "core.status" ? [m.activeTurns] : [])), started = turns.indexOf(1)
+        return started >= 0 && turns.includes(0, started)
+      }, 8000)
     }
     await runTurn("Hi")
     expect(awake).toBe(true)
