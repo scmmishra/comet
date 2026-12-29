@@ -3,10 +3,11 @@ use crate::format;
 use crate::protocol::{AgentInfo, ClientMessage, ContextCategory, ContextReading, ContextTokenBreakdown, PlanUsage, TabInfo, ThreadItem, UsageWindow};
 use crate::shell::Comet;
 use rune::{Color, El, col, el, icon, row, text};
-use rune_kit::{Kit, Placement, Progress, popover};
+use rune_kit::{Kit, Placement, Progress, ProgressCircle, popover};
 use std::time::{Duration, Instant};
 
 const USAGE_REFRESH: Duration = Duration::from_secs(5 * 60);
+const RING: f32 = 15.0;
 
 #[derive(Default)]
 pub struct Meters {
@@ -81,15 +82,7 @@ pub fn usage_button(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
 }
 
 fn meter(value: f32, k: &Kit) -> El {
-    row()
-        .w(26.0)
-        .h(5.0)
-        .radius(999.0)
-        .fill(k.c.layer_01)
-        .clip_rounded(2.5)
-        .role("progressbar")
-        .label("Plan usage")
-        .child(el().h_full().w_frac(value.clamp(0.0, 1.0)).radius(999.0).fill(k.c.text_muted))
+    Progress::new(Some(value)).height(5.0).color(k.c.text_muted).track_color(k.c.layer_01).build(k).w(26.0).label("Plan usage")
 }
 
 fn usage_popover(read: &[(&AgentInfo, &PlanUsage)], k: &Kit) -> El {
@@ -155,7 +148,7 @@ pub fn context_ring(s: &Comet, tab: &TabInfo, reading: &ContextReading, k: &Kit,
                 s.meters.context_pinned = Some(press_tab.clone());
             }
         })
-        .child(crate::ui::progress_circle(k, reading.percent as f32 / 100.0, 15.0, "Context"))
+        .child(ProgressCircle::new(reading.percent as f32 / 100.0).size(RING).color(k.c.text_muted).track_color(k.c.layer_04).label("Context").build(k))
         .child(text(format!("{}%", reading.percent.round())).font(crate::theme::text(13.0)).color(k.c.text_muted));
     if show {
         let card = crate::ui::popover(k, context_popover(s, tab, reading, k));

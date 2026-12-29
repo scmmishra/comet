@@ -718,21 +718,21 @@ mod tests {
     }
 
     #[test]
-    fn a_click_on_a_cut_queued_message_shows_all_of_it_and_another_cuts_it_again() {
+    fn a_cut_queued_message_has_a_button_that_shows_all_of_it_and_one_that_cuts_it_again() {
         let mut rt = window();
         queue(&mut rt, vec![waiting(0, &["a line of a log"; 8].join("\n"))]);
         let cut = rect(&rt, "queued-text-m0")[3];
-        click(&mut rt, "queued-text-m0");
-        assert_eq!(rect(&rt, "queued-text-m0")[3], cut * 2.0);
-        click(&mut rt, "queued-text-m0");
+        click(&mut rt, "queued-more-m0");
+        assert!(rect(&rt, "queued-text-m0")[3] > cut * 2.0, "all eight lines and the button");
+        click(&mut rt, "queued-more-m0");
         assert_eq!(rect(&rt, "queued-text-m0")[3], cut);
     }
 
     #[test]
-    fn a_short_queued_message_is_no_button() {
+    fn a_short_queued_message_has_no_button() {
         let mut rt = window();
         queue(&mut rt, vec![waiting(0, "Then this")]);
-        assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("queued-text-m0") || e.role != "button"));
+        assert_eq!(rect(&rt, "queued-more-m0")[2], 0.0);
     }
 
     #[test]

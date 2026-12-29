@@ -1,4 +1,4 @@
-import { DEFAULT_AGENT, type AgentId, type PaneWidths, type PluginLayout, type RunSettings, type TabInfo } from "@comet/protocol"
+import { DEFAULT_AGENT, type AgentId, type PluginLayout, type RunSettings, type TabInfo } from "@comet/protocol"
 import { join } from "node:path"
 import type { MirroredThreadMeta, StoredHandoff, StoredQueueMessage } from "../engine/store"
 import { modeFromFile, modeToFile } from "../engine/project/saved-mode"
@@ -16,7 +16,7 @@ export interface TabThread extends TabThreadFields { readonly id?: string; reado
 export interface ClosedTab { readonly tab: TabInfo; readonly index: number; readonly threadId?: string; readonly layout?: PluginLayout }
 export interface WindowState {
   readonly tabs: readonly TabInfo[]; readonly active?: string; readonly tabThreads: Readonly<Record<string, string>>
-  readonly recent: readonly string[]; readonly layouts: Readonly<Record<string, PluginLayout>>; readonly closed: readonly ClosedTab[]; readonly widths: PaneWidths
+  readonly recent: readonly string[]; readonly layouts: Readonly<Record<string, PluginLayout>>; readonly closed: readonly ClosedTab[]
 }
 
 export const threadRef = (agent: AgentId, sessionId: string) => `${agent}\n${sessionId}`
@@ -33,14 +33,7 @@ export const readTab = (saved: TabInfo): TabInfo => { const tab = modeFromFile(s
 export const isTab = (v: unknown): v is TabInfo =>
   isRecord(v) && ["id", "title", "project", "model", "permissionMode"].every((k) => typeof v[k] === "string") && Array.isArray(v.terminals)
 
-export function paneWidths(value: unknown): PaneWidths {
-  if (!isRecord(value)) return {}
-  const out: { sidebar?: number; session?: number } = {}
-  for (const k of ["sidebar", "session"] as const) if (typeof value[k] === "number" && Number.isFinite(value[k]) && value[k] > 0) out[k] = value[k]
-  return out
-}
-
-export const emptyWindowState = (): WindowState => ({ tabs: [], tabThreads: {}, recent: [], layouts: {}, closed: [], widths: {} })
+export const emptyWindowState = (): WindowState => ({ tabs: [], tabThreads: {}, recent: [], layouts: {}, closed: [] })
 
 export function parseWindowState(raw: unknown): WindowState {
   if (!isRecord(raw)) return emptyWindowState()
@@ -55,7 +48,6 @@ export function parseWindowState(raw: unknown): WindowState {
           .filter((e): e is Record<string, unknown> & { tab: TabInfo; index: number } => isRecord(e) && isTab(e.tab) && Number.isInteger(e.index))
           .map((e) => ({ tab: readTab(e.tab), index: e.index, ...(typeof e.threadId === "string" && e.threadId ? { threadId: e.threadId } : {}), ...(e.layout ? { layout: e.layout as PluginLayout } : {}) }))
       : [],
-    widths: paneWidths(raw.widths),
   }
 }
 

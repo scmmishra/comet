@@ -11,7 +11,7 @@ const ALLOWED_TOP_DIRS = new Set(["platform", "drivers", "engine", "delegate", "
 // bun:ffi lets a wire client read a terminal snapshot through Comet's terminal library, as the app does.
 const ALLOWED_WIRE_PACKAGES = new Set(["@comet/protocol", "bun:test", "bun:ffi"])
 
-const DESKTOP_NAMES = ["tabId", "TabInfo", "PaneWidths", "PluginLayout", "ThreadRows"]
+const DESKTOP_NAMES = ["tabId", "TabInfo", "PluginLayout", "ThreadRows"]
 const CLAUDE_SDK = "@anthropic-ai/claude-agent-sdk"
 
 const LEAF_PLATFORM = new Set(["errors", "text", "environment", "data-files", "shell", "handlers", "clients", "images"])

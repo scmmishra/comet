@@ -7,7 +7,7 @@ use rune_theme_opencode::icons as ic;
 
 use super::source::Code;
 use crate::context_chips::fence;
-use crate::diff_view::{Annotation, DiffState, LineRange, LineRef, Side};
+use crate::diff_view::{self, Annotation, DiffState, LineRange, LineRef, Side};
 use crate::protocol::TabInfo;
 use crate::shell::Comet;
 
@@ -83,7 +83,7 @@ impl Comments {
     /// Whether a comment is being written on a line that is still there.
     fn writing(&self, tab: &str, on: &Code, diff: &DiffState) -> bool {
         let draft = self.tabs.get(tab).and_then(|t| t.drafts.get(on));
-        draft.is_some_and(|(c, _)| place(c, on, diff).is_some_and(|file| diff.holds(file, c.lines.1)))
+        draft.is_some_and(|(c, _)| place(c, on, diff).is_some_and(|file| diff.line_text(file, c.lines.1).is_some()))
     }
 
     pub fn count(&self, tab: &str) -> usize {
@@ -107,11 +107,16 @@ impl Comments {
 }
 
 impl Comet {
-    fn start_comment(&mut self, tab: &str, on: &Code, lines: LineRange, tx: &mut Tx) {
+    pub(super) fn takes_comment(&self, tab: &str, on: &Code) -> bool {
+        self.panel.diff(tab, on).is_some_and(|diff| !self.panel.comments.writing(tab, on, diff))
+    }
+
+    pub(super) fn start_comment(&mut self, tab: &str, on: &Code, lines: LineRange, tx: &mut Tx) {
         let Some(project) = self.workspace.tab(tab).map(|t| t.project.as_str()) else { return };
         let Some(diff) = self.panel.diff(tab, on) else { return };
-        let lines = diff.ordered(lines);
-        let (Some(file), Some(excerpt)) = (diff.files().get(lines.file), diff.excerpt(&lines)) else { return };
+        let lines = diff_view::ordered(diff, lines);
+        let Some(excerpt) = diff_view::excerpt(diff, &lines, *on == Code::Review) else { return };
+        let file = &diff.files()[lines.file];
         let path = super::in_project(project, file.path()).unwrap_or(file.path());
         let draft = Comment { id: DRAFT.to_owned(), on: on.clone(), path: path.to_owned(), lines: (lines.start, lines.end), excerpt, text: String::new() };
         self.panel.comments.tabs.entry(tab.to_owned()).or_default().drafts.insert(on.clone(), (draft, TextEdit::new("")));
@@ -176,9 +181,9 @@ impl Comet {
 }
 
 pub fn on_comment(s: &Comet, tab: &str, on: &Code) -> Option<impl Fn(&mut Comet, LineRange, &mut Tx) + 'static> {
-    let writing = s.panel.comments.writing(tab, on, s.panel.diff(tab, on)?);
+    let takes = s.takes_comment(tab, on);
     let (tab, on) = (tab.to_owned(), on.clone());
-    (!writing).then_some(move |s: &mut Comet, lines, tx: &mut Tx| s.start_comment(&tab, &on, lines, tx))
+    takes.then_some(move |s: &mut Comet, lines, tx: &mut Tx| s.start_comment(&tab, &on, lines, tx))
 }
 
 pub fn annotation(tab: String, on: Code, dark: bool) -> impl Fn(&Comet, &Annotation) -> El + 'static {
@@ -274,10 +279,13 @@ mod tests {
         rt
     }
 
-    fn after(rt: &Runtime<Comet>, after: &str, label: &str) -> (f32, f32) {
+    /// The key of rune-kit's button that comments on a line.
+    const PLUS: &str = "plus";
+
+    fn button_of(rt: &Runtime<Comet>, line: &str) -> (f32, f32) {
         let elements = rt.elements();
-        let from = elements.iter().position(|e| e.label.as_deref() == Some(after)).unwrap_or_else(|| panic!("{after} shows"));
-        let r = elements[from..].iter().find(|e| e.label.as_deref() == Some(label)).unwrap_or_else(|| panic!("{label} shows after {after}")).rect;
+        let from = elements.iter().position(|e| e.label.as_deref() == Some(line)).unwrap_or_else(|| panic!("{line} shows"));
+        let r = elements[from..].iter().find(|e| e.key.as_deref() == Some(PLUS)).unwrap_or_else(|| panic!("{line} takes a comment")).rect;
         (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
     }
 
@@ -288,7 +296,7 @@ mod tests {
     }
 
     fn comment_on(rt: &mut Runtime<Comet>, line: &str) {
-        let at = after(rt, line, "Comment on this line");
+        let at = button_of(rt, line);
         tap(rt, at);
     }
 
@@ -417,6 +425,59 @@ mod tests {
         assert_eq!(rt.state.panel.comments.message("t").unwrap(), "Comment on `src/a.rs`, old line 2:\n```diff\n-old\n```\nWhy");
     }
 
+    #[test]
+    fn a_page_key_scrolls_and_the_arrow_keys_go_on_from_there() {
+        let mut rt = file(&"line\n".repeat(500));
+        let ([x, y, w, h], _) = rt.presented(&format!("file-t-{FILE}")).unwrap();
+        tap(&mut rt, (x + w / 2.0, y + h - 10.0));
+        press(&mut rt, Key::Down);
+        let shown = |rt: &Runtime<Comet>| rt.state.panel.diff("t", &Code::File(FILE.into())).unwrap().visible_rows();
+        press(&mut rt, Key::PageDown);
+        press(&mut rt, Key::PageDown);
+        let rows = shown(&rt);
+        assert!(rows.start > 40, "{rows:?}");
+        press(&mut rt, Key::Down);
+        assert!(shown(&rt).start.abs_diff(rows.start) <= 1, "{:?}, not {rows:?}", shown(&rt));
+        let line = rt.state.panel.diff("t", &Code::File(FILE.into())).unwrap().cursor().expect("a line has the cursor").at.line as usize;
+        assert!(rows.contains(&line), "{line} in {rows:?}");
+    }
+
+    #[test]
+    fn the_arrow_keys_reach_a_line_and_return_comments_on_it() {
+        for split in [false, true] {
+            let mut rt = review();
+            rt.update(|s, _| s.set_split(split));
+            settle(&mut rt);
+            let named = |rt: &Runtime<Comet>| rt.elements().iter().filter(|e| e.label.as_deref() == Some("Comment on this line")).count();
+            let ([x, y, w, h], _) = rt.presented("review-t").unwrap();
+            tap(&mut rt, (x + w / 2.0, y + h - 10.0));
+            press(&mut rt, Key::Enter);
+            assert_eq!(named(&rt), 0, "no line is reached yet");
+            press(&mut rt, Key::Down);
+            press(&mut rt, Key::Down);
+            assert_eq!(named(&rt), 1, "split: {split}");
+            press(&mut rt, Key::Enter);
+            type_words(&mut rt, "jk");
+            press(&mut rt, Key::Enter);
+            let line = if split { "line 2:\n```diff\n+two\n```" } else { "old line 2:\n```diff\n-old\n```" };
+            assert_eq!(rt.state.panel.comments.message("t").unwrap(), format!("Comment on `src/a.rs`, {line}\njk"));
+        }
+    }
+
+    #[test]
+    fn the_keys_reach_no_lines_while_another_scope_s_changes_load() {
+        let mut rt = review();
+        rt.update(|s, _| s.open_review("t", "git"));
+        settle(&mut rt);
+        assert!(rt.presented("review-t").is_none(), "the thread's changes left the pane");
+        rt.update(|_, tx| tx.focus(super::super::body_key(crate::pane_tabs::REVIEW), false));
+        settle(&mut rt);
+        for key in [Key::Down, Key::Down, Key::Enter] {
+            press(&mut rt, key);
+        }
+        assert!(rt.state.panel.comments.tabs.get("t").is_none_or(|t| t.drafts.is_empty()), "no comment starts on lines that do not show");
+    }
+
     const FILE: &str = "/code/x/src/a.rs";
 
     fn read(rt: &mut Runtime<Comet>, text: &str) {
@@ -434,7 +495,7 @@ mod tests {
     }
 
     fn takes_comments(rt: &Runtime<Comet>) -> bool {
-        rt.elements().iter().any(|e| e.label.as_deref() == Some("Comment on this line"))
+        rt.elements().iter().any(|e| e.key.as_deref() == Some(PLUS))
     }
 
     #[test]

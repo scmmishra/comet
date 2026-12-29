@@ -202,14 +202,9 @@ fn state(meta: &SubagentMeta, now: f64, k: &Kit) -> El {
 }
 
 fn task(prompt: &str, whole: bool, k: &Kit) -> El {
-    let font = theme::text(13.0);
-    let long = rune::text::measure(prompt, &[], font, Some(WIDTH - 2.0 * PADDING)).1 > (TASK_LINES as f32 + 0.5) * font.line_height;
-    let words = text(prompt.to_owned()).font(font).color(k.c.text_muted).wrap_anywhere();
-    let more = long.then(|| {
-        let words = if whole { "Show less" } else { "Show all" };
-        Link::new(words).variant(LinkVariant::Muted).font(theme::text(12.0)).on_press(move |s: &mut Comet| if let Some(detail) = &mut s.detail { detail.whole_task = !whole }).build(k).key("detail-more")
-    });
-    col().w_full().items_start().child(section("Task", k)).child(if whole { words } else { words.max_lines(TASK_LINES) }).children(more)
+    let words = text(prompt.to_owned()).font(theme::text(13.0)).color(k.c.text_muted).wrap_anywhere();
+    let toggle = move |s: &mut Comet| if let Some(detail) = &mut s.detail { detail.whole_task = !whole };
+    col().w_full().child(section("Task", k)).child(crate::ui::folded(words, TASK_LINES, whole, "detail-more", toggle, k))
 }
 
 fn inside(s: &Comet, tab: &TabInfo, detail: &Detail, list: &[&SubagentMeta], k: &Kit) -> Option<El> {
@@ -504,9 +499,10 @@ mod tests {
     #[test]
     fn a_long_task_opens_in_full_and_folds_again() {
         let (rt, _) = opened("a", json!({ "prompt": "One\nTwo\nThree" }));
-        assert!(rt.find("detail-more").is_none(), "three lines fit");
+        let width = |rt: &Runtime<Comet>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("detail-more")).map(|e| e.rect[2]);
+        assert_eq!(width(&rt), Some(0.0), "three lines fit");
         let (mut rt, said_first) = opened("a", json!({ "prompt": "One\nTwo\nThree\nFour" }));
-        assert!(has(&said_first, "Show all"));
+        assert!(has(&said_first, "Show all") && width(&rt) > Some(0.0));
         press(&mut rt, "detail-more");
         assert!(has(&said(&rt), "Show less"));
         press(&mut rt, "detail-more");

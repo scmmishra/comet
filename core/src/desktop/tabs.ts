@@ -5,7 +5,7 @@ import { isInside } from "../platform/checkouts"
 import { removeWorktree, requireRemovable, worktreeLosses } from "../engine/git/worktrees"
 import { savedMode } from "./plan-mode"
 import type { Sessions } from "./sessions"
-import { paneWidths, sameRunSettings, type ClosedTab } from "./state"
+import { sameRunSettings, type ClosedTab } from "./state"
 import type { Store } from "./store"
 import type { Transcripts } from "./transcripts"
 
@@ -27,7 +27,7 @@ export class Tabs {
   private readonly clients = new Map<Send, ClientHydration>()
   // Settles with whether the resume read its thread.
   private readonly resuming = new Map<string, Promise<boolean>>()
-  readonly handlers: Handlers<"tabs.save" | "thread.load" | "thread.older" | "tab.reopen" | "widths.save" | "worktree.check" | "worktree.remove"> = {
+  readonly handlers: Handlers<"tabs.save" | "thread.load" | "thread.older" | "tab.reopen" | "worktree.check" | "worktree.remove"> = {
     "tabs.save": ({ tabs, active }, reply) => this.save(tabs, active, reply),
     "thread.load": ({ tabId, turns }, reply) => this.load(tabId, reply, turns),
     "thread.older": ({ tabId, before }, reply) => { this.store.tab(tabId); reply(this.transcripts.older(tabId, before)) },
@@ -37,7 +37,6 @@ export class Tabs {
       const { tab, index } = found
       reply({ type: "tab.reopened", tab: { ...tab, terminals: [], ...(tab.terminals.some((t) => t.id === tab.panelActive) ? { panelActive: undefined } : {}) }, index })
     },
-    "widths.save": ({ widths }) => this.store.update({ widths: paneWidths(widths) }),
     "worktree.check": async ({ tabId }, reply) => {
       const project = this.store.projectOf(tabId), { root } = await requireRemovable(project)
       this.requireFree(tabId, root)
@@ -59,8 +58,8 @@ export class Tabs {
   ) {}
 
   async greet(reply: Send, asks = false) {
-    const { widths, tabs } = this.store.saved, front = asks ? undefined : this.store.frontTab()
-    reply({ type: "widths", widths }); this.send(reply)
+    const { tabs } = this.store.saved, front = asks ? undefined : this.store.frontTab()
+    this.send(reply)
     for (const tab of tabs) {
       for (const fact of this.store.threadFacts(tab.id)) reply(fact)
       // Background tabs load their transcript lazily, so send their live turn state and pending approvals now.

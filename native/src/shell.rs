@@ -427,7 +427,7 @@ impl Comet {
                 self.pick_waiting_file(tx);
             }
             if saw_settle_work {
-                self.reveal_review_file(tx);
+                self.scroll_review(tx);
             }
             if saw_settings {
                 let (sans, mono) = self.account.font_families();
@@ -449,7 +449,6 @@ impl Comet {
             CoreMessage::Agents { agents } => self.account.agents = agents,
             CoreMessage::AgentPatch { patch } => self.account.patch_agent(patch),
             CoreMessage::Recent { projects } => self.workspace.list.recent = projects,
-            CoreMessage::Widths { widths } => changed = self.panes.seed_legacy(widths),
             CoreMessage::Tabs { tabs, active } => result = self.restore_tabs(tabs, active),
             CoreMessage::TabReopened { tab, index } => self.edit(|w| w.reopened(tab, index)),
             CoreMessage::TabTitle { tab_id, title } => self.workspace.take_from_core(|w| w.name_tab(&tab_id, &title)),
@@ -881,16 +880,12 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
             let session = col().key("session-body").w_full().h_full().min_h(0.0).child(session(s, tab, dark, size, window, layer));
             let pane_open = tab.panel_open == Some(true);
             let sidebar_view = s.plugins.layouts.get(&tab.id).and_then(|l| l.sidebar.as_ref());
-            let placed = s.panes.place(cx.layout_size("ground").map(|size| size[0]), sidebar_view.is_some(), pane_open);
-            let session = match placed.session {
-                Some(width) => card("session-card", session).w(width).min_w(width).grow(0.0),
-                None => card("session-card", session),
-            };
+            let session = card("session-card", session);
             let pane = pane_open.then(|| crate::keyboard::returning(card("panel-card", crate::panel::panel(s, tab, cx, k, layer))));
-            let sidebar = sidebar_view.zip(placed.sidebar).map(|(view, width)| {
-                col().key("sidebar").w(width).h_full().min_h(0.0).padding(9.0).radius(PANEL_RADIUS).clip_rounded(PANEL_RADIUS).fill(k.c.layer_01).border(1.0, k.c.border_muted).child(crate::plugins::view(s, view, &tab.project, crate::plugins::Frame::Pane, k))
+            let sidebar = sidebar_view.map(|view| {
+                col().key("sidebar").padding(9.0).radius(PANEL_RADIUS).clip_rounded(PANEL_RADIUS).fill(k.c.layer_01).border(1.0, k.c.border_muted).child(crate::plugins::view(s, view, &tab.project, crate::plugins::Frame::Pane, k))
             });
-            row().w_full().grow(1.0).min_h(0.0).gap(crate::panes::GAP).children(sidebar).child(session).children(pane).children(s.panes.handles(placed, k))
+            row().w_full().grow(1.0).min_h(0.0).child(s.panes.split(sidebar, session, pane, k))
         }
         (status, _) => {
             let words = match status {

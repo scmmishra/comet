@@ -707,11 +707,6 @@ export interface TabInfo extends RunSettings {
   readonly panelOpen?: boolean
 }
 
-export interface PaneWidths {
-  readonly sidebar?: number
-  readonly session?: number
-}
-
 export type UiValue = string | number | boolean | null | undefined | { readonly handler: number } | readonly UiValue[] | { readonly [key: string]: UiValue }
 
 export const ROOT_NODE = "root"
@@ -853,7 +848,6 @@ export type ClientMessage =
   | { readonly type: "thread.load"; readonly tabId: string; readonly turns?: number }
   // Answered with `session.older`, to the asking client alone. `before` is an `older` the core sent.
   | { readonly type: "thread.older"; readonly tabId: string; readonly before: string; readonly reqId?: string }
-  | { readonly type: "widths.save"; readonly widths: PaneWidths }
   | { readonly type: "window.focus"; readonly focused: boolean }
   | { readonly type: "file.open"; readonly project: string; readonly path: string; readonly line?: number }
   | { readonly type: "file.find"; readonly project: string; readonly path: string; readonly reqId?: string }
@@ -1064,7 +1058,6 @@ export type CoreMessage =
   | Welcome
   | { readonly type: "settings"; readonly settings: CometSettings }
   | { readonly type: "tabs"; readonly tabs: readonly TabInfo[]; readonly active?: string }
-  | { readonly type: "widths"; readonly widths: PaneWidths }
   | { readonly type: "recent"; readonly projects: readonly string[] }
   | { [K in ProjectPart]: { readonly type: "project"; readonly project: string; readonly part: K; readonly value: ProjectParts[K] } }[ProjectPart]
   | { readonly type: "agents"; readonly agents: readonly AgentInfo[] }

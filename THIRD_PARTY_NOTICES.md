@@ -180,7 +180,7 @@ SOFTWARE.
 
 ## Rune
 
-`native/src/diff_view/` is a modified copy of rune-kit's diff view, `rune-kit/src/diff` in [Rune](https://github.com/anomalyco/rune).
+Comet's app is built with [Rune](https://github.com/anomalyco/rune) and its components, rune-kit.
 
 MIT License
 

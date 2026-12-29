@@ -2,6 +2,9 @@ use std::fmt::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 const SCHEMES: [&str; 2] = ["http://", "https://"];
+/// Punctuation at the end of an address or a path in a text belongs to the text.
+const PUNCTUATION: [char; 8] = ['.', ',', ';', ':', '!', '?', '\'', '"'];
+pub const BRACKETS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
 
 /// The address that typed words name. A server on this Mac or its network rarely has a certificate, so it gets
 /// `http://`, and any other host gets `https://`.
@@ -41,6 +44,19 @@ pub fn loadable(url: &str) -> Option<String> {
         fragment |= char == '#';
     }
     Some(loadable)
+}
+
+/// An address or a path in a text without the punctuation after it. A closing bracket stays if one opened in it.
+pub fn without_punctuation(mut address: &str) -> &str {
+    loop {
+        let trimmed = address.trim_end_matches(PUNCTUATION);
+        let unopened = |(open, close): &(char, char)| trimmed.ends_with(*close) && trimmed.matches(*open).count() < trimmed.matches(*close).count();
+        let trimmed = if BRACKETS.iter().any(unopened) { &trimmed[..trimmed.len() - 1] } else { trimmed };
+        if trimmed.len() == address.len() {
+            return address;
+        }
+        address = trimmed;
+    }
 }
 
 /// Whether the address is of a server on this Mac.

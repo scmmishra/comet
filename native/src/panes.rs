@@ -1,48 +1,49 @@
-//! rune-kit's resize grip lives inside its `SplitView`, a whole window of another shape, so the handle
-//! here is Comet's own, after `@opencode/ui`'s `ResizeHandle`.
-
-use crate::protocol::PaneWidths;
 use crate::shell::Comet;
-use rune::{Anim, CubicBezier, Curve, Cursor, Drag, Easing, El, Phase, Tx, col, el};
-use rune_kit::Kit;
+use rune::{Color, El, Tx, el};
+use rune_kit::{Kit, SplitPane};
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-pub const GAP: f32 = 8.0;
+const GAP: f32 = 8.0;
 const PANES_FILE: &str = "panes.json";
 const SAVE_DELAY: Duration = Duration::from_millis(1000);
-const SIDEBAR_WIDTH: f32 = 320.0;
+// The sidebar is 320 points wide in a window of 1280, where the two sides share 1256.
+const SIDEBAR_RATIO: f32 = 320.0 / 1256.0;
+const SESSION_RATIO: f32 = 0.5;
 const SIDEBAR_MIN: f32 = 136.0;
-const SIDEBAR_MAX: f32 = 640.0;
 const SESSION_MIN: f32 = 400.0;
 const VIEW_PANE_MIN: f32 = 320.0;
 const PILL: (f32, f32) = (4.0, 40.0);
-const PILL_DELAY: f32 = 0.2;
-const PILL_IN: f32 = 0.15;
-const PILL_OUT: f32 = 0.11;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Edge {
-    Sidebar,
-    Session,
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Ratios {
+    // The sidebar's share of the row.
+    sidebar_ratio: f32,
+    // The thread's share of what it and the view pane have.
+    session_ratio: f32,
+}
+
+impl Default for Ratios {
+    fn default() -> Ratios {
+        Ratios { sidebar_ratio: SIDEBAR_RATIO, session_ratio: SESSION_RATIO }
+    }
+}
+
+impl Ratios {
+    fn usable(self) -> Ratios {
+        let or = |ratio: f32, default: f32| if ratio > 0.0 && ratio < 1.0 { ratio } else { default };
+        Ratios { sidebar_ratio: or(self.sidebar_ratio, SIDEBAR_RATIO), session_ratio: or(self.session_ratio, SESSION_RATIO) }
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct Panes {
-    widths: PaneWidths,
-    held: Option<(Edge, PaneWidths)>,
+    ratios: Ratios,
     file: Option<PathBuf>,
-    // True once the device holds its own widths, so the core's legacy copy may no longer seed them.
-    from_disk: bool,
-    saved: PaneWidths,
+    saved: Ratios,
     changed: Option<Instant>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Placed {
-    pub sidebar: Option<f32>,
-    pub session: Option<f32>,
-    session_max: Option<f32>,
 }
 
 impl Panes {
@@ -51,27 +52,14 @@ impl Panes {
     }
 
     fn load_from(file: PathBuf) -> Panes {
-        let read: PaneWidths = std::fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-        let widths = usable(read);
-        Panes { widths, saved: widths, from_disk: file.is_file(), file: Some(file), ..Panes::default() }
+        let read: Ratios = std::fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        let ratios = read.usable();
+        Panes { ratios, saved: ratios, file: Some(file), changed: None }
     }
 
-    pub fn seed_legacy(&mut self, widths: PaneWidths) -> bool {
-        if self.file.is_none() || self.from_disk || self.widths != PaneWidths::default() {
-            return false;
-        }
-        self.from_disk = true;
-        let widths = usable(widths);
-        if widths == PaneWidths::default() {
-            return false;
-        }
-        self.widths = widths;
-        self.note_changed();
-        true
-    }
-
-    fn note_changed(&mut self) {
-        self.changed = (self.widths != self.saved).then(Instant::now);
+    fn change(&mut self, change: impl FnOnce(&mut Ratios)) {
+        change(&mut self.ratios);
+        self.changed = (self.ratios != self.saved).then(Instant::now);
     }
 
     fn save(&mut self) {
@@ -79,90 +67,38 @@ impl Panes {
             return;
         }
         if let Some(file) = &self.file {
-            crate::instance::write(file, &self.widths);
+            crate::instance::write(file, &self.ratios);
         }
-        self.saved = self.widths;
+        self.saved = self.ratios;
     }
 
-    pub fn place(&self, row: Option<f32>, sidebar: bool, pane: bool) -> Placed {
-        let sidebar = sidebar.then(|| self.widths.sidebar.unwrap_or(SIDEBAR_WIDTH).clamp(SIDEBAR_MIN, SIDEBAR_MAX));
-        let room = row.map(|w| w - sidebar.map_or(0.0, |s| s + GAP) - GAP);
-        let session_max = room.filter(|_| pane).map(|r| (r - VIEW_PANE_MIN).max(SESSION_MIN));
-        let session = match (self.widths.session, room) {
-            _ if !pane => None,
-            (Some(w), _) => Some(session_max.map_or(w.max(SESSION_MIN), |max| w.clamp(SESSION_MIN, max))),
-            (None, room) => room.map(|r| r / 2.0),
-        };
-        Placed { sidebar, session, session_max }
-    }
-
-    pub fn handles(&self, placed: Placed, k: &Kit) -> Vec<El> {
-        let sidebar = placed.sidebar.map(|w| self.handle(Edge::Sidebar, w, w, SIDEBAR_MIN, SIDEBAR_MAX, k));
-        let session = placed.session.zip(placed.session_max).map(|(w, max)| {
-            let left = placed.sidebar.map_or(0.0, |s| s + GAP) + w;
-            self.handle(Edge::Session, left, w, SESSION_MIN, max, k)
-        });
-        sidebar.into_iter().chain(session).collect()
-    }
-
-    fn handle(&self, edge: Edge, left: f32, width: f32, min: f32, max: f32, k: &Kit) -> El {
-        let held = self.held.is_some_and(|(e, _)| e == edge);
-        let pill = el().w(PILL.0).h(PILL.1).radius(PILL.0 / 2.0);
-        let pill = if held { pill.fill(k.c.icon_base) } else { pill.fill(k.c.icon_muted).group_opacity(0.0, 1.0) };
-        let (key, label) = match edge {
-            Edge::Sidebar => ("sidebar-handle", "Resize sidebar"),
-            Edge::Session => ("session-handle", "Resize view pane"),
-        };
-        let ease = Easing::CubicBezier(CubicBezier::new(0.2, 0.8, 0.2, 1.0));
-        let show = Anim { delay: PILL_DELAY, ..Anim::new(Curve::tween(PILL_IN, ease)) };
-        let hide = Anim::new(Curve::tween(PILL_OUT, Easing::CubicBezier(CubicBezier::new(0.4, 0.0, 1.0, 1.0))));
-        col()
-            .key(key)
-            .role("separator")
-            .label_static(label)
-            .range_value(f64::from(width), f64::from(min), f64::from(max))
-            .pin(Some(left), Some(0.0), None, Some(0.0))
-            .w(GAP)
-            .center()
-            .cursor(Cursor::ResizeColumn)
-            .hover_group()
-            .hover_motion(show, hide)
-            .on_drag(move |s: &mut Comet, d: &mut Drag, _: &mut Tx| {
-                if s.panes.drag(edge, d, width, min, max) {
-                    s.panes.note_changed();
-                }
-            })
-            .child(pill)
-    }
-
-    fn drag(&mut self, edge: Edge, d: &mut Drag, start: f32, min: f32, max: f32) -> bool {
-        match d.phase {
-            Phase::Down => {
-                self.held = Some((edge, self.widths));
-                d.data = start;
-            }
-            Phase::Move => {
-                let width = Some((d.data + d.dx).clamp(min, max));
-                match edge {
-                    Edge::Sidebar => self.widths.sidebar = width,
-                    Edge::Session => self.widths.session = width,
-                }
-            }
-            Phase::Up => {
-                let Some((_, before)) = self.held.take() else { return false };
-                if d.cancelled() {
-                    self.widths = before;
-                }
-                return true;
-            }
-        }
-        false
+    // Both splits are there even with a side closed. Rune keys an element by its path, so a split that comes and
+    // goes around the thread would build it again, and it would lose its focus and its scroll place.
+    pub fn split(&self, sidebar: Option<El>, session: El, pane: Option<El>, k: &Kit) -> El {
+        let (has_sidebar, has_pane) = (sidebar.is_some(), pane.is_some());
+        let ratio = if has_pane { self.ratios.session_ratio } else { 1.0 };
+        let session = SplitPane::horizontal(ratio, session, pane.unwrap_or_else(el))
+            .key("session-split")
+            .label("Resize view pane")
+            .min_sizes(SESSION_MIN, if has_pane { VIEW_PANE_MIN } else { 0.0 })
+            .on_change(|s: &mut Comet, ratio| s.panes.change(|r| r.session_ratio = ratio));
+        let ratio = if has_sidebar { self.ratios.sidebar_ratio } else { 0.0 };
+        let rest_min = if has_pane { SESSION_MIN + GAP + VIEW_PANE_MIN } else { SESSION_MIN };
+        let row = SplitPane::horizontal(ratio, sidebar.unwrap_or_else(el), divided(session, has_pane, k))
+            .key("sidebar-split")
+            .label("Resize sidebar")
+            .min_sizes(if has_sidebar { SIDEBAR_MIN } else { 0.0 }, rest_min)
+            .on_change(|s: &mut Comet, ratio| s.panes.change(|r| r.sidebar_ratio = ratio));
+        divided(row, has_sidebar, k)
     }
 }
 
-fn usable(widths: PaneWidths) -> PaneWidths {
-    let usable = |w: Option<f32>| w.filter(|w| w.is_finite() && *w > 0.0);
-    PaneWidths { sidebar: usable(widths.sidebar), session: usable(widths.session) }
+fn divided(split: SplitPane, open: bool, k: &Kit) -> El {
+    if !open {
+        return split.divider_width(0.0).disabled(true).build(k);
+    }
+    let pill = el().w(PILL.0).h(PILL.1).radius(PILL.0 / 2.0).fill(k.c.icon_muted).group_opacity(0.0, 1.0);
+    split.divider_width(GAP).divider_color(Color::TRANSPARENT).active_color(Color::TRANSPARENT).handle_overlay(pill).build(k)
 }
 
 pub fn poll(s: &mut Comet, tx: &mut Tx) {
@@ -180,14 +116,13 @@ pub fn quitting(s: &mut Comet) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::Event;
-    use crate::protocol::{CoreMessage, TabInfo};
-    use crate::shell::CoreState;
-    use rune::{Env, Runtime};
+    use crate::keyboard::COMPOSER;
+    use crate::keyboard::tests::{click, get, message, run, settle, type_words, window};
+    use rune::{Pick, Runtime};
+    use serde_json::json;
+    use std::path::Path;
 
-    fn panes(sidebar: Option<f32>, session: Option<f32>) -> Panes {
-        Panes { widths: PaneWidths { sidebar, session }, ..Panes::default() }
-    }
+    const ROW: f32 = 1264.0;
 
     fn folder(test: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("comet-panes-{test}-{}", std::process::id()));
@@ -195,169 +130,166 @@ mod tests {
         dir
     }
 
-    fn loaded(file: &std::path::Path, text: &str) -> PaneWidths {
+    fn loaded(file: &Path, text: &str) -> Ratios {
         std::fs::write(file, text).unwrap();
-        Panes::load_from(file.to_owned()).widths
+        Panes::load_from(file.to_owned()).ratios
     }
 
-    fn opened(panes: Panes) -> Runtime<Comet> {
-        let mut s = Comet::default();
-        s.status = CoreState::Ready;
-        s.panes = panes;
-        let mut rt = Runtime::new(s, crate::shell::view, (1280.0, 820.0), Env { system_dark: true, scale: 2.0 });
-        let tab = TabInfo { panel_open: Some(true), ..TabInfo::test("a", "/code/a") };
-        rt.update(move |s, tx| s.receive_in(Event::Message(CoreMessage::Tabs { tabs: vec![tab], active: Some("a".into()) }), tx));
-        for at in [0.0, 1.0, 1.0] {
-            rt.frame(at);
-        }
-        let _ = rt.state.sent();
-        rt
-    }
-
-    fn drag(rt: &mut Runtime<Comet>, dx: f32) {
-        let before = rt.state.panes.changed;
-        let (x, y) = rt.find("session-handle").expect("the session's edge");
-        rt.pointer_down(x, y);
-        rt.pointer_move(x + dx, y);
-        rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.panes.changed, before, "nothing is marked while it drags");
-        rt.pointer_up(x + dx, y);
-        rt.frame(1.0 / 60.0);
-    }
-
-    fn on_disk(file: &std::path::Path) -> PaneWidths {
+    fn on_disk(file: &Path) -> Ratios {
         serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
     }
 
+    fn toggle_pane(rt: &mut Runtime<Comet>) {
+        run(rt, |s, _| s.toggle_panel());
+    }
+
+    fn set_sidebar(rt: &mut Runtime<Comet>, open: bool) {
+        let sidebar = open.then(|| json!({ "id": "guide.s", "title": "Guide", "plugin": "guide", "root": 1 }));
+        get(rt, message(json!({ "type": "layout", "tabId": "t", "layout": { "sidebar": sidebar, "panels": [], "cards": [] } })));
+    }
+
+    fn opened(panes: Panes) -> Runtime<Comet> {
+        let mut rt = window();
+        rt.update(|s, _| s.panes = panes);
+        toggle_pane(&mut rt);
+        rt
+    }
+
+    fn rect(rt: &Runtime<Comet>, key: &str) -> [f32; 4] {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} shows")).rect
+    }
+
+    fn width(rt: &Runtime<Comet>, key: &str) -> f32 {
+        rect(rt, key)[2]
+    }
+
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1.0
+    }
+
+    fn drag(rt: &mut Runtime<Comet>, handle: &str, dx: f32) {
+        let (x, y) = rt.find(handle).unwrap_or_else(|| panic!("{handle} shows"));
+        rt.pointer_down(x, y);
+        for step in 1..=4 {
+            rt.pointer_move(x + dx * step as f32 / 4.0, y);
+            rt.frame(1.0 / 60.0);
+        }
+        rt.pointer_up(x + dx, y);
+        settle(rt);
+    }
+
     #[test]
-    fn widths_load_from_the_device_and_a_bad_one_reads_as_unset() {
+    fn ratios_load_from_the_device_and_a_bad_one_reads_as_unset() {
         let dir = folder("load");
         let file = dir.join(PANES_FILE);
-        assert_eq!(Panes::load_from(file.clone()).widths, PaneWidths::default(), "missing");
-        assert_eq!(loaded(&file, "{ broken"), PaneWidths::default());
-        assert_eq!(loaded(&file, r#"{ "sidebar": 280.5, "session": 640.0 }"#), PaneWidths { sidebar: Some(280.5), session: Some(640.0) });
-        assert_eq!(loaded(&file, r#"{ "sidebar": -10, "session": 0 }"#), PaneWidths::default());
-        assert_eq!(loaded(&file, r#"{ "sidebar": 0.5, "session": 1e39 }"#), PaneWidths { sidebar: Some(0.5), session: None }, "too big for f32");
-        assert_eq!(loaded(&file, r#"{ "sidebar": NaN }"#), PaneWidths::default());
-        let panes = Panes::load_from(file.clone());
-        assert_eq!(panes.saved, panes.widths);
+        let unset = Ratios::default();
+        assert_eq!(Panes::load_from(file.clone()).ratios, unset, "missing");
+        assert_eq!(loaded(&file, "{ broken"), unset);
+        assert_eq!(loaded(&file, r#"{ "sidebar": 280.5, "session": 0.4 }"#), unset, "the points of an older Comet");
+        assert_eq!(loaded(&file, r#"{ "sidebarRatio": 0.2, "sessionRatio": 0.6 }"#), Ratios { sidebar_ratio: 0.2, session_ratio: 0.6 });
+        assert_eq!(loaded(&file, r#"{ "sidebarRatio": 0.2 }"#), Ratios { sidebar_ratio: 0.2, ..unset });
+        assert_eq!(loaded(&file, r#"{ "sidebarRatio": -0.1, "sessionRatio": 1 }"#), unset);
+        assert_eq!(loaded(&file, r#"{ "sidebarRatio": 280, "sessionRatio": 0.6 }"#), Ratios { session_ratio: 0.6, ..unset });
+        assert_eq!(loaded(&file, r#"{ "sidebarRatio": 1e39, "sessionRatio": 0 }"#), unset);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn a_drag_is_saved_on_the_device_a_while_after_it_ends_and_never_told_to_the_core() {
+    fn a_drag_is_saved_on_the_device_a_while_after_it_ends_and_at_once_on_quit() {
         let dir = folder("drag");
         let file = dir.join(PANES_FILE);
         let mut rt = opened(Panes::load_from(file.clone()));
-        let tx = &mut Tx::default();
-        drag(&mut rt, -30.0);
-        let dragged = rt.state.panes.widths;
-        assert!(dragged.session.is_some());
-        assert!(rt.state.sent().iter().all(|m| m["type"] != "widths.save"));
-        assert!(rt.state.panes.changed.is_some());
-        poll(&mut rt.state, tx);
+        drag(&mut rt, "session-split-handle", -30.0);
+        let dragged = rt.state.panes.ratios;
+        assert!(dragged.session_ratio < SESSION_RATIO);
         assert!(!file.exists(), "it waits");
         *rt.state.panes.changed.as_mut().unwrap() -= SAVE_DELAY;
-        poll(&mut rt.state, tx);
+        poll(&mut rt.state, &mut Tx::default());
         assert_eq!(on_disk(&file), dragged);
         assert!(rt.state.panes.changed.is_none());
 
-        drag(&mut rt, 20.0);
-        drag(&mut rt, -20.0);
-        assert!(rt.state.panes.changed.is_none(), "it is back where it was saved");
-        drag(&mut rt, -40.0);
-        let last = rt.state.panes.widths;
+        drag(&mut rt, "session-split-handle", -40.0);
+        let last = rt.state.panes.ratios;
         assert_ne!(last, dragged);
         quitting(&mut rt.state);
-        assert_eq!(on_disk(&file), last, "quitting saves at once");
-        assert_eq!(Panes::load_from(file).widths, last);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    fn core_widths(s: &mut Comet, sidebar: f32, session: f32) {
-        let widths = serde_json::json!({ "type": "widths", "widths": { "sidebar": sidebar, "session": session } });
-        s.receive(Event::Message(serde_json::from_value(widths).unwrap())).unwrap();
-    }
-
-    #[test]
-    fn the_core_s_widths_leave_the_device_s_alone() {
-        let dir = folder("core");
-        let file = dir.join(PANES_FILE);
-        std::fs::write(&file, r#"{ "sidebar": 300 }"#).unwrap();
-        let mut s = Comet::default();
-        s.panes = Panes::load_from(file.clone());
-        core_widths(&mut s, 200.0, 500.0);
-        assert_eq!(s.panes.widths, PaneWidths { sidebar: Some(300.0), session: None });
-        assert!(s.panes.changed.is_none());
-        assert_eq!(on_disk(&file), PaneWidths { sidebar: Some(300.0), session: None });
+        assert_eq!(on_disk(&file), last);
+        assert_eq!(Panes::load_from(file).ratios, last);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn a_device_with_no_widths_takes_the_core_s_once() {
-        let dir = folder("seed");
-        let file = dir.join(PANES_FILE);
-        let mut s = Comet::default();
-        s.panes = Panes::load_from(file.clone());
-        core_widths(&mut s, 280.0, -5.0);
-        let seeded = PaneWidths { sidebar: Some(280.0), session: None };
-        assert_eq!(s.panes.widths, seeded, "a bad width reads as unset");
-        assert!(s.panes.changed.is_some());
-        quitting(&mut s);
-        assert_eq!(on_disk(&file), seeded);
-
-        core_widths(&mut s, 200.0, 500.0);
-        assert_eq!(s.panes.widths, seeded, "only the first seeds");
-        assert!(s.panes.changed.is_none());
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn a_headless_run_takes_no_widths_from_the_core() {
-        let mut s = Comet::default();
-        core_widths(&mut s, 200.0, 500.0);
-        assert_eq!(s.panes.widths, PaneWidths::default());
-        assert!(s.panes.changed.is_none());
-    }
-
-    #[test]
-    fn a_headless_run_saves_nothing() {
+    fn a_cancelled_drag_puts_the_panes_back_and_saves_nothing() {
         let mut rt = opened(Panes::default());
-        drag(&mut rt, -30.0);
-        quitting(&mut rt.state);
-        assert!(rt.state.panes.file.is_none());
-        assert_eq!(rt.state.panes.saved, rt.state.panes.widths);
-        assert!(rt.state.sent().iter().all(|m| m["type"] != "widths.save"));
+        let (x, y) = rt.find("session-split-handle").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_move(x - 100.0, y);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.panes.changed.is_some());
+        rt.cancel_pointer();
+        settle(&mut rt);
+        assert_eq!(rt.state.panes.ratios, Ratios::default());
+        assert!(rt.state.panes.changed.is_none());
     }
 
     #[test]
-    fn an_undragged_session_shares_the_row_with_the_view_pane() {
-        let placed = panes(None, None).place(Some(1208.0), false, true);
-        assert_eq!(placed.session, Some(600.0));
-        assert_eq!(panes(None, None).place(None, false, true).session, None);
-        assert_eq!(panes(None, Some(700.0)).place(None, false, true).session, Some(700.0));
+    fn the_panes_start_at_their_defaults_and_keep_their_minimums() {
+        let mut rt = opened(Panes::default());
+        assert!(near(width(&rt, "session-card"), (ROW - GAP) / 2.0) && near(width(&rt, "panel-card"), (ROW - GAP) / 2.0));
+        set_sidebar(&mut rt, true);
+        assert!(near(width(&rt, "sidebar"), 320.0));
+        assert!(near(width(&rt, "session-card"), width(&rt, "panel-card")));
+
+        drag(&mut rt, "session-split-handle", 2000.0);
+        assert!(near(width(&rt, "panel-card"), VIEW_PANE_MIN));
+        drag(&mut rt, "session-split-handle", -2000.0);
+        assert!(near(width(&rt, "session-card"), SESSION_MIN));
+        drag(&mut rt, "sidebar-split-handle", 2000.0);
+        assert!(near(width(&rt, "session-card"), SESSION_MIN) && near(width(&rt, "panel-card"), VIEW_PANE_MIN));
+        drag(&mut rt, "sidebar-split-handle", -2000.0);
+        assert!(near(width(&rt, "sidebar"), SIDEBAR_MIN));
+        toggle_pane(&mut rt);
+        drag(&mut rt, "sidebar-split-handle", 2000.0);
+        assert!(near(width(&rt, "session-card"), SESSION_MIN), "the sidebar takes all the thread can spare");
     }
 
     #[test]
-    fn a_dragged_session_keeps_its_width_and_leaves_the_view_pane_its_minimum() {
-        assert_eq!(panes(None, Some(700.0)).place(Some(1208.0), false, true).session, Some(700.0));
-        assert_eq!(panes(None, Some(1100.0)).place(Some(1208.0), false, true).session, Some(880.0));
-        assert_eq!(panes(None, Some(100.0)).place(Some(1208.0), false, true).session, Some(SESSION_MIN));
-        assert_eq!(panes(None, Some(700.0)).place(Some(600.0), false, true).session, Some(SESSION_MIN));
+    fn a_closed_side_leaves_no_gap_and_takes_no_pointer() {
+        let rt = window();
+        let thread = rect(&rt, "session-card");
+        assert!(near(thread[0], GAP) && near(thread[2], ROW), "{thread:?}");
+        let middle = thread[1] + thread[3] / 2.0;
+        for (handle, x) in [("sidebar-split-handle", thread[0] + 1.0), ("session-split-handle", thread[0] + thread[2] - 1.0)] {
+            let hit = rt.element_at_with(x, middle, Pick { interactive: true, ..Pick::default() }).map(|hit| hit.path.to_string());
+            assert!(hit.as_ref().is_none_or(|path| !path.contains(handle)), "{hit:?}");
+        }
     }
 
     #[test]
-    fn the_sidebar_holds_between_its_bounds_and_takes_its_room_from_the_session() {
-        let placed = panes(Some(900.0), Some(2000.0)).place(Some(1500.0), true, true);
-        assert_eq!(placed.sidebar, Some(SIDEBAR_MAX));
-        assert_eq!(placed.session, Some(524.0));
-        assert_eq!(panes(Some(10.0), None).place(Some(1500.0), true, false).sidebar, Some(SIDEBAR_MIN));
-        assert_eq!(panes(None, None).place(Some(1500.0), true, false).sidebar, Some(SIDEBAR_WIDTH));
-    }
-
-    #[test]
-    fn a_closed_view_pane_gives_the_session_the_row() {
-        let placed = panes(None, Some(700.0)).place(Some(1208.0), true, false);
-        assert_eq!(placed.session, None);
+    fn the_thread_stays_mounted_as_the_sides_open_and_close() {
+        let mut rt = window();
+        let items: Vec<_> = (0..60).map(|i| json!({ "type": "text", "id": format!("x{i}"), "text": "A reply", "done": true })).collect();
+        let rows: Vec<_> = (0..60).map(|i| json!({ "type": "item", "id": format!("x{i}") })).collect();
+        get(&mut rt, message(json!({ "type": "session.history", "tabId": "t", "items": items })));
+        get(&mut rt, message(json!({ "type": "session.rows", "tabId": "t", "rows": rows })));
+        click(&mut rt, COMPOSER);
+        type_words(&mut rt, "half a thought");
+        let (x, y) = rt.find("thread-t").unwrap();
+        rt.wheel(x, y, 600.0);
+        settle(&mut rt);
+        let path = |rt: &Runtime<Comet>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap().path;
+        let row = rt.state.threads.get("t").unwrap().place.visible[2].clone();
+        let (at, card) = (rect(&rt, &row)[1], path(&rt, "session-card"));
+        for step in 0..4 {
+            match step {
+                0 | 2 => toggle_pane(&mut rt),
+                1 => set_sidebar(&mut rt, true),
+                _ => set_sidebar(&mut rt, false),
+            }
+            assert_eq!(path(&rt, "session-card"), card);
+            assert!(near(rect(&rt, &row)[1], at), "{row} moved in step {step}");
+            assert_eq!(rt.presented_focus_key(), Some(COMPOSER), "step {step}");
+        }
+        type_words(&mut rt, "!");
+        assert_eq!(rt.state.drafts.text("t"), "half a thought!");
     }
 }

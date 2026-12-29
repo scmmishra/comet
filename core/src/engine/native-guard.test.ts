@@ -26,7 +26,7 @@ export const NATIVE_RULES: Readonly<Record<NativeRule, RuleSpec>> = {
       "instance.rs", // the app's own instance folder and its lock
       "appearance.rs", // the app's saved theme, read before the core answers
       "window_frame.rs", // the window's saved frame, read before the core answers
-      "panes.rs", // pane widths kept per device
+      "panes.rs", // pane sizes kept per device
       "composer.rs", // images the user picks or drops on this Mac
       "attachments.rs", // reads a picked or dropped image before it goes to the core
       "ids.rs", // the device id kept on this Mac

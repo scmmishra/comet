@@ -208,7 +208,7 @@ describe("Phase 1 remote bridge black-box suite", () => {
     ipadB.client.close(); local.close()
   }, 25_000)
 
-  test("11. Remote policy refuses all local-only ops, silently ignores layout metrics, and permits fs queries", async () => {
+  test("11. Remote policy refuses all local-only ops, silently ignores the terminal host, and permits fs queries", async () => {
     const { world: w, local } = await startRemoteWorld()
     const { client: remote } = await pairThroughMac(local, "Policy Checker")
 
@@ -217,7 +217,6 @@ describe("Phase 1 remote bridge black-box suite", () => {
     }
     await expect(remote.request({ type: "mcp.server.signIn", name: "linear" })).rejects.toThrow("Only the Mac running Comet can open a local browser sign-in.")
 
-    remote.send({ type: "widths.save", widths: { sidebar: 280 } })
     remote.send({ type: "terminal.host", colors: { foreground: "#ffffff", background: "#000000", palette: Array.from({ length: 16 }, () => "#222222") }, cell: { width: 9, height: 18 }, dark: false })
     const check = await remote.request<Extract<CoreMessage, { type: "file.checked" }>>({ type: "file.check", project: w.repoDir, path: "README.md" })
     expect(typeof check.exists).toBe("boolean"); expect(remote.closed).toBe(false)
