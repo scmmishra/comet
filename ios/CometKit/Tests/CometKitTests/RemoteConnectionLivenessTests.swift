@@ -19,7 +19,7 @@ private final class FakeCore: Sendable {
     var connectionCount: Int { connections.value }
     var closedCount: Int { closed.value }
 
-    init(answersPings: Bool = true, features: [String] = ["thread-load"], dropsFirstHello: Bool = false) async throws {
+    init(answersPings: Bool = true, features: [String] = ["thread-load"], dropsFirstHello: Bool = false, declinesPairing: Bool = false) async throws {
         let options = NWProtocolWebSocket.Options()
         options.autoReplyPing = answersPings
         let params = NWParameters.tcp
@@ -39,6 +39,7 @@ private final class FakeCore: Sendable {
                     guard error == nil, metadata?.opcode != .close else { return closed.add() }
                     let message = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
                     switch message?["type"] as? String {
+                    case "remote.pair" where declinesPairing: send(["type": "remote.rejected", "reason": "Wrong code"])
                     case "remote.pair":
                         let confirm = DeviceCrypto.deriveConfirmCode(serverId: "srv", nonce: "bm9uY2U=", pairingCode: FakeCore.pairingCode, publicKeyBase64: message?["publicKey"] as! String)
                         send(["type": "remote.pair.pending", "confirmCode": confirm, "expiresAt": 9_999_999_999_000.0])
@@ -189,39 +190,92 @@ struct RemoteConnectionLivenessTests {
         store.cancelPairing()
     }
 
-    @Test(arguments: [false, true]) @MainActor func `a new pairing turns push off on the old Mac, and a cancelled one registers there again`(link: Bool) async throws {
-        let core = try await FakeCore(features: [CometProtocol.push])
+    @MainActor private func pushStore(pairedWith core: FakeCore) throws -> (CometStore, PairedMac) {
         let mac = PairedMac(deviceId: "dev", deviceName: "iPhone", hostname: "Mac", host: nil, ip: "127.0.0.1", port: core.port, serverId: "srv")
         let store = CometStore(credentials: InMemoryCredentialStore(pairedMac: mac), defaults: try #require(UserDefaults(suiteName: "push-\(UUID().uuidString)")))
         store.notificationsOn = true
         store.setPushDevice(token: "ab12", phone: true)
-        // Whether each registration the Mac got is on.
-        func registrations() -> [Bool] {
-            core.received.compactMap { try? JSONSerialization.jsonObject(with: $0.data) as? [String: Any] }
-                .filter { $0["type"] as? String == "push.register" }
-                .map { $0["push"] != nil }
-        }
-        store.startIfPaired()
-        try await until { registrations() == [true] }
+        return (store, mac)
+    }
 
-        // No Mac listens on port 1, so the pairing waits until it is cancelled.
+    // Whether each registration the Mac got is on.
+    private func registrations(_ core: FakeCore) -> [Bool] {
+        core.received.compactMap { try? JSONSerialization.jsonObject(with: $0.data) as? [String: Any] }
+            .filter { $0["type"] as? String == "push.register" }
+            .map { $0["push"] != nil }
+    }
+
+    // No Mac listens on port 1, so a pairing there waits until it is cancelled.
+    @MainActor private func pair(_ store: CometStore, port: Int = 1) {
+        var form = ManualPairing(deviceName: "iPhone")
+        form.host = "127.0.0.1"
+        form.code = FakeCore.pairingCode
+        form.port = String(port)
+        store.pairManual(form)
+    }
+
+    @Test(arguments: [false, true]) @MainActor func `a new pairing turns push off on the old Mac, and a cancelled one goes back and registers again`(link: Bool) async throws {
+        let core = try await FakeCore(features: [CometProtocol.push])
+        let (store, mac) = try pushStore(pairedWith: core)
+        store.startIfPaired()
+        try await until { registrations(core) == [true] }
+
         if link {
             store.pair(uri: "comet://pair?host=127.0.0.1&port=1&code=\(FakeCore.pairingCode)", deviceName: "iPhone")
         } else {
-            var form = ManualPairing(deviceName: "iPhone")
-            form.host = "127.0.0.1"
-            form.code = FakeCore.pairingCode
-            form.port = "1"
-            store.pairManual(form)
+            pair(store)
         }
         try await until { core.closedCount == 1 }
-        #expect(registrations() == [true, false])
+        #expect(registrations(core) == [true, false])
 
         store.cancelPairing()
-        store.reconnect()
-        try await until { registrations().count == 3 }
-        #expect(registrations() == [true, false, true])
+        try await until { registrations(core).count == 3 }
+        #expect(registrations(core) == [true, false, true])
         #expect(store.connectionState == .connected(mac))
         store.cancelPairing()
+        #expect(store.connectionState == .disconnected(mac, reason: "Disconnected"))
+    }
+
+    @Test @MainActor func `a declined pairing keeps the old Mac, and goes back to it once its failure is closed`() async throws {
+        let core = try await FakeCore(features: [CometProtocol.push]), other = try await FakeCore(declinesPairing: true)
+        let (store, mac) = try pushStore(pairedWith: core)
+        store.startIfPaired()
+        try await until { registrations(core) == [true] }
+        pair(store, port: other.port)
+        try await until { store.connectionState == .pairingFailed(reason: "Wrong code") }
+        #expect(store.credentials.loadPairedMac() == mac)
+        store.cancelPairing()
+        try await until { registrations(core) == [true, false, true] }
+        #expect(store.connectionState == .connected(mac))
+        store.cancelPairing()
+    }
+
+    @Test @MainActor func `a completed pairing does not go back to the old Mac`() async throws {
+        let core = try await FakeCore(features: [CometProtocol.push]), next = try await FakeCore(features: [CometProtocol.push])
+        let (store, _) = try pushStore(pairedWith: core)
+        store.startIfPaired()
+        try await until { registrations(core) == [true] }
+        pair(store, port: next.port)
+        try await until { registrations(next) == [true] }
+        store.cancelPairing()
+        try await until { next.closedCount == 1 }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(core.connectionCount == 1)
+        #expect(next.connectionCount == 1)
+        #expect(!store.connectionState.isConnected)
+    }
+
+    @Test @MainActor func `a pairing started while disconnected stays disconnected when cancelled`() async throws {
+        let core = try await FakeCore(features: [CometProtocol.push])
+        let (store, mac) = try pushStore(pairedWith: core)
+        store.startIfPaired()
+        try await until { registrations(core) == [true] }
+        store.cancelPairing()
+        try await until { core.closedCount == 1 }
+        pair(store)
+        store.cancelPairing()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(store.connectionState == .disconnected(mac, reason: "Disconnected"))
+        #expect(core.connectionCount == 1)
     }
 }

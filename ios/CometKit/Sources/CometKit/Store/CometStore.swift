@@ -455,6 +455,9 @@ public final class CometStore {
     private var transport: RemoteConnection?
     // Names `transport`, so the events of a connection the store let go of count no more.
     private var transportId: UUID?
+    // The pairing in progress took the phone off a connected Mac, which sends it no notifications until it connects
+    // again. So a pairing that does not complete goes back to that Mac.
+    private var pairingLeftMac = false
     // The thread on the phone's screen.
     private(set) var viewedTabId: String?
     private(set) var coreFeatures: Set<String> = []
@@ -616,21 +619,30 @@ public final class CometStore {
         ))
     }
 
-    // The Mac it leaves would keep sending notifications. If the pairing fails, the next connection to that Mac
-    // registers again.
+    // The Mac it leaves would keep sending notifications.
     private func startPairing(_ mode: ConnectionMode) {
-        if connectionState.isConnected { turnOffPushAndDisconnect() }
+        if connectionState.isConnected {
+            if !demoMode { pairingLeftMac = true }
+            turnOffPushAndDisconnect()
+        }
         demoMode = false
         demoShown = false
         resetRuntimeState()
+        // With the paired Mac still in the state, a failed pairing would count as that Mac's failure, and a wrong code
+        // as its removal.
+        if case .pair(let host, let ip, _, _, _) = mode { connectionState = .connecting(host: host ?? ip ?? "") }
         let conn = ensureConnection()
         Task { await conn.connect(mode: mode) }
     }
 
+    // Also stops a connection attempt to the paired Mac, and then the phone stays disconnected.
     public func cancelPairing() {
-        Task { await transport?.disconnect() }
+        let returns = pairingLeftMac
+        pairingLeftMac = false
+        dropConnection()
         if let mac = credentials.loadPairedMac() {
             connectionState = .disconnected(mac, reason: "Disconnected")
+            if returns { connectAuth(mac: mac) }
         } else {
             connectionState = .unpaired
         }
@@ -638,6 +650,7 @@ public final class CometStore {
 
     public func unpair() {
         turnOffPushAndDisconnect()
+        pairingLeftMac = false
         pushKeys.delete()
         credentials.savePairedMac(nil)
         _ = try? credentials.resetKeypair()
@@ -646,14 +659,19 @@ public final class CometStore {
         connectionState = .unpaired
     }
 
-    // Lets go of the connection first, so a message that is slow to go cannot close the next pairing's.
     private func turnOffPushAndDisconnect() {
-        let conn = transport
-        transport = nil
-        transportId = nil
         var last: String?
         if !demoMode, connectionState.isConnected, pushSupported { last = try? OutboundMessage.pushRegister(nil) }
         if let last { sentForTesting?.append(last) }
+        dropConnection(after: last)
+    }
+
+    // Lets go of the connection first. The next one is then a connection of its own, which a slow message or a late
+    // disconnect of this one cannot close.
+    private func dropConnection(after last: String? = nil) {
+        let conn = transport
+        transport = nil
+        transportId = nil
         Task {
             if let last { await conn?.send(last) }
             await conn?.disconnect()
@@ -2731,6 +2749,7 @@ public final class CometStore {
             for place in FileSearchPlace.allCases {
                 if let search = fileSearches[place]?.askAgain() { sendFileSearch(search) }
             }
+            pairingLeftMac = false
             if newlyPaired { pushKeys.delete() }
             registerPush()
         case .message(let msg):
