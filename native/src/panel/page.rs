@@ -76,7 +76,8 @@ impl Comet {
             let file = self.panel.pages.file.get_or_insert_with(|| FilePage { web: WebView::new(), shown: None, error: None });
             if file.web.ready(WebKind::File, &waker, tx) && file.shown.as_ref() != Some(&page) {
                 match &file.shown {
-                    Some(shown) if (&shown.path, &shown.folder) == (&page.path, &page.folder) => file.web.reload(),
+                    // After a failed load the view still has the page before it, which a reload would bring back.
+                    Some(shown) if file.error.is_none() && (&shown.path, &shown.folder) == (&page.path, &page.folder) => file.web.reload(),
                     _ => file.web.load_file(&page.path, &page.folder),
                 }
                 file.shown = Some(page);
@@ -141,8 +142,11 @@ impl Comet {
 
     pub fn reload_file_page(&mut self) {
         if let Some(file) = &mut self.panel.pages.file {
-            file.error = None;
-            file.web.reload();
+            if file.error.take().is_some() {
+                file.shown = None;
+            } else {
+                file.web.reload();
+            }
         }
     }
 }
@@ -268,6 +272,7 @@ mod tests {
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("The page stopped working.")) && rt.find(PAGE).is_none());
         click(&mut rt, "page-retry");
         assert!(rt.find("page-retry").is_none() && rt.find(PAGE).is_some());
+        assert!(rt.state.panel.pages.file.as_ref().unwrap().shown.is_none(), "the file loads anew, as the view may have another one");
     }
 
     #[test]
