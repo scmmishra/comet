@@ -1182,6 +1182,8 @@ pub enum CoreMessage {
         #[serde(default)]
         project: Option<String>,
     },
+    #[serde(rename = "thread.notice", rename_all = "camelCase")]
+    ThreadNotice { tab_id: String, message: String },
     #[serde(rename = "thread.rewound", rename_all = "camelCase")]
     ThreadRewound { tab_id: String, message_id: String },
     #[serde(rename = "thread.branch", rename_all = "camelCase")]

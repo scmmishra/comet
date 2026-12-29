@@ -569,6 +569,10 @@ impl Comet {
                 self.take_layout(tab_id, layout);
             }
             CoreMessage::PanelShow { tab_id, id } => self.panel_shown(&tab_id, &id),
+            CoreMessage::ThreadNotice { tab_id, message } => {
+                changed = false;
+                self.take_notice(&tab_id, message);
+            }
             CoreMessage::FileShow { tab_id, path, line } => self.show_file(&tab_id, &path, line),
             CoreMessage::ReviewShow { tab_id, scope, path } => self.show_review(&tab_id, &scope, path),
             CoreMessage::Setups { setups, req_id } => self.take_setups_req(setups, req_id),

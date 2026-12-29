@@ -80,6 +80,8 @@ pub struct Thread {
     pub retry: Option<Retry>,
     pub place: Place,
     pub away_from_end: bool,
+    /// Whether a notification showed what the agent had to say in this turn. The turn's end then needs none.
+    pub notified: bool,
     pub composer_height: f32,
     pub open: HashSet<String>,
     pub pictures: Pictures,
@@ -403,6 +405,7 @@ impl Threads {
             ThreadEvent::ThoughtDelta { id, delta, label } => thread.append_thought(&id, &delta, label, revision),
             ThreadEvent::Status { busy, can_stop } => {
                 thread.unseen |= thread.busy && !busy;
+                thread.notified &= thread.busy == busy;
                 thread.busy = busy;
                 thread.can_stop = can_stop;
                 thread.retry = None;
