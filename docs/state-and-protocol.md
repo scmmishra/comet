@@ -29,7 +29,7 @@ Each device keeps this state. It never goes through the core.
 | State | Where it lives |
 | --- | --- |
 | Window placement and full screen | `frame.json` |
-| Pane widths | `panes.json` |
+| Pane sizes, each as its share of the row | `panes.json` |
 | Unsent composer drafts | `drafts.json` |
 | Last appearance, read at start-up before the core answers | `appearance.json` |
 | Single-instance lock | `app.lock` |

@@ -1158,7 +1158,7 @@ pub enum CoreMessage {
     Recent { projects: Vec<String> },
     // Pane widths live on the device in `panes.json`. The core's copy only seeds a device that has none yet.
     #[serde(rename = "widths")]
-    Widths { widths: PaneWidths },
+    Widths {},
     #[serde(rename = "agents")]
     Agents { agents: Vec<AgentInfo> },
     #[serde(rename = "agent.patch")]
