@@ -14,16 +14,19 @@ enum SettingsPage: Hashable {
     case appearance
     case workspaces
     case usage
+    case notifications
 }
 
 struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @Bindable var store: CometStore
     // Only the wide layout has a dock. A sheet cannot tell, since its own width is always compact.
     let hasDock: Bool
     @AppStorage(Appearance.storageKey) private var appearance: Appearance = .auto
     @State private var path: [SettingsPage]
     @State private var showingMac = false
+    @State private var notificationsBlocked = false
 
     init(store: CometStore, hasDock: Bool, page: SettingsPage? = nil) {
         self.store = store
@@ -73,6 +76,9 @@ struct SettingsSheet: View {
                         }
                     }
                     Section {
+                        NavigationLink(value: SettingsPage.notifications) {
+                            IconRowLabel(systemImage: "bell.fill", tint: Color(hex: 0xD93A32), title: "Notifications", value: notificationsStatus == .on ? "On" : "Off")
+                        }
                         if !store.planUsageAgents.isEmpty {
                             NavigationLink(value: SettingsPage.usage) {
                                 IconRowLabel(
@@ -106,6 +112,8 @@ struct SettingsSheet: View {
                 .listRowBackground(CometTheme.card2)
             }
             .task(id: store.connectionState.isConnected) { store.refreshPlanUsage() }
+            // The user may come back from iOS Settings with another answer.
+            .task(id: scenePhase) { notificationsBlocked = await NotificationsStatus.isBlocked() }
             .settingsPage("Settings")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -138,6 +146,8 @@ struct SettingsSheet: View {
                     if hasDock { CustomizeDockView(store: store) } else { WorkspaceIconsView(store: store) }
                 case .usage:
                     UsageView(agents: store.planUsageAgents)
+                case .notifications:
+                    NotificationsView(store: store, status: notificationsStatus) { notificationsBlocked = true }
                 }
             }
         }
@@ -158,6 +168,13 @@ struct SettingsSheet: View {
         .sheet(item: $store.mcpDraft) { _ in
             McpServerForm(store: store)
         }
+    }
+
+    private var notificationsStatus: NotificationsStatus {
+        #if DEBUG
+        if let status = DebugScene.current?.notificationsStatus { return status }
+        #endif
+        return NotificationsStatus(store: store, blocked: notificationsBlocked)
     }
 
     private var demoData: Binding<Bool> {

@@ -1,5 +1,6 @@
 import CometKit
 import SwiftUI
+import UserNotifications
 
 enum ActiveSheet: Hashable, Identifiable {
     case mac
@@ -89,6 +90,13 @@ struct RootView: View {
         // leave the thread.
         .onChange(of: nav.tabId) { _, tabId in
             if let tabId { store.openTab(tabId) } else { store.leaveTab() }
+        }
+        // The thread shows at once, also after a tap on a notification while a sheet or the scanner is up.
+        .onChange(of: store.lastOpened?.id) { _, opened in
+            guard opened != nil else { return }
+            next = nil
+            nav.sheet = nil
+            scanning = false
         }
         // A removed worktree takes its tab with it, and another device can close one.
         .onChange(of: store.tabs.map(\.id)) { nav.leaveClosedTabs(on: store, sheetTab: \.tabId) }
@@ -201,6 +209,7 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 store.handleForeground()
+                UNUserNotificationCenter.current().removeAllDeliveredNotifications()
             } else {
                 store.saveDrafts()
             }

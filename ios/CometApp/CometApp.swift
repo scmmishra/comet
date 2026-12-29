@@ -1,8 +1,10 @@
 import CometKit
+import CometPush
 import SwiftUI
 
 @main
 struct CometApp: App {
+    @UIApplicationDelegateAdaptor private var appDelegate: AppDelegate
     @State private var store: CometStore
     @AppStorage(Appearance.storageKey) private var appearance: Appearance = .auto
     @AppStorage(ColorTheme.storageKey) private var colorTheme: ColorTheme = .comet
@@ -15,8 +17,14 @@ struct CometApp: App {
             return
         }
         #endif
-        _store = State(initialValue: CometStore(drafts: FileDraftStore.standard()))
+        let store = CometStore(drafts: FileDraftStore.standard(), pushKeys: KeychainPushKeys(group: Self.pushGroup))
+        _store = State(initialValue: store)
+        appDelegate.store = store
     }
+
+    private static let pushGroup = Bundle.main.object(forInfoDictionaryKey: "CometPushGroup") as? String ?? ""
+
+    private var wantsPush: Bool { store.notificationsOn && store.connectionState.pairedMac != nil }
 
     private var shownTheme: ColorTheme {
         #if DEBUG
@@ -37,6 +45,7 @@ struct CometApp: App {
                 .onChange(of: store.macColorTheme) { _, theme in
                     if let theme { colorTheme = theme }
                 }
+                .onChange(of: wantsPush, initial: true) { _, wanted in appDelegate.setPushRegistered(wanted) }
                 .onOpenURL { url in
                     guard url.host == "pair" else { return }
                     store.pair(uri: url.absoluteString, deviceName: UIDevice.current.name)
