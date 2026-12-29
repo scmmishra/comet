@@ -9,3 +9,5 @@ export const CORE_COMMAND: readonly string[] = staged
 
 /** As COMET_RELEASE_URL, it keeps a compiled core from asking GitHub for the latest release. */
 export const NO_RELEASES = ""
+/** As COMET_PUSH_URL, it keeps a compiled core from sending notifications. */
+export const NO_PUSH = ""

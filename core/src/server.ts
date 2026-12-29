@@ -5,6 +5,7 @@ import { Delegations } from "./delegate/delegations"
 import { BACKGROUND_WAIT, DELEGATE_TOOLS, SUBMIT_OUTPUT } from "./delegate/tools"
 import { openDesktop } from "./desktop"
 import { DesktopClients } from "./desktop/clients"
+import { Pusher, type PushSource } from "./desktop/push"
 import { OPEN_DIFF, OPEN_FILE } from "./desktop/view-pane"
 import { antigravityAgent } from "./drivers/antigravity"
 import { antigravityHome } from "./drivers/antigravity/home"
@@ -120,6 +121,8 @@ export interface CoreOptions {
   readonly power?: PowerAssertionOptions
   /** Where to look for a newer Comet. Without it, the core never looks. */
   readonly releases?: ReleaseSource
+  /** The relay that passes notifications to paired devices. Without it, the core never pushes. */
+  readonly push?: PushSource
 }
 
 interface ClientState {
@@ -130,7 +133,7 @@ interface ClientState {
 }
 
 // Clients reach the core through the local Unix socket (`0o600`), or the edge Tailscale bridge when enabled.
-export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtocolVersion = MIN_PROTOCOL_VERSION, coreVersion = CORE_VERSION, onShutdown, remote, power: powerOptions, releases }: CoreOptions): CoreServer {
+export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtocolVersion = MIN_PROTOCOL_VERSION, coreVersion = CORE_VERSION, onShutdown, remote, power: powerOptions, releases, push }: CoreOptions): CoreServer {
   const versions: CoreVersions = { min: minProtocolVersion, max: protocolVersion, coreVersion }
   const clients = new DesktopClients(), broadcast = clients.broadcast
   const project = <K extends ProjectPart>(dir: string, part: K, value: ProjectParts[K]) => ({ type: "project", project: dir, part, value }) as CoreMessage
@@ -168,7 +171,11 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   let update: CoreUpdate | undefined
   const activeWorkCount = () => desktop.sessions.activeTurnCount() + (ui?.plugins.activeRunCount() ?? 0)
   let remoteEnabled = () => deviceStore.enabled
-  const updatePower = () => power.update({ keepAwake: activeWorkCount() > 0, stayAwakePluggedIn: remoteEnabled() && deviceStore.stayAwakePluggedIn })
+  const pusher = push && new Pusher({
+    ...push, notices: () => desktop.sessions.notices(), devices: () => (remoteEnabled() ? deviceStore.list() : []),
+    dropPush: (deviceId) => deviceStore.setPush(deviceId, undefined), changed: () => { if (!stopped) updatePower() },
+  })
+  const updatePower = () => power.update({ keepAwake: activeWorkCount() > 0 || !!pusher?.holding(), stayAwakePluggedIn: remoteEnabled() && deviceStore.stayAwakePluggedIn })
   const statusFor = (client: ClientState | undefined): CoreMessage => {
     // Only someone at the Mac can install an update, and a device's app has version numbers of its own.
     const news = client?.origin.kind === "local" ? updateFor(client.appVersion, update) : undefined
@@ -323,11 +330,12 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     "devices.pair.approve": (m) => { remoteBridge.approvePairing(m.id, m.name) },
     "devices.pair.decline": (m) => { remoteBridge.declinePairing(m.id) },
     "devices.rename": (m) => { remoteBridge.renameDevice(m.id, m.name) },
-    "devices.remove": (m) => { remoteBridge.removeDevice(m.id) },
+    "devices.remove": (m) => { remoteBridge.removeDevice(m.id); updatePower() },
     "push.register": (m, reply) => {
       const { origin } = wsState.get(replyToSocket.get(reply)!)!
       if (origin.kind === "local") throw new Error("Only a paired device can register for notifications.")
       deviceStore.setPush(origin.deviceId, m.push)
+      updatePower()
     },
     "core.status": (_, reply) => reply(statusFor(wsState.get(replyToSocket.get(reply)!))),
     "core.stop": (m) => {
@@ -468,6 +476,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   remoteEnabled = () => remoteBridge.state().enabled
   remoteBridge.start()
   updatePower()
+  pusher?.start()
 
   const server = Bun.serve({
     unix,
@@ -512,7 +521,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
       // Tell connected clients whether this stop was intentional (4002) before tearing down the server.
       if (intentionalStop) clients.closeAll(CLOSE_CORE_STOPPED, CORE_STOPPED)
       remoteBridge.stop(intentionalStop)
-      power.stop()
+      pusher?.stop(); power.stop()
       desktop.stop(); mcpServers.close(); engine.close(); stopWatching(); stopWatchingSettings(); stopWatchingReleases?.(); plugins.stop(); terminals.closeAll()
       server.stop(true); mcpServer.stop(true)
       cleanupSocketFiles(unix)
