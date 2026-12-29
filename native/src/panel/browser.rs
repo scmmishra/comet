@@ -88,6 +88,7 @@ impl Comet {
     }
 
     pub(super) fn take_browser_event(&mut self, id: &str, event: WebEvent) {
+        let front = self.pane_shows(id);
         let Some(browser) = self.panel.pages.browsers.get_mut(id) else { return };
         match event {
             // After a failed load the view goes back to the address before it. The tab stays at the one that failed.
@@ -97,14 +98,21 @@ impl Comet {
                 }
                 if self.workspace.page(id).is_some_and(|page| page.url != url) {
                     self.edit(|w| w.move_page(id, &url));
+                    if front {
+                        self.page_changed();
+                    }
                 }
             }
             WebEvent::Title(title) => browser.title = title,
             WebEvent::State(state) => {
-                if state.loading && !browser.state.loading {
+                let starts = state.loading && !browser.state.loading;
+                browser.state = state;
+                if starts {
                     browser.error = None;
                 }
-                browser.state = state;
+                if starts && front {
+                    self.page_changed();
+                }
             }
             WebEvent::Failed(words) => browser.error = Some(words),
             _ => {}
@@ -290,6 +298,21 @@ mod tests {
         assert_eq!((page(&rt).url.as_str(), browser(&rt).address.text.as_str()), ("http://localhost:3000/next", "half"));
         hears(&mut rt, vec![WebEvent::Address("about:blank".into())]);
         assert_eq!(page(&rt).url, "http://localhost:3000/next");
+    }
+
+    #[test]
+    fn what_a_search_found_goes_with_the_document_it_was_in() {
+        let status = |rt: &Runtime<Comet>| rt.elements().into_iter().find(|e| e.role == "status" && e.path.contains("pane-find-bar")).and_then(|e| e.label);
+        for event in [WebEvent::Address("http://localhost:3000/next".into()), loading(true)] {
+            let mut rt = at("localhost:3000");
+            asked(&mut rt);
+            run(&mut rt, |s, tx| s.open_pane_find(tx));
+            type_words(&mut rt, "x");
+            run(&mut rt, |s, _| s.page_searched("x", false));
+            assert_eq!(status(&rt).as_deref(), Some("No matches"));
+            hears(&mut rt, vec![event.clone()]);
+            assert_eq!(status(&rt), None, "{event:?}");
+        }
     }
 
     #[test]
