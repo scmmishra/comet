@@ -1,8 +1,10 @@
+import { basename } from "node:path"
 import type { TurnOutcome } from "@comet/plugin"
 import { followUpFor, isSlashCommand, type AgentId, type CoreMessage, type FollowUp, type ImageAttachment, type ProjectPart, type RunSettings, type TabInfo, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import { canSteer, type Driver, type DriverSession, type Rewound } from "../engine/driver"
 import { Receipts, type Receipted } from "../engine/receipts"
 import type { Agents } from "../engine/registry"
+import type { RequestItem } from "../engine/requests"
 import type { LoopStore, MirroredThreadMeta } from "../engine/store"
 import type { Delegations, Handoffs } from "../delegate/delegations"
 import type { TaskNews } from "../delegate/news"
@@ -21,9 +23,10 @@ import type { SessionTools, ToolSessions } from "../engine/mcp/sessions"
 import type { ToolGroup } from "../engine/mcp/tool"
 import { SHOW_TOOLS } from "../visuals/show"
 import { createWorktree } from "../engine/git/worktrees"
-import { isInside, matchingFolder, samePath } from "../platform/checkouts"
+import { isInside, mainCheckout, matchingFolder, samePath } from "../platform/checkouts"
 import { DeltaCoalescer } from "./coalescer"
 import { LiveState } from "./live-state"
+import type { Notice, NoticeKind } from "./push"
 import { SubagentList } from "./subagent-list"
 import { handOffAgain, refAgent, refSession, sameRunSettings, type WaitingMessage } from "./state"
 import { publicSessionId, tasksFrom, type Store } from "./store"
@@ -52,6 +55,7 @@ export interface SessionHooks {
   readonly stale: (project: string, part: ProjectPart) => void; readonly turnEnded: (tabId: string, threadKey: string, outcome: TurnOutcome) => void
   readonly projectClosed?: (project: string) => void
   readonly onActiveTurnsChanged?: () => void
+  readonly now?: () => number
 }
 
 const THREAD_GONE = new Error("The message was not sent, since its thread left the tab first.")
@@ -60,6 +64,7 @@ const movable = (agent: Driver, key: string | undefined) => !!agent.movesThreads
 const busy = (live: Live) => live.session.busy || live.handoffs.running()
 const shut = (live: Live) => { live.closing = true; live.session.close(); live.receipts.clear(); live.handoffs.close(); live.tools.close() }
 
+const ENDED_COUNTS_MS = 5 * 60_000
 const NO_SUBAGENT = "Comet could not find that subagent in this thread."
 
 export class Sessions {
@@ -69,6 +74,8 @@ export class Sessions {
   private readonly starting = new Map<string, Starting>()
   // By the id of the thread checked. `free` settles once a message need not wait for the rest.
   private readonly catchingUp = new Map<string, { readonly done: Promise<void>; readonly free: Promise<void> }>()
+  // How the last turn of each thread ended, by thread id. An entry outlives its session, which may close right after the turn.
+  private readonly ended = new Map<string, { readonly kind: "failed" | "finished"; readonly at: number }>()
   private readonly coalescer: DeltaCoalescer
   private lastActiveTurns = 0
 
@@ -237,6 +244,27 @@ export class Sessions {
     this.lastActiveTurns = count
     this.hooks.onActiveTurnsChanged?.()
   }
+  /** What the user may need to hear of, for each thread that a tab shows. */
+  notices(): Notice[] {
+    const now = this.now()
+    for (const [threadId, { at }] of this.ended) if (now - at >= ENDED_COUNTS_MS) this.ended.delete(threadId)
+    return [...new Set(Object.values(this.store.saved.tabThreads))].flatMap((threadId) => {
+      const tab = this.store.primaryTab(threadId), live = this.sessions.get(threadId), ended = this.ended.get(threadId)
+      if (!tab) return []
+      const notice = (id: string, kind: NoticeKind, due: boolean): Notice => ({ id, tabId: tab.id, kind, thread: tab.title, project: basename(mainCheckout(tab.project)), due })
+      const ask = ({ id, type }: RequestItem, due: boolean) => notice(id, type === "permission" ? "approval" : "question", due)
+      const goesOn = !live?.liveState.isStopping, quiet = goesOn && !live?.session.busy && !this.startingOf(tab.id), queued = () => !!this.store.nextQueued(tab.id)
+      const tasks = live?.handoffs.pending() ?? [], own = live?.liveState.openRequests.filter(({ id }) => !tasks.some((asked) => asked.id === id)) ?? []
+      return [
+        ...own.map((asked) => ask(asked, goesOn)),
+        // The thread's agent hears of a task's question first, and may answer it in a turn.
+        ...tasks.map((asked) => ask(asked, asked.type === "permission" ? goesOn : quiet && !queued())),
+        // A failed turn holds the queue, but only after its end has already asked whether to keep the Mac awake.
+        ...(ended ? [notice(`${threadId}:${ended.at}`, ended.kind, quiet && !live?.handoffs.running() && !live?.liveState.subagents.running && (ended.kind === "failed" || !queued()))] : []),
+      ]
+    })
+  }
+  private now() { return (this.hooks.now ?? Date.now)() }
   private agent(tabId: string): Driver { return this.hooks.agents.get(this.store.agentOf(tabId)) }
   releaseProjectIfUnused(project: string) {
     if (!this.store.saved.tabs.some((t) => t.project === project) && ![...this.sessions.values()].some((l) => l.project === project)) this.hooks.projectClosed?.(project)
@@ -547,6 +575,10 @@ export class Sessions {
         if (pluginKey) this.hooks.turnEnded(this.store.primaryTab(threadId)?.id ?? session.lastTab, pluginKey, ended.outcome)
         if (this.store.frontTab()?.project === project) { this.store.clearSpaceStale(project); this.hooks.stale(project, "space") } else this.store.markSpaceStale(project)
       }
+      // Set before `notifyActiveTurns`. The turn's hold on the Mac's sleep ends there, and this entry's takes over.
+      const kind = ended?.outcome === "done" ? "finished" : ended?.outcome === "error" && ended.held ? "failed" : undefined
+      if (kind && liveState.busy && !liveState.isStopping) this.ended.set(threadId, { kind, at: this.now() })
+      else if (event.kind === "status" && event.busy) this.ended.delete(threadId)
       // Taken also while no tab shows the thread, so it shows the turn so far when it comes back.
       const shown: ThreadEvent = event.kind === "item" ? { ...event, item: unwrapUserItem(event.item) } : event.kind === "status" ? { ...event, canStop: busy(session) } : event
       const told = liveState.take(shown)
