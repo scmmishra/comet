@@ -6,6 +6,7 @@ import SwiftUI
 // and COMET_SCENE_THEME=dracula draws it in another colour theme.
 enum DebugScene: String, CaseIterable {
     case home
+    case homeWithWorkspaces = "home-with-workspaces"
     case homeWorkspace = "home-workspace"
     case homeWorkspaceSearch = "home-workspace-search"
     case homeWorkspaceSearchEmpty = "home-workspace-search-empty"
@@ -52,6 +53,7 @@ enum DebugScene: String, CaseIterable {
     case pluginSetup = "plugin-setup"
     case appearance
     case usage
+    case workspaceIcons = "workspace-icons"
     case thread
     case threadRich = "thread-rich"
     case threadWorking = "thread-working"
@@ -273,6 +275,7 @@ enum DebugScene: String, CaseIterable {
         case .project, .projectIcons: .settings(page: .project(Self.demoProject))
         case .appearance: .settings(page: .appearance)
         case .usage: .settings(page: .usage)
+        case .workspaceIcons: .settings(page: .workspaces)
         case .modelSheet, .modelSheetLong, .modelSheetEfforts, .ipadResizeSheet: .model(tabId: tabId)
         case .modelSheetCodex: .model(tabId: tabId, agent: .codex)
         case .modelSheetNotReady: .model(tabId: tabId, agent: .antigravity)
@@ -391,6 +394,8 @@ enum DebugScene: String, CaseIterable {
         }
     }
 
+    private var opensWorkspaces: Bool { showsWorkspace || self == .homeWithWorkspaces || self == .workspaceIcons }
+
     // What the workspace's page is searched for.
     var pageQuery: String? {
         switch self {
@@ -475,7 +480,7 @@ enum DebugScene: String, CaseIterable {
         guard self != .firstRun else { return store }
         store.enableDemoMode(
             worstCase: Self.worstCase, thread: thread, models: models, review: demoReview, pastThreads: demoPastThreads,
-            shown: self == .settingsDemo || self == .macSheetDemo, plugins: showsWorkspace
+            shown: self == .settingsDemo || self == .macSheetDemo, plugins: opensWorkspaces
         )
         let mac = store.connectionState.pairedMac
         let tabId = DemoThread.conversation.tabId
@@ -691,7 +696,7 @@ enum DebugScene: String, CaseIterable {
         case .threadRefreshError:
             store.sessions[tabId]?.history = .stale
             store.sessions[tabId]?.historyError = "Comet could not read this thread from your Mac."
-        case .agents, .agentClaude, .agentCodex, .agentSignedOut, .projects, .project, .mcpServers, .mcpServer, .mcpServerFailed, .skills, .plugins, .plugin, .pluginSetup, .home, .homeWorkspace, .homeWorkspaceSearch, .homeWorkspaceSearchEmpty, .ipadWorkspace, .ipadWorkspaceSearch, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .usage, .thread, .threadRich, .threadWorking, .threadPermission, .threadApproveSlide, .threadApproveArmed, .threadQuestion,
+        case .agents, .agentClaude, .agentCodex, .agentSignedOut, .projects, .project, .mcpServers, .mcpServer, .mcpServerFailed, .skills, .plugins, .plugin, .pluginSetup, .home, .homeWithWorkspaces, .homeWorkspace, .homeWorkspaceSearch, .homeWorkspaceSearchEmpty, .ipadWorkspace, .ipadWorkspaceSearch, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .usage, .workspaceIcons, .thread, .threadRich, .threadWorking, .threadPermission, .threadApproveSlide, .threadApproveArmed, .threadQuestion,
              .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadRunning, .threadSelfStarted, .threadForked, .reviewAtFile, .file, .fileFinder, .terminal, .spaceRunning, .subagent, .subagentDone, .subagentWaiting, .subagentWorktree, .subagentDeep, .subagentEarlier, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
              .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts, .spaceSheet, .spaceSheetEmpty,
              .review, .reviewLoading, .reviewEmpty, .reviewError, .ipadThread, .ipadNoThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSplit, .ipadResize, .ipadResizeSheet,

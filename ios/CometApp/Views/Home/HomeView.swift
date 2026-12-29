@@ -193,14 +193,6 @@ struct HomeView: View {
     private var headerButtons: some View {
         if let sidebar {
             SidebarButton(action: sidebar.onHide)
-        } else {
-            HomeTopUtilityPill(onSearch: openSearch, onSettings: { onOpenSheet(.settings()) }) {
-                if let activeWorkspace {
-                    workspaceMenu(tab: activeWorkspace) { HomeBarIcon(systemImage: "ellipsis", metrics: .top) }
-                } else {
-                    ThreadFilterMenu(filter: $store.filterMode, metrics: .top)
-                }
-            }
         }
     }
 
@@ -208,7 +200,7 @@ struct HomeView: View {
         store.plugins.layouts[tab.id]?.sidebar?.title ?? tab.title
     }
 
-    private func workspaceMenu(tab: TabInfo, @ViewBuilder label: () -> some View) -> some View {
+    private func workspaceMenu(tab: TabInfo) -> some View {
         Menu {
             PluginCommandMenuContent(
                 contributions: store.plugins.contributions[tab.project],
@@ -219,10 +211,12 @@ struct HomeView: View {
                 onRunCommand: { runCommand($0, in: tab.id) },
                 onReload: { store.reloadPlugins() }
             )
-            Divider()
-            Button("Customize Dock…", systemImage: "pin") { onOpenSheet(.customizeDock) }
+            if sidebar != nil {
+                Divider()
+                Button("Customize Dock…", systemImage: "pin") { onOpenSheet(.customizeDock) }
+            }
         } label: {
-            label()
+            HomeBarIcon(systemImage: "ellipsis")
         }
         .accessibilityLabel("Workspace Actions")
     }
@@ -440,41 +434,17 @@ struct HomeView: View {
                 HomeSearchField(query: searchText, focused: $searchFocused, prompt: searchPrompt, onClose: closeSearch)
                     .padding(.horizontal, 12)
                     .padding(.bottom, 8)
-            } else if sidebar == nil {
-                HomeDockBar(
-                    store: store,
-                    active: activePage,
-                    layout: dockLayout,
-                    onSelect: selectPage,
-                    onNewThread: { startNewThread(in: nil) },
-                    onOpenAgent: onOpenTab,
-                    onOpenSetup: openSetup,
-                    onCustomize: { onOpenSheet(.customizeDock) }
-                )
-                .padding(.horizontal, 16)
-            } else if let activeWorkspace {
-                HStack {
-                    GlassCircleButton(systemImage: "gearshape", label: "Settings", size: HomeBarMetrics.bottom.height, iconSize: 20) {
-                        onOpenSheet(.settings())
-                    }
-                    Spacer()
-                    HStack(spacing: 0) {
-                        HomeBarButton(systemImage: "magnifyingglass", label: "Search", metrics: .bottom, action: openSearch)
-                        workspaceMenu(tab: activeWorkspace) { HomeBarIcon(systemImage: "ellipsis", metrics: .bottom) }
-                    }
-                    .padding(.horizontal, HomeBarMetrics.bottom.inset)
-                    .frame(height: HomeBarMetrics.bottom.height)
-                    .cometGlass(in: .capsule, interactive: true)
-                }
-                .padding(.horizontal, 18)
             } else {
-                HomeBottomBar(
-                    filter: $store.filterMode,
-                    onSettings: { onOpenSheet(.settings()) },
-                    onSearch: openSearch,
-                    onNewThread: { startNewThread(in: nil) }
-                )
-                .padding(.horizontal, 18)
+                HomeBottomBar(onSettings: { onOpenSheet(.settings()) }, onSearch: openSearch) {
+                    if let activeWorkspace {
+                        workspaceMenu(tab: activeWorkspace)
+                    } else {
+                        ThreadFilterMenu(filter: $store.filterMode)
+                    }
+                } trailing: {
+                    pageButtons
+                }
+                .padding(.horizontal, sidebar == nil ? 16 : 18)
             }
         }
         .padding(.top, 16)
@@ -487,6 +457,26 @@ struct HomeView: View {
             }
         }
         .animation(.snappy(duration: 0.25), value: searching)
+    }
+
+    // The wide layout switches pages in its sidebar, and shows a workspace's thread in the column beside it.
+    @ViewBuilder
+    private var pageButtons: some View {
+        if sidebar == nil, !store.allWorkspaceTabs.isEmpty {
+            WorkspaceMenu(store: store, active: activePage, onSelect: selectPage, onOpenSetup: openSetup)
+        }
+        if let activeWorkspace {
+            if sidebar == nil {
+                GlassCircleButton(systemImage: "bubble.left", label: "Open Agent", size: HomeBarMetrics.height, iconSize: 20) {
+                    onOpenTab(activeWorkspace.id)
+                }
+                .overlay(alignment: .topTrailing) {
+                    if let attention = store.attention(for: activeWorkspace.id) { AttentionDot(attention: attention) }
+                }
+            }
+        } else {
+            NewThreadButton { startNewThread(in: nil) }
+        }
     }
 
     @ViewBuilder

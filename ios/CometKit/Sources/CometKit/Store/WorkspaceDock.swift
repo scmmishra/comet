@@ -9,14 +9,13 @@ public enum HomePage: Hashable, Sendable {
 public enum DockSlot: Equatable, Identifiable, Sendable {
     case threads(attention: Attention?)
     case workspace(
-        tabId: String, key: String, label: String, monogram: String, icon: String?, attention: Attention?,
-        transient: Bool)
+        tabId: String, key: String, label: String, attention: Attention?, transient: Bool)
     case more(attention: Attention?, overflowCount: Int)
 
     public var id: String {
         switch self {
         case .threads: "threads"
-        case .workspace(let tabId, _, _, _, _, _, _): "ws:\(tabId)"
+        case .workspace(let tabId, _, _, _, _): "ws:\(tabId)"
         case .more: "more"
         }
     }
@@ -124,10 +123,9 @@ extension WorkspaceDockPrefs {
         guard !workspaces.isEmpty else { return DockLayout(slots: [], overflowTabIds: []) }
 
         func slot(_ tab: TabInfo, transient: Bool = false) -> DockSlot {
-            let key = Self.workspaceKey(tab: tab, sidebar: sidebar(tab.id))
-            return .workspace(
-                tabId: tab.id, key: key, label: Self.shortLabel(for: tab, among: workspaces, projectName: projectName),
-                monogram: Self.monogram(for: tab.title), icon: icon(for: key), attention: attention(tab.id),
+            .workspace(
+                tabId: tab.id, key: Self.workspaceKey(tab: tab, sidebar: sidebar(tab.id)),
+                label: Self.shortLabel(for: tab, among: workspaces, projectName: projectName), attention: attention(tab.id),
                 transient: transient)
         }
 
