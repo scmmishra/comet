@@ -212,11 +212,27 @@ test("a turn sends one message, also once the first no longer counts, and no end
   await notify("The build passes.")
   turn().finish()
   expect(due()).toEqual(["message"])
-  // The next turn may come from the queue, before a device has heard the message.
+  // The next turn may come from the queue, and end, before a device has heard the message.
   await send()
   expect(due()).toEqual(["message"])
   turn().finish()
+  expect(due()).toEqual(["message"])
+  world.now += 5 * 60_000
+  await send()
+  turn().finish()
   expect(due()).toEqual(["finished"])
+})
+
+test("a message the agent gets in the middle of its work lets it notify the user again", async () => {
+  const { send, turn, notify, world } = await open()
+  await send()
+  await notify("The tests pass.")
+  // The agent goes on from its result with a message it had not read, with no idle status between.
+  turn().emit(item({ type: "result", id: "r8", durationMs: 1, isError: false }))
+  turn().emit(item({ type: "user", id: "u8", text: "Tell me when the build is done too." }))
+  await notify("The build is done.")
+  await expect(notify("Once more.")).rejects.toThrow("This turn already sent the user a notification.")
+  expect(world.sent.filter(({ type }) => type === "thread.notice")).toHaveLength(2)
 })
 
 test("a failure replaces the turn's message, and a stop takes it back", async () => {

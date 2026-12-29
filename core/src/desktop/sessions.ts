@@ -44,7 +44,7 @@ interface Live {
   settings: RunSettings
   /** The last tab that showed the thread, for the news of a turn that ends while none does. */
   lastTab: string
-  /** Whether the agent sent the user its one message of this turn. */
+  /** Whether the agent sent the user its one message since the last message it got. */
   notified?: boolean
 }
 /** `newsId` is set on news of a task, so it goes back to the queue under its own id. */
@@ -582,12 +582,14 @@ export class Sessions {
       // Set before `notifyActiveTurns`. The turn's hold on the Mac's sleep ends there, and this entry's takes over.
       const kind = ended?.outcome === "done" ? "finished" : ended?.outcome === "error" && ended.held ? "failed" : undefined
       const stopped = event.kind === "item" && event.item.type === "result" && !!event.item.stopped
-      if (kind && liveState.busy && !liveState.isStopping) { if (kind === "failed" || !session.notified) this.turnNotices.set(threadId, { kind, at: this.now() }) }
-      // A status may repeat busy mid-turn. A stopped turn may go on as a new one with no status between.
-      else if (stopped || (event.kind === "status" && event.busy && !liveState.busy)) {
+      // Where the agent's next piece of work begins. A status may repeat busy mid-turn, and an agent may go on from a result with a message it had not read, with no status between.
+      const opens = stopped || (event.kind === "status" && event.busy && !liveState.busy) || (event.kind === "item" && event.item.type === "user" && !event.item.waiting)
+      // The next turn may start at once, from the queue, and end before a device has heard the agent's message. So only a failure or a stop takes its place.
+      const noticed = this.turnNotices.get(threadId), message = noticed?.kind === "message" && this.now() - noticed.at < TURN_NOTICE_MS
+      if (kind && liveState.busy && !liveState.isStopping) { if (kind === "failed" || (!message && !session.notified)) this.turnNotices.set(threadId, { kind, at: this.now() }) }
+      else if (opens) {
         session.notified = false
-        // The next turn may start at once, from the queue, before a device has heard the agent's message. So only a stop takes that back.
-        if (stopped || this.turnNotices.get(threadId)?.kind !== "message") this.turnNotices.delete(threadId)
+        if (stopped || !message) this.turnNotices.delete(threadId)
       }
       // Taken also while no tab shows the thread, so it shows the turn so far when it comes back.
       const shown: ThreadEvent = event.kind === "item" ? { ...event, item: unwrapUserItem(event.item) } : event.kind === "status" ? { ...event, canStop: busy(session) } : event
