@@ -1,5 +1,5 @@
 use crate::format::grouped;
-use rune::{Color, El, TextStyle, col, row, text};
+use rune::{El, TextStyle, col, row, text};
 use rune_kit::Kit;
 
 pub fn diff_changes(k: &Kit, added: u32, removed: u32) -> El {
@@ -16,17 +16,6 @@ pub fn notice(k: &Kit, title: &str, reason: Option<&str>, button: El) -> El {
         .child(text(title.to_owned()).font(crate::theme::medium(14.0)).color(k.c.text_base))
         .children(reason.map(|reason| text(reason.to_owned()).font(crate::theme::text(13.0)).color(k.c.text_muted).wrap()))
         .child(button)
-}
-
-/// A plugin row's badge needs tints such as blue and orange, which rune-kit's Badge variants do not have.
-pub fn tinted_badge(label: impl Into<String>, fill: Color, ink: Color) -> El {
-    row()
-        .h(16.0)
-        .px(4.0)
-        .radius(2.0)
-        .items_center()
-        .fill(fill)
-        .child(text(label.into()).font(TextStyle::new(11.0, 530.0).lh(11.0).tracking(0.05)).color(ink))
 }
 
 /// rune-kit's raised surface takes a brighter border and its own radius.

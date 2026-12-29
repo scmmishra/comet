@@ -7,7 +7,7 @@ use crate::theme;
 use crate::icons;
 use rune::{El, ScrollSpec, TextEdit, col, el, icon, memo, row, text, text_input};
 use rune_theme_opencode::icons as ic;
-use rune_kit::{ButtonVariant, Kit};
+use rune_kit::{Badge, ButtonVariant, Kit};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -462,7 +462,7 @@ fn item_view(s: &Comet, props: &Map<String, Value>, plugin: String, project: &st
             Some("orange") => (theme::claude().alpha(0.15), theme::claude()),
             _ => (k.c.layer_02, k.c.text_muted),
         };
-        crate::ui::tinted_badge(words, fill, ink)
+        Badge::new(words).colors(fill, ink, None).build(k)
     });
     let out = href.is_some().then(|| icon(&ic::ARROW_UP_RIGHT, icons::SIZE).color(k.c.text_faint));
     let head = row().w_full().gap(8.0).items_center().child(text(prop(props, "title").unwrap_or("").to_owned()).font(crate::theme::text(13.0)).color(k.c.text_base).truncate().grow(1.0)).children(badge).children(out);
