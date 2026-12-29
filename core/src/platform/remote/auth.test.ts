@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
@@ -89,4 +89,32 @@ test("keeps memory in sync with disk when saving fails", () => {
     expect(() => store.removeDevice(dev.id)).toThrow(); expect(store.find(dev.id)?.name).toBe("Original")
   } finally { chmodSync(lockedDir, 0o700) }
   expect(store.removeDevice(dev.id)).toBe(true); expect(store.list()).toEqual([])
+})
+
+test("saves, clears and removes a device's push registration, and loads a file from before it", () => {
+  const path = join(tempDir, "devices.json"), store = new DeviceStore(path), { id } = store.addDevice({ name: "Phone", publicKey: generateDeviceKeypair().publicKey, now: 100 })
+  expect(readFileSync(path, "utf8")).not.toContain("push")
+  expect(new DeviceStore(path).loadError).toBeUndefined(); expect(new DeviceStore(path).find(id)?.name).toBe("Phone")
+
+  const push = { token: "0f".repeat(32), key: Buffer.alloc(32, 7).toString("base64"), finished: true, phone: false }
+  store.setPush(id, push)
+  expect(new DeviceStore(path).find(id)?.push).toEqual(push)
+  store.setPush(id, undefined)
+  expect(store.find(id)?.push).toBeUndefined(); expect(readFileSync(path, "utf8")).not.toContain("push")
+
+  store.setPush(id, push); store.removeDevice(id)
+  expect(readFileSync(path, "utf8")).not.toContain(push.key)
+  expect(() => store.setPush(id, push)).toThrow("Device not found.")
+})
+
+test("refuses a bad push registration without naming its values, and keeps the last one", () => {
+  const store = new DeviceStore(join(tempDir, "devices.json")), { id } = store.addDevice({ name: "Phone", publicKey: generateDeviceKeypair().publicKey })
+  const push = { token: "0f".repeat(32), key: Buffer.alloc(32, 7).toString("base64"), finished: true, phone: true }
+  store.setPush(id, { ...push, token: "ab".repeat(100) }); store.setPush(id, push)
+  for (const bad of [
+    { token: "0f".repeat(31) }, { token: "0f".repeat(101) }, { token: "zz".repeat(32) },
+    { key: Buffer.alloc(31, 7).toString("base64") }, { key: Buffer.alloc(33, 7).toString("base64") }, { key: `!${push.key}` }, { key: "" },
+    { finished: undefined as never }, { phone: "yes" as never },
+  ]) expect(() => store.setPush(id, { ...push, ...bad })).toThrow(/^The notification registration is not valid\.$/)
+  expect(store.find(id)?.push).toEqual(push)
 })

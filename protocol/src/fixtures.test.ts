@@ -123,6 +123,7 @@ const REQUIRED_CLIENT_TYPES: Record<ClientMessage["type"], true> = {
   "skills.get": true,
   "skills.update": true,
   "project.get": true,
+  "push.register": true,
   "question.answer": true,
   "queue.remove": true,
   "queue.resume": true,

@@ -368,3 +368,11 @@ test("fails closed on setEnabled(false) and removeDevice when saving throws, and
     expect(partial.state().addresses).toEqual(["127.0.0.1", "::1"]); expect(partial.state().error).toBeUndefined()
   } finally { conflict.stop(true) }
 })
+
+test("sends every field of a saved device to clients except its push registration", () => {
+  const { bridge, store } = setup()
+  const { id } = store.addDevice({ name: "Phone", publicKey: generateDeviceKeypair().publicKey, tailscaleNode: "phone.ts.net", tailscaleUser: "me", now: 100 })
+  store.setPush(id, { token: "0f".repeat(32), key: Buffer.alloc(32, 7).toString("base64"), finished: true, phone: true })
+  expect(bridge.state().devices).toEqual([{ id, name: "Phone", tailscaleNode: "phone.ts.net", tailscaleUser: "me", addedAt: 100, lastSeenAt: 100, connected: false }])
+  expect(JSON.stringify(bridge.state())).not.toMatch(/token|key|push/i)
+})

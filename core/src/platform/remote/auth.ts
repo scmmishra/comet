@@ -1,4 +1,4 @@
-import { decodePublicKeyBytes } from "@comet/protocol"
+import { decodePublicKeyBytes, type PushRegistration } from "@comet/protocol"
 import { randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto"
 import { chmodSync, copyFileSync, existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -13,6 +13,15 @@ export {
 
 const PAIRING_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
+const PUSH_KEY_BYTES = 32
+
+const PushSchema = z.object({
+  token: z.string().regex(/^[0-9a-f]{64,200}$/i),
+  key: z.base64().refine((key) => Buffer.from(key, "base64").length === PUSH_KEY_BYTES),
+  finished: z.boolean(),
+  phone: z.boolean(),
+})
+
 const StoredDeviceSchema = z.object({
   id: z.string().min(1),
   name: z.string().trim().min(1),
@@ -21,6 +30,7 @@ const StoredDeviceSchema = z.object({
   tailscaleUser: z.string().min(1).optional(),
   addedAt: z.number().int().nonnegative(),
   lastSeenAt: z.number().int().nonnegative().optional(),
+  push: PushSchema.optional(),
 })
 
 const StoredConfigSchema = z.object({
@@ -109,6 +119,12 @@ export class DeviceStore {
       ...(meta?.tailscaleNode ? { tailscaleNode: meta.tailscaleNode } : {}),
       ...(meta?.tailscaleUser ? { tailscaleUser: meta.tailscaleUser } : {}),
     }))
+  }
+
+  setPush(id: string, push: PushRegistration | undefined): void {
+    const parsed = PushSchema.optional().safeParse(push)
+    if (!parsed.success) throw new Error("The notification registration is not valid.")
+    if (!this.updateDevice(id, () => ({ push: parsed.data }))) throw new Error("Device not found.")
   }
 
   private updateDevice(id: string, patch: (prev: StoredDevice) => Partial<StoredDevice>): StoredDevice | undefined {

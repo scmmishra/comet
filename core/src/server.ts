@@ -82,6 +82,7 @@ const REMOTE_ALLOW = [
   "skills.get", "skill.add", "skill.link", "skill.remove", "skills.update",
   "mcp.servers.get", "mcp.server.save", "mcp.server.remove", "mcp.server.enable",
   "mcp.server.signIn", "mcp.server.signInComplete", "mcp.server.signOut", "mcp.server.start", "mcp.server.cancel",
+  "push.register",
 ] as const satisfies readonly ClientMessage["type"][]
 type _CheckRemotePolicy = Exclude<
   ClientMessage["type"],
@@ -323,6 +324,11 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     "devices.pair.decline": (m) => { remoteBridge.declinePairing(m.id) },
     "devices.rename": (m) => { remoteBridge.renameDevice(m.id, m.name) },
     "devices.remove": (m) => { remoteBridge.removeDevice(m.id) },
+    "push.register": (m, reply) => {
+      const { origin } = wsState.get(replyToSocket.get(reply)!)!
+      if (origin.kind === "local") throw new Error("Only a paired device can register for notifications.")
+      deviceStore.setPush(origin.deviceId, m.push)
+    },
     "core.status": (_, reply) => reply(statusFor(wsState.get(replyToSocket.get(reply)!))),
     "core.stop": (m) => {
       draining = true

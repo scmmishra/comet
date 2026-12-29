@@ -593,4 +593,6 @@ export const CLIENT_MESSAGES = [
   { type: "devices.pair.decline", id: "pair-1" },
   { type: "devices.rename", id: "dev-1", name: "Work iPhone" },
   { type: "devices.remove", id: "dev-1" },
+  { type: "push.register", push: { token: "0f".repeat(32), key: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", finished: true, phone: true } },
+  { type: "push.register" },
 ] satisfies ClientMessage[]
