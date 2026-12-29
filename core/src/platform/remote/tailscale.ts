@@ -10,7 +10,7 @@ const TAILSCALE_IFACE = /^tailscale\d*$/i
 
 export interface TailscalePeer { readonly node?: string; readonly user?: string; readonly userId?: number }
 export interface TailscaleProvider { status(): Promise<TailscaleStatus>; whois(address: string): Promise<TailscalePeer | undefined> }
-export type ExecRunner = (command: string[], options?: { readonly timeout?: number }) => Promise<{ code: number; stdout: string; stderr: string; timedOut: boolean }>
+export type ExecRunner = (command: string[], options?: { readonly timeout?: number; readonly env?: Record<string, string> }) => Promise<{ code: number; stdout: string; stderr: string; timedOut: boolean }>
 
 export function normalizeIp(raw: string): string {
   const clean = raw.trim().split("%")[0]!.toLowerCase()
@@ -66,7 +66,8 @@ export function createTailscaleProvider(deps: { readonly exec?: ExecRunner; read
     const cli = findCli()
     if (!cli) return undefined
     try {
-      const res = await exec([cli, ...args], { timeout })
+      // The binary in Tailscale.app is the app and the CLI. A core that launchd or the app started has none of the shell's variables, so without this one the binary takes itself for the app and never answers.
+      const res = await exec([cli, ...args], { timeout, env: { TAILSCALE_BE_CLI: "1" } })
       const parsed = res.code === 0 && !res.timedOut ? parseJson(res.stdout) : undefined
       return isRecord(parsed) ? parsed : undefined
     } catch { return undefined }
