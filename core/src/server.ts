@@ -168,7 +168,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   let update: CoreUpdate | undefined
   const activeWorkCount = () => desktop.sessions.activeTurnCount() + (ui?.plugins.activeRunCount() ?? 0)
   let remoteEnabled = () => deviceStore.enabled
-  const updatePower = () => power.update({ activeTurns: activeWorkCount() > 0, stayAwakePluggedIn: remoteEnabled() && deviceStore.stayAwakePluggedIn })
+  const updatePower = () => power.update({ keepAwake: activeWorkCount() > 0, stayAwakePluggedIn: remoteEnabled() && deviceStore.stayAwakePluggedIn })
   const statusFor = (client: ClientState | undefined): CoreMessage => {
     // Only someone at the Mac can install an update, and a device's app has version numbers of its own.
     const news = client?.origin.kind === "local" ? updateFor(client.appVersion, update) : undefined
