@@ -541,9 +541,11 @@ fn diff_view(s: &Comet, plugin: &str, id: u64, k: &Kit) -> El {
         .decorate_row(move |s: &Comet, meta, row| {
             let Some(diff) = s.plugins.diffs.get(&row_key) else { return row };
             let row = crate::panel::divide(&diff.state, &meta, row, dark);
+            if meta.kind != DiffRowKind::FileHeader {
+                return row;
+            }
             // A section with no files has the same first file as the next one, whose heading shows.
-            let heading = diff.sections.iter().rfind(|heading| meta.kind == DiffRowKind::FileHeader && heading.file == meta.file);
-            let Some(heading) = heading else { return row };
+            let Some(heading) = diff.sections.iter().rfind(|heading| heading.file == meta.file) else { return row };
             let heading = DiffView::<Comet>::sticky_annotation(&diff.state, section_heading(heading, crate::theme::kit(dark)));
             col().w_full().child(heading).child(row)
         })
