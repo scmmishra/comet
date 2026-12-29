@@ -3,7 +3,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 const SCHEMES: [&str; 2] = ["http://", "https://"];
 /// Punctuation at the end of an address or a path in a text belongs to the text.
-pub const PUNCTUATION: [char; 8] = ['.', ',', ';', ':', '!', '?', '\'', '"'];
+const PUNCTUATION: [char; 8] = ['.', ',', ';', ':', '!', '?', '\'', '"'];
 pub const BRACKETS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
 
 /// The address that typed words name. A server on this Mac or its network rarely has a certificate, so it gets
@@ -46,7 +46,7 @@ pub fn loadable(url: &str) -> Option<String> {
     Some(loadable)
 }
 
-/// An address in a text without the punctuation after it. A closing bracket stays if the address opened it.
+/// An address or a path in a text without the punctuation after it. A closing bracket stays if one opened in it.
 pub fn without_punctuation(mut address: &str) -> &str {
     loop {
         let trimmed = address.trim_end_matches(PUNCTUATION);

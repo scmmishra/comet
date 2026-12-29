@@ -1,6 +1,6 @@
 
 use super::{Screen, Spot};
-use crate::address::{BRACKETS, PUNCTUATION, without_punctuation};
+use crate::address::{BRACKETS, without_punctuation};
 use crate::reply::{FileReference, file_reference, linked_file};
 
 const SCHEMES: [&str; 4] = ["https://", "http://", "file://", "mailto:"];
@@ -55,7 +55,7 @@ impl Screen {
         let (target, skipped, length) = match address(&word) {
             Some((skipped, address)) => (opens(address, host)?, skipped, address.chars().count()),
             None => {
-                let path = word.trim_end_matches(PUNCTUATION).trim_end_matches([')', ']', '}']).trim_end_matches(PUNCTUATION);
+                let path = without_punctuation(&word);
                 (Target::File(file_reference(path)?), 0, path.chars().count())
             }
         };
@@ -162,6 +162,8 @@ mod tests {
         assert_eq!(target("src/a.rs:12:5: oops", 3), file("src/a.rs", Some(12)));
         assert_eq!(target("(see a.rs:3).", 6), file("a.rs", Some(3)));
         assert_eq!(target("in ./b/c.ts, or", 5), file("./b/c.ts", None));
+        assert_eq!(target("[app/[id]/a.ts].", 6), file("app/[id]/a.ts", None));
+        assert_eq!(target("at(b/a.rs:3)", 6), None, "words before the bracket name no file");
         assert_eq!(target("a v1.2.3 word", 4), None);
         assert_eq!(target("a v1.2.3 word", 10), None);
     }
