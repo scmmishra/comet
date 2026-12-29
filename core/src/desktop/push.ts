@@ -63,7 +63,7 @@ export class Pusher {
   stop() { clearInterval(this.timer) }
 
   /** Whether the end of a turn still has to reach a device. The Mac must not sleep before. */
-  holding(): boolean { return this.pairs().some(({ device, notice }) => (notice.kind === "failed" || notice.kind === "finished") && notice.due && wants(device, notice) && this.told.get(pairKey(device, notice)) !== true) }
+  holding(): boolean { return this.targets().length > 0 && this.pairs().some(({ device, notice }) => (notice.kind === "failed" || notice.kind === "finished") && notice.due && wants(device, notice) && this.told.get(pairKey(device, notice)) !== true) }
 
   async tick(): Promise<void> {
     try {
@@ -74,20 +74,26 @@ export class Pusher {
   }
 
   private targets(): Target[] { return this.hooks.devices().flatMap(({ id, push }) => (push ? [{ id, push }] : [])) }
-  private pairs() {
-    const targets = this.targets(), notices = targets.length ? this.hooks.notices() : []
-    return targets.flatMap((device) => notices.map((notice) => ({ device, notice })))
+  private pairs(notices = this.hooks.notices()) {
+    return this.targets().flatMap((device) => notices.map((notice) => ({ device, notice })))
+  }
+  private isDue(device: Target, notice: Notice) {
+    const told = this.told.get(pairKey(device, notice))
+    return notice.due && wants(device, notice) && told !== true && (told === undefined || told <= this.hooks.now())
   }
 
   private async sendDue() {
-    const { presence, now } = this.hooks, pairs = this.pairs(), open = new Set(pairs.map(({ device, notice }) => pairKey(device, notice)))
-    for (const key of this.told.keys()) if (!open.has(key)) this.told.delete(key)
-    const due = pairs.filter(({ device, notice }) => {
-      const told = this.told.get(pairKey(device, notice))
-      return notice.due && wants(device, notice) && told !== true && (told === undefined || told <= now())
-    })
-    if (!due.length || !isAway(await presence())) return
-    for (const { device, notice } of due) await this.send(device, notice)
+    const notices = this.targets().length || this.told.size ? this.hooks.notices() : [], open = new Set(notices.map(({ id }) => id))
+    // An entry goes with its notice, not with its device. A device that registers again, or remote access turned off and on, must not hear of the same notice twice.
+    for (const key of this.told.keys()) if (!open.has(key.slice(key.indexOf("\0") + 1))) this.told.delete(key)
+    // The iPhones go first. An iPad then rings for a notice whose iPhone turned out to have a dead token.
+    const due = this.pairs(notices).filter(({ device, notice }) => this.isDue(device, notice)).sort((a, b) => Number(b.device.push.phone) - Number(a.device.push.phone))
+    if (!due.length || !isAway(await this.hooks.presence())) return
+    for (const { device, notice } of due) {
+      // The presence check and each send take time, in which the device may be removed or the request answered.
+      const current = this.pairs().find((pair) => pair.device.id === device.id && pair.device.push.token === device.push.token && pair.notice.id === notice.id)
+      if (current && this.isDue(current.device, current.notice)) await this.send(current.device, current.notice)
+    }
   }
 
   private async send(device: Target, notice: Notice) {

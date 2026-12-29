@@ -100,7 +100,7 @@ test("a device makes a sound at most once in 2 minutes", async () => {
 })
 
 test("an iPad is silent beside an iPhone that gets pushes, and rings without one", async () => {
-  expect(sounds(await open({ pad, phone }).tick())).toEqual([["pad", false], ["phone", true]])
+  expect(sounds(await open({ pad, phone }).tick())).toEqual([["phone", true], ["pad", false]])
   expect(sounds(await open({ pad, phone: undefined }).tick())).toEqual([["pad", true]])
 })
 
@@ -117,6 +117,35 @@ test("a finished turn goes only to a device that asked for it, and a failed one 
   world.devices = { phone }; world.notices = [notice("finished", "t3")]
   expect(pusher.holding()).toBe(false)
   expect(await tick()).toEqual([])
+})
+
+test("an iPad rings when its iPhone's token turns out to be dead", async () => {
+  const { world, tick } = open({ pad, phone })
+  world.answer = () => new Response(null, { status: world.sent.at(-1)!.token === phone.token ? 410 : 200 })
+  expect(sounds(await tick())).toEqual([["phone", true], ["pad", true]])
+})
+
+test("a device that registers again, or remote access turned off and on, hears of no notice twice", async () => {
+  const { world, tick } = open()
+  expect(await tick()).toHaveLength(1)
+  world.devices = { phone: undefined }
+  expect(await tick(5 * SECOND)).toEqual([])
+  world.devices = { phone }
+  expect(await tick(5 * SECOND)).toEqual([])
+  world.devices = {}
+  expect(await tick(5 * SECOND)).toEqual([])
+  world.devices = { phone }
+  expect(await tick(5 * SECOND)).toEqual([])
+  world.notices = []; await tick(5 * SECOND)
+  world.notices = [notice()]
+  expect(await tick(5 * SECOND)).toHaveLength(1)
+})
+
+test("a device removed, or a request answered, while a tick sends gets nothing more", async () => {
+  const { world, tick } = open({ phone, pad })
+  world.notices = [notice("approval", "r1"), notice("approval", "r2")]
+  world.answer = () => { delete world.devices.pad; world.notices = [world.notices[0]!]; return new Response() }
+  expect((await tick()).map(({ token, tabId }) => [token === phone.token ? "phone" : "pad", tabId])).toEqual([["phone", "tab-r1"]])
 })
 
 test("a tick that still sends makes the next one wait", async () => {
