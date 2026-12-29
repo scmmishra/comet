@@ -62,6 +62,12 @@ jobs:
 
       - run: scripts/package.sh
 
+      - name: Test the compiled core the app carries
+        run: COMET_TEST_STAGE=dist/stage bun test core/test/wire
+        env:
+          npm_config_registry: https://registry.npmjs.org
+          BUN_CONFIG_SKIP_SAVE_LOCKFILE: "0"
+
       # ditto keeps the app's symlinks and signature, which zip does not.
       - name: Zip the app and write its checksum
         run: |
