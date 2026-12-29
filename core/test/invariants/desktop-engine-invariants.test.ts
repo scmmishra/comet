@@ -609,11 +609,14 @@ test("Desktop + Engine + LoopStore + DesktopClients uphold all state invariants 
         await assertAllInvariants(`step=${step}`)
       }
 
-      for (const tab of desktop.store.saved.tabs) {
-        const active = activeForTab(tab.id)
-        if (active?.busy) active.finishTurn()
+      // A turn that ends sends the next queued message, which starts another.
+      for (let idle = false; !idle; ) {
+        const busy = desktop.store.saved.tabs.map((tab) => activeForTab(tab.id)).filter((active) => active?.busy)
+        for (const active of busy) active!.finishTurn()
+        await desktop.turns.whenSettled()
+        await Bun.sleep(0)
+        idle = !busy.length
       }
-      await Bun.sleep(0)
       for (const tab of desktop.store.saved.tabs) {
         const view = liveClient.tab(tab.id)
         expect(view.busy).toBe(false)

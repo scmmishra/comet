@@ -1,8 +1,30 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { branchBase, capture, captureRestoreBackup, captureWithin, changesSince, checkpointChanges, checkpointSummary, headTree, listRestoreBackups, releaseCheckpoints, restoreCheckpoint, restoreFromBackup, snapshot, uncommittedCounts, uncommittedWork } from "./checkpoints"
-import { gitRepo, tempFolder } from "../../test-support"
+import { gitRepo, tempFolder, until } from "../../test-support"
+
+const path = process.env.PATH
+afterEach(() => {
+  process.env.PATH = path
+})
+
+/** A Git whose `add` calls each wait until the test lets them go or stops them. */
+function heldGit() {
+  const bin = tempFolder("held-git"), calls = join(bin, "calls"), open = join(bin, "open"), broken = join(bin, "broken")
+  const real = join(Bun.spawnSync(["git", "--exec-path"]).stdout.toString().trim(), "git")
+  writeFileSync(calls, "")
+  writeFileSync(join(bin, "git"), `#!/bin/sh
+[ "$1" = --exec-path ] && { echo "${bin}"; exit; }
+case " $* " in *" add -A "*)
+  echo add >> "${calls}"
+  until [ -e "${open}" ]; do [ -e "${broken}" ] && kill -9 $$; sleep 0.01; done;;
+esac
+exec "${real}" "$@"
+`, { mode: 0o755 })
+  process.env.PATH = `${bin}:${path}`
+  return { adds: () => readFileSync(calls, "utf8").split("\n").length - 1, letGo: () => writeFileSync(open, ""), stop: () => writeFileSync(broken, "") }
+}
 
 test("reports what changed since a snapshot, new and deleted files included", async () => {
   const repo = gitRepo({ "a.txt": "one\ntwo\n", "old.txt": "gone\n" })
@@ -402,9 +424,46 @@ test("keeps a new file the turn removed when a switch brings it back under anoth
   ])
 })
 
-test("a capture that takes longer than its bound gives none, and one within it gives its commit", async () => {
-  const repo = gitRepo({ "a.txt": "one\n" })
+test("a capture within its bound gives its commit, and one that outlasts it is waited for only once in its folder", async () => {
+  const repo = gitRepo({ "a.txt": "one\n" }), other = gitRepo({ "a.txt": "one\n" }), git = heldGit()
   expect(await captureWithin(repo.dir, 0)).toBeUndefined()
+  await until(() => git.adds() === 1)
+  for (let i = 0; i < 3; i++) expect(await captureWithin(repo.dir, 60_000)).toBeUndefined()
+  expect(git.adds()).toBe(1)
+
+  const elsewhere = captureWithin(other.dir, 60_000)
+  await until(() => git.adds() === 2)
+  git.letGo()
+  expect(await elsewhere).toMatch(/^[0-9a-f]{40}$/)
+})
+
+test("once a late capture finishes, the next one is waited for again and holds the files as they are then", async () => {
+  const repo = gitRepo({ "a.txt": "one\n" }), git = heldGit()
+  await captureWithin(repo.dir, 0)
+  await until(() => git.adds() === 1)
+  git.letGo()
+  await until(() => repo.git("for-each-ref", "refs/comet") !== "")
+  repo.write("a.txt", "two\n")
+  const commit = await captureWithin(repo.dir, 60_000)
+  expect(repo.git("show", `${commit}:a.txt`)).toBe("two")
+})
+
+test("after a late capture fails, none is waited for until a snapshot of the folder finishes", async () => {
+  const repo = gitRepo({ "a.txt": "one\n" }), git = heldGit()
+  // One that ran before the wait ran out says nothing about the folder since.
+  const before = snapshot(repo.dir).catch(() => undefined)
+  await until(() => git.adds() === 1)
+  await captureWithin(repo.dir, 0)
+  await until(() => git.adds() === 2)
+  git.stop()
+  await before
+  await expect(capture(repo.dir)).rejects.toThrow("stopped by SIGKILL")
+  expect(git.adds()).toBe(3)
+  expect(await captureWithin(repo.dir, 60_000)).toBeUndefined()
+  expect(git.adds()).toBe(3)
+
+  git.letGo()
+  await snapshot(repo.dir)
   expect(await captureWithin(repo.dir, 60_000)).toMatch(/^[0-9a-f]{40}$/)
 })
 
