@@ -78,8 +78,7 @@ Each device keeps this state. It never goes through the core.
 - A client that knows the permission mode `plan` lists `plan-mode` in its `hello`. The core sends any other client `default` in its place, and leaves `plan` out of the modes of each model (`core/src/desktop/plan-mode.ts`). If such a client then saves a tab as `default`, the tab keeps `plan`.
 - `settings.json` and `window.json` hold `plan` as the mode `default` with `plan: true` beside it (`core/src/engine/project/saved-mode.ts`). A Comet from before plan mode then reads Supervised. A bare `plan` loads as plan too.
 - `setups` has the `sidebar` of each setup that has one. A client compares it with the sidebar in each `layout`, to tell which setups are open. An older core leaves it out.
-- After the welcome, the core sends `settings`, the plugin state, `widths`, `recent`, `tabs`, the thread facts of each tab and `agents`.
-- `widths` is a legacy copy of the pane widths. A client uses it once, only if it has no `panes.json` yet, and saves it there. It ignores every later `widths`.
+- After the welcome, the core sends `settings`, the plugin state, `recent`, `tabs`, the thread facts of each tab and `agents`.
 - If no protocol fits, the core sends `welcome` with `ok: false` and a reason that names the versions. It then closes with code 4000.
 - If the first message is not a valid `hello`, or no `hello` comes in time, the core closes with code 4001. It handles nothing sent before the `hello`.
 - A second `hello` gets an error, and the connection stays open.

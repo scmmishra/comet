@@ -147,14 +147,6 @@ impl TabInfo {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
-pub struct PaneWidths {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sidebar: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<f32>,
-}
-
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeChoice {
@@ -1156,9 +1148,6 @@ pub enum CoreMessage {
     Tabs { tabs: Vec<TabInfo>, active: Option<String> },
     #[serde(rename = "recent")]
     Recent { projects: Vec<String> },
-    // Pane widths live on the device in `panes.json`. The core's copy only seeds a device that has none yet.
-    #[serde(rename = "widths")]
-    Widths {},
     #[serde(rename = "agents")]
     Agents { agents: Vec<AgentInfo> },
     #[serde(rename = "agent.patch")]
@@ -1847,10 +1836,6 @@ pub enum ClientMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         req_id: Option<String>,
     },
-    // Kept for protocol v1 wire compatibility; pane widths now live locally on each device.
-    #[allow(dead_code)]
-    #[serde(rename = "widths.save")]
-    WidthsSave { widths: PaneWidths },
     #[serde(rename = "devices.get")]
     DevicesGet,
     #[serde(rename = "devices.toggle")]
@@ -2015,7 +2000,6 @@ mod tests {
             ClientMessage::ThreadLoad { tab_id: "tab-2".into(), turns: None },
             ClientMessage::ThreadLoad { tab_id: "tab-2".into(), turns: Some(10) },
             ClientMessage::ThreadOlder { tab_id: "tab-2".into(), before: "u9".into(), req_id: Some("req-9".into()) },
-            ClientMessage::WidthsSave { widths: PaneWidths { sidebar: Some(280.5), session: Some(640.5) } },
             ClientMessage::SessionSend { tab_id: "tab-1".into(), text: "Add a test".into(), images: vec![], follow_up: Some("queue".into()), new_worktree: false, client_id: None },
             ClientMessage::SessionSend { tab_id: "tab-1".into(), text: "Hi".into(), images: vec![ImageAttachment { media_type: "image/png".into(), data: "iVBORw==".into() }], follow_up: None, new_worktree: false, client_id: None },
             ClientMessage::SessionSend { tab_id: "tab-2".into(), text: "Add tests for the login form".into(), images: vec![], follow_up: None, new_worktree: true, client_id: None },

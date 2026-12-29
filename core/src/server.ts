@@ -63,7 +63,7 @@ const REMOTE_LOCAL = [
   "devices.get", "devices.toggle", "devices.awake", "devices.pair.start", "devices.pair.cancel",
   "devices.pair.approve", "devices.pair.decline", "devices.rename", "devices.remove",
 ] as const satisfies readonly ClientMessage["type"][]
-const REMOTE_IGNORE = ["terminal.host", "widths.save"] as const satisfies readonly ClientMessage["type"][]
+const REMOTE_IGNORE = ["terminal.host"] as const satisfies readonly ClientMessage["type"][]
 const REMOTE_ALLOW = [
   "hello", "cancel", "settings.update", "project.get", "mcp.get", "mcp.toggle",
   "agents.get", "usage.get", "agent.update", "agent.install", "agent.cancel", "thread.resume",

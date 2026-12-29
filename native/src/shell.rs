@@ -449,7 +449,6 @@ impl Comet {
             CoreMessage::Agents { agents } => self.account.agents = agents,
             CoreMessage::AgentPatch { patch } => self.account.patch_agent(patch),
             CoreMessage::Recent { projects } => self.workspace.list.recent = projects,
-            CoreMessage::Widths {} => changed = false,
             CoreMessage::Tabs { tabs, active } => result = self.restore_tabs(tabs, active),
             CoreMessage::TabReopened { tab, index } => self.edit(|w| w.reopened(tab, index)),
             CoreMessage::TabTitle { tab_id, title } => self.workspace.take_from_core(|w| w.name_tab(&tab_id, &title)),

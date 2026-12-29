@@ -3,7 +3,7 @@ import { PERMISSION_MODES, type TabInfo } from "@comet/protocol"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder } from "../test-support"
-import { emptyWindowState, loadWindowState, paneWidths, saveWindowState, windowStatePath } from "./state"
+import { emptyWindowState, loadWindowState, saveWindowState, windowStatePath } from "./state"
 
 beforeEach(() => (process.env.COMET_HOME = tempFolder("home")))
 
@@ -21,7 +21,6 @@ test("saves and loads slim window chrome across projects with tabThreads pointer
     recent: ["/work/chatwoot", "/work/comet"],
     layouts: { t2: { sidebar: "support.inbox", panels: [{ panel: "support.conversation", params: { id: 1 } }], hiddenCards: [] } },
     closed: [{ tab: comet, index: 0, threadId: "thr_closed" }],
-    widths: { sidebar: 280, session: 640 },
   }
   saveWindowState(windowStatePath(), state)
   expect(loadWindowState(windowStatePath())).toEqual(state)
@@ -62,15 +61,6 @@ test("reads each part of a broken window that has the wrong shape as empty, and 
   expect(loadWindowState(windowStatePath())).toEqual({ ...empty, recent: ["/work/comet"], closed: [{ tab, index: 2 }] })
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabThreads: null, layouts: null }))
   expect(loadWindowState(windowStatePath())).toEqual(empty)
-})
-
-test("keeps only the pane widths that are a positive number of points", () => {
-  expect(paneWidths({ sidebar: 280, session: "wide", extra: 1 })).toEqual({ sidebar: 280 })
-  expect(paneWidths({ sidebar: -10, session: Number.NaN })).toEqual({})
-  expect(paneWidths(null)).toEqual({})
-  expect(paneWidths({ sidebar: Number.POSITIVE_INFINITY })).toEqual({})
-  writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [], tabThreads: {}, recent: [], widths: { session: 0 } }))
-  expect(loadWindowState(windowStatePath()).widths).toEqual({})
 })
 
 test("a dev Comet keeps its window apart from the installed Comet's", () => {

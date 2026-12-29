@@ -152,15 +152,6 @@ test("leaves a deleted folder out of the recent list, and lets an older tab in o
   expect(sent.filter((message) => message.type === "recent").at(-1)).toEqual({ type: "recent", projects: [one] })
 })
 
-test("saves the pane widths the app sends, and greets a client with them before the tabs", async () => {
-  const { window, sent } = open({ tabs: [], threads: {}, recent: [] })
-  await ask(window, { type: "widths.save", widths: { sidebar: 280, session: "wide" } as never })
-  expect(saved().widths).toEqual({ sidebar: 280 })
-  await window.tabs.greet((message) => sent.push(message))
-  expect(sent.map((message) => message.type)).toEqual(["widths", "recent", "tabs"])
-  expect(sent[0]).toEqual({ type: "widths", widths: { sidebar: 280 } })
-})
-
 test("greets a client with every tab's session before it reads the front transcript, and leaves background tabs unhydrated", async () => {
   const [one, two] = [tempFolder("one"), tempFolder("two")]
   const { window, sent } = open({ tabs: [tab("a", one), tab("b", two)], threads: { a: { sessionId: "s1" }, b: { sessionId: "s2" } }, recent: [] })

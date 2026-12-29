@@ -110,7 +110,6 @@ test("migrates a full legacy window.json atomically into LoopStore and rewrites 
   expect(migrated).toBe(true)
   expect(state.tabs.map((t) => t.id)).toEqual(["t1", "t2", "t3"])
   expect(state.active).toBe("t1")
-  expect(state.widths).toEqual({ sidebar: 280 })
   expect(state.tabThreads.t1).toBe(preId)
   expect(state.tabThreads.t2).toBeTruthy()
   expect(state.tabThreads.t3).toBeUndefined()
@@ -122,6 +121,7 @@ test("migrates a full legacy window.json atomically into LoopStore and rewrites 
   expect(disk.moved).toBeUndefined()
   expect(disk.forks).toBeUndefined()
   expect(disk.handoffs).toBeUndefined()
+  expect(disk.widths).toBeUndefined()
   expect(disk.closed[0].thread).toBeUndefined()
   expect(disk.closed[0].threadId).toBeTruthy()
 
