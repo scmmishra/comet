@@ -3,10 +3,11 @@ use crate::format;
 use crate::protocol::{AgentInfo, ClientMessage, ContextCategory, ContextReading, ContextTokenBreakdown, PlanUsage, TabInfo, ThreadItem, UsageWindow};
 use crate::shell::Comet;
 use rune::{Color, El, col, el, icon, row, text};
-use rune_kit::{Kit, Placement, Progress, popover};
+use rune_kit::{Kit, Placement, Progress, ProgressCircle, popover};
 use std::time::{Duration, Instant};
 
 const USAGE_REFRESH: Duration = Duration::from_secs(5 * 60);
+const RING: f32 = 15.0;
 
 #[derive(Default)]
 pub struct Meters {
@@ -155,7 +156,7 @@ pub fn context_ring(s: &Comet, tab: &TabInfo, reading: &ContextReading, k: &Kit,
                 s.meters.context_pinned = Some(press_tab.clone());
             }
         })
-        .child(crate::ui::progress_circle(k, reading.percent as f32 / 100.0, 15.0, "Context"))
+        .child(ProgressCircle::new(reading.percent as f32 / 100.0).size(RING).color(k.c.text_muted).track_color(k.c.layer_04).label("Context").build(k))
         .child(text(format!("{}%", reading.percent.round())).font(crate::theme::text(13.0)).color(k.c.text_muted));
     if show {
         let card = crate::ui::popover(k, context_popover(s, tab, reading, k));
