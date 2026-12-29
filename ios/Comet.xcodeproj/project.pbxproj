@@ -9,24 +9,62 @@
 /* Begin PBXBuildFile section */
 		AA000001 /* CometKit in Frameworks */ = {isa = PBXBuildFile; productRef = BB000001 /* CometKit */; };
 		AA000002 /* BeautifulMermaid in Frameworks */ = {isa = PBXBuildFile; productRef = BB000002 /* BeautifulMermaid */; };
+		AA000003 /* CometPush in Frameworks */ = {isa = PBXBuildFile; productRef = BB000003 /* CometPush */; };
+		AA000004 /* CometPush in Frameworks */ = {isa = PBXBuildFile; productRef = BB000004 /* CometPush */; };
+		AA000005 /* CometNotificationService.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 33000002 /* CometNotificationService.appex */; platformFilter = ios; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		AB000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 77000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = DD000002;
+			remoteInfo = CometNotificationService;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		56000001 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				AA000005 /* CometNotificationService.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		33000001 /* Comet.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Comet.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		33000002 /* CometNotificationService.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = CometNotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
 		CC000001 /* PBXFileSystemSynchronizedBuildFileExceptionSet */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
+				Comet.entitlements,
 				Info.plist,
 			);
 			target = DD000001 /* Comet */;
+		};
+		CC000002 /* PBXFileSystemSynchronizedBuildFileExceptionSet */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				CometNotificationService.entitlements,
+				Info.plist,
+			);
+			target = DD000002 /* CometNotificationService */;
 		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		EE000001 /* CometApp */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (CC000001 /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = CometApp; sourceTree = "<group>"; };
+		EE000002 /* CometNotificationService */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (CC000002 /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = CometNotificationService; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -36,6 +74,15 @@
 			files = (
 				AA000001 /* CometKit in Frameworks */,
 				AA000002 /* BeautifulMermaid in Frameworks */,
+				AA000003 /* CometPush in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FF000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA000004 /* CometPush in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -46,6 +93,7 @@
 			isa = PBXGroup;
 			children = (
 				EE000001 /* CometApp */,
+				EE000002 /* CometNotificationService */,
 				22000001 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -54,6 +102,7 @@
 			isa = PBXGroup;
 			children = (
 				33000001 /* Comet.app */,
+				33000002 /* CometNotificationService.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -68,10 +117,12 @@
 				55000001 /* Sources */,
 				FF000001 /* Frameworks */,
 				66000001 /* Resources */,
+				56000001 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				AC000001 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				EE000001 /* CometApp */,
@@ -80,10 +131,33 @@
 			packageProductDependencies = (
 				BB000001 /* CometKit */,
 				BB000002 /* BeautifulMermaid */,
+				BB000003 /* CometPush */,
 			);
 			productName = Comet;
 			productReference = 33000001 /* Comet.app */;
 			productType = "com.apple.product-type.application";
+		};
+		DD000002 /* CometNotificationService */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 44000003 /* Build configuration list for PBXNativeTarget "CometNotificationService" */;
+			buildPhases = (
+				55000002 /* Sources */,
+				FF000002 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				EE000002 /* CometNotificationService */,
+			);
+			name = CometNotificationService;
+			packageProductDependencies = (
+				BB000004 /* CometPush */,
+			);
+			productName = CometNotificationService;
+			productReference = 33000002 /* CometNotificationService.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -113,6 +187,7 @@
 			projectRoot = "";
 			targets = (
 				DD000001 /* Comet */,
+				DD000002 /* CometNotificationService */,
 			);
 		};
 /* End PBXProject section */
@@ -135,7 +210,23 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		55000002 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		AC000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			platformFilter = ios;
+			target = DD000002 /* CometNotificationService */;
+			targetProxy = AB000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		99000001 /* Debug */ = {
@@ -163,6 +254,7 @@
 				CLANG_WARN_SUSPICIOUS_MOVE = YES;
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COMET_BUNDLE_ID = com.shivammishra.comet;
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = 29V48RL5RK;
@@ -213,6 +305,7 @@
 				CLANG_WARN_SUSPICIOUS_MOVE = YES;
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COMET_BUNDLE_ID = com.shivammishra.comet;
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 29V48RL5RK;
@@ -254,7 +347,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.shivammishra.comet;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(COMET_BUNDLE_ID)";
 				PRODUCT_NAME = Comet;
 				SUPPORTS_MACCATALYST = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -266,6 +359,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphone*]" = CometApp/Comet.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 3;
 				DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER = NO;
@@ -280,10 +374,57 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.shivammishra.comet;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(COMET_BUNDLE_ID)";
 				PRODUCT_NAME = Comet;
 				SUPPORTS_MACCATALYST = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		99000005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 3;
+				DEVELOPMENT_TEAM = 29V48RL5RK;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = CometNotificationService/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(COMET_BUNDLE_ID).NotificationService";
+				PRODUCT_NAME = CometNotificationService;
+				SKIP_INSTALL = YES;
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		99000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphone*]" = CometNotificationService/CometNotificationService.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 3;
+				DEVELOPMENT_TEAM = 29V48RL5RK;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = CometNotificationService/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(COMET_BUNDLE_ID).NotificationService";
+				PRODUCT_NAME = CometNotificationService;
+				SKIP_INSTALL = YES;
+				SUPPORTS_MACCATALYST = NO;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
@@ -305,6 +446,15 @@
 			buildConfigurations = (
 				99000003 /* Debug */,
 				99000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		44000003 /* Build configuration list for PBXNativeTarget "CometNotificationService" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				99000005 /* Debug */,
+				99000006 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
@@ -339,6 +489,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 88000002 /* XCRemoteSwiftPackageReference "beautiful-mermaid-swift" */;
 			productName = BeautifulMermaid;
+		};
+		BB000003 /* CometPush */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 88000001 /* XCLocalSwiftPackageReference "CometKit" */;
+			productName = CometPush;
+		};
+		BB000004 /* CometPush */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 88000001 /* XCLocalSwiftPackageReference "CometKit" */;
+			productName = CometPush;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
