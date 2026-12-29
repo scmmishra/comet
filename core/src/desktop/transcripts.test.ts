@@ -12,7 +12,7 @@ import { Terminals } from "../engine/terminal/terminals"
 import { openDesktop, type Desktop } from "."
 import { ThreadRows, threadRows } from "./thread-rows"
 import type { Store } from "./store"
-import { firstPageStart, itemBytes, PAGE_BYTES, Transcripts } from "./transcripts"
+import { FIRST_PAGE_BYTES, firstPageStart, itemBytes, OLDER_PAGE_BYTES, Transcripts } from "./transcripts"
 
 type History = Extract<CoreMessage, { type: "session.history" }>
 type Older = Extract<CoreMessage, { type: "session.older" }>
@@ -89,9 +89,9 @@ test("the first page starts at the last turns, keeps live items, never starts on
   expect(withCard[firstPageStart(withCard, 10, new Set(), itemBytes(withCard.at(-1)!) * 4 + itemBytes(withCard[4]!))]!.type).not.toBe("changes")
   const big = turns(20, (n) => (n >= 15 ? 1_500_000 : 1_000))
   const start = firstPageStart(big, 10, new Set())
-  expect(big.slice(start).reduce((sum, i) => sum + itemBytes(i), 0)).toBeLessThanOrEqual(PAGE_BYTES)
+  expect(big.slice(start).reduce((sum, i) => sum + itemBytes(i), 0)).toBeLessThanOrEqual(FIRST_PAGE_BYTES)
   expect(start).toBeGreaterThan(big.findIndex((i) => i.id === "u10"))
-  const huge = [...turns(2), edit("huge", PAGE_BYTES * 2)]
+  const huge = [...turns(2), edit("huge", FIRST_PAGE_BYTES * 2)]
   expect(firstPageStart(huge, 10, new Set())).toBe(huge.length - 1)
 })
 
@@ -108,9 +108,9 @@ test("a long thread in pages gives the same items in the same order as the whole
   // The last ten turns pass the budget, so the page starts later than u50.
   expect(first.items.findIndex((i) => i.id === "u54")).toBeGreaterThanOrEqual(-1)
   expect(full.items.findIndex((i) => i.id === first.items[0]!.id)).toBeGreaterThan(full.items.findIndex((i) => i.id === "u50"))
-  expect(first.items.reduce((sum, i) => sum + itemBytes(i), 0)).toBeLessThanOrEqual(PAGE_BYTES)
+  expect(first.items.reduce((sum, i) => sum + itemBytes(i), 0)).toBeLessThanOrEqual(FIRST_PAGE_BYTES)
   expect(pages.length).toBeGreaterThan(3)
-  for (const page of pages) expect(page.items.length === 1 || page.items.reduce((sum, i) => sum + itemBytes(i), 0) <= PAGE_BYTES * 1.01).toBe(true)
+  for (const page of pages) expect(page.items.length === 1 || page.items.reduce((sum, i) => sum + itemBytes(i), 0) <= OLDER_PAGE_BYTES * 1.01).toBe(true)
   expect(items.filter((i) => i.type === "changes").map((i) => i.id)).toEqual(["changes:u3", "changes:u55"])
   expect(items.findIndex((i) => i.id === "changes:u3")).toBe(items.findIndex((i) => i.id === "result:u3") + 1)
   expect(pages.at(-1)!.older).toBeUndefined()
@@ -120,10 +120,34 @@ test("a long thread in pages gives the same items in the same order as the whole
   expect(phone.rows().after(event)).toEqual(mac.rows().after(event))
 })
 
+test("an older page is small, so it holds up little on a slow link, while the first page keeps its own budget", async () => {
+  const project = tempFolder("small")
+  const { claude, client } = open({ tabs: [tab("a", project)], active: "a", threads: { a: { sessionId: "s1" } }, recent: [] })
+  claude.history = turns(40, () => 60_000)
+  const { first, pages } = await paged(await client(), "a")
+  const sizes = pages.map((page) => page.items.reduce((sum, i) => sum + itemBytes(i), 0))
+  expect(first.items[0]!.id).toBe("u30")
+  expect(first.items.reduce((sum, i) => sum + itemBytes(i), 0)).toBeGreaterThan(OLDER_PAGE_BYTES)
+  expect(Math.max(...sizes)).toBeLessThanOrEqual(OLDER_PAGE_BYTES)
+  // Each page is as full as the next item allows, so the thread takes few round trips.
+  expect(Math.min(...sizes.slice(0, -1))).toBeGreaterThan(OLDER_PAGE_BYTES - 61_000)
+})
+
+test("a phone whose connection drops between two pages goes on from its cursor on the next one", async () => {
+  const project = tempFolder("dropped")
+  const { claude, client } = open({ tabs: [tab("a", project)], active: "a", threads: { a: { sessionId: "s1" } }, recent: [] })
+  claude.history = turns(40, () => 60_000)
+  const { pages } = await paged(await client(), "a")
+  const next = await client()
+  await next.ask({ type: "thread.load", tabId: "a", turns: 10 })
+  await next.ask({ type: "thread.older", tabId: "a", before: pages[2]!.before })
+  expect(next.got.at(-1)).toEqual(pages[2]!)
+})
+
 test("an item larger than a page travels alone, and an unknown cursor is an error", async () => {
   const project = tempFolder("huge")
   const { claude, client } = open({ tabs: [tab("a", project)], active: "a", threads: { a: { sessionId: "s1" } }, recent: [] })
-  claude.history = [...turns(3), edit("huge", PAGE_BYTES + 1000), ...turns(12).map((i) => ({ ...i, id: `late-${i.id}` }))]
+  claude.history = [...turns(3), edit("huge", OLDER_PAGE_BYTES + 1000), ...turns(12).map((i) => ({ ...i, id: `late-${i.id}` }))]
   const mac = await client(false), phone = await client()
   const full = await whole(mac, "a")
   const { items, pages } = await paged(phone, "a")

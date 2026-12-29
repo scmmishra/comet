@@ -107,8 +107,8 @@ enum LargeThread {
         }
     }
 
-    // About as many turns as fit in the core's 4 MB page.
     private static let pageTurns = 10
+    // More than fit in one of the core's older pages, so the scene does not take minutes.
     private static let turnsPerPage = 40
 
     @MainActor
