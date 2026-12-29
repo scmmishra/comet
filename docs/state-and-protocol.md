@@ -20,7 +20,7 @@ Every connected client mirrors this state. A change from one client reaches the 
 | MCP servers | `mcp.json` |
 | MCP sign-ins | `mcp-sign-ins.json`, sealed with a Keychain key |
 | Whether remote access is on, the paired devices, and the push registration of each | `devices.json`, one per core instance |
-| How each thread's last turn ended, for 5 minutes, and which push notifications each paired device got | core memory |
+| How each thread's last turn ended or the message its agent sent in it, for 5 minutes, and which push notifications each paired device got | core memory |
 | Live agent sessions, subagents, background tasks, terminals, Space commands | core memory |
 | The screen of each terminal, which answers what its program asks the terminal, and which a window that opens the terminal starts from | core memory |
 
@@ -127,10 +127,11 @@ Each device keeps this state. It never goes through the core.
 - The core decides what to send, and a client has no part in it. Every 5 seconds it compares what the user may need to hear of with what each registered device got. It sends only while remote access is on and the user is away. Away means that the Mac is locked, or that nobody has touched it for 3 minutes. If the core cannot read that, it sends.
 - An open permission prompt or question counts until it is answered. A delegated task's permission prompt counts as its thread's. Its question counts only while the thread itself does nothing, since the thread's agent may answer it first.
 - A turn that failed or finished counts for 5 minutes, while nothing of its thread runs. The next turn ends that. A turn the user stopped does not count, and neither does one that ended with no result and no error. A finished turn goes only to a device that registered with `finished`.
+- A thread's agent can call `notify_user` once in a turn, if the user asked to be notified. Its message counts for 5 minutes, also while the turn runs, and goes to every registered device. A turn that sent one sends no notice that it finished. A failure replaces the message, and the next turn or a stop ends it. The core also sends `thread.notice` with `tabId` and `message` for each tab that shows the thread. The Mac app then shows one macOS notification, unless Comet is in front. A delegated task does not have the tool.
 - Each notice goes to a device once. A device makes a sound at most once in 2 minutes. A device with `phone: false` makes none while a device with `phone: true` is registered.
 - The core posts `{ token, tabId, box, silent? }` to the relay. `box` is the base64 of a nonce of 12 bytes, the ciphertext and a tag of 16 bytes. It is the JSON `{ title, body }`, encrypted with AES-256-GCM under the device's key, with the UTF-8 `tabId` as additional authenticated data. `core/src/desktop/push-box.fixture.json` holds one that every side must open.
 - The relay's `200` and `400` settle a notice. After a `410` the core forgets the registration. After anything else it tries again in 30 seconds.
-- The end of a turn that a device has yet to hear of keeps the Mac awake, for 5 minutes at most. `core.status` does not count it, so it never delays a `core.stop` with `whenIdle`.
+- The end of a turn or an agent's message that a device has yet to hear of keeps the Mac awake, for 5 minutes at most. `core.status` does not count it, so it never delays a `core.stop` with `whenIdle`.
 - A core run from the repo sends nothing. `COMET_PUSH_URL` names another relay, and an empty one turns sending off.
 
 ## Core lifecycle
