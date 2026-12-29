@@ -107,6 +107,15 @@ test("saves, clears and removes a device's push registration, and loads a file f
   expect(() => store.setPush(id, push)).toThrow("Device not found.")
 })
 
+test("a token belongs to the device that registered it last", () => {
+  const store = new DeviceStore(join(tempDir, "devices.json")), add = (name: string) => store.addDevice({ name, publicKey: generateDeviceKeypair().publicKey }).id
+  const [old, again, other] = [add("Phone"), add("Phone again"), add("Pad")]
+  const push = { token: "0f".repeat(32), key: Buffer.alloc(32, 7).toString("base64"), finished: false, phone: true }, pad = { ...push, token: "1e".repeat(32), phone: false }
+  store.setPush(old, push); store.setPush(other, pad)
+  store.setPush(again, { ...push, key: Buffer.alloc(32, 9).toString("base64") })
+  expect([store.find(old)?.push, store.find(again)?.push?.token, store.find(other)?.push]).toEqual([undefined, push.token, pad])
+})
+
 test("refuses a bad push registration without naming its values, and keeps the last one", () => {
   const store = new DeviceStore(join(tempDir, "devices.json")), { id } = store.addDevice({ name: "Phone", publicKey: generateDeviceKeypair().publicKey })
   const push = { token: "0f".repeat(32), key: Buffer.alloc(32, 7).toString("base64"), finished: true, phone: true }

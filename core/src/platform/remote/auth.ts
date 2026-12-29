@@ -124,7 +124,15 @@ export class DeviceStore {
   setPush(id: string, push: PushRegistration | undefined): void {
     const parsed = PushSchema.optional().safeParse(push)
     if (!parsed.success) throw new Error("The notification registration is not valid.")
-    if (!this.updateDevice(id, () => ({ push: parsed.data }))) throw new Error("Device not found.")
+    const token = parsed.data?.token
+    if (!this.find(id)) throw new Error("Device not found.")
+    // A token names one install of the app. A phone that paired again has a new row, and its old row must not get the same notice with a key the phone has deleted.
+    const devices = this.config.devices.map((device) => {
+      const { push: old, ...rest } = device
+      if (device.id === id) return parsed.data ? { ...rest, push: parsed.data } : rest
+      return token !== undefined && old?.token === token ? rest : device
+    })
+    this.commit({ ...this.config, devices })
   }
 
   private updateDevice(id: string, patch: (prev: StoredDevice) => Partial<StoredDevice>): StoredDevice | undefined {
