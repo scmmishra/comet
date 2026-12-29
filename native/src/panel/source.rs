@@ -1,5 +1,5 @@
 use super::{FileKind, Panel, Shown, View, centred, comments, find};
-use crate::diff_view::{DiffState, DiffView, FileDiff, LineRange, LineRef, Side};
+use crate::diff_view::{DiffMode, DiffState, DiffView, FileDiff, LineRange, LineRef, PlacedDiff, Side};
 use crate::shell::Comet;
 use rune::{El, Tx};
 use rune_kit::Kit;
@@ -24,22 +24,27 @@ impl Code {
 pub struct Source {
     /// The read of the file these lines come from.
     read: u64,
-    diff: DiffState,
+    diff: PlacedDiff,
 }
 
 impl Panel {
-    pub fn diff(&self, tab: &str, code: &Code) -> Option<&DiffState> {
+    fn placed(&self, tab: &str, code: &Code) -> Option<&PlacedDiff> {
         match code {
             Code::Review => self.reviews.get(tab).map(|r| &r.diff),
             Code::File(path) => self.sources.get(tab)?.get(path).map(|s| &s.diff),
         }
     }
 
+    pub fn diff(&self, tab: &str, code: &Code) -> Option<&DiffState> {
+        self.placed(tab, code).map(|diff| &diff.state)
+    }
+
     pub fn diff_mut(&mut self, tab: &str, code: &Code) -> Option<&mut DiffState> {
-        match code {
-            Code::Review => self.reviews.get_mut(tab).map(|r| &mut r.diff),
-            Code::File(path) => self.sources.get_mut(tab)?.get_mut(path).map(|s| &mut s.diff),
-        }
+        let diff = match code {
+            Code::Review => &mut self.reviews.get_mut(tab)?.diff,
+            Code::File(path) => &mut self.sources.get_mut(tab)?.get_mut(path)?.diff,
+        };
+        Some(&mut diff.state)
     }
 
     /// Everything of a tab that shows lines.
@@ -85,13 +90,13 @@ impl Comet {
         }
         let file = FileDiff::unchanged(path.as_str(), shown.file.text.as_deref().unwrap_or(""));
         if let Some(source) = sources.get_mut(&path) {
-            let selection = source.diff.selection();
+            let selection = source.diff.state.selection();
             source.read = shown.read;
-            source.diff.update_files(vec![file], false);
-            source.diff.set_selection(selection.filter(|at| source.diff.holds(0, at.start) && source.diff.holds(0, at.end)));
+            source.diff.read(vec![file], false);
+            source.diff.state.set_selection(selection.filter(|at| source.diff.state.holds(0, at.start) && source.diff.state.holds(0, at.end)));
         } else {
-            let mut diff = DiffState::new(vec![file]);
-            diff.set_selection(info.files.iter().find(|f| f.path == path).and_then(|f| f.line).map(whole_line));
+            let mut diff = PlacedDiff::new(vec![file], DiffMode::Unified, false);
+            diff.state.set_selection(info.files.iter().find(|f| f.path == path).and_then(|f| f.line).map(whole_line));
             sources.insert(path, Source { read: shown.read, diff });
         }
         self.show_comments(&tab);
@@ -129,10 +134,20 @@ pub(super) fn lines(s: &Comet, tab: &str, code: &Code, k: &Kit) -> DiffView<Come
     }
 }
 
+/// Puts lines that show again back at the place they were left at.
+pub(super) fn go_back(tab: &str, code: Code) -> impl Fn(&mut Comet, &mut Tx) + 'static {
+    let tab = tab.to_owned();
+    move |s, tx| {
+        if let Some(diff) = s.panel.placed(&tab, &code) {
+            diff.go_back(&code.key(&tab), tx);
+        }
+    }
+}
+
 pub(super) fn view(s: &Comet, tab: &str, path: &str, k: &Kit) -> El {
     let code = Code::File(path.to_owned());
     if s.panel.diff(tab, &code).is_none() {
         return centred(k, "Reading the file…");
     }
-    lines(s, tab, &code, k).build(s, crate::theme::review_kit(k.dark)).grow(1.0).min_h(0.0)
+    lines(s, tab, &code, k).build(s, crate::theme::review_kit(k.dark)).on_mount(go_back(tab, code)).grow(1.0).min_h(0.0)
 }

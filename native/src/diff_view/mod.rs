@@ -12,11 +12,13 @@ mod copy;
 mod model;
 mod myers;
 mod pairs;
+mod placed;
 mod state;
 mod view;
 mod words;
 
 pub use model::{FileDiff, FileStatus, Side, parse};
+pub use placed::PlacedDiff;
 pub use state::{Annotation, DiffMode, DiffState, LineRange, LineRef};
 pub use view::DiffView;
 

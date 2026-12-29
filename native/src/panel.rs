@@ -6,7 +6,7 @@ use crate::pane_tabs::{FILES, PaneStrip, PaneTab, REVIEW};
 use crate::shell::Comet;
 use crate::workspace::Workspace;
 use rune::{Cx, El, ScrollSpec, Tx, col, el, icon, memo, row, text};
-use crate::diff_view::{DiffMode, DiffState, FileDiff, FileStatus, parse};
+use crate::diff_view::{DiffMode, DiffState, FileDiff, FileStatus, PlacedDiff, parse};
 use rune_kit::{ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, SegmentedControl, Select};
 use rune_theme_opencode::icons as ic;
 use std::collections::{HashMap, HashSet};
@@ -41,7 +41,7 @@ pub struct Review {
     dir: Option<String>,
     rev: Option<String>,
     files: Vec<FileChange>,
-    diff: DiffState,
+    diff: PlacedDiff,
 }
 
 struct ShownFile {
@@ -202,8 +202,8 @@ impl Comet {
             Some(review) => {
                 self.panel.content += 1;
                 let diffs = diffs(&files);
-                let collapsed = starts_folded(&diffs);
-                review.diff.update_files(diffs, collapsed);
+                let folded = starts_folded(&diffs);
+                review.diff.read(diffs, folded);
                 review.files = files;
                 review.dir = dir;
                 review.rev = rev;
@@ -211,7 +211,9 @@ impl Comet {
             }
             None => {
                 self.panel.content += 1;
-                let diff = self.panel.diff_state(diffs(&files));
+                let diffs = diffs(&files);
+                let folded = starts_folded(&diffs);
+                let diff = PlacedDiff::new(diffs, self.panel.diff_mode(), folded);
                 self.panel.reviews.insert(tab.clone(), Review { scope, dir, rev, files, diff });
                 self.show_comments(&tab);
             }
@@ -340,9 +342,9 @@ impl Comet {
     pub fn reveal_review_file(&mut self, tx: &mut Tx) {
         for (tab, revealing) in self.panel.revealing.extract_if(|_, r| r.read) {
             let Some(review) = self.panel.reviews.get_mut(&tab) else { continue };
-            if let Some(file) = review.diff.file_index(&revealing.path) {
-                review.diff.set_collapsed(file, false);
-                review.diff.scroll_to_file(file, tx);
+            if let Some(file) = review.diff.state.file_index(&revealing.path) {
+                review.diff.state.set_collapsed(file, false);
+                review.diff.state.scroll_to_file(file, tx);
             }
         }
     }
@@ -448,7 +450,7 @@ impl Comet {
         self.panel.split = split;
         let mode = self.panel.diff_mode();
         for review in self.panel.reviews.values_mut() {
-            review.diff.set_mode(mode);
+            review.diff.state.set_mode(mode);
         }
         self.plugins.set_diff_mode(mode);
     }
@@ -610,7 +612,7 @@ fn review_view(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
         .on_pick(|s: &mut Comet, i, _| s.set_split(i == 1))
         .build(k);
     let fold_all = review.filter(|r| !r.files.is_empty()).map(|r| {
-        let all_open = (0..r.diff.files().len()).all(|f| !r.diff.collapsed(f));
+        let all_open = (0..r.diff.state.files().len()).all(|f| !r.diff.state.collapsed(f));
         let id = tab.id.clone();
         IconButton::new(if all_open { &ic::COLLAPSE } else { &ic::EXPAND })
             .variant(IconButtonVariant::GhostMuted)
@@ -618,7 +620,7 @@ fn review_view(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
             .help(if all_open { "Collapse all" } else { "Expand all" })
             .on_press(move |s: &mut Comet, tx: &mut Tx| {
                 if let Some(review) = s.panel.reviews.get_mut(&id) {
-                    review.diff.set_all_collapsed(all_open);
+                    review.diff.state.set_all_collapsed(all_open);
                 }
                 // Files fold and open at once. Rune's growth stack cannot grow virtual rows open, and
                 // holds removed ones for 0.15 s before closing up, so a glide reads as a cut and a lag.
@@ -634,6 +636,7 @@ fn review_view(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
             source::lines(s, &tab.id, &Code::Review, k)
                 .file_header(file_header(tab.id.clone(), k.dark))
                 .build(s, crate::theme::review_kit(k.dark))
+                .on_mount(source::go_back(&tab.id, Code::Review))
                 .grow(1.0)
                 .min_h(0.0)
         }
@@ -648,7 +651,7 @@ fn searched(s: &Comet, content: El, k: &Kit) -> El {
 fn file_header(tab: String, dark: bool) -> impl Fn(&Comet, usize, bool) -> El + 'static {
     move |s: &Comet, f: usize, collapsed: bool| {
         let k = crate::theme::kit(dark);
-        let Some(file) = s.panel.reviews.get(&tab).and_then(|r| r.diff.files().get(f)) else { return el() };
+        let Some(file) = s.panel.reviews.get(&tab).and_then(|r| r.diff.state.files().get(f)) else { return el() };
         let path = file.path().to_owned();
         let name = path.rsplit_once('/').map_or(path.as_str(), |(_, n)| n);
         let full = s.panel.reviews.get(&tab).and_then(|r| r.dir.as_ref()).map_or_else(|| path.clone(), |dir| format!("{}/{path}", dir.trim_end_matches('/')));
@@ -661,7 +664,7 @@ fn file_header(tab: String, dark: bool) -> impl Fn(&Comet, usize, bool) -> El + 
             .build(k);
         let toggle = move |s: &mut Comet| {
             if let Some(review) = s.panel.reviews.get_mut(&toggle_tab) {
-                review.diff.set_collapsed(f, !collapsed);
+                review.diff.state.set_collapsed(f, !collapsed);
             }
         };
         diff_file_header(k, file, collapsed, s.pane_marks(find::At::Header(f)), toggle, Some(open))
@@ -982,11 +985,11 @@ mod tests {
         let mut s = comet();
         s.toggle_panel();
         let folded = |s: &Comet| -> Vec<(String, bool)> {
-            let diff = &s.panel.reviews["t"].diff;
+            let diff = &s.panel.reviews["t"].diff.state;
             diff.files().iter().enumerate().map(|(i, f)| (f.path().to_owned(), diff.collapsed(i))).collect()
         };
         s.receive(changes(&["a", "b"], 1)).unwrap();
-        s.panel.reviews.get_mut("t").unwrap().diff.set_collapsed(1, true);
+        s.panel.reviews.get_mut("t").unwrap().diff.state.set_collapsed(1, true);
         s.receive(changes(&["a", "b"], 1)).unwrap();
         s.receive(changes(&["0", "a", "b"], 2)).unwrap();
         assert_eq!(folded(&s), [("0".into(), false), ("a".into(), false), ("b".into(), true)], "a file whose patch changed keeps its fold by path");
@@ -1005,10 +1008,16 @@ mod tests {
         let (x, y) = rt.find("review-t").unwrap();
         rt.wheel(x, y, -1230.0);
         settle(&mut rt);
+        // The file of the header at the top and the line under it, and how far down the view the line is.
         let top = |rt: &rune::Runtime<Comet>| {
-            let shown = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("df")));
+            let elements = rt.elements();
             let view = rt.presented("review-t").unwrap().0[1];
-            shown.filter(|e| e.rect[1] + e.rect[3] > view + 1.0).min_by(|a, b| a.rect[1].total_cmp(&b.rect[1])).map(|e| (e.key.unwrap(), e.rect[1] - view)).unwrap()
+            let first = |marks: fn(&str) -> bool| {
+                let marked = elements.iter().filter(|e| e.label.as_deref().is_some_and(marks) && e.rect[1] + e.rect[3] > view + 1.0);
+                marked.min_by(|a, b| a.rect[1].total_cmp(&b.rect[1])).expect("Review shows a line of a file")
+            };
+            let (file, line) = (first(|l| l.starts_with("Collapse ") && l != "Collapse all"), first(|l| l.contains(" line ")));
+            ((file.label.clone(), line.label.clone()), line.rect[1] - view)
         };
         let (row, at) = top(&rt);
         get(&mut rt, changes(&["a", "b", "c"], 100));
@@ -1020,7 +1029,7 @@ mod tests {
             for frame in 0..5 {
                 rt.frame(1.0 / 60.0);
                 let (now, y) = top(&rt);
-                assert!(now == row && (y - at).abs() <= 20.0, "frame {frame}: {now} at {y}, not {row} at {at}");
+                assert!(now == row && (y - at).abs() <= 20.0, "frame {frame}: {now:?} at {y}, not {row:?} at {at}");
             }
         }
         rt.update(|s, _| s.edit(|w| w.show_tab("u")));
@@ -1226,7 +1235,7 @@ mod tests {
     }
 
     fn unfolded(rt: &rune::Runtime<Comet>, tab: &str) -> Vec<String> {
-        let diff = &rt.state.panel.reviews[tab].diff;
+        let diff = &rt.state.panel.reviews[tab].diff.state;
         diff.files().iter().enumerate().filter(|&(i, _)| !diff.collapsed(i)).map(|(_, f)| f.path().to_owned()).collect()
     }
 
@@ -1303,10 +1312,10 @@ mod tests {
         rt.update(|s, _| s.open_review("t", "thread"));
         get(&mut rt, changes(&["a"], 1));
         press_labelled(&mut rt, "Split diff");
-        assert_eq!(rt.state.panel.reviews["t"].diff.mode(), DiffMode::Split);
+        assert_eq!(rt.state.panel.reviews["t"].diff.state.mode(), DiffMode::Split);
         rt.update(|s, _| s.open_review("t", "git"));
         get(&mut rt, review("t", "git", &[("a", 1, 0)]));
-        assert_eq!(rt.state.panel.reviews["t"].diff.mode(), DiffMode::Split, "a scope read afresh draws split too");
+        assert_eq!(rt.state.panel.reviews["t"].diff.state.mode(), DiffMode::Split, "a scope read afresh draws split too");
     }
 
     #[test]
@@ -1710,10 +1719,10 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         settle(&mut rt);
-        let selected = rt.state.panel.reviews["t"].diff.selected_text();
+        let selected = rt.state.panel.reviews["t"].diff.state.selected_text();
         assert_eq!(selected.as_deref(), Some("two"));
         get(&mut rt, changes(&["a"], 2));
-        assert_eq!(rt.state.panel.reviews["t"].diff.selected_text(), selected);
+        assert_eq!(rt.state.panel.reviews["t"].diff.state.selected_text(), selected);
     }
 
     #[test]

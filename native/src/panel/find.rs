@@ -351,7 +351,7 @@ mod tests {
         for (at, folded) in [("1 of 4", false), ("2 of 4", false), ("3 of 4", true), ("4 of 4", false)] {
             assert_eq!(found(&rt), at);
             assert!(in_view(&rt, "review-t"), "{at} shows");
-            assert_eq!(rt.state.panel.reviews["t"].diff.collapsed(11), folded || at < "3", "{at}");
+            assert_eq!(rt.state.panel.reviews["t"].diff.state.collapsed(11), folded || at < "3", "{at}");
             command(&mut rt, 'g', false);
         }
         assert_eq!(found(&rt), "1 of 4", "around the end");
@@ -380,7 +380,7 @@ mod tests {
         let mut rt = review(&files);
         command(&mut rt, 'f', false);
         type_words(&mut rt, "x");
-        let open = |rt: &Runtime<Comet>| (0..12).filter(|&f| !rt.state.panel.reviews["t"].diff.collapsed(f)).collect::<Vec<_>>();
+        let open = |rt: &Runtime<Comet>| (0..12).filter(|&f| !rt.state.panel.reviews["t"].diff.state.collapsed(f)).collect::<Vec<_>>();
         assert_eq!(open(&rt), [0]);
         type_words(&mut rt, "b");
         assert_eq!(open(&rt), [11]);
@@ -541,7 +541,7 @@ mod tests {
         command(&mut rt, 'f', false);
         type_words(&mut rt, "needle");
         assert_eq!(found(&rt), "1 of 2");
-        assert!((0..2).all(|f| !rt.state.panel.reviews["t"].diff.collapsed(f)));
+        assert!((0..2).all(|f| !rt.state.panel.reviews["t"].diff.state.collapsed(f)));
     }
 
     #[test]

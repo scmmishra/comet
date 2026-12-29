@@ -173,8 +173,7 @@ impl<S: 'static> DiffView<S> {
         let scroll = col().key("scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false });
         let scroll = if wrap { scroll } else { scroll.scroll_xy() };
         let scroll = scroll.child(list);
-        let (mounted, view_key) = (v.d.get.clone(), key.clone());
-        let mut root = col().key(key).on_mount(move |s: &mut S, tx: &mut Tx| mounted(s).return_to_place(&view_key, tx)).dir(rune::Direction::Ltr).w_full().grow(1.0).min_h(0.0).fill(v.look.bg).child(scroll);
+        let mut root = col().key(key).dir(rune::Direction::Ltr).w_full().grow(1.0).min_h(0.0).fill(v.look.bg).child(scroll);
         if let Some(f) = st.sticky() {
             root = root.child(v.file_header(s, st, f, true).key("sticky").absolute(0.0, 0.0).w_full());
         }
