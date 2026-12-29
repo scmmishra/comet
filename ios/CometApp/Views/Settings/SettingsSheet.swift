@@ -12,19 +12,22 @@ enum SettingsPage: Hashable {
     case plugins
     case plugin(String)
     case appearance
-    case dock
+    case workspaces
     case usage
 }
 
 struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable var store: CometStore
+    // Only the wide layout has a dock. A sheet cannot tell, since its own width is always compact.
+    let hasDock: Bool
     @AppStorage(Appearance.storageKey) private var appearance: Appearance = .auto
     @State private var path: [SettingsPage]
     @State private var showingMac = false
 
-    init(store: CometStore, page: SettingsPage? = nil) {
+    init(store: CometStore, hasDock: Bool, page: SettingsPage? = nil) {
         self.store = store
+        self.hasDock = hasDock
         _path = State(initialValue: page.map { [$0] } ?? [])
     }
 
@@ -82,8 +85,8 @@ struct SettingsSheet: View {
                             IconRowLabel(systemImage: "circle.lefthalf.filled", tint: Color(hex: 0x3A3B41), title: "Appearance", value: appearance.label)
                         }
                         if !store.allWorkspaceTabs.isEmpty {
-                            NavigationLink(value: SettingsPage.dock) {
-                                IconRowLabel(systemImage: "square.stack.3d.up", tint: CometTheme.accentFill, title: "Workspaces in Dock")
+                            NavigationLink(value: SettingsPage.workspaces) {
+                                IconRowLabel(systemImage: "square.stack.3d.up", tint: CometTheme.accentFill, title: hasDock ? "Workspaces in Dock" : "Workspace Icons")
                             }
                         }
                     }
@@ -131,8 +134,8 @@ struct SettingsSheet: View {
                     PluginSettingsView(store: store, name: name)
                 case .appearance:
                     AppearanceView(appearance: $appearance)
-                case .dock:
-                    CustomizeDockView(store: store)
+                case .workspaces:
+                    if hasDock { CustomizeDockView(store: store) } else { WorkspaceIconsView(store: store) }
                 case .usage:
                     UsageView(agents: store.planUsageAgents)
                 }

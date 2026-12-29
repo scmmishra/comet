@@ -31,7 +31,7 @@ struct WorkspaceDockTests {
 
     private func transientIds(_ layout: DockLayout) -> [String] {
         layout.slots.compactMap {
-            if case .workspace(let tabId, _, _, _, _, _, true) = $0 { tabId } else { nil }
+            if case .workspace(let tabId, _, _, _, true) = $0 { tabId } else { nil }
         }
     }
 
@@ -126,5 +126,27 @@ struct WorkspaceDockTests {
         let twin = tab("3", title: "Linear", project: "/code/chatwoot")
         #expect(WorkspaceDockPrefs.shortLabel(for: short, among: [short, twin], projectName: \.project) == short.project)
         #expect(WorkspaceDockPrefs.shortLabel(for: twin, among: [short, twin], projectName: \.project) == twin.project)
+    }
+
+    @Test("The workspace button marks only the pages that do not show")
+    func attentionAwayFromPage() throws {
+        let store = CometStore(credentials: InMemoryCredentialStore())
+        store.enableDemoMode(plugins: true)
+        let pages = store.allWorkspaceTabs.map { HomePage.workspace($0.id) }
+        let second = try #require(store.allWorkspaceTabs.last)
+        #expect(pages.count == 2)
+
+        // A demo thread waits for approval.
+        #expect(store.threadsAttention == .needsYou)
+        #expect(store.attention(awayFrom: .threads) == nil)
+        #expect(store.attention(awayFrom: pages[0]) == .needsYou)
+
+        store.sessions.mutate(second.id) { $0.unread = true }
+        #expect(store.attention(awayFrom: .threads) == .unread)
+        #expect(store.attention(awayFrom: pages[0]) == .needsYou)
+
+        for tab in store.tabs where !store.plugins.isWorkspace(tab.id) { store.closeTab(tab.id) }
+        #expect(store.attention(awayFrom: pages[0]) == .unread)
+        #expect(store.attention(awayFrom: pages[1]) == nil)
     }
 }

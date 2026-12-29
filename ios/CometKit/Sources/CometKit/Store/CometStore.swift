@@ -670,6 +670,12 @@ public final class CometStore {
         WorkspaceDockPrefs.highest(tabs.filter { !plugins.isWorkspace($0.id) }.map { attention(for: $0.id) })
     }
 
+    // What waits on the pages of Home that do not show.
+    public func attention(awayFrom page: HomePage) -> Attention? {
+        let workspaces = allWorkspaceTabs.filter { page != .workspace($0.id) }.map { attention(for: $0.id) }
+        return WorkspaceDockPrefs.highest(workspaces + (page == .threads ? [] : [threadsAttention]))
+    }
+
     public func workspaceKey(for tab: TabInfo) -> String {
         WorkspaceDockPrefs.workspaceKey(tab: tab, sidebar: plugins.layouts[tab.id]?.sidebar)
     }

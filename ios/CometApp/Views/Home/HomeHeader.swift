@@ -1,7 +1,7 @@
 import CometKit
 import SwiftUI
 
-// The header of every page of Home, so its title and buttons keep their size and height from one page to the next.
+// The header of every page of Home, so its title keeps its size and height from one page to the next.
 struct HomeHeader<Trailing: View>: View {
     let title: String
     // The page of threads names the Mac, so it shows the Mac's icon with the connection's dot on it.
@@ -13,6 +13,8 @@ struct HomeHeader<Trailing: View>: View {
     var macPopover: (shown: Binding<Bool>, details: MacSheet)? = nil
     @ViewBuilder let trailing: Trailing
 
+    private var height: CGFloat { inSidebar ? SidebarButton.touchTarget : 38 }
+
     var body: some View {
         // In the sidebar, the title centres on the button's circle and lines up with the Space panel's title across
         // the window. It starts at the project titles' margin.
@@ -21,7 +23,7 @@ struct HomeHeader<Trailing: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             trailing
         }
-        .frame(minHeight: inSidebar ? SidebarButton.touchTarget : HomeBarMetrics.top.height)
+        .frame(minHeight: height)
         .padding(.leading, inSidebar ? 22 : 20)
         .padding(.trailing, inSidebar ? SidebarButton.targetInset : 16)
         .padding(.top, inSidebar ? SidebarButton.targetInset : 6)

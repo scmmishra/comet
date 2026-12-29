@@ -149,7 +149,7 @@ struct RootView: View {
                     .presentationSizing(.form)
                 }
             case .settings(let page):
-                SettingsSheet(store: store, page: page)
+                SettingsSheet(store: store, hasDock: !phoneWidth, page: page)
                     .presentationDetents([.large])
                     .presentationCornerRadius(34)
                     .presentationSizing(.form)
