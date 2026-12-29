@@ -45,7 +45,7 @@ fn fold(state: &mut DiffState, folded: impl Fn(&FileDiff) -> bool) {
 /// The row that draws a line, or the header of a file, by the file's path.
 type Row = (String, Option<LineRef>);
 
-/// A diff and where its view is scrolled to, which outlives a read and a tab switch.
+/// A diff that takes later reads, and where its view is scrolled to, which outlives them.
 pub struct PlacedDiff {
     pub state: DiffState,
     /// The rows the view showed before the last read, from the top. The state forgets them.
@@ -60,28 +60,9 @@ impl PlacedDiff {
         PlacedDiff { state, before: Vec::new(), moved: false }
     }
 
-    fn shown(&self) -> Vec<Row> {
-        let rows = self.state.visible_rows();
-        if rows.is_empty() {
-            return self.before.clone();
-        }
-        if rows.start == 0 {
-            return Vec::new();
-        }
-        let row = |row: DiffRowMeta| {
-            let line = match (row.kind, row.new_line, row.old_line) {
-                (DiffRowKind::FileHeader, ..) => None,
-                (_, Some(n), _) => Some(LineRef::new(Side::New, n)),
-                (_, None, old) => Some(LineRef::new(Side::Old, old?)),
-            };
-            Some((self.state.files()[row.file].path().to_owned(), line))
-        };
-        rows.filter_map(|i| row(self.state.row_meta(i)?)).collect()
-    }
-
     /// Takes a later read of the files. Each stays folded or open, and one that is new is `folded`.
     pub fn read(&mut self, files: Vec<FileDiff>, folded: bool) {
-        self.before = self.shown();
+        self.before = shown(&self.state, &self.before);
         let folds: HashMap<String, bool> = self.state.files().iter().enumerate().map(|(f, file)| (file.path().to_owned(), self.state.collapsed(f))).collect();
         let top = |state: &DiffState| self.before.first().and_then(|(path, _)| state.file_index(path));
         let was = top(&self.state);
@@ -103,20 +84,45 @@ impl PlacedDiff {
         }
     }
 
-    /// Scrolls the view keyed `view` to the first row it showed that is still there, if one is.
     pub fn go_back(&mut self, view: &str, tx: &mut Tx) -> bool {
         self.moved = false;
-        for (path, line) in self.shown() {
-            let Some(file) = self.state.file_index(&path) else { continue };
-            match line.map(|at| row_key(&mut self.state, file, at)) {
-                None => self.state.scroll_to_file(file, tx),
-                Some(Some(key)) => tx.scroll_key_to(format!("{view}/scroll/rows/{key}"), 0.0),
-                Some(None) => continue,
-            }
-            return true;
-        }
-        false
+        go_back(&mut self.state, &self.before, view, tx)
     }
+}
+
+/// The rows a state's view showed last, from the top, or `before` if it showed none since a read. None at the very top.
+fn shown(state: &DiffState, before: &[Row]) -> Vec<Row> {
+    let rows = state.visible_rows();
+    if rows.is_empty() {
+        return before.to_vec();
+    }
+    if rows.start == 0 {
+        return Vec::new();
+    }
+    let row = |row: DiffRowMeta| {
+        let line = match (row.kind, row.new_line, row.old_line) {
+            (DiffRowKind::FileHeader, ..) => None,
+            (_, Some(n), _) => Some(LineRef::new(Side::New, n)),
+            (_, None, old) => Some(LineRef::new(Side::Old, old?)),
+        };
+        Some((state.files()[row.file].path().to_owned(), line))
+    };
+    rows.filter_map(|i| row(state.row_meta(i)?)).collect()
+}
+
+/// Scrolls the view keyed `view` to the first row it showed, or of `before` after a read, that is still there. Says
+/// whether one is.
+pub fn go_back(state: &mut DiffState, before: &[Row], view: &str, tx: &mut Tx) -> bool {
+    for (path, line) in shown(state, before) {
+        let Some(file) = state.file_index(&path) else { continue };
+        match line.map(|at| row_key(state, file, at)) {
+            None => state.scroll_to_file(file, tx),
+            Some(Some(key)) => tx.scroll_key_to(format!("{view}/scroll/rows/{key}"), 0.0),
+            Some(None) => continue,
+        }
+        return true;
+    }
+    false
 }
 
 /// The key of the row that draws a line. rune-kit names it only for the line its cursor is on. The side the cursor
