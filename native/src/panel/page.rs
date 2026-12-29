@@ -60,7 +60,7 @@ impl Comet {
         Some(Page { path: file.path.clone(), folder: folder.to_owned(), stamp: shown.file.stamp.clone() })
     }
 
-    pub fn front_web_view(&self) -> Option<&WebView> {
+    pub(super) fn front_web_view(&self) -> Option<&WebView> {
         match self.pane_front(self.workspace.active_tab()?) {
             PaneTab::File(_) => self.page_in_front().and(self.panel.pages.file.as_ref()).map(|file| &file.web),
             PaneTab::Page(page) => self.panel.pages.browsers.get(&page.id).map(|browser| &browser.web),
@@ -130,7 +130,7 @@ impl Comet {
             WebEvent::Key(event) => {
                 self.page_key(&event, tx);
             }
-            WebEvent::Typed => self.typed_in_page(),
+            WebEvent::Typed => self.typed_in_pane(),
             WebEvent::Address(_) | WebEvent::Title(_) | WebEvent::State(_) | WebEvent::Failed(_) => {}
         }
     }
@@ -249,18 +249,25 @@ mod tests {
 
     #[test]
     fn what_an_agent_opens_waits_behind_a_page_only_while_the_user_types_in_it() {
-        for (typed, ago, waits) in [(false, 0, false), (true, 0, true), (true, 4, false)] {
+        for (typed, ago, leaves, waits) in [(false, 0, false, false), (true, 0, false, true), (true, 4, false, false), (true, 0, true, false)] {
             let mut rt = window();
             run(&mut rt, |s, _| s.open_address("t", "http://localhost:3000/"));
             let id = rt.state.workspace.tabs[0].pages[0].id.clone();
+            // Rune focuses only a slot that holds a view, and WebKit makes none here.
+            rt.state.panel.pages.browsers[&id].web.slot.set_occupied(true);
+            run(&mut rt, |_, tx| tx.focus(PAGE, false));
+            assert_eq!(rt.presented_focus_key(), Some(PAGE));
             if typed {
                 let page = id.clone();
                 rt.update(move |s, tx| s.hear_page(Some(page), WebEvent::Typed, tx));
                 settle(&mut rt);
                 crate::keyboard::tests::typed_ago(&mut rt, ago);
             }
+            if leaves {
+                click(&mut rt, crate::keyboard::COMPOSER);
+            }
             get(&mut rt, message(json!({ "type": "file.show", "tabId": "t", "path": "/code/x/a.rs" })));
-            assert_eq!(rt.state.workspace.tabs[0].panel_active.as_ref() == Some(&id), waits, "typed: {typed}, {ago} s ago");
+            assert_eq!(rt.state.workspace.tabs[0].panel_active.as_ref() == Some(&id), waits, "typed: {typed}, {ago} s ago, leaves: {leaves}");
         }
     }
 
