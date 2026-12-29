@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from "bun:test"
-import { type Env, handle } from "./index"
+import { type Env, handle, network } from "./index"
 
 const URL_ = "https://relay.test/v1/push"
 const TOKEN = "ab".repeat(32)
@@ -159,4 +159,25 @@ test("a relay key that cannot be read answers 400", async () => {
   const response = await handle(request(PUSH), { ...env, APNS_KEY: "not a key" }, { fetch: async () => new Response(), now })
   expect(response.status).toBe(400)
   expect(await response.json()).toEqual({ error: "BadRelayKey" })
+})
+
+test("the addresses of one IPv6 /64 share a limit", () => {
+  expect(network("192.0.2.1")).toBe("192.0.2.1")
+  expect(network("2001:db8:1:2:aaaa:bbbb:cccc:dddd")).toBe("2001:db8:1:2")
+  expect(network("2001:0DB8:1:2::1")).toBe("2001:db8:1:2")
+  expect(network("2001:db8::1")).toBe("2001:db8:0:0")
+  expect(network("2001:db8:1::2:3:4:5")).toBe("2001:db8:1:0")
+  expect(network("::1")).toBe("0:0:0:0")
+})
+
+test("a request that is refused counts against the limit", async () => {
+  let counted = 0
+  const { status } = await relay(request("not json"), { limit: async () => (counted++, { success: true }) })
+  expect([status, counted]).toEqual([400, 1])
+})
+
+test("a body that says it is over 3 KB is refused unread", async () => {
+  const req = request(PUSH, { headers: { "content-length": "4096" } })
+  const { status, calls } = await relay(req)
+  expect([status, calls.length, req.bodyUsed]).toEqual([400, 0, false])
 })

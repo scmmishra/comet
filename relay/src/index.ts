@@ -37,10 +37,12 @@ export default {
 
 export async function handle(request: Request, env: Env, deps: Deps): Promise<Response> {
   if (request.method !== "POST" || new URL(request.url).pathname !== "/v1/push") return failure(404, "NotFound")
+  // The limit comes before the body is read, so a request that is refused counts too.
+  const { success } = await env.LIMIT.limit({ key: network(request.headers.get("cf-connecting-ip") ?? "") })
+  if (!success) return failure(503, "RateLimited")
+  if (Number(request.headers.get("content-length")) > MAX_REQUEST_BYTES) return failure(400, "BadRequest")
   const push = parse(await request.text())
   if (!push) return failure(400, "BadRequest")
-  const { success } = await env.LIMIT.limit({ key: request.headers.get("cf-connecting-ip") ?? "" })
-  if (!success) return failure(503, "RateLimited")
 
   const now = Math.floor(deps.now() / 1000)
   const bearer = await providerToken(env, now).catch(() => undefined)
@@ -70,6 +72,15 @@ export async function handle(request: Request, env: Env, deps: Deps): Promise<Re
 }
 
 const failure = (status: number, error: string) => Response.json({ error }, { status })
+
+/** One customer holds a whole IPv6 /64, so its addresses share one limit. */
+export function network(ip: string): string {
+  if (!ip.includes(":")) return ip
+  const [head = "", tail] = ip.split("::"), groups = (part: string) => (part ? part.split(":") : [])
+  const start = groups(head), end = groups(tail ?? "")
+  const zeros = tail === undefined ? [] : Array<string>(8 - start.length - end.length).fill("0")
+  return [...start, ...zeros, ...end].slice(0, 4).map((group) => group.replace(/^0+(?=.)/, "").toLowerCase()).join(":")
+}
 
 function parse(text: string): Push | undefined {
   if (new TextEncoder().encode(text).length > MAX_REQUEST_BYTES) return
