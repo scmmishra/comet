@@ -611,6 +611,8 @@ export interface ProjectSetup {
   readonly project: string
   readonly id: string
   readonly title: string
+  /** The id of the sidebar its tab shows, so a client can tell which open tab has it. */
+  readonly sidebar?: string
 }
 
 export interface PluginContributions {

@@ -471,6 +471,7 @@ public final class CometStore {
     private var fetchedSpaces = Set<String>()
     private var fetchedLayouts: Set<String> = []
     private var fetchedProjectPlugins: Set<String> = []
+    private var fetchedSetups = false
     private var lastPluginVisible: (tabId: String?, views: [String])?
     private var fileSearches = CometStore.noFileSearches
     private static let noFileSearches = Dictionary(uniqueKeysWithValues: FileSearchPlace.allCases.map { ($0, FileSearch($0)) })
@@ -664,6 +665,18 @@ public final class CometStore {
     // Unfiltered, so filtering Threads never hides a workspace page.
     public var allWorkspaceTabs: [TabInfo] {
         tabs.filter { plugins.isWorkspace($0.id) }
+    }
+
+    // Every workspace the phone can go to: each plugin's in the core's order, open or not, then any other open one.
+    // A setup with no sidebar has no page of its own.
+    public var workspaceChoices: [WorkspaceChoice] {
+        var others = allWorkspaceTabs
+        let offered = plugins.setups.filter { $0.sidebar != nil }.flatMap { setup -> [WorkspaceChoice] in
+            let open = others.filter { plugins.shows(setup, in: $0.id) }
+            others.removeAll { open.contains($0) }
+            return open.isEmpty ? [.closed(setup)] : open.map(WorkspaceChoice.open)
+        }
+        return offered + others.map(WorkspaceChoice.open)
     }
 
     public var threadsAttention: Attention? {
@@ -2055,7 +2068,7 @@ public final class CometStore {
         tabs.append(tab)
         sessions.mutate(tab.id) { $0.history = .loaded }
         if !demoMode {
-            plugins.markOpeningSetup(tab.id)
+            plugins.markOpening(setup: setupId, in: tab.id)
             let snapshot = tabs, active = coreActiveTabId
             sendOutbound(
                 { try OutboundMessage.tabsSave(tabs: snapshot, active: active) },
@@ -2239,6 +2252,7 @@ public final class CometStore {
                 requestLayoutIfNeeded(tab.id)
                 requestProjectPluginsIfNeeded(tab.project)
             }
+            if !fetchedSetups { requestSetups() }
 
         case .agents(let list):
             agents = list
@@ -2504,6 +2518,8 @@ public final class CometStore {
 
         case .plugins(let list, let problem):
             take(\.pluginLibrary, list, problem: problem)
+            // The core sends this list after a plugin is turned on or off, which changes the setups too.
+            requestSetups()
 
         case .mcpServerSaved(let error, let reqId):
             mcpServerSaved(error: error, reqId: reqId)
@@ -2646,6 +2662,7 @@ public final class CometStore {
             fetchedSpaces.removeAll()
             fetchedLayouts.removeAll()
             fetchedProjectPlugins.removeAll()
+            fetchedSetups = false
             lastPluginVisible = nil
             let failedResumes = Set(resumes.keys.filter { sessions[$0]?.historyError != nil })
             // The core sends a thread's state to each connection afresh, and what it no longer holds it does not send.
@@ -2797,6 +2814,13 @@ public final class CometStore {
         sendOutbound { try OutboundMessage.projectGet(project: project, part: "plugins") }
     }
 
+    // The core answers with the setups of every project that has plugins. The project it is asked for only comes first.
+    private func requestSetups() {
+        let front = tabs.first { $0.id == coreActiveTabId } ?? tabs.first
+        guard !demoMode, let project = front?.project ?? recentProjects.first else { return }
+        fetchedSetups = sendOutbound { try OutboundMessage.setupsGet(project: project) }
+    }
+
     // Messages built together go out in one task, so they reach the core in order.
     @discardableResult
     func sendOutbound(_ builders: (() throws -> String)...) -> Bool {
@@ -2884,6 +2908,7 @@ public final class CometStore {
         assets.clear()
         fetchedLayouts = []
         fetchedProjectPlugins = []
+        fetchedSetups = false
         lastPluginVisible = nil
         viewedTabId = nil
         lastOpened = nil

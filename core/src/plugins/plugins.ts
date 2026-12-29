@@ -97,7 +97,7 @@ export class Plugins {
     const projects = [active, ...pluginProjects().filter((p) => p !== active && isProjectFolder(p))]
     return this.follow(projects, (offers) => {
       const seen = new Set<string>()
-      return projects.flatMap((project, i) => offers[i]!.setups.flatMap(({ id, title }) => (seen.has(id) ? [] : (seen.add(id), [{ project, id, title }]))))
+      return projects.flatMap((project, i) => offers[i]!.setups.flatMap(({ id, title, sidebar }) => (seen.has(id) ? [] : (seen.add(id), [{ project, id, title, ...(sidebar ? { sidebar } : {}) }]))))
     }, tell)
   }
   /** Tells what the plugins that have started offer, then again each time a late one changes it. */

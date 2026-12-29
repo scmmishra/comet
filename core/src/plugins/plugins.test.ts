@@ -279,7 +279,7 @@ export default definePlugin((comet) => { comet.setup("gone", { title: "Gone" }) 
   const { plugins } = harness()
   expect(await last((tell) => plugins.setups(there, tell))).toEqual([
     { project: there, id: "comet.focus", title: "Focus" },
-    { project: here, id: "inbox.triage", title: "Triage" },
+    { project: here, id: "inbox.triage", title: "Triage", sidebar: "inbox.list" },
   ])
   plugins.stop()
 }, 20_000)

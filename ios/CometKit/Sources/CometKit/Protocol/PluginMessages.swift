@@ -75,11 +75,14 @@ public struct ProjectSetup: Decodable, Sendable, Equatable, Identifiable {
     public let project: String
     public let id: String
     public let title: String
+    // Nil for a setup with no sidebar, and from an older core.
+    public let sidebar: String?
 
-    public init(project: String, id: String, title: String) {
+    public init(project: String, id: String, title: String, sidebar: String? = nil) {
         self.project = project
         self.id = id
         self.title = title
+        self.sidebar = sidebar
     }
 }
 

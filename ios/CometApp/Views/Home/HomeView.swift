@@ -462,7 +462,7 @@ struct HomeView: View {
     // The wide layout switches pages in its sidebar, and shows a workspace's thread in the column beside it.
     @ViewBuilder
     private var pageButtons: some View {
-        if sidebar == nil, !store.allWorkspaceTabs.isEmpty {
+        if sidebar == nil, !store.workspaceChoices.isEmpty {
             WorkspaceMenu(store: store, active: activePage, onSelect: selectPage, onOpenSetup: openSetup)
         }
         if let activeWorkspace {

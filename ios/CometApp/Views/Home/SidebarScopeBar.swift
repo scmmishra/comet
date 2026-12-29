@@ -107,3 +107,23 @@ private struct DockMoreMenuContent: View {
         Button("Customize Dock…", systemImage: "pin", action: onCustomize)
     }
 }
+
+private struct OpenSetupMenu: View {
+    let store: CometStore
+    let onOpenSetup: (String, PluginEntry) -> Void
+
+    var body: some View {
+        let contributions = store.plugins.contributions
+            .filter { !$0.value.setups.isEmpty }
+            .sorted { $0.key < $1.key }
+        if !contributions.isEmpty {
+            Menu("Open Setup", systemImage: "plus") {
+                ForEach(contributions, id: \.key) { project, contribution in
+                    ForEach(contribution.setups, id: \.id) { setup in
+                        Button(setup.title) { onOpenSetup(project, setup) }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -314,9 +314,9 @@ struct PluginMessageTests {
         #expect(plugins == PluginContributions(panels: [PluginEntry(id: "a", title: "A")], commands: [PluginCommand(id: "c", title: "C", input: "Name")]))
 
         guard case .setups(let setups) = try decode(IncomingMessage.self, """
-        {"type":"setups","setups":[{"project":"/p","id":"s","title":"S"}]}
+        {"type":"setups","setups":[{"project":"/p","id":"s","title":"S"},{"project":"/p","id":"t","title":"T","sidebar":"t.list"}]}
         """) else { Issue.record("not setups"); return }
-        #expect(setups == [ProjectSetup(project: "/p", id: "s", title: "S")])
+        #expect(setups == [ProjectSetup(project: "/p", id: "s", title: "S"), ProjectSetup(project: "/p", id: "t", title: "T", sidebar: "t.list")])
     }
 
     @Test func `the plugin messages encode`() throws {
@@ -424,6 +424,52 @@ struct CometStorePluginTests {
         store.plugins.setLayout(tabId: withSidebar, layout: TabLayout(sidebar: view))
         #expect(store.workspaceTabs.map(\.id) == ["w1", "w2", withSidebar])
         #expect(store.tabs(inProject: api).map(\.id) == ["t2", panelOnly])
+    }
+
+    @Test func `every plugin's workspace is a choice, open or not`() throws {
+        let store = store()
+        let support = ProjectSetup(project: ops, id: "s.support", title: "Support", sidebar: "s.inbox")
+        let reviews = ProjectSetup(project: api, id: "r.reviews", title: "Reviews", sidebar: "r.list")
+        let chat = ProjectSetup(project: api, id: "s.chat", title: "Chat")
+        let w1 = try #require(store.tabs.first { $0.id == "w1" }), w2 = try #require(store.tabs.first { $0.id == "w2" })
+        #expect(store.workspaceChoices == [.open(w1), .open(w2)])
+
+        store.handleIncoming(.setups([reviews, chat, support]))
+        #expect(store.workspaceChoices == [.closed(reviews), .open(w1), .open(w2)])
+
+        let id = try #require(store.openSetup(project: api, setupId: reviews.id, title: reviews.title))
+        let opened = try #require(store.tabs.last)
+        #expect(store.workspaceChoices == [.open(opened), .open(w1), .open(w2)])
+        store.handleIncoming(.layout(tabId: id, layout: TabLayout(lateSidebar: "r.list")))
+        #expect(store.workspaceChoices == [.open(opened), .open(w1), .open(w2)])
+        store.handleIncoming(.layout(tabId: id, layout: TabLayout(sidebar: DrawnView(id: "r.list", title: "Reviews", plugin: "r", root: 1))))
+        #expect(store.workspaceChoices == [.open(opened), .open(w1), .open(w2)])
+
+        store.closeTab(id)
+        #expect(store.workspaceChoices == [.closed(reviews), .open(w1), .open(w2)])
+        store.handleIncoming(.setups([support]))
+        store.closeTab("w1")
+        #expect(store.workspaceChoices == [.open(w2)])
+        store.handleIncoming(.setups([]))
+        #expect(store.workspaceChoices == [.open(w2)])
+    }
+
+    @Test func `the setups are asked for once per connection, and again when the plugins change`() throws {
+        let store = store()
+        let ask: NSDictionary = ["type": "setups.get", "project": desk]
+        let asks = { try sent(store).filter { $0["type"] as? String == "setups.get" } }
+        store.handleIncoming(.tabs(tabs: store.tabs, active: "t1"))
+        #expect(try asks().isEmpty)
+        store.handleIncoming(.plugins([], problem: nil))
+        #expect(try asks() == [ask])
+
+        connect(store)
+        store.handleIncoming(.tabs(tabs: [], active: nil))
+        #expect(try asks() == [ask])
+        store.handleIncoming(.recent(projects: [api]))
+        store.handleIncoming(.tabs(tabs: [], active: nil))
+        store.handleIncoming(.tabs(tabs: [], active: nil))
+        #expect(try asks() == [ask, ["type": "setups.get", "project": api]])
     }
 
     @Test func `the visible views are sent when they change, and again after a reconnect`() throws {

@@ -1,10 +1,10 @@
 import CometKit
 import SwiftUI
 
-// The phone's switch between Threads and the open workspaces. It shows the workspace on screen, and a dot for what
-// waits on the other pages.
+// The phone's switch between Threads and the workspaces. It names every plugin, and one that is not open yet opens when
+// it is chosen. The button shows the workspace on screen, and a dot for what waits on the other pages.
 struct WorkspaceMenu: View {
-    @Bindable var store: CometStore
+    let store: CometStore
     let active: HomePage
     let onSelect: (HomePage) -> Void
     let onOpenSetup: (String, PluginEntry) -> Void
@@ -14,15 +14,17 @@ struct WorkspaceMenu: View {
         let current = workspaces.first { active == .workspace($0.id) }
         let attention = store.attention(awayFrom: active)
         Menu {
-            Picker("Page", selection: Binding(get: { active }, set: { onSelect($0) })) {
-                AttentionLabel(title: "Threads", attention: store.threadsAttention)
-                    .tag(HomePage.threads)
-                ForEach(workspaces) { tab in
-                    AttentionLabel(title: title(of: tab, among: workspaces), attention: store.attention(for: tab.id))
-                        .tag(HomePage.workspace(tab.id))
+            page(.threads, title: "Threads", attention: store.threadsAttention)
+            Divider()
+            ForEach(store.workspaceChoices) { choice in
+                switch choice {
+                case .open(let tab):
+                    page(.workspace(tab.id), title: title(of: tab, among: workspaces), subtitle: "Open", attention: store.attention(for: tab.id))
+                case .closed(let setup):
+                    Button(setup.title) { onOpenSetup(setup.project, PluginEntry(id: setup.id, title: setup.title)) }
+                        .disabled(!store.connectionState.isConnected)
                 }
             }
-            OpenSetupMenu(store: store, onOpenSetup: onOpenSetup)
         } label: {
             glyph(current)
                 .foregroundStyle(CometTheme.fg)
@@ -33,9 +35,17 @@ struct WorkspaceMenu: View {
                     if let attention { AttentionDot(attention: attention) }
                 }
         }
+        .menuOrder(.fixed)
         .hoverEffect(.highlight)
         .accessibilityLabel("Workspaces")
         .accessibilityValue([current?.title ?? "Threads", attention?.elsewhere].compactMap(\.self).joined(separator: ", "))
+    }
+
+    // A toggle, since a picker's rows show no subtitle.
+    private func page(_ page: HomePage, title: String, subtitle: String? = nil, attention: Attention?) -> some View {
+        Toggle(isOn: Binding(get: { active == page }, set: { _ in onSelect(page) })) {
+            AttentionLabel(title: title, subtitle: subtitle, attention: attention)
+        }
     }
 
     @ViewBuilder
@@ -61,33 +71,17 @@ struct WorkspaceMenu: View {
 // A page in a menu, which draws no dot, so a symbol marks the page that waits.
 struct AttentionLabel: View {
     let title: String
+    var subtitle: String?
     let attention: Attention?
 
     var body: some View {
+        // Not a Label, since a menu shows the second text under the first only when they stand side by side.
+        Text(title)
+        if let subtitle { Text(subtitle) }
         switch attention {
-        case .needsYou: Label(title, systemImage: "exclamationmark.circle.fill")
-        case .unread: Label(title, systemImage: "circlebadge.fill")
-        case nil: Text(title)
-        }
-    }
-}
-
-struct OpenSetupMenu: View {
-    let store: CometStore
-    let onOpenSetup: (String, PluginEntry) -> Void
-
-    var body: some View {
-        let contributions = store.plugins.contributions
-            .filter { !$0.value.setups.isEmpty }
-            .sorted { $0.key < $1.key }
-        if !contributions.isEmpty {
-            Menu("Open Setup", systemImage: "plus") {
-                ForEach(contributions, id: \.key) { project, contribution in
-                    ForEach(contribution.setups, id: \.id) { setup in
-                        Button(setup.title) { onOpenSetup(project, setup) }
-                    }
-                }
-            }
+        case .needsYou: Image(systemName: "exclamationmark.circle.fill")
+        case .unread: Image(systemName: "circlebadge.fill")
+        case nil: EmptyView()
         }
     }
 }

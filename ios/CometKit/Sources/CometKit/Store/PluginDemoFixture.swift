@@ -24,6 +24,11 @@ enum PluginDemoFixture {
                 PluginCommand(id: "reviews.open-pr", title: "Open PR", input: "PR number or URL"),
             ]
         ))
+        store.plugins.setSetups([
+            ProjectSetup(project: project, id: "chatwoot.chatwoot", title: "Chatwoot Support", sidebar: "chatwoot.inbox"),
+            ProjectSetup(project: project, id: "releases.releases", title: "Releases", sidebar: "releases.list"),
+            ProjectSetup(project: project, id: "reviews.reviews", title: "PR Reviews", sidebar: "reviews.inbox"),
+        ])
         populateSupport(store.plugins, now: now)
         populateReviews(store.plugins)
     }

@@ -6,6 +6,19 @@ public enum HomePage: Hashable, Sendable {
     case workspace(String)
 }
 
+// A closed one opens when it is chosen.
+public enum WorkspaceChoice: Equatable, Identifiable, Sendable {
+    case open(TabInfo)
+    case closed(ProjectSetup)
+
+    public var id: String {
+        switch self {
+        case .open(let tab): "tab:\(tab.id)"
+        case .closed(let setup): "setup:\(setup.id)"
+        }
+    }
+}
+
 public enum DockSlot: Equatable, Identifiable, Sendable {
     case threads(attention: Attention?)
     case workspace(
