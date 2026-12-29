@@ -286,6 +286,51 @@ describe("a short sign-off after an answer", () => {
     expect(last(said("end", "Pushed. ".repeat(40)))).toEqual(["user", "fold", "text"])
     expect(last(said("end", "Pushed."), visual)).toEqual(["user", "fold", "text", "visual"])
   })
+
+  test("tells the two apart by their lengths, without the space around them", () => {
+    const answerShows = (answerLength: number, signOffLength: number) =>
+      laidOut([user("u1"), said("answer", `\n ${"a".repeat(answerLength)} \n`), tool("b"), said("end", `  ${"s".repeat(signOffLength)}\n\n`), done], false).length === 4
+    expect([answerShows(180, 120), answerShows(179, 10), answerShows(180, 121)]).toEqual([true, false, false])
+    expect([answerShows(390, 260), answerShows(389, 260), answerShows(5000, 261)]).toEqual([true, false, false])
+  })
+
+  test("follows a text that grows after the turn ended", () => {
+    const rows = new ThreadRows(), send = (item: ThreadItem) => rows.after({ type: "session.event", tabId: "t", event: { kind: "item", item } })
+    rows.after({ type: "session.history", tabId: "t", items: [user("u1"), said("answer", "Closed"), tool("b"), said("end", "Pushed."), done] })
+    expect(send(said("answer", answer))).toMatchObject({ rows: [{ type: "fold", rows: [{ id: "b" }] }, { id: "answer" }, { id: "end" }] })
+    expect(send(said("end", "Pushed. ".repeat(40)))).toMatchObject({ rows: [{ type: "fold", rows: [{ id: "answer" }, { id: "b" }] }, { id: "end" }] })
+  })
+})
+
+test("holds no message and no output of a thread", () => {
+  const long = "x".repeat(10_000)
+  const items: ThreadItem[] = [
+    { type: "user", id: "u", text: long, images: [{ mediaType: "image/png", data: long }] },
+    { ...thoughtStep("th", long), label: long },
+    { type: "tool", id: "read", name: "Read", summary: long, file: "a.ts", kind: "read", label: long, result: { output: long, isError: false } },
+    { type: "tool", id: "edit", name: "Edit", summary: "b.ts", edits: [{ before: long, after: long }], kind: "edit", label: long },
+    { type: "tool", id: "run", name: "Bash", summary: long, kind: "command", label: long, result: { output: long, isError: false } },
+    { type: "permission", id: "p", requestId: "p", tool: "Bash", kind: "command", detail: long, allowSession: true },
+    { type: "question", id: "q", requestId: "q", questions: [{ header: long, question: long, options: [], multiSelect: false }] },
+    { type: "compaction", id: "c", status: "failed", error: long },
+    { type: "error", id: "e", message: long },
+    { type: "notice", id: "n", text: long, warning: true },
+    { type: "visual", id: "v", parts: [{ type: "markdown", text: long }] },
+    { type: "text", id: "x", text: long, done: true },
+    { type: "result", id: "r", durationMs: 1, isError: false, output: long },
+    { type: "changes", id: "f", files: [{ path: long, status: "modified", additions: 1, deletions: 0 }] },
+  ]
+  const longest = (value: unknown): number =>
+    typeof value === "string" ? value.length
+      : value instanceof Map || value instanceof Set ? Math.max(0, ...[...value].map(longest))
+        : value && typeof value === "object" ? Math.max(0, ...Object.values(value).map(longest)) : 0
+  expect(items.filter((item) => longest(item) < long.length)).toEqual([])
+
+  const rows = new ThreadRows()
+  rows.seedRows("loaded", items)
+  rows.after({ type: "session.event", tabId: "live", event: { kind: "status", busy: true } })
+  for (const item of items) rows.after({ type: "session.event", tabId: "live", event: { kind: "item", item } })
+  expect(longest(rows)).toBeLessThan(100)
 })
 
 test("live incremental updates never mutate previously emitted StepGroup objects and skip non-structural updates", () => {

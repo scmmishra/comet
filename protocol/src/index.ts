@@ -222,8 +222,6 @@ export type Step = Extract<ThreadItem, { type: "thinking" | "tool" }>
 
 export type StepKind = "thought" | "command" | "edit" | "read" | "search" | "web" | "other"
 
-export const isStep = (item: ThreadItem): item is Step => item.type === "thinking" || item.type === "tool"
-
 export interface ItemRow {
   readonly type: "item"
   readonly id: string
