@@ -5,7 +5,8 @@ import { abortError, InFlight } from "../../platform/abort"
 import { git, GitError } from "../git/git"
 
 const SUBMODULE = "160000 "
-const lists = new QuickLRU<string, { readonly at: number; readonly files: string[] }>({ maxSize: 16 }), inflightLists = new InFlight<string[]>()
+const lists = new QuickLRU<string, { readonly at: number; readonly read: number; readonly files: string[] }>({ maxSize: 16 }), inflightLists = new InFlight<string[]>()
+let reads = 0
 
 /** The files in the folder that Git does not ignore. A folder outside Git has none. A `fresh` list is never an earlier one. */
 export function projectFiles(dir: string, { fresh = false, signal }: { readonly fresh?: boolean; readonly signal?: AbortSignal } = {}): Promise<string[]> {
@@ -13,9 +14,9 @@ export function projectFiles(dir: string, { fresh = false, signal }: { readonly 
   const cached = lists.get(dir)
   if (!fresh && cached && Date.now() - cached.at < 5_000) return Promise.resolve(cached.files)
   return inflightLists.run(dir, async (ws) => {
-    const at = Date.now(), files = await readFiles(dir, ws)
+    const at = Date.now(), read = ++reads, files = await readFiles(dir, ws)
     // A fresh read can overtake one that began before it.
-    if ((lists.get(dir)?.at ?? 0) <= at) lists.set(dir, { at, files })
+    if ((lists.get(dir)?.read ?? 0) < read) lists.set(dir, { at, read, files })
     return files
   }, { signal, fresh, label: "projectFiles" })
 }
