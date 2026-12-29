@@ -7,15 +7,15 @@ struct CustomizeDockView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let workspaces = store.allWorkspaceTabs
+        let workspaces = store.workspaceChoices
         let pinned = store.dock.pinnedKeys.compactMap { key in
             workspaces.first { store.workspaceKey(for: $0) == key }
         }
-        let unpinned = workspaces.filter { tab in !pinned.contains { $0.id == tab.id } }
+        let unpinned = workspaces.filter { !pinned.contains($0) }
 
         List {
             Section {
-                ForEach(pinned, id: \.id) { row($0) }
+                ForEach(pinned) { row($0) }
                     .onMove { store.dock.movePinned(fromOffsets: $0, toOffset: $1) }
             } header: {
                 Text("Pinned in Bar (up to \(WorkspaceDockPrefs.maxPinned))")
@@ -26,7 +26,7 @@ struct CustomizeDockView: View {
 
             if !unpinned.isEmpty {
                 Section {
-                    ForEach(unpinned, id: \.id) { row($0) }
+                    ForEach(unpinned) { row($0) }
                 } header: {
                     Text("In More Menu")
                 } footer: {
@@ -51,16 +51,16 @@ struct CustomizeDockView: View {
 
     private var footer: some View {
         Text(
-            "With 1–2 open workspaces, every workspace appears in the bar. At 3+, pinned workspaces stay one tap away while others live under More and stay swipeable on Home. Tap any icon to customize it."
+            "With 1 or 2 workspaces, all of them show in the bar. With 3 or more, the pinned ones show and the rest are under More. Tap an icon to change it."
         )
     }
 
-    private func row(_ tab: TabInfo) -> some View {
-        let key = store.workspaceKey(for: tab)
+    private func row(_ workspace: WorkspaceChoice) -> some View {
+        let key = store.workspaceKey(for: workspace)
         return HStack(spacing: 12) {
-            WorkspaceRow(store: store, tab: tab)
+            WorkspaceRow(store: store, workspace: workspace)
             Toggle(
-                "Pin \(tab.title)",
+                "Pin \(workspace.title)",
                 isOn: Binding(get: { store.dock.isPinned(key) }, set: { store.dock.setPinned(key, $0) })
             )
             .labelsHidden()

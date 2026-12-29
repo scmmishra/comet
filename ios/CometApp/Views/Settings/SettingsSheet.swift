@@ -84,7 +84,7 @@ struct SettingsSheet: View {
                         NavigationLink(value: SettingsPage.appearance) {
                             IconRowLabel(systemImage: "circle.lefthalf.filled", tint: Color(hex: 0x3A3B41), title: "Appearance", value: appearance.label)
                         }
-                        if !store.allWorkspaceTabs.isEmpty {
+                        if !store.workspaceChoices.isEmpty {
                             NavigationLink(value: SettingsPage.workspaces) {
                                 IconRowLabel(systemImage: "square.stack.3d.up", tint: CometTheme.accentFill, title: hasDock ? "Workspaces in Dock" : "Workspace Icons")
                             }

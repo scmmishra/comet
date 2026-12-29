@@ -17,18 +17,35 @@ public enum WorkspaceChoice: Equatable, Identifiable, Sendable {
         case .closed(let setup): "setup:\(setup.id)"
         }
     }
+
+    public var title: String {
+        switch self {
+        case .open(let tab): tab.title
+        case .closed(let setup): setup.title
+        }
+    }
+
+    public var project: String {
+        switch self {
+        case .open(let tab): tab.project
+        case .closed(let setup): setup.project
+        }
+    }
+
+    public var tabId: String? {
+        if case .open(let tab) = self { tab.id } else { nil }
+    }
 }
 
 public enum DockSlot: Equatable, Identifiable, Sendable {
     case threads(attention: Attention?)
-    case workspace(
-        tabId: String, key: String, label: String, attention: Attention?, transient: Bool)
+    case workspace(WorkspaceChoice, label: String, attention: Attention?, transient: Bool)
     case more(attention: Attention?, overflowCount: Int)
 
     public var id: String {
         switch self {
         case .threads: "threads"
-        case .workspace(let tabId, _, _, _, _): "ws:\(tabId)"
+        case .workspace(let choice, _, _, _): choice.id
         case .more: "more"
         }
     }
@@ -36,7 +53,7 @@ public enum DockSlot: Equatable, Identifiable, Sendable {
 
 public struct DockLayout: Equatable, Sendable {
     public let slots: [DockSlot]
-    public let overflowTabIds: [String]
+    public let overflow: [WorkspaceChoice]
 
     public var showsBar: Bool { !slots.isEmpty }
     public var hasMore: Bool {
@@ -105,9 +122,9 @@ public final class WorkspaceDockPrefs {
 }
 
 extension WorkspaceDockPrefs {
-    // Not the tab's id, so pins and icons survive closing and reopening the workspace.
-    public nonisolated static func workspaceKey(tab: TabInfo, sidebar: DrawnView?) -> String {
-        sidebar?.id ?? "\(tab.project)::\(tab.title)"
+    // Not the tab's id, so pins and icons hold while the workspace is closed.
+    public nonisolated static func workspaceKey(for choice: WorkspaceChoice, sidebar: String?) -> String {
+        sidebar ?? "\(choice.project)::\(choice.title)"
     }
 
     public nonisolated static func monogram(for title: String) -> String {
@@ -116,11 +133,13 @@ extension WorkspaceDockPrefs {
         return letters.uppercased()
     }
 
-    public nonisolated static func shortLabel(for tab: TabInfo, among all: [TabInfo], projectName: (TabInfo) -> String) -> String {
-        if all.contains(where: { $0.id != tab.id && $0.title == tab.title }) { return projectName(tab) }
-        guard tab.title.count > maxLabelLength,
-            let last = tab.title.split(separator: " ").last, last.count <= maxLabelLength
-        else { return tab.title }
+    public nonisolated static func shortLabel(
+        for choice: WorkspaceChoice, among all: [WorkspaceChoice], projectName: (String) -> String
+    ) -> String {
+        let title = choice.title
+        if all.contains(where: { $0.id != choice.id && $0.title == title }) { return projectName(choice.project) }
+        guard title.count > maxLabelLength, let last = title.split(separator: " ").last, last.count <= maxLabelLength
+        else { return title }
         return String(last)
     }
 
@@ -130,41 +149,40 @@ extension WorkspaceDockPrefs {
     }
 
     public func layout(
-        workspaces: [TabInfo], active: HomePage, sidebar: (String) -> DrawnView?, projectName: (TabInfo) -> String,
+        workspaces: [WorkspaceChoice], active: HomePage, key: (WorkspaceChoice) -> String, projectName: (String) -> String,
         attention: (String) -> Attention?, threadsAttention: Attention?
     ) -> DockLayout {
-        guard !workspaces.isEmpty else { return DockLayout(slots: [], overflowTabIds: []) }
+        guard !workspaces.isEmpty else { return DockLayout(slots: [], overflow: []) }
 
-        func slot(_ tab: TabInfo, transient: Bool = false) -> DockSlot {
+        func slot(_ choice: WorkspaceChoice, transient: Bool = false) -> DockSlot {
             .workspace(
-                tabId: tab.id, key: Self.workspaceKey(tab: tab, sidebar: sidebar(tab.id)),
-                label: Self.shortLabel(for: tab, among: workspaces, projectName: projectName), attention: attention(tab.id),
-                transient: transient)
+                choice, label: Self.shortLabel(for: choice, among: workspaces, projectName: projectName),
+                attention: choice.tabId.flatMap(attention), transient: transient)
         }
 
         let threads = DockSlot.threads(attention: threadsAttention)
         guard workspaces.count > Self.maxPinned else {
-            return DockLayout(slots: [threads] + workspaces.map { slot($0) }, overflowTabIds: [])
+            return DockLayout(slots: [threads] + workspaces.map { slot($0) }, overflow: [])
         }
 
-        var shown = pinnedKeys.compactMap { key in
-            workspaces.first { Self.workspaceKey(tab: $0, sidebar: sidebar($0.id)) == key }
-        }
-        let unpinned = workspaces.filter { tab in !shown.contains { $0.id == tab.id } }
-        shown += unpinned.prefix(Self.maxPinned - shown.count)
+        var shown = pinnedKeys.compactMap { pin in workspaces.first { key($0) == pin } }
+        let unpinned = workspaces.filter { !shown.contains($0) }
+        let openFirst = unpinned.filter { $0.tabId != nil } + unpinned.filter { $0.tabId == nil }
+        shown += openFirst.prefix(Self.maxPinned - shown.count)
 
         var transientId: String?
-        if case .workspace(let activeId) = active, !shown.contains(where: { $0.id == activeId }),
-            let tab = workspaces.first(where: { $0.id == activeId })
+        if case .workspace(let activeId) = active, !shown.contains(where: { $0.tabId == activeId }),
+            let choice = workspaces.first(where: { $0.tabId == activeId })
         {
-            shown[shown.count - 1] = tab
-            transientId = activeId
+            shown[shown.count - 1] = choice
+            transientId = choice.id
         }
 
-        let overflow = workspaces.map(\.id).filter { id in !shown.contains { $0.id == id } }
-        let more = DockSlot.more(attention: Self.highest(overflow.map(attention)), overflowCount: overflow.count)
+        let overflow = workspaces.filter { !shown.contains($0) }
+        let waiting = Self.highest(overflow.compactMap(\.tabId).map(attention))
         return DockLayout(
-            slots: [threads] + shown.map { slot($0, transient: $0.id == transientId) } + [more],
-            overflowTabIds: overflow)
+            slots: [threads] + shown.map { slot($0, transient: $0.id == transientId) }
+                + [.more(attention: waiting, overflowCount: overflow.count)],
+            overflow: overflow)
     }
 }

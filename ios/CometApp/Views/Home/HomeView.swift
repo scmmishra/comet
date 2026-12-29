@@ -517,10 +517,10 @@ struct HomeView: View {
 
     private var dockLayout: DockLayout {
         store.dock.layout(
-            workspaces: store.allWorkspaceTabs,
+            workspaces: store.workspaceChoices,
             active: activePage,
-            sidebar: { store.plugins.layouts[$0]?.sidebar },
-            projectName: { store.project($0.project).name },
+            key: store.workspaceKey,
+            projectName: { store.project($0).name },
             attention: { store.attention(for: $0) },
             threadsAttention: store.threadsAttention
         )
@@ -540,6 +540,10 @@ struct HomeView: View {
             homePage?.wrappedValue = page
             scrollPage = page
         }
+    }
+
+    private func openSetup(_ setup: ProjectSetup) {
+        openSetup(project: setup.project, setup: PluginEntry(id: setup.id, title: setup.title))
     }
 
     private func openSetup(project: String, setup: PluginEntry) {

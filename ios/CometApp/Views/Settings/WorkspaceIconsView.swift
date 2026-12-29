@@ -8,7 +8,7 @@ struct WorkspaceIconsView: View {
     var body: some View {
         List {
             Section {
-                ForEach(store.allWorkspaceTabs) { WorkspaceRow(store: store, tab: $0) }
+                ForEach(store.workspaceChoices) { WorkspaceRow(store: store, workspace: $0) }
             } footer: {
                 Text("The button that switches workspaces shows the icon of the one on screen. Tap an icon to change it.")
             }
@@ -18,20 +18,20 @@ struct WorkspaceIconsView: View {
     }
 }
 
-// An open workspace, with its icon as a button that changes it.
+// A workspace, open or not, with its icon as a button that changes it.
 struct WorkspaceRow: View {
     let store: CometStore
-    let tab: TabInfo
+    let workspace: WorkspaceChoice
     @State private var pickingIcon = false
 
     var body: some View {
-        let key = store.workspaceKey(for: tab)
+        let key = store.workspaceKey(for: workspace)
         HStack(spacing: 12) {
             Button {
                 pickingIcon = true
             } label: {
                 WorkspaceGlyph(
-                    icon: store.dock.icon(for: key), monogram: WorkspaceDockPrefs.monogram(for: tab.title), size: 17
+                    icon: store.dock.icon(for: key), monogram: WorkspaceDockPrefs.monogram(for: workspace.title), size: 17
                 )
                 .foregroundStyle(CometTheme.fg)
                 .frame(width: 34, height: 34)
@@ -39,13 +39,13 @@ struct WorkspaceRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Change icon for \(tab.title)")
+            .accessibilityLabel("Change icon for \(workspace.title)")
             VStack(alignment: .leading, spacing: 2) {
-                Text(tab.title)
+                Text(workspace.title)
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(CometTheme.fg)
                 HStack(spacing: 5) {
-                    let project = store.project(tab.project)
+                    let project = store.project(workspace.project)
                     ProjectMark(store: store, project: project, size: 13)
                     Text(project.name)
                 }
@@ -56,7 +56,7 @@ struct WorkspaceRow: View {
             Spacer()
         }
         .sheet(isPresented: $pickingIcon) {
-            WorkspaceIconPickerSheet(title: tab.title, key: key, dock: store.dock)
+            WorkspaceIconPickerSheet(title: workspace.title, key: key, dock: store.dock)
                 .presentationDetents([.medium])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(34)

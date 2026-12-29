@@ -11,7 +11,7 @@ struct WorkspaceDockTests {
     }
 
     private func key(_ id: String) -> String {
-        WorkspaceDockPrefs.workspaceKey(tab: tab(id), sidebar: nil)
+        WorkspaceDockPrefs.workspaceKey(for: .open(tab(id)), sidebar: nil)
     }
 
     private func withDefaults(_ body: (UserDefaults) throws -> Void) throws {
@@ -25,13 +25,14 @@ struct WorkspaceDockTests {
         _ ids: [String], prefs: WorkspaceDockPrefs, active: HomePage = .threads, attention: [String: Attention] = [:]
     ) -> DockLayout {
         prefs.layout(
-            workspaces: ids.map { tab($0) }, active: active, sidebar: { _ in nil }, projectName: { $0.project },
+            workspaces: ids.map { .open(tab($0)) }, active: active,
+            key: { WorkspaceDockPrefs.workspaceKey(for: $0, sidebar: nil) }, projectName: { $0 },
             attention: { attention[$0] }, threadsAttention: nil)
     }
 
     private func transientIds(_ layout: DockLayout) -> [String] {
         layout.slots.compactMap {
-            if case .workspace(let tabId, _, _, _, true) = $0 { tabId } else { nil }
+            if case .workspace(let choice, _, _, true) = $0 { choice.tabId } else { nil }
         }
     }
 
@@ -48,9 +49,9 @@ struct WorkspaceDockTests {
         try withDefaults { defaults in
             let dock = layout(ids, prefs: WorkspaceDockPrefs(defaults: defaults))
             #expect(dock.showsBar)
-            #expect(dock.slots.map(\.id) == ["threads"] + ids.map { "ws:\($0)" })
+            #expect(dock.slots.map(\.id) == ["threads"] + ids.map { "tab:\($0)" })
             #expect(!dock.hasMore)
-            #expect(dock.overflowTabIds.isEmpty)
+            #expect(dock.overflow.isEmpty)
         }
     }
 
@@ -60,8 +61,8 @@ struct WorkspaceDockTests {
             prefs.setPinned(key("c"), true)
             prefs.setPinned(key("b"), true)
             let dock = layout(["a", "b", "c", "d"], prefs: prefs)
-            #expect(dock.slots.map(\.id) == ["threads", "ws:c", "ws:b", "more"])
-            #expect(dock.overflowTabIds == ["a", "d"])
+            #expect(dock.slots.map(\.id) == ["threads", "tab:c", "tab:b", "more"])
+            #expect(dock.overflow.map(\.tabId) == ["a", "d"])
             #expect(dock.slots.last == .more(attention: nil, overflowCount: 2))
             #expect(transientIds(dock).isEmpty)
         }
@@ -84,11 +85,36 @@ struct WorkspaceDockTests {
             prefs.setPinned(key("a"), true)
             prefs.setPinned(key("b"), true)
             let dock = layout(["a", "b", "c", "d"], prefs: prefs, active: .workspace("d"))
-            #expect(dock.slots.map(\.id) == ["threads", "ws:a", "ws:d", "more"])
+            #expect(dock.slots.map(\.id) == ["threads", "tab:a", "tab:d", "more"])
             #expect(transientIds(dock) == ["d"])
             #expect(dock.hasMore)
-            #expect(dock.overflowTabIds == ["b", "c"])
+            #expect(dock.overflow.map(\.tabId) == ["b", "c"])
             #expect(prefs.pinnedKeys == [key("a"), key("b")])
+        }
+    }
+
+    @Test("A closed workspace shows in the bar, after the open ones unless it is pinned")
+    func closedWorkspaces() throws {
+        try withDefaults { defaults in
+            let prefs = WorkspaceDockPrefs(defaults: defaults)
+            func closed(_ id: String) -> WorkspaceChoice {
+                .closed(ProjectSetup(project: "/code/desk", id: id, title: id, sidebar: "\(id).list"))
+            }
+            @MainActor func slots(_ workspaces: [WorkspaceChoice]) -> DockLayout {
+                prefs.layout(
+                    workspaces: workspaces, active: .threads,
+                    key: { if case .closed(let setup) = $0 { setup.sidebar! } else { $0.title } }, projectName: { $0 },
+                    attention: { _ in .unread }, threadsAttention: nil)
+            }
+            #expect(slots([closed("x"), closed("y")]).slots.map(\.id) == ["threads", "setup:x", "setup:y"])
+
+            let mixed = [closed("x"), .open(tab("a")), closed("y")]
+            #expect(slots(mixed).slots.map(\.id) == ["threads", "tab:a", "setup:x", "more"])
+            #expect(slots(mixed).slots.last == .more(attention: nil, overflowCount: 1))
+
+            prefs.setPinned("y.list", true)
+            #expect(slots(mixed).slots.map(\.id) == ["threads", "setup:y", "tab:a", "more"])
+            #expect(slots(mixed).overflow == [closed("x")])
         }
     }
 
@@ -118,14 +144,14 @@ struct WorkspaceDockTests {
     }
 
     @Test func shortLabelFitsTheDock() {
-        let short = tab("1", title: "Linear")
-        let long = tab("2", title: "Chatwoot Support")
-        #expect(WorkspaceDockPrefs.shortLabel(for: short, among: [short, long], projectName: \.project) == "Linear")
-        #expect(WorkspaceDockPrefs.shortLabel(for: long, among: [short, long], projectName: \.project) == "Support")
+        let short = WorkspaceChoice.open(tab("1", title: "Linear"))
+        let long = WorkspaceChoice.open(tab("2", title: "Chatwoot Support"))
+        #expect(WorkspaceDockPrefs.shortLabel(for: short, among: [short, long], projectName: { $0 }) == "Linear")
+        #expect(WorkspaceDockPrefs.shortLabel(for: long, among: [short, long], projectName: { $0 }) == "Support")
 
-        let twin = tab("3", title: "Linear", project: "/code/chatwoot")
-        #expect(WorkspaceDockPrefs.shortLabel(for: short, among: [short, twin], projectName: \.project) == short.project)
-        #expect(WorkspaceDockPrefs.shortLabel(for: twin, among: [short, twin], projectName: \.project) == twin.project)
+        let twin = WorkspaceChoice.open(tab("3", title: "Linear", project: "/code/chatwoot"))
+        #expect(WorkspaceDockPrefs.shortLabel(for: short, among: [short, twin], projectName: { $0 }) == short.project)
+        #expect(WorkspaceDockPrefs.shortLabel(for: twin, among: [short, twin], projectName: { $0 }) == twin.project)
     }
 
     @Test("The workspace button marks only the pages that do not show")

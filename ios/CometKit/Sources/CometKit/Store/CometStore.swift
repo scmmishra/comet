@@ -667,7 +667,7 @@ public final class CometStore {
         tabs.filter { plugins.isWorkspace($0.id) }
     }
 
-    // Every workspace the phone can go to: each plugin's in the core's order, open or not, then any other open one.
+    // Every workspace the user can go to: each plugin's in the core's order, open or not, then any other open one.
     // A setup with no sidebar has no page of its own.
     public var workspaceChoices: [WorkspaceChoice] {
         var others = allWorkspaceTabs
@@ -689,8 +689,12 @@ public final class CometStore {
         return WorkspaceDockPrefs.highest(workspaces + (page == .threads ? [] : [threadsAttention]))
     }
 
-    public func workspaceKey(for tab: TabInfo) -> String {
-        WorkspaceDockPrefs.workspaceKey(tab: tab, sidebar: plugins.layouts[tab.id]?.sidebar)
+    public func workspaceKey(for choice: WorkspaceChoice) -> String {
+        let sidebar = switch choice {
+        case .open(let tab): plugins.layouts[tab.id]?.sidebar?.id
+        case .closed(let setup): setup.sidebar
+        }
+        return WorkspaceDockPrefs.workspaceKey(for: choice, sidebar: sidebar)
     }
 
     // The folder of each project. A thread in a worktree goes under its main project.

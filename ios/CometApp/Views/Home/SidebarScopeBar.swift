@@ -7,7 +7,7 @@ struct SidebarScopeBar: View {
     let active: HomePage
     let layout: DockLayout
     let onSelect: (HomePage) -> Void
-    let onOpenSetup: (String, PluginEntry) -> Void
+    let onOpenSetup: (ProjectSetup) -> Void
     let onCustomize: () -> Void
 
     var body: some View {
@@ -25,19 +25,20 @@ struct SidebarScopeBar: View {
     private func slot(_ slot: DockSlot) -> some View {
         switch slot {
         case .threads(let attention):
-            segment(.threads, label: "Threads", attention: attention)
-        case .workspace(let tabId, _, let label, let attention, _):
-            segment(.workspace(tabId), label: label, attention: attention)
+            segment("Threads", isOn: active == .threads, attention: attention) { onSelect(.threads) }
+        case .workspace(.open(let tab), let label, let attention, _):
+            segment(label, isOn: active == .workspace(tab.id), attention: attention) { onSelect(.workspace(tab.id)) }
+        case .workspace(.closed(let setup), let label, _, _):
+            segment(label, isOn: false, attention: nil) { onOpenSetup(setup) }
+                .disabled(!store.connectionState.isConnected)
+                .accessibilityHint("Opens \(setup.title)")
         case .more(let attention, _):
             moreMenu(attention: attention)
         }
     }
 
-    private func segment(_ page: HomePage, label: String, attention: Attention?) -> some View {
-        let isOn = active == page
-        return Button {
-            onSelect(page)
-        } label: {
+    private func segment(_ label: String, isOn: Bool, attention: Attention?, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             HStack(spacing: 4) {
                 Text(label)
                     .lineLimit(1)
@@ -59,7 +60,7 @@ struct SidebarScopeBar: View {
     private func moreMenu(attention: Attention?) -> some View {
         Menu {
             DockMoreMenuContent(
-                store: store, layout: layout, onSelect: onSelect, onOpenSetup: onOpenSetup, onCustomize: onCustomize
+                store: store, active: active, layout: layout, onSelect: onSelect, onOpenSetup: onOpenSetup, onCustomize: onCustomize
             )
         } label: {
             Image(systemName: "ellipsis")
@@ -84,46 +85,17 @@ struct SidebarScopeBar: View {
 
 private struct DockMoreMenuContent: View {
     let store: CometStore
+    let active: HomePage
     let layout: DockLayout
     let onSelect: (HomePage) -> Void
-    let onOpenSetup: (String, PluginEntry) -> Void
+    let onOpenSetup: (ProjectSetup) -> Void
     let onCustomize: () -> Void
 
     var body: some View {
-        let workspaces = store.allWorkspaceTabs
-        let overflow = layout.overflowTabIds.compactMap { id in workspaces.first { $0.id == id } }
-
         Section("More Workspaces") {
-            ForEach(overflow, id: \.id) { tab in
-                Button {
-                    onSelect(.workspace(tab.id))
-                } label: {
-                    AttentionLabel(title: tab.title, attention: store.attention(for: tab.id))
-                }
-            }
+            WorkspaceMenuRows(store: store, choices: layout.overflow, active: active, onSelect: onSelect, onOpenSetup: onOpenSetup)
         }
-        OpenSetupMenu(store: store, onOpenSetup: onOpenSetup)
         Divider()
         Button("Customize Dock…", systemImage: "pin", action: onCustomize)
-    }
-}
-
-private struct OpenSetupMenu: View {
-    let store: CometStore
-    let onOpenSetup: (String, PluginEntry) -> Void
-
-    var body: some View {
-        let contributions = store.plugins.contributions
-            .filter { !$0.value.setups.isEmpty }
-            .sorted { $0.key < $1.key }
-        if !contributions.isEmpty {
-            Menu("Open Setup", systemImage: "plus") {
-                ForEach(contributions, id: \.key) { project, contribution in
-                    ForEach(contribution.setups, id: \.id) { setup in
-                        Button(setup.title) { onOpenSetup(project, setup) }
-                    }
-                }
-            }
-        }
     }
 }

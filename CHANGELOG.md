@@ -20,7 +20,8 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - The plus button of the view pane shows the start page. Before, it opened a terminal. ⌃` still opens one.
 - The source of an open file scrolls sideways to the end of a long line. Before, the line was cut off.
 - On iPhone, Settings, Search and Filter moved from the top of Home to its bottom row, beside New Thread.
-- On iPhone, one button in that row switches between Threads and your plugins, and a dot on it marks a page that waits for you. Its menu names every plugin that has a sidebar, and one tap opens a plugin that is not open yet. It replaces the dock, so there are no workspaces to pin. Settings → Workspace Icons changes their icons. You can still swipe between the pages. The iPad keeps its switcher and its pins.
+- On iPhone, one button in that row switches between Threads and your plugins, and a dot on it marks a page that waits for you. Its menu names every plugin that has a sidebar, and one tap opens a plugin that is not open yet. It replaces the dock, so there are no workspaces to pin. Settings → Workspace Icons changes their icons. You can still swipe between the pages.
+- On iPad, the switcher in the sidebar names every plugin that has a sidebar, and one tap opens a plugin that is not open yet. You can pin a plugin that is not open.
 
 ### Fixed
 
