@@ -142,6 +142,33 @@ struct PushNotificationsTests {
         }
     }
 
+    @Test func `blocked by iOS turns notifications off on the Mac, and unblocked turns nothing on`() throws {
+        try withStore { store, defaults in
+            store.setPushDevice(token: "ab12", phone: true)
+            store.notificationsOn = true
+            connect(store)
+            _ = sent(store)
+            store.setNotificationsBlocked(true)
+            #expect(store.notificationsBlocked && !store.notificationsOn)
+            #expect(sent(store) == [off])
+            #expect(!self.store(defaults).notificationsOn, "a restart keeps it off")
+            store.setNotificationsBlocked(false)
+            #expect(!store.notificationsBlocked && !store.notificationsOn)
+            #expect(sent(store).isEmpty)
+        }
+    }
+
+    @Test func `blocked without a connection turns notifications off on the next one`() throws {
+        try withStore { store, _ in
+            store.setPushDevice(token: "ab12", phone: true)
+            store.notificationsOn = true
+            store.setNotificationsBlocked(true)
+            #expect(sent(store).isEmpty)
+            connect(store)
+            #expect(sent(store) == [off])
+        }
+    }
+
     @Test func `a core without the feature and the demo get nothing`() throws {
         try withStore { store, _ in
             store.setPushDevice(token: "ab12", phone: true)

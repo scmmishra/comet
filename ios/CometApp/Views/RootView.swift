@@ -210,6 +210,8 @@ struct RootView: View {
             if phase == .active {
                 store.handleForeground()
                 UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+                // The user may come back from iOS Settings with another answer.
+                Task { store.setNotificationsBlocked(await NotificationsStatus.isBlocked()) }
             } else {
                 store.saveDrafts()
             }

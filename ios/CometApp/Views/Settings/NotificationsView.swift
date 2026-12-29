@@ -11,9 +11,9 @@ enum NotificationsStatus {
     case olderMac
 
     @MainActor
-    init(store: CometStore, blocked: Bool) {
+    init(store: CometStore) {
         self = if store.connectionState.isConnected && !store.pushSupported { .olderMac }
-            else if blocked { .blocked }
+            else if store.notificationsBlocked { .blocked }
             else if store.notificationsOn { .on }
             else { .off }
     }
@@ -27,7 +27,6 @@ struct NotificationsView: View {
     @Environment(\.openURL) private var openURL
     @Bindable var store: CometStore
     let status: NotificationsStatus
-    let onBlocked: () -> Void
     // The switch stays on while iOS asks, and goes back if the user refuses.
     @State private var asking = false
 
@@ -100,8 +99,8 @@ struct NotificationsView: View {
         Task {
             if (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) == true {
                 store.notificationsOn = true
-            } else if await NotificationsStatus.isBlocked() {
-                onBlocked()
+            } else {
+                store.setNotificationsBlocked(await NotificationsStatus.isBlocked())
             }
             asking = false
         }

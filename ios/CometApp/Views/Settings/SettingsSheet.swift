@@ -19,14 +19,12 @@ enum SettingsPage: Hashable {
 
 struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var scenePhase
     @Bindable var store: CometStore
     // Only the wide layout has a dock. A sheet cannot tell, since its own width is always compact.
     let hasDock: Bool
     @AppStorage(Appearance.storageKey) private var appearance: Appearance = .auto
     @State private var path: [SettingsPage]
     @State private var showingMac = false
-    @State private var notificationsBlocked = false
 
     init(store: CometStore, hasDock: Bool, page: SettingsPage? = nil) {
         self.store = store
@@ -112,8 +110,6 @@ struct SettingsSheet: View {
                 .listRowBackground(CometTheme.card2)
             }
             .task(id: store.connectionState.isConnected) { store.refreshPlanUsage() }
-            // The user may come back from iOS Settings with another answer.
-            .task(id: scenePhase) { notificationsBlocked = await NotificationsStatus.isBlocked() }
             .settingsPage("Settings")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -147,7 +143,7 @@ struct SettingsSheet: View {
                 case .usage:
                     UsageView(agents: store.planUsageAgents)
                 case .notifications:
-                    NotificationsView(store: store, status: notificationsStatus) { notificationsBlocked = true }
+                    NotificationsView(store: store, status: notificationsStatus)
                 }
             }
         }
@@ -174,7 +170,7 @@ struct SettingsSheet: View {
         #if DEBUG
         if let status = DebugScene.current?.notificationsStatus { return status }
         #endif
-        return NotificationsStatus(store: store, blocked: notificationsBlocked)
+        return NotificationsStatus(store: store)
     }
 
     private var demoData: Binding<Bool> {

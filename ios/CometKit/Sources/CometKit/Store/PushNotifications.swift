@@ -5,6 +5,7 @@ import Foundation
 struct PushState {
     var notificationsOn: Bool
     var finishedTurnsOn: Bool
+    var blocked = false
     // The device token from APNs, in hex. iOS gives it some time after the app asks.
     var token: String?
     var phone = false
@@ -47,6 +48,15 @@ extension CometStore {
             defaults.set(newValue, forKey: PushState.finishedTurnsKey)
             registerPush()
         }
+    }
+
+    // iOS does not let Comet show notifications.
+    public var notificationsBlocked: Bool { push.blocked }
+
+    // Also turns notifications off, or the Mac would keep sending them, and silence an iPad for a phone that cannot ring.
+    public func setNotificationsBlocked(_ blocked: Bool) {
+        push.blocked = blocked
+        if blocked { notificationsOn = false }
     }
 
     public var pushSupported: Bool {
