@@ -12,8 +12,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUser
     }
 
     // A debug build gets a token of Apple's sandbox, and the relay sends to production only. So it never registers.
+    // Neither does Mac Catalyst, which has no push entitlement.
     func setPushRegistered(_ registered: Bool) {
-        #if !DEBUG
+        #if !DEBUG && !targetEnvironment(macCatalyst)
         if registered {
             UIApplication.shared.registerForRemoteNotifications()
         } else {

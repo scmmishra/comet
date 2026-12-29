@@ -74,9 +74,11 @@ struct SettingsSheet: View {
                         }
                     }
                     Section {
+                        #if !targetEnvironment(macCatalyst)
                         NavigationLink(value: SettingsPage.notifications) {
                             IconRowLabel(systemImage: "bell.fill", tint: Color(hex: 0xD93A32), title: "Notifications", value: notificationsStatus == .on ? "On" : "Off")
                         }
+                        #endif
                         if !store.planUsageAgents.isEmpty {
                             NavigationLink(value: SettingsPage.usage) {
                                 IconRowLabel(
