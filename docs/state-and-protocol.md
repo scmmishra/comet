@@ -36,7 +36,7 @@ Each device keeps this state. It never goes through the core.
 | Last appearance, read at start-up before the core answers | `appearance.json` |
 | Single-instance lock | `app.lock` |
 | Whether an iPhone or iPad wants notifications, and those of finished turns | its `UserDefaults` |
-| The key that decrypts an iPhone's or iPad's notifications. The core has a copy in `devices.json` | its Keychain |
+| The key that decrypts an iPhone's or iPad's notifications. The core has a copy in `devices.json` | its Keychain, in the App Group that the app shares with its notification service extension |
 | Scroll positions, focus, popovers, search text, toasts | memory only |
 
 ## Several clients on one core
@@ -120,6 +120,7 @@ Each device keeps this state. It never goes through the core.
 - `push` holds the device's token, the key that encrypts the text, `finished` and `phone`. The core refuses a token that is not 64 to 200 hex characters, and a key that is not 32 bytes in base64. A refused `push` changes nothing, and the error does not repeat it.
 - A message with no `push` removes the saved one. Removing the device removes it too.
 - `devices.state` never carries the registration.
+- The iOS app registers with APNs while the user has notifications on and a Mac is paired, and unregisters otherwise. A debug build never registers, since the relay sends to APNs production only.
 
 ## Push notifications
 
