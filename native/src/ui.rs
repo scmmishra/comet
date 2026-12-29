@@ -18,7 +18,8 @@ pub fn notice(k: &Kit, title: &str, reason: Option<&str>, button: El) -> El {
         .child(button)
 }
 
-/// rune-kit's raised surface takes a brighter border and its own radius.
+/// The surface of a popover that takes the keyboard. rune-kit's Popover leaves it with what had it, so keys
+/// would go on to the composer behind, numbers would answer its question and Escape would stop the agent.
 pub fn popover(k: &Kit, content: El) -> El {
     const RADIUS: f32 = 4.875;
     // The border takes a point of room in CSS, which Rune's does not.
