@@ -22,6 +22,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On iPhone, Settings, Search and Filter moved from the top of Home to its bottom row, beside New Thread.
 - On iPhone, one button in that row switches between Threads and your plugins, and a dot on it marks a page that waits for you. Its menu names every plugin that has a sidebar, and one tap opens a plugin that is not open yet. It replaces the dock, so there are no workspaces to pin. Settings → Workspace Icons changes their icons. You can still swipe between the pages.
 - On iPad, the switcher in the sidebar names every plugin that has a sidebar, and one tap opens a plugin that is not open yet. You can pin a plugin that is not open.
+- A long queued message, or a subagent's long task, has a Show all button at the end of its last line. Before, a click anywhere on the message opened it.
 
 ### Fixed
 

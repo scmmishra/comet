@@ -1,6 +1,7 @@
 use crate::format::grouped;
+use crate::shell::Comet;
 use rune::{El, TextStyle, col, row, text};
-use rune_kit::{Keybind, KeybindVariant, Kit};
+use rune_kit::{Keybind, KeybindVariant, Kit, Link, LinkVariant};
 
 pub fn diff_changes(k: &Kit, added: u32, removed: u32) -> El {
     let font = TextStyle::new(11.0, 440.0).lh(11.0).tracking(0.05);
@@ -16,6 +17,14 @@ pub fn notice(k: &Kit, title: &str, reason: Option<&str>, button: El) -> El {
         .child(text(title.to_owned()).font(crate::theme::medium(14.0)).color(k.c.text_base))
         .children(reason.map(|reason| text(reason.to_owned()).font(crate::theme::text(13.0)).color(k.c.text_muted).wrap()))
         .child(button)
+}
+
+/// A text cut to `lines`, with a button at the cut that shows it all and one below the whole text that cuts it again.
+pub fn folded(words: El, lines: usize, open: bool, button: &str, toggle: impl Fn(&mut Comet) + 'static, k: &Kit) -> El {
+    let label = if open { "Show less" } else { "Show all" };
+    let button = Link::new(label).variant(LinkVariant::Muted).font(crate::theme::text(12.0)).on_press(toggle).build(k).expanded(open).key(button);
+    let whole = col().min_w(0.0).items_start();
+    if open { whole.child(words).child(button) } else { whole.child(words.max_lines(lines).ellipsis("… ").ellipsis_el(button)) }
 }
 
 /// The surface of a popover that takes the keyboard. rune-kit's Popover leaves it with what had it, so keys

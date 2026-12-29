@@ -1032,22 +1032,11 @@ fn preview(text: &str) -> String {
 }
 
 fn queued_text(s: &Comet, message: &QueuedMessage, k: &Kit) -> El {
-    let key = format!("queued-text-{}", message.id);
-    let font = theme::composer_text(k, s.account.text_size());
     let open = s.drafts.open_queued.as_ref() == Some(&message.id);
-    // Rune does not tell a view that a text was cut, so one that fills its lines counts as cut.
-    let full = rune::memo::layout_size(&key).is_some_and(|[_, height]| height > (QUEUED_LINES as f32 - 0.5) * font.line_height);
-    let words = if open { text(message.text.clone()).wrap_anywhere() } else { text(preview(&message.text)).wrap_anywhere().max_lines(QUEUED_LINES) };
-    let words = words.key(key).shrink().min_w(0.0).font(font).color(k.c.text_muted);
-    if !open && !full {
-        return words;
-    }
+    let words = text(if open { message.text.clone() } else { preview(&message.text) }).wrap_anywhere().font(theme::composer_text(k, s.account.text_size())).color(k.c.text_muted);
     let id = message.id.clone();
-    words
-        .role("button")
-        .expanded(open)
-        .help(if open { "Show less" } else { "Show the whole message" })
-        .on_press(move |s: &mut Comet| s.drafts.open_queued = (!open).then(|| id.clone()))
+    let toggle = move |s: &mut Comet| s.drafts.open_queued = (!open).then(|| id.clone());
+    crate::ui::folded(words, QUEUED_LINES, open, &format!("queued-more-{}", message.id), toggle, k).key(format!("queued-text-{}", message.id)).shrink()
 }
 
 fn queued(s: &Comet, tab: &str, message: &QueuedMessage, k: &Kit) -> El {
