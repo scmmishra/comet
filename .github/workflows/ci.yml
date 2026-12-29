@@ -28,12 +28,6 @@ jobs:
         with:
           bun-version: latest
 
-      - uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: bun-${{ runner.os }}-
-
       - run: bun install --frozen-lockfile
 
       - uses: ./.github/actions/vt
@@ -78,12 +72,6 @@ jobs:
           workspaces: native
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: bun-${{ runner.os }}-
-
       - run: bun install --frozen-lockfile
 
       - uses: ./.github/actions/vt
@@ -126,12 +114,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native
-
-      - uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: bun-${{ runner.os }}-
 
       - uses: ./.github/actions/vt
 

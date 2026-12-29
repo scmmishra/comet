@@ -37,12 +37,6 @@ jobs:
         with:
           workspaces: native
 
-      - uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: bun-${{ runner.os }}-
-
       # Zig builds Ghostty's terminal library, which the core and the app both run. The step takes the build
       # from the cache that CI saved, since Zig cannot always fetch its dependencies from codeberg.org.
       - uses: ./.github/actions/vt
