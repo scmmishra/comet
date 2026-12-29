@@ -1,6 +1,6 @@
 use crate::format::grouped;
 use rune::{El, TextStyle, col, row, text};
-use rune_kit::Kit;
+use rune_kit::{Keybind, KeybindVariant, Kit};
 
 pub fn diff_changes(k: &Kit, added: u32, removed: u32) -> El {
     let font = TextStyle::new(11.0, 440.0).lh(11.0).tracking(0.05);
@@ -27,8 +27,7 @@ pub fn popover(k: &Kit, content: El) -> El {
     k.elevate(surface, &k.elevation.md)
 }
 
-/// A row's shortcut as one word, such as ⌘T, as T3 Code prints it: a ghost Keybind's keys with no gap
-/// between them, which rune-kit's Keybind does not offer.
 pub fn shortcut(keys: &str, k: &Kit) -> El {
-    text(rune::Chord::parse(keys).expect("a shortcut").label()).font(rune::TextStyle::new(11.0, 530.0).lh(14.0).tracking(0.05)).color(k.c.text_faint).px(1.0)
+    let keys: rune::Shortcut = keys.parse().expect("a shortcut");
+    Keybind::new(&keys.menu_keycaps()).variant(KeybindVariant::Ghost).build(k)
 }

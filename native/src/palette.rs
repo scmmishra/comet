@@ -892,7 +892,7 @@ mod tests {
         let mut rt = window();
         for (title, keys) in [("New thread", "⌘T"), ("Search threads", "⇧⌘O"), ("Search files", "⌘P"), ("Show panel", "⌘\\"), ("Open folder…", "⌘O"), ("Reopen closed tab", "⇧⌘T"), ("Go to terminal", "⌃`")] {
             searching(&mut rt, title);
-            assert_eq!(row(&rt, title), Some(vec![title.to_owned(), keys.to_owned()]));
+            assert_eq!(row(&rt, title).map(|texts| texts.concat()), Some(format!("{title}{keys}")));
             press(&mut rt, Key::Escape);
         }
         searching(&mut rt, "reopen");
