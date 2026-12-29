@@ -76,7 +76,10 @@ impl Comet {
         self.edit(|w| {
             w.change_tab(&tab, |t| {
                 // A panel that a tab has only once takes the place of the one it replaces, which has other parameters.
-                for new in panel_ids(&layout).filter(|new| panel_ids(&before).all(|id| id != *new)) {
+                for new in panel_ids(&layout) {
+                    if t.panel_tabs.iter().any(|placed| placed == new) {
+                        continue;
+                    }
                     let replaced = panel_ids(&before).find(|id| panel_name(id) == panel_name(new) && panel_ids(&layout).all(|open| open != *id));
                     if let Some(place) = replaced.and_then(|id| t.panel_tabs.iter_mut().find(|placed| *placed == id)) {
                         *place = new.to_owned();
@@ -406,6 +409,9 @@ mod tests {
         assert_eq!(tab(&rt).panel_tabs, open(&rt), "the one it replaces leaves no place");
         layout(&mut rt, &["guide.a?page=2", "guide.b", "guide.a?page=3"]);
         assert_eq!(open(&rt).last().unwrap(), "guide.a?page=3", "one beside it goes last");
+        layout(&mut rt, &["guide.a?page=2"]);
+        layout(&mut rt, &["guide.a?page=3"]);
+        assert_eq!(open(&rt), [REVIEW, &files[0], "guide.a?page=3"], "one that comes back has its own place");
     }
 
     #[test]
