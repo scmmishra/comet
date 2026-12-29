@@ -92,7 +92,7 @@ export class Pusher {
 
   private async send(device: Target, notice: Notice) {
     const { url, fetcher, now, dropPush } = this.hooks, { id, push } = device, key = pairKey(device, notice), rang = this.rang.get(id)
-    const silent = (rang !== undefined && now() - rang < SOUND_EVERY_MS) || (!push.phone && this.targets().some((other) => other.push.phone))
+    const silent = (rang !== undefined && now() - rang < SOUND_EVERY_MS) || (!push.phone && this.targets().some((other) => other.push.phone && wants(other, notice)))
     const body = JSON.stringify({ token: push.token, tabId: notice.tabId, box: await seal(push.key, notice.tabId, textFor(notice)), ...(silent ? { silent } : {}) })
     const status = await fetcher(url, { method: "POST", headers: { "content-type": "application/json" }, body, signal: AbortSignal.timeout(TIMEOUT_MS) }).then((res) => res.status, () => undefined)
     this.told.set(key, status === 200 || status === 400 || now() + RETRY_AFTER_MS)

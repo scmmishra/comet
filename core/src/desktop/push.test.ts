@@ -104,6 +104,12 @@ test("an iPad is silent beside an iPhone that gets pushes, and rings without one
   expect(sounds(await open({ pad, phone: undefined }).tick())).toEqual([["pad", true]])
 })
 
+test("an iPad rings for a finished turn that the iPhone did not ask for", async () => {
+  const { world, tick } = open({ phone, pad: { ...pad, finished: true } })
+  world.notices = [notice("finished")]
+  expect(sounds(await tick())).toEqual([["pad", true]])
+})
+
 test("a finished turn goes only to a device that asked for it, and a failed one to each", async () => {
   const { world, pusher, tick } = open({ phone, pad: { ...pad, finished: true } })
   world.notices = [notice("finished", "t1"), notice("failed", "t2")]
