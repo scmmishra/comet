@@ -212,8 +212,11 @@ test("a turn sends one message, also once the first no longer counts, and no end
   await notify("The build passes.")
   turn().finish()
   expect(due()).toEqual(["message"])
+  // The next turn may come from the queue, before a device has heard the message.
   await send()
-  expect(due()).toEqual([])
+  expect(due()).toEqual(["message"])
+  turn().finish()
+  expect(due()).toEqual(["finished"])
 })
 
 test("a failure replaces the turn's message, and a stop takes it back", async () => {

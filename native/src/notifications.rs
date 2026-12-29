@@ -25,14 +25,15 @@ impl Notifier {
             return;
         }
         let Some(kind) = kind(thread, event) else { return };
-        self.post(tab, kind.title(), &tab.title);
+        self.post(&tab.id, tab, kind.title(), &tab.title);
     }
 
-    fn post(&mut self, tab: &TabInfo, title: &'static str, body: &str) {
+    /// A notification replaces the one with the same `id`.
+    fn post(&mut self, id: &str, tab: &TabInfo, title: &'static str, body: &str) {
         #[cfg(test)]
         self.posted.push((tab.id.clone(), title, body.to_owned()));
         if self.live {
-            rune_notify::post(&rune_notify::Notification::new(&tab.id, title).body(body).info(TAB, &tab.id));
+            rune_notify::post(&rune_notify::Notification::new(id, title).body(body).info(TAB, &tab.id));
         }
     }
 
@@ -66,8 +67,8 @@ impl Comet {
             return;
         }
         let Some(tab) = self.workspace.tab(tab_id) else { return };
-        self.notifier.post(tab, FROM_AGENT, &message);
-        self.threads.get_mut(tab_id).notified = true;
+        // An id of its own, so the end of the turn does not take the message's place.
+        self.notifier.post(&format!("{tab_id}:notice"), tab, FROM_AGENT, &message);
     }
 
     fn notification_clicked(&mut self, tab: &str) {
@@ -121,10 +122,7 @@ fn turn_end(thread: &Thread) -> Option<Kind> {
             _ => {}
         }
     }
-    match failed {
-        true => Some(Kind::Failed),
-        false => (!thread.notified).then_some(Kind::Completed),
-    }
+    Some(if failed { Kind::Failed } else { Kind::Completed })
 }
 
 #[cfg(test)]
@@ -283,22 +281,19 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_s_message_stands_for_the_end_of_its_turn_but_not_for_a_failure() {
+    fn an_agent_s_message_shows_beside_the_end_of_its_turn() {
         let mut rt = window();
         focus(&mut rt, true);
         focus(&mut rt, false);
-        let message = ("a".to_owned(), "From your agent", "The tests pass.".to_owned());
-        for (is_error, after) in [(false, None), (true, Some("Thread failed"))] {
+        for (is_error, end) in [(false, "Thread completed"), (true, "Thread failed")] {
             send(&mut rt, "a", ThreadEvent::Status { busy: true, can_stop: None });
             send(&mut rt, "a", item(user("u1")));
             notice(&mut rt, "a");
             send(&mut rt, "a", item(result("r1", is_error, false)));
             send(&mut rt, "a", idle());
-            let expected: Vec<_> = [message.clone()].into_iter().chain(after.map(|title| ("a".to_owned(), title, "Fix the build".to_owned()))).collect();
+            let expected = [("a".to_owned(), "From your agent", "The tests pass.".to_owned()), ("a".to_owned(), end, "Fix the build".to_owned())];
             assert_eq!(rt.state.notifier.take_posted(), expected);
         }
-        run_turns(&mut rt);
-        assert_eq!(rt.state.notifier.take_posted()[0].1, "Thread completed", "the next turn tells of its end again");
     }
 
     #[test]
