@@ -1,6 +1,6 @@
 import { getSessionMessages } from "@anthropic-ai/claude-agent-sdk"
 import { expect, test } from "bun:test"
-import { appendFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, realpathSync, utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder } from "../../test-support"
 import { claudeThreads as createClaudeThreads } from "./threads"
@@ -88,10 +88,10 @@ test("reads a thread's history back, with a compaction at its boundary", async (
 })
 
 test("says when a thread last changed, and gives another stamp once the CLI adds a turn to it", async () => {
-  const before = Date.now(), { project, sessionId, file, uuids } = claudeTranscript(TWO_TURNS)
+  const { project, sessionId, file, uuids } = claudeTranscript(TWO_TURNS), changed = new Date("2026-01-02T03:04:05Z")
+  utimesSync(file, changed, changed)
   const first = await claudeThreads.changedAt!(project, sessionId)
-  expect(first!.at).toBeGreaterThanOrEqual(before - 1)
-  expect(first!.at).toBeLessThanOrEqual(Date.now())
+  expect(first!.at).toBe(changed.getTime())
   expect(await claudeThreads.changedAt!(project, sessionId)).toEqual(first)
 
   const uuid = crypto.randomUUID()
