@@ -35,14 +35,14 @@ echo XXXXXXXXXX | relay/deploy.sh secret APNS_KEY_ID
 
 `APNS_KEY` is the whole `.p8` file, for a key that works in APNs production. `APNS_KEY_ID` is that key's id.
 
-Then add the domain, once. In Cloudflare's dashboard, open Workers & Pages → `comet-relay` → Settings → Domains & Routes → Add → Custom Domain, and enter `comet-push.shivam.dev`. Cloudflare makes the DNS record and the certificate. If the same page lists a `workers.dev` address as on, turn it off.
+Then add the domain, once. In Cloudflare's dashboard, open Workers & Pages → `comet-relay` → Settings → Domains & Routes → Add → Custom Domain, and enter `push.cometcode.dev`. Cloudflare makes the DNS record and the certificate. If the same page lists a `workers.dev` address as on, turn it off.
 
 ## Check
 
 Send a push to a made-up device token:
 
 ```sh
-curl -i https://comet-push.shivam.dev/v1/push \
+curl -i https://push.cometcode.dev/v1/push \
   -d "{\"token\":\"$(printf 'ab%.0s' {1..32})\",\"tabId\":\"check\",\"box\":\"AAAA\"}"
 ```
 

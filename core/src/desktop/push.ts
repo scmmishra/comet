@@ -2,7 +2,7 @@ import type { PushRegistration } from "@comet/protocol"
 import { isAway, readPresence, type Presence } from "../platform/presence"
 import { textStart } from "../platform/text"
 
-export const PUSH_RELAY = "https://comet-push.shivam.dev/v1/push"
+export const PUSH_RELAY = "https://push.cometcode.dev/v1/push"
 const TICK_MS = 5_000
 const TIMEOUT_MS = 10_000
 const RETRY_AFTER_MS = 30_000
