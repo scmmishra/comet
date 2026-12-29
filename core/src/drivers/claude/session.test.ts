@@ -272,6 +272,7 @@ test("starts Claude Code with streamed replies, subagent text, file copies and e
   expect(running.options.settings).toEqual({ fastMode: false, showThinkingSummaries: true, useAutoModeDuringPlan: false })
   expect(running.options.thinking).toBeUndefined()
   expect(running.options.allowedTools).toBeUndefined()
+  expect(running.options.disallowedTools).toEqual(["PushNotification"])
   expect(running.options.additionalDirectories).toBeUndefined()
 })
 

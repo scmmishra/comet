@@ -29,6 +29,8 @@ interface ClaudeRequest extends OpenRequest<PermissionResult> {
 
 const AUTO_REFUSED = "Claude Code did not start in Auto, so it asks before more of its actions. A setting may turn auto mode off, or the model may have none."
 const WORKTREE_TOOLS = new Set(["EnterWorktree", "ExitWorktree"])
+// Comet cannot see the push notifications of Claude Code's own tool, and has `notify_user` instead.
+const DISALLOWED_TOOLS = ["PushNotification"]
 const TASK_FRAMES = new Set(["task_started", "task_progress", "task_updated", "task_notification", "background_tasks_changed"])
 const REQUEST_LIMIT_MS = 10 * 60_000, BACKGROUND_MOVE_MS = 5_000
 
@@ -139,7 +141,7 @@ export class ClaudeSession implements DriverSession {
       options: {
         pathToClaudeCodeExecutable: resolved[0], cwd: this.dir, includePartialMessages: true, forwardSubagentText: true, agentProgressSummaries: true,
         systemPrompt: { type: "preset", preset: "claude_code", ...(tools ? { append: tools.instructions } : {}) },
-        ...(allowedTools.length ? { allowedTools } : {}), ...(approved.additionalDirectories.length ? { additionalDirectories: approved.additionalDirectories } : {}),
+        disallowedTools: DISALLOWED_TOOLS, ...(allowedTools.length ? { allowedTools } : {}), ...(approved.additionalDirectories.length ? { additionalDirectories: approved.additionalDirectories } : {}),
         canUseTool: this.askPermission, model: sdkModel(settings.model), ...(settings.effort ? { effort: sdkEffort(settings.effort) } : {}),
         // Always set fastMode, or the user's `/fast` from settings.json applies unseen. The `thinking` option would turn thinking on against settings.
         // Without useAutoModeDuringPlan off, Claude Code's own classifier passes shell commands in plan mode and nobody is asked. A session can go into plan mode later.
