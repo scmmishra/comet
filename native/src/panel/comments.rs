@@ -426,19 +426,6 @@ mod tests {
     }
 
     #[test]
-    fn a_comment_across_the_sides_of_the_split_view_quotes_only_the_rows_it_covers() {
-        let mut rt = window();
-        rt.update(|s, _| s.open_review("t", "thread"));
-        let patch = "--- a/a.rs\n+++ b/a.rs\n@@ -1,4 +1,3 @@\n one\n-old a\n-old b\n+new a\n four\n";
-        get(&mut rt, message(serde_json::json!({ "type": "review", "tabId": "t", "scope": "thread", "files": [{ "path": "a.rs", "status": "modified", "additions": 1, "deletions": 2, "patch": patch }] })));
-        let lines = LineRange { file: 0, start: LineRef::new(Side::Old, 2), end: LineRef::new(Side::New, 2) };
-        let quoted = |rt: &Runtime<Comet>| crate::diff_view::excerpt(rt.state.panel.diff("t", &Code::Review).unwrap(), &lines, true);
-        assert_eq!(quoted(&rt).as_deref(), Some("-old a\n-old b\n+new a"));
-        rt.update(|s, _| s.set_split(true));
-        assert_eq!(quoted(&rt).as_deref(), Some("-old a\n+new a"), "both sides are in one row");
-    }
-
-    #[test]
     fn a_page_key_scrolls_and_the_arrow_keys_go_on_from_there() {
         let mut rt = file(&"line\n".repeat(500));
         let ([x, y, w, h], _) = rt.presented(&format!("file-t-{FILE}")).unwrap();

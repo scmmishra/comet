@@ -230,4 +230,13 @@ pub mod tests {
             assert_eq!(state.cursor(), cursor);
         }
     }
+
+    #[test]
+    fn an_excerpt_across_the_sides_of_a_split_diff_takes_only_the_rows_it_covers() {
+        let patch = "--- a/a.rs\n+++ b/a.rs\n@@ -1,4 +1,3 @@\n one\n-old a\n-old b\n+new a\n four\n";
+        let lines = LineRange { file: 0, start: LineRef::new(Side::Old, 2), end: LineRef::new(Side::New, 2) };
+        let quoted = |mode| excerpt(&state(parse(patch), mode, false), &lines, true);
+        assert_eq!(quoted(DiffMode::Unified).as_deref(), Some("-old a\n-old b\n+new a"));
+        assert_eq!(quoted(DiffMode::Split).as_deref(), Some("-old a\n+new a"), "both sides are in one row");
+    }
 }
