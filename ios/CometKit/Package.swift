@@ -12,15 +12,25 @@ let package = Package(
             name: "CometKit",
             targets: ["CometKit"]
         ),
+        .library(
+            name: "CometPush",
+            targets: ["CometPush"]
+        ),
     ],
     targets: [
         .target(
             name: "CometKit",
+            dependencies: ["CometPush"],
             path: "Sources/CometKit"
+        ),
+        // The notification service extension loads only this, since iOS gives it little memory.
+        .target(
+            name: "CometPush",
+            path: "Sources/CometPush"
         ),
         .testTarget(
             name: "CometKitTests",
-            dependencies: ["CometKit"],
+            dependencies: ["CometKit", "CometPush"],
             path: "Tests/CometKitTests"
         ),
     ]
