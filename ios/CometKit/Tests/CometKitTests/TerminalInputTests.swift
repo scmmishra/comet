@@ -51,8 +51,21 @@ struct TerminalInputTests {
 
     @Test func `a second line does not go while the first is on its way`() async {
         let store = store()
-        async let first = store.typeInTerminal("s1", line: "ls"), second = store.typeInTerminal("s1", line: "ls"), other = store.typeInTerminal("s2", line: "ls")
-        #expect(await [first, second, other] == [true, false, true])
-        #expect(store.sentBytesForTesting?.count == 2 && store.notice == nil)
+        let (onItsWay, leave) = AsyncStream<Void>.makeStream(), (arrived, arrive) = AsyncStream<Void>.makeStream()
+        store.holdBytesForTesting = {
+            leave.finish()
+            for await _ in arrived {}
+        }
+        let first = Task { await store.typeInTerminal("s1", line: "one") }
+        for await _ in onItsWay {}
+        store.holdBytesForTesting = nil
+
+        #expect(await !store.typeInTerminal("s1", line: "two"))
+        #expect(await store.typeInTerminal("s2", line: "other"))
+        arrive.finish()
+        #expect(await first.value)
+        #expect(await store.typeInTerminal("s1", line: "three"))
+        #expect(store.sentBytesForTesting == [("s2", "other\r"), ("s1", "one\r"), ("s1", "three\r")].compactMap { TerminalInput.frame(id: $0, Data($1.utf8)) })
+        #expect(store.notice == nil)
     }
 }

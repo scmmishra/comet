@@ -504,6 +504,8 @@ public final class CometStore {
     var sentForTesting: [String]?
     var sentBytesForTesting: [Data]?
     var failNextSendForTesting = false
+    // Runs before bytes go, so a test can hold them on their way.
+    var holdBytesForTesting: (@MainActor () async -> Void)?
 
     // A saved new-thread draft, until the new-thread card first opens.
     private var savedNewThread: SavedNewThread?
@@ -2856,7 +2858,7 @@ public final class CometStore {
     func sendBytes(_ bytes: Data) async -> Bool {
         guard connectionState.isConnected else { return false }
         if sentBytesForTesting != nil {
-            await Task.yield()
+            await holdBytesForTesting?()
             defer { failNextSendForTesting = false }
             if !failNextSendForTesting { sentBytesForTesting?.append(bytes) }
             return !failNextSendForTesting
