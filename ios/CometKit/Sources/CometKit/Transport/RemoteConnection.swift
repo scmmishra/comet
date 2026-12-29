@@ -41,6 +41,9 @@ public final actor RemoteConnection {
     private var phase: SocketPhase = .idle
     private var aliveProbe: Task<Bool, Never>?
     private var sendTail: Task<Void, Never>?
+    // The link is encrypted, so a deflated frame that does not inflate is a fault of the app or the core, and would come
+    // again on every reconnect. So the app asks for plain frames from then on.
+    private var readsDeflated = true
 
     private var activeServerId = ""
     private var activeHostname = ""
@@ -295,10 +298,13 @@ public final actor RemoteConnection {
         }
 
         if let data, !data.isEmpty,
-           let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata,
-           metadata.opcode == .text
+           let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
         {
-            handleTextFrame(data, conn: conn, gen: gen)
+            switch metadata.opcode {
+            case .text: handleJSON(data, conn: conn)
+            case .binary: if let frame = DeflatedFrame(data) { handleDeflated(frame, conn: conn) }
+            default: break
+            }
         }
 
         if gen == generation && !stopped && connection != nil {
@@ -306,7 +312,24 @@ public final actor RemoteConnection {
         }
     }
 
-    private func handleTextFrame(_ data: Data, conn: NWConnection, gen: UInt64) {
+    private func handleDeflated(_ frame: DeflatedFrame, conn: NWConnection) {
+        if frame.size > Self.maxFrameBytes {
+            unreadable(frame.head(UnreadableFrame.headBytes), reason: .tooLarge(bytes: frame.size))
+            return
+        }
+        switch frame.json() {
+        case .whole(let json):
+            handleJSON(json, conn: conn)
+        case .cut:
+            handleDrop(reason: closeReason(for: nil), closeCode: nil)
+        case .damaged:
+            Self.log.error("A deflated frame of \(frame.size) bytes did not inflate, so the app connects again without them")
+            readsDeflated = false
+            handleDrop(reason: "The Mac sent a message that could not be read.", closeCode: nil)
+        }
+    }
+
+    private func handleJSON(_ data: Data, conn: NWConnection) {
         if data.count > Self.maxFrameBytes {
             unreadable(data, reason: .tooLarge(bytes: data.count))
             return
@@ -348,7 +371,7 @@ public final actor RemoteConnection {
             mode = .auth(mac)
             phase = .awaitingWelcome
             do {
-                sendRaw(try OutboundMessage.hello(), on: conn)
+                sendRaw(try OutboundMessage.hello(deflated: readsDeflated), on: conn)
             } catch {
                 handleDrop(reason: error.localizedDescription, closeCode: nil)
             }
@@ -380,8 +403,8 @@ public final actor RemoteConnection {
 
     private func unreadable(_ data: Data, reason: UnreadableFrame.Reason) {
         let frame = UnreadableFrame.peek(data, reason: reason)
-        let why = if case .tooLarge = reason { "too large" } else { "malformed" }
-        Self.log.error("Dropped a \(why, privacy: .public) frame: type \(frame.type ?? "unknown", privacy: .public), \(data.count) bytes")
+        let (why, bytes) = if case .tooLarge(let bytes) = reason { ("too large", bytes) } else { ("malformed", data.count) }
+        Self.log.error("Dropped a \(why, privacy: .public) frame: type \(frame.type ?? "unknown", privacy: .public), \(bytes) bytes")
         if phase == .live { emit(.unreadable(frame)) }
     }
 

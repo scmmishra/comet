@@ -1,7 +1,16 @@
-import type { CoreMessage } from "@comet/protocol"
+import { encodeDeflatedFrame, type CoreMessage } from "@comet/protocol"
 
 type Send = (message: CoreMessage) => void
 const SERVER_ERROR = 1011
+// A smaller message fits in one packet of the Tailscale link (1,280 bytes) as it is.
+const DEFLATE_MIN_LENGTH = 1024
+
+// The size of a deflated message tells whether two parts of it are alike. So a type that can hold a secret Comet keeps,
+// such as a pairing code, a sign-in link or a plugin's settings, must never be here. A new type stays out until it is added.
+const DEFLATED_TYPES: ReadonlySet<CoreMessage["type"]> = new Set([
+  "session.history", "session.older", "session.event", "session.rows", "session.rows.patch", "subagent.loaded",
+  "review", "file", "files.listed", "asset",
+])
 
 export interface Socket {
   send(data: string | Uint8Array): number
@@ -10,15 +19,16 @@ export interface Socket {
 
 export interface ClientHooks {
   prepare?(socket: Socket, message: CoreMessage): CoreMessage
-  onMessage?(socket: Socket, message: CoreMessage, sendRaw: (data: string) => boolean): void
+  onMessage?(socket: Socket, message: CoreMessage, send: (message: CoreMessage) => boolean): void
 }
 
 export class Clients {
   private readonly sockets = new Set<Socket>()
+  private readonly readsDeflated = new WeakSet<Socket>()
 
   constructor(private readonly hooks: ClientHooks = {}) {}
 
-  add(socket: Socket) { this.sockets.add(socket) }
+  add(socket: Socket, { deflated = false }: { readonly deflated?: boolean } = {}) { if (deflated) this.readsDeflated.add(socket); this.sockets.add(socket) }
   remove(socket: Socket) { this.sockets.delete(socket) }
   closeAll(code: number, reason: string) {
     for (const socket of [...this.sockets]) {
@@ -38,11 +48,11 @@ export class Clients {
   }
 
   sendTo(targets: Iterable<Socket>, message: CoreMessage) {
-    let shared: string | undefined
+    let shared: Outgoing | undefined
     for (const socket of [...targets]) {
       if (!this.sockets.has(socket)) continue
       const prepared = this.hooks.prepare?.(socket, message) ?? message
-      this.deliver(socket, prepared, prepared === message ? (shared ??= wireJson(message)) : wireJson(prepared))
+      this.deliver(socket, prepared === message ? (shared ??= new Outgoing(message)) : new Outgoing(prepared))
     }
   }
 
@@ -53,8 +63,7 @@ export class Clients {
   replyTo(socket: Socket): Send {
     return (message) => {
       if (!this.sockets.has(socket)) return
-      const prepared = this.hooks.prepare?.(socket, message) ?? message
-      this.deliver(socket, prepared, wireJson(prepared))
+      this.deliver(socket, new Outgoing(this.hooks.prepare?.(socket, message) ?? message))
     }
   }
 
@@ -65,12 +74,32 @@ export class Clients {
     return false
   }
 
-  private deliver(socket: Socket, message: CoreMessage, data: string) {
-    if (this.sendOrDrop(socket, data)) this.hooks.onMessage?.(socket, message, (followUp) => this.sendOrDrop(socket, followUp))
+  private sendMessage(socket: Socket, outgoing: Outgoing): boolean {
+    return this.sendOrDrop(socket, this.readsDeflated.has(socket) ? outgoing.deflated : outgoing.json)
+  }
+
+  private deliver(socket: Socket, outgoing: Outgoing) {
+    if (this.sendMessage(socket, outgoing)) this.hooks.onMessage?.(socket, outgoing.message, (followUp) => this.sendMessage(socket, new Outgoing(followUp)))
   }
 }
 
-export function wireJson(message: unknown): string {
+class Outgoing {
+  readonly json: string
+  private frame: string | Uint8Array | undefined
+
+  constructor(readonly message: CoreMessage) { this.json = wireJson(message) }
+
+  /** The same frame for every client that reads deflated ones, made once. */
+  get deflated(): string | Uint8Array { return (this.frame ??= this.deflate()) }
+
+  private deflate(): string | Uint8Array {
+    if (this.json.length < DEFLATE_MIN_LENGTH || !DEFLATED_TYPES.has(this.message.type)) return this.json
+    const bytes = Buffer.from(this.json)
+    return encodeDeflatedFrame({ size: bytes.byteLength, data: Bun.deflateSync(bytes) })
+  }
+}
+
+function wireJson(message: CoreMessage): string {
   const data = JSON.stringify(message)
   if (!/\\ud[89a-f]/i.test(data)) return data
   return JSON.stringify(message, (_, value) => (typeof value === "string" && !value.isWellFormed() ? value.toWellFormed() : value))

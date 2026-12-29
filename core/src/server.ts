@@ -1,4 +1,4 @@
-import { decodePtyFrame, encodePtyOutput, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, HISTORY_ON_REQUEST, PARTIAL_LAYOUTS, PLAN_MODE, REQUEST_DONE, TERMINAL_ANSWERS, type AgentId, type ClientMessage, type CoreMessage, type CoreUpdate, type ProjectPart, type ProjectParts } from "@comet/protocol"
+import { decodePtyFrame, encodePtyOutput, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, DEFLATED_FRAMES, HISTORY_ON_REQUEST, PARTIAL_LAYOUTS, PLAN_MODE, REQUEST_DONE, TERMINAL_ANSWERS, type AgentId, type ClientMessage, type CoreMessage, type CoreUpdate, type ProjectPart, type ProjectParts } from "@comet/protocol"
 import { join } from "node:path"
 import cargo from "../../native/Cargo.toml"
 import { Delegations } from "./delegate/delegations"
@@ -409,7 +409,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
       const { welcome, close, features = [], appVersion = "" } = answerHello(typeof raw === "string" ? raw : undefined, versions)
       ws.send(JSON.stringify(welcome))
       if (close) return ws.close(close.code, close.reason)
-      clients.add(ws, { planMode: features.includes(PLAN_MODE) })
+      clients.add(ws, { planMode: features.includes(PLAN_MODE), deflated: pending.origin.kind === "remote" && features.includes(DEFLATED_FRAMES) })
       const reply = clients.replyTo(ws)
       replyToSocket.set(reply, ws)
       binaryReplies.set(reply, clients.replyBinaryTo(ws))

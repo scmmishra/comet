@@ -22,7 +22,7 @@ public struct UnreadableFrame: Sendable, Equatable {
     }
 
     // The core writes `type` first and `tabId` next, so the head of a frame names it without parsing the rest.
-    private static let headBytes = 512
+    static let headBytes = 512
 
     static func peek(_ data: Data, reason: Reason) -> UnreadableFrame {
         let head = String(decoding: data.prefix(headBytes), as: UTF8.self)

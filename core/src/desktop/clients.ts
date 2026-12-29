@@ -1,5 +1,5 @@
 import type { CoreMessage, ThreadItem, ThreadRow } from "@comet/protocol"
-import { Clients, wireJson, type Socket } from "../platform/clients"
+import { Clients, type Socket } from "../platform/clients"
 import { withoutPlanMode } from "./plan-mode"
 import { ThreadRows } from "./thread-rows"
 
@@ -8,9 +8,9 @@ export class DesktopClients {
   private readonly beforePlanMode = new WeakSet<Socket>()
   private readonly inner = new Clients({
     prepare: (socket, message) => { const prepared = this.rows.get(socket)?.prepare(message) ?? message; return this.knowsPlanMode(socket) ? prepared : withoutPlanMode(prepared) },
-    onMessage: (socket, message, sendRaw) => { const after = this.rows.get(socket)?.after(message); if (after) sendRaw(wireJson(after)) },
+    onMessage: (socket, message, send) => { const after = this.rows.get(socket)?.after(message); if (after) send(after) },
   })
-  add(socket: Socket, { planMode = true }: { readonly planMode?: boolean } = {}) { if (!planMode) this.beforePlanMode.add(socket); this.rows.set(socket, new ThreadRows()); this.inner.add(socket) }
+  add(socket: Socket, { planMode = true, deflated = false }: { readonly planMode?: boolean; readonly deflated?: boolean } = {}) { if (!planMode) this.beforePlanMode.add(socket); this.rows.set(socket, new ThreadRows()); this.inner.add(socket, { deflated }) }
   knowsPlanMode(socket: Socket) { return !this.beforePlanMode.has(socket) }
   remove(socket: Socket) { this.rows.delete(socket); this.inner.remove(socket) }
   closeAll(code: number, reason: string) { this.rows.clear(); this.inner.closeAll(code, reason) }

@@ -83,3 +83,15 @@ test("a client from before plan mode never hears of it, in any message, and one 
   const types = (got: readonly CoreMessage[]) => [...new Set(got.map((m) => m.type))]
   expect(types(old.got)).toEqual(types(now.got))
 })
+
+test("only a thread's content and a project's files are ever deflated, never a message that can hold a secret of Comet's", () => {
+  const secret: CoreMessage["type"][] = ["settings", "plugins", "mcp", "mcp.servers", "devices.state", "launch.consumed", "project", "agents", "terminal.screen", "error"]
+  const deflated = [...new Set([...CORE_MESSAGES.map((m) => m.type), ...secret])].filter((type) => {
+    const clients = new DesktopClients(), sent: (string | Uint8Array)[] = []
+    clients.add({ send: (data) => sent.push(data), close: () => {} }, { deflated: true })
+    const filled = { ...CORE_MESSAGES.find((m) => m.type === type), type, padding: "word ".repeat(1000) } as unknown as CoreMessage
+    clients.broadcast(filled)
+    return typeof sent[0] !== "string"
+  })
+  expect(deflated.sort()).toEqual(["asset", "file", "files.listed", "review", "session.event", "session.history", "session.older", "session.rows", "session.rows.patch", "subagent.loaded"])
+})

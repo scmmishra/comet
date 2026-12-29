@@ -38,6 +38,8 @@ public enum CometProtocol {
     public static let planMode = "plan-mode"
     // Said in the hello, so the core answers `done` to a request that ended with no reply of its own.
     public static let requestDone = "request-done"
+    // Said in the hello, so the core deflates its large messages (`DeflatedFrame`).
+    public static let deflatedFrames = "deflated-frames"
 }
 
 // MARK: - Lossless JSONValue (preserves desktop-only TabInfo fields)
@@ -1406,15 +1408,16 @@ public enum OutboundMessage {
         ])
     }
 
-    public static func hello(appVersion: String = "0.1.0-beta") throws -> String {
+    public static func hello(appVersion: String = "0.1.0-beta", deflated: Bool = true) throws -> String {
         struct Payload: Encodable {
             let type = "hello"
             let `protocol` = CometProtocol.version
             let minProtocol = CometProtocol.minVersion
             let appVersion: String
-            let features = [CometProtocol.historyOnRequest, CometProtocol.partialLayouts, CometProtocol.planMode, CometProtocol.requestDone]
+            let features: [String]
         }
-        return try encodeEncodable(Payload(appVersion: appVersion))
+        let features = [CometProtocol.historyOnRequest, CometProtocol.partialLayouts, CometProtocol.planMode, CometProtocol.requestDone]
+        return try encodeEncodable(Payload(appVersion: appVersion, features: features + (deflated ? [CometProtocol.deflatedFrames] : [])))
     }
 
     public static func usageGet() throws -> String {

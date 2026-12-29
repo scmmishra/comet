@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import type { CoreMessage, ThreadItem } from "@comet/protocol"
+import { decodeDeflatedFrame, type CoreMessage, type ThreadItem } from "@comet/protocol"
 import { Clients } from "./clients"
 
 const socket = () => {
@@ -58,4 +58,58 @@ test("sends targeted JSON and binary frames only to listed connected sockets", (
   expect(a.got).toEqual([{ type: "notice", message: "targeted" }])
   expect(b.got).toEqual([new Uint8Array([9, 8])])
   expect(c.got).toEqual([])
+})
+
+const long = "The quick brown fox jumps over the lazy dog. 😀 ".repeat(100)
+const history = (text = long): CoreMessage => ({ type: "session.history", tabId: "t", items: [{ type: "user", id: "u", text } satisfies ThreadItem] })
+
+function inflate(frame: string | Uint8Array): string {
+  if (typeof frame === "string") throw new Error("Not deflated")
+  const { size, data } = decodeDeflatedFrame(frame), json = Bun.inflateSync(new Uint8Array(data))
+  expect(json.byteLength).toBe(size)
+  return Buffer.from(json).toString()
+}
+
+const rawSocket = () => {
+  const sent: (string | Uint8Array)[] = []
+  return { sent, send: (data: string | Uint8Array) => sent.push(data), close: () => {} }
+}
+
+// What a phone and the Mac get for one message.
+function sentFor(message: CoreMessage) {
+  const clients = new Clients(), [phone, mac] = [rawSocket(), rawSocket()]
+  clients.add(phone, { deflated: true })
+  clients.add(mac)
+  clients.broadcast(message)
+  return { phone: phone.sent[0]!, mac: mac.sent[0] as string }
+}
+
+test("a deflated message inflates to the very JSON the other clients get, and is smaller", () => {
+  const { phone, mac } = sentFor(history())
+  expect(inflate(phone)).toBe(mac)
+  expect(phone.length).toBeLessThan(mac.length / 3)
+})
+
+test("a small message stays as it is", () => {
+  const { phone, mac } = sentFor(history("hi"))
+  expect(phone).toBe(mac)
+})
+
+test("clients that read deflated frames share one, the others get text, and the order holds", () => {
+  const clients = new Clients({ onMessage: (_, message, send) => { if (message.type === "session.history") send({ type: "session.rows", tabId: "t", rows: Array.from({ length: 100 }, (_, i) => ({ type: "item", id: `item-${i}` })) }) } })
+  const [phone, tablet, mac] = [rawSocket(), rawSocket(), rawSocket()]
+  clients.add(phone, { deflated: true })
+  clients.add(mac)
+  clients.add(tablet, { deflated: true })
+  clients.broadcast({ type: "recent", projects: [] })
+  clients.broadcast(history())
+  clients.broadcastBinary(new Uint8Array([1, 1, 0x61, 0x62]))
+  clients.replyTo(phone)(history())
+
+  const types = (sent: (string | Uint8Array)[]) => sent.map((data) => (typeof data === "string" ? JSON.parse(data).type : data[0] === 5 ? JSON.parse(inflate(data)).type : "pty"))
+  expect(types(phone.sent)).toEqual(["recent", "session.history", "session.rows", "pty", "session.history", "session.rows"])
+  expect(types(mac.sent)).toEqual(["recent", "session.history", "session.rows", "pty"])
+  expect(typeof phone.sent[1]).toBe("object"); expect(typeof phone.sent[2]).toBe("object")
+  expect(phone.sent[1]).toBe(tablet.sent[1]!)
+  expect(mac.sent.filter((data) => typeof data !== "string")).toEqual([new Uint8Array([1, 1, 0x61, 0x62])])
 })
