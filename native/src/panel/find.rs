@@ -1,7 +1,7 @@
 use super::page::PAGE;
 use super::source::Code;
 use super::{FileKind, Shown, View, body_key, preview_key};
-use crate::diff_view::{DiffState, LineRef};
+use crate::diff_view::{self, DiffState, LineRef};
 use crate::find::{CURRENT, FindKey, step};
 use crate::pane_tabs::PaneTab;
 use crate::shell::Comet;
@@ -68,7 +68,7 @@ impl Searched<'_> {
 
     fn matches(&self, query: &str) -> Vec<Match> {
         let plain = |at: At, text: &str| Fold::default().find(text, query).into_iter().map(move |r| (at, vec![r]));
-        let lines = |diff: &DiffState, f: usize| diff.lines(f).flat_map(|(at, text)| plain(At::Line(f, at), text)).collect::<Vec<_>>();
+        let lines = |diff: &DiffState, f: usize| diff_view::lines(&diff.files()[f]).flat_map(|(at, text)| plain(At::Line(f, at), text)).collect::<Vec<_>>();
         match self {
             _ if query.is_empty() => Vec::new(),
             Searched::Page => Vec::new(),
@@ -220,8 +220,7 @@ impl Comet {
             (At::Line(file, at), _) => {
                 let Some((view, diff)) = self.shown_diff() else { return };
                 let opened = diff.collapsed(file).then(|| diff.files()[file].path().to_owned());
-                diff.show_line(&view, file, at, tx);
-                tx.scroll_into_view_in(&view, CURRENT);
+                diff_view::show_line(diff, &view, file, at, tx);
                 self.panel.find.as_mut().expect("the bar is open").opened.extend(opened);
             }
             _ => {}
@@ -399,6 +398,9 @@ mod tests {
         press(&mut rt, Key::Enter);
         assert_eq!(found(&rt), "2 of 2");
         assert!(in_view(&rt, &area));
+        let ([_, top, _, height], _) = rt.presented(&area).unwrap();
+        let down = (rt.find(MARK).unwrap().1 - top) / height;
+        assert!((0.2..0.8).contains(&down), "lines show above it: {down}");
         press(&mut rt, Key::Escape);
         assert!(rt.find(BAR).is_none() && rt.find(MARK).is_none());
         command(&mut rt, 'f', false);
@@ -503,7 +505,7 @@ mod tests {
         assert!(rt.text_selection().is_some(), "a copy keeps it");
 
         let mut rt = review(&[patch("a.ts", &numbered(5, &[]))]);
-        let [x, y, w, h] = rt.elements().into_iter().find(|e| e.label.as_deref() == Some("Comment on this line")).expect("a line takes a comment").rect;
+        let [x, y, w, h] = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("plus")).expect("a line takes a comment").rect;
         rt.pointer_move(x + w / 2.0, y + h / 2.0);
         rt.pointer_down(x + w / 2.0, y + h / 2.0);
         rt.pointer_up(x + w / 2.0, y + h / 2.0);

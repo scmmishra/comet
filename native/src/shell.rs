@@ -427,7 +427,7 @@ impl Comet {
                 self.pick_waiting_file(tx);
             }
             if saw_settle_work {
-                self.reveal_review_file(tx);
+                self.scroll_review(tx);
             }
             if saw_settings {
                 let (sans, mono) = self.account.font_families();

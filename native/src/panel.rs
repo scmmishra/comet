@@ -6,7 +6,7 @@ use crate::pane_tabs::{FILES, PaneStrip, PaneTab, REVIEW};
 use crate::shell::Comet;
 use crate::workspace::Workspace;
 use rune::{Cx, El, ScrollSpec, Tx, col, el, icon, memo, row, text};
-use crate::diff_view::{DiffMode, DiffState, FileDiff, FileStatus, PlacedDiff, parse};
+use crate::diff_view::{self, DiffMode, DiffRowKind, DiffRowMeta, DiffState, FileDiff, FileStatus, PlacedDiff, parse};
 use rune_kit::{ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, SegmentedControl, Select};
 use rune_theme_opencode::icons as ic;
 use std::collections::{HashMap, HashSet};
@@ -211,9 +211,7 @@ impl Comet {
             }
             None => {
                 self.panel.content += 1;
-                let diffs = diffs(&files);
-                let folded = starts_folded(&diffs);
-                let diff = PlacedDiff::new(diffs, self.panel.diff_mode(), folded);
+                let diff = PlacedDiff::new(self.panel.diff_state(diffs(&files)));
                 self.panel.reviews.insert(tab.clone(), Review { scope, dir, rev, files, diff });
                 self.show_comments(&tab);
             }
@@ -339,13 +337,18 @@ impl Comet {
         self.edit_unasked(tab, |w| review_in_pane(w, tab, scope));
     }
 
-    pub fn reveal_review_file(&mut self, tx: &mut Tx) {
+    /// Scrolls Review to the file an agent shows in it, else back to its place after a read.
+    pub fn scroll_review(&mut self, tx: &mut Tx) {
         for (tab, revealing) in self.panel.revealing.extract_if(|_, r| r.read) {
             let Some(review) = self.panel.reviews.get_mut(&tab) else { continue };
             if let Some(file) = review.diff.state.file_index(&revealing.path) {
-                review.diff.state.set_collapsed(file, false);
-                review.diff.state.scroll_to_file(file, tx);
+                review.diff.show_file(file, tx);
             }
+        }
+        if let Some((tab, code @ Code::Review)) = self.shown_code()
+            && let Some(diff) = self.panel.placed_mut(&tab, &code)
+        {
+            diff.follow(&code.key(&tab), tx);
         }
     }
 
@@ -450,7 +453,7 @@ impl Comet {
         self.panel.split = split;
         let mode = self.panel.diff_mode();
         for review in self.panel.reviews.values_mut() {
-            review.diff.state.set_mode(mode);
+            diff_view::set_mode(&mut review.diff.state, mode);
         }
         self.plugins.set_diff_mode(mode);
     }
@@ -515,7 +518,7 @@ impl Panel {
 
     pub fn diff_state(&self, diffs: Vec<FileDiff>) -> DiffState {
         let folded = starts_folded(&diffs);
-        DiffState::with_options(diffs, self.diff_mode(), folded)
+        diff_view::state(diffs, self.diff_mode(), folded)
     }
 }
 
@@ -566,8 +569,11 @@ pub fn panel(s: &Comet, tab: &TabInfo, cx: &Cx<Comet>, k: &Kit, layer: &mut Vec<
     let body = col().key(body_key(front.id())).transition(rune::Transition::none()).w_full().grow(1.0).min_h(0.0).child(body);
     // Review and a file take the keyboard from a click, as a terminal does, so ⌘F finds in them.
     let body = match front {
-        PaneTab::Review => body.focusable(true).no_focus_ring().label("Review"),
-        PaneTab::File(file) if !matches!(s.file_shown_as(file), FileKind::Page | FileKind::Pdf) => body.focusable(true).no_focus_ring().label(file.path.as_str()),
+        PaneTab::Review => source::with_keys(s, body, &tab.id, Code::Review).focusable(true).no_focus_ring().label("Review"),
+        PaneTab::File(file) if !matches!(s.file_shown_as(file), FileKind::Page | FileKind::Pdf) => {
+            let body = if s.file_shown_as(file) == FileKind::Plain { source::with_keys(s, body, &tab.id, Code::File(file.path.clone())) } else { body };
+            body.focusable(true).no_focus_ring().label(file.path.as_str())
+        }
         PaneTab::Files | PaneTab::File(_) | PaneTab::Page(_) | PaneTab::Start | PaneTab::Terminal(_) | PaneTab::Plugin(_) | PaneTab::Late(_) => body,
     };
     col().key("panel").w_full().h_full().min_h(0.0).child(header).child(body)
@@ -620,7 +626,7 @@ fn review_view(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
             .help(if all_open { "Collapse all" } else { "Expand all" })
             .on_press(move |s: &mut Comet, tx: &mut Tx| {
                 if let Some(review) = s.panel.reviews.get_mut(&id) {
-                    review.diff.state.set_all_collapsed(all_open);
+                    diff_view::fold_all(&mut review.diff.state, all_open);
                 }
                 // Files fold and open at once. Rune's growth stack cannot grow virtual rows open, and
                 // holds removed ones for 0.15 s before closing up, so a glide reads as a cut and a lag.
@@ -635,6 +641,7 @@ fn review_view(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
         Some(_) => {
             source::lines(s, &tab.id, &Code::Review, k)
                 .file_header(file_header(tab.id.clone(), k.dark))
+                .decorate_row(divided(tab.id.clone(), k.dark))
                 .build(s, crate::theme::review_kit(k.dark))
                 .on_mount(source::go_back(&tab.id, Code::Review))
                 .grow(1.0)
@@ -671,6 +678,13 @@ fn file_header(tab: String, dark: bool) -> impl Fn(&Comet, usize, bool) -> El + 
     }
 }
 
+fn divided(tab: String, dark: bool) -> impl Fn(&Comet, DiffRowMeta, El) -> El + 'static {
+    move |s, meta, row| match s.panel.reviews.get(&tab) {
+        Some(review) => divide(&review.diff.state, &meta, row, dark),
+        None => row,
+    }
+}
+
 pub fn diff_file_header(k: &Kit, file: &FileDiff, collapsed: bool, marks: Vec<(Range<usize>, bool)>, toggle: impl Fn(&mut Comet) + 'static, trailing: Option<El>) -> El {
     let path = file.path().to_owned();
     let (dir, name) = path.split_at(path.rfind('/').map_or(0, |at| at + 1));
@@ -680,7 +694,7 @@ pub fn diff_file_header(k: &Kit, file: &FileDiff, collapsed: bool, marks: Vec<(R
         FileStatus::Deleted => Some("deleted"),
         FileStatus::Renamed => Some("renamed"),
         FileStatus::Copied => Some("copied"),
-        FileStatus::Modified | FileStatus::Unchanged => None,
+        FileStatus::Modified => None,
     };
     let header = row()
         .key("review-file-header")
@@ -714,8 +728,14 @@ pub fn diff_file_header(k: &Kit, file: &FileDiff, collapsed: bool, marks: Vec<(R
     col().w_full().h_full().fill(k.c.bg_base).child(header).child(hairline(k.dark).pin(Some(0.0), None, Some(0.0), Some(0.0)))
 }
 
-pub fn hairline(dark: bool) -> El {
+fn hairline(dark: bool) -> El {
     el().h(0.5).fill(crate::theme::outline(dark)).a11y_hidden()
+}
+
+/// Draws a line between the lines of a file and the next file's header.
+pub fn divide(state: &DiffState, meta: &DiffRowMeta, row: El, dark: bool) -> El {
+    let divided = meta.kind == DiffRowKind::FileHeader && meta.file > 0 && !state.collapsed(meta.file - 1);
+    if divided { row.child(hairline(dark).pin(Some(0.0), Some(0.0), Some(0.0), None)) } else { row }
 }
 
 fn centred(k: &Kit, words: &str) -> El {
@@ -1040,6 +1060,73 @@ mod tests {
         assert_eq!(top(&rt).0, row, "and the place is kept over a read while another tab shows");
     }
 
+    #[test]
+    fn review_goes_back_to_a_folded_file_after_a_read_that_adds_one_above() {
+        use crate::keyboard::tests::{get, settle, window};
+        let files: Vec<String> = (10..60).map(|n| n.to_string()).collect();
+        let mut paths: Vec<&str> = files.iter().map(String::as_str).collect();
+        let mut rt = window();
+        rt.update(|s, _| s.open_review("t", "thread"));
+        get(&mut rt, changes(&paths, 1));
+        let (x, y) = rt.find("review-t").unwrap();
+        rt.wheel(x, y, -400.0);
+        settle(&mut rt);
+        let at = |rt: &rune::Runtime<Comet>| labelled(rt, "Expand 20").map(|e| e.rect[1] - rt.presented("review-t").unwrap().0[1]);
+        assert_eq!(at(&rt), Some(0.0));
+        paths.insert(0, "0");
+        get(&mut rt, changes(&paths, 1));
+        assert_eq!(at(&rt), Some(0.0), "while it shows");
+        rt.update(|s, _| s.edit(|w| w.show_tab("u")));
+        settle(&mut rt);
+        paths.remove(0);
+        get(&mut rt, changes(&paths, 1));
+        rt.update(|s, _| s.edit(|w| w.show_tab("t")));
+        settle(&mut rt);
+        assert_eq!(at(&rt), Some(0.0), "while another tab shows");
+    }
+
+    #[test]
+    fn review_at_its_top_shows_a_file_a_read_adds_there() {
+        use crate::keyboard::tests::{get, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_review("t", "thread"));
+        get(&mut rt, changes(&["b", "c"], 100));
+        get(&mut rt, changes(&["a", "b", "c"], 100));
+        assert_eq!(labelled(&rt, "Collapse a").expect("the new file shows").rect[1], rt.presented("review-t").unwrap().0[1]);
+    }
+
+    #[test]
+    fn a_file_s_header_stays_at_the_top_and_hides_the_code_under_it() {
+        use crate::keyboard::tests::{get, settle, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_review("t", "thread"));
+        get(&mut rt, changes(&["a", "b"], 100));
+        let (x, y) = rt.find("review-t").unwrap();
+        rt.wheel(x, y, -500.0);
+        settle(&mut rt);
+        let [_, top, width, _] = rt.presented("review-t").unwrap().0;
+        let elements = rt.elements();
+        let at = |rect: [f32; 4]| elements.iter().any(|e| e.path.contains("/sticky/") && e.rect[1..] == rect[1..] && e.fill.a > 0.0);
+        assert!(at([0.0, top, width, 40.0]), "it has a fill");
+        assert!(at([0.0, top + 39.5, width, 0.5]), "and a line under it");
+    }
+
+    #[test]
+    fn a_long_line_breaks_in_the_split_view() {
+        use crate::keyboard::tests::{get, message, settle, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_review("t", "thread"));
+        let long = "word ".repeat(60);
+        let patch = format!("--- a/a\n+++ b/a\n@@ -1 +1 @@\n-one\n+{long}\n");
+        get(&mut rt, message(serde_json::json!({ "type": "review", "tabId": "t", "scope": "thread", "files": [{ "path": "a", "status": "modified", "additions": 1, "deletions": 1, "patch": patch }] })));
+        let label = format!("added line 1: {long}");
+        assert_eq!(labelled(&rt, &label).unwrap().rect[3], 20.0);
+        press_labelled(&mut rt, "Split diff");
+        settle(&mut rt);
+        let (line, view) = (labelled(&rt, &label).unwrap().rect, rt.presented("review-t").unwrap().0);
+        assert!(line[3] >= 40.0 && line[0] + line[2] <= view[0] + view[2] + 0.5, "{line:?} in {view:?}");
+    }
+
     fn file_read(path: &str, file: serde_json::Value) -> Event {
         let mut view = serde_json::json!({ "path": path, "binary": false, "truncated": false });
         view.as_object_mut().unwrap().extend(file.as_object().unwrap().clone());
@@ -1342,6 +1429,20 @@ mod tests {
         get(&mut rt, changes(&NINE, 1));
         assert_eq!(unfolded(&rt, "t"), ["4"]);
         assert!(rt.state.panel.revealing.is_empty(), "it is shown once");
+    }
+
+    #[test]
+    fn the_file_an_agent_shows_wins_over_the_place_review_was_at() {
+        use crate::keyboard::tests::{get, settle, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_review("t", "thread"));
+        get(&mut rt, changes(&["b", "c", "d", "e"], 100));
+        let (x, y) = rt.find("review-t").unwrap();
+        rt.wheel(x, y, -500.0);
+        settle(&mut rt);
+        get(&mut rt, review_show("t", "thread", "d"));
+        get(&mut rt, changes(&["a", "b", "c", "d", "e"], 100));
+        assert_eq!(labelled(&rt, "Collapse d").expect("the file shows").rect[1], rt.presented("review-t").unwrap().0[1]);
     }
 
     #[test]
@@ -1691,6 +1792,11 @@ mod tests {
         let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
         let number = |line: &str| texts.iter().position(|t| t == line).map(|i| texts[i - 1].clone());
         assert_eq!((number("fn a() {}"), number("fn b() {}")), (Some("1".to_owned()), Some("2".to_owned())));
+        let numbers = rt.elements().into_iter().filter(|e| e.path.contains("file-t-") && e.text.as_deref() == Some("1"));
+        assert_eq!(numbers.count(), 1, "one column of numbers");
+        assert!(labelled(&rt, "Collapse /code/x/a.rs").is_none(), "and no header");
+        get(&mut rt, file_read("/code/x/a.rs", serde_json::json!({ "text": "" })));
+        assert!(shows_text(&rt, "Empty file") && !shows_text(&rt, "No changes"));
     }
 
     #[test]

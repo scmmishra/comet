@@ -263,7 +263,6 @@ pub fn review_kit(dark: bool) -> &'static Kit {
         k.c.success.icon = color(d.added);
         k.c.danger.icon = color(d.removed);
         k.c.text_muted = code_foreground(dark).mix(k.c.bg_base, 0.35);
-        k.c.layer_01 = k.c.bg_base;
         k.c.border_weak = outline(dark);
         k
     })

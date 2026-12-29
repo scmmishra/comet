@@ -1,7 +1,7 @@
 use super::{FileKind, Panel, Shown, View, centred, comments, find};
-use crate::diff_view::{DiffMode, DiffState, DiffView, FileDiff, LineRange, LineRef, PlacedDiff, Side};
+use crate::diff_view::{self, DiffAction, DiffLabel, DiffNumbers, DiffState, DiffView, LineRange, LineRef, PlacedDiff, Side};
 use crate::shell::Comet;
-use rune::{El, Tx};
+use rune::{El, Key, KeyEvent, Tx};
 use rune_kit::Kit;
 
 /// What shows lines of code in the pane.
@@ -39,12 +39,15 @@ impl Panel {
         self.placed(tab, code).map(|diff| &diff.state)
     }
 
+    pub(super) fn placed_mut(&mut self, tab: &str, code: &Code) -> Option<&mut PlacedDiff> {
+        match code {
+            Code::Review => self.reviews.get_mut(tab).map(|r| &mut r.diff),
+            Code::File(path) => self.sources.get_mut(tab)?.get_mut(path).map(|s| &mut s.diff),
+        }
+    }
+
     pub fn diff_mut(&mut self, tab: &str, code: &Code) -> Option<&mut DiffState> {
-        let diff = match code {
-            Code::Review => &mut self.reviews.get_mut(tab)?.diff,
-            Code::File(path) => &mut self.sources.get_mut(tab)?.get_mut(path)?.diff,
-        };
-        Some(&mut diff.state)
+        self.placed_mut(tab, code).map(|diff| &mut diff.state)
     }
 
     /// Everything of a tab that shows lines.
@@ -88,14 +91,15 @@ impl Comet {
         if sources.get(&path).is_some_and(|source| source.read == shown.read) {
             return;
         }
-        let file = FileDiff::unchanged(path.as_str(), shown.file.text.as_deref().unwrap_or(""));
+        let file = diff_view::whole(&path, shown.file.text.as_deref().unwrap_or(""));
         if let Some(source) = sources.get_mut(&path) {
             let selection = source.diff.state.selection();
             source.read = shown.read;
             source.diff.read(vec![file], false);
-            source.diff.state.set_selection(selection.filter(|at| source.diff.state.holds(0, at.start) && source.diff.state.holds(0, at.end)));
+            let there = |at: LineRef| source.diff.state.line_text(0, at).is_some();
+            source.diff.state.set_selection(selection.filter(|lines| there(lines.start) && there(lines.end)));
         } else {
-            let mut diff = PlacedDiff::new(vec![file], DiffMode::Unified, false);
+            let mut diff = PlacedDiff::new(DiffState::new(vec![file]));
             diff.state.set_selection(info.files.iter().find(|f| f.path == path).and_then(|f| f.line).map(whole_line));
             sources.insert(path, Source { read: shown.read, diff });
         }
@@ -111,23 +115,43 @@ impl Comet {
     pub(super) fn show_file_line(&mut self, tab: &str, path: &str, line: u32, tx: &mut Tx) {
         let code = Code::File(path.to_owned());
         if let Some(diff) = self.panel.diff_mut(tab, &code) {
-            diff.show_line(&code.key(tab), 0, LineRef::new(Side::New, line), tx);
+            diff_view::show_line(diff, &code.key(tab), 0, LineRef::new(Side::New, line), tx);
         }
+    }
+
+    /// Letters go to the message box, Escape to the agent, and the page keys scroll. So the lines take only the arrows
+    /// and Enter.
+    fn line_key(&mut self, tab: &str, code: &Code, event: &KeyEvent, tx: &mut Tx) -> bool {
+        if !tx.key_on_focused() || !matches!(event.key, Key::Up | Key::Down | Key::Left | Key::Right | Key::Enter) {
+            return false;
+        }
+        let Some(diff) = self.panel.diff_mut(tab, code) else { return false };
+        // After a scroll the arrows start from what shows, not from where the cursor was.
+        let row = diff.cursor().and_then(|line| diff.row_of_line(line.file, line.at.side, line.at.line));
+        if !row.is_some_and(|row| diff.visible_rows().contains(&row)) {
+            diff.set_cursor(None);
+        }
+        match diff.handle_key(event, tx) {
+            DiffAction::Comment(lines) if self.takes_comment(tab, code) => self.start_comment(tab, code, lines, tx),
+            DiffAction::Handled | DiffAction::Select(_) => {}
+            _ => return false,
+        }
+        true
     }
 }
 
 /// The view of the lines, as Review and a file's source share it.
 pub(super) fn lines(s: &Comet, tab: &str, code: &Code, k: &Kit) -> DiffView<Comet> {
     let (get, get_mut) = ((tab.to_owned(), code.clone()), (tab.to_owned(), code.clone()));
-    let view = DiffView::new(
+    let colors = k.find_highlight_colors();
+    let view = diff_view::view(
         move |s: &Comet| s.panel.diff(&get.0, &get.1).expect("the lines that show"),
         move |s: &mut Comet| s.panel.diff_mut(&get_mut.0, &get_mut.1).expect("the lines that show"),
+        k.dark,
     )
     .key(code.key(tab))
     .annotation(comments::annotation(tab.to_owned(), code.clone(), k.dark))
-    .marks(|s: &Comet, file, at| s.pane_marks(find::At::Line(file, at)))
-    .syntax_theme(crate::theme::code_colors(k.dark))
-    .code_font(crate::theme::mono(12.0));
+    .text_highlights(move |s: &Comet, file, at| s.pane_marks(find::At::Line(file, at)).into_iter().map(|(range, current)| crate::find::mark(colors, range, current)).collect());
     match comments::on_comment(s, tab, code) {
         Some(f) => view.on_comment(f),
         None => view,
@@ -138,9 +162,29 @@ pub(super) fn lines(s: &Comet, tab: &str, code: &Code, k: &Kit) -> DiffView<Come
 pub(super) fn go_back(tab: &str, code: Code) -> impl Fn(&mut Comet, &mut Tx) + 'static {
     let tab = tab.to_owned();
     move |s, tx| {
-        if let Some(diff) = s.panel.placed(&tab, &code) {
+        if let Some(diff) = s.panel.placed_mut(&tab, &code) {
             diff.go_back(&code.key(&tab), tx);
         }
+    }
+}
+
+/// Lets the keyboard reach the lines from the body of the pane, which has the focus. rune-kit names the button that
+/// comments on a line only on the line its cursor is on.
+pub(super) fn with_keys(s: &Comet, body: El, tab: &str, code: Code) -> El {
+    let cursor = s.panel.diff(tab, &code).and_then(DiffState::cursor_key);
+    let tab = tab.to_owned();
+    let body = body.on_key(move |s: &mut Comet, event: &KeyEvent, tx| s.line_key(&tab, &code, event, tx));
+    match cursor {
+        Some(line) => body.active_descendant(line),
+        None => body,
+    }
+}
+
+fn label(label: DiffLabel<'_>) -> Option<String> {
+    match label {
+        DiffLabel::Line { number, text, .. } => Some(format!("line {number}: {text}")),
+        DiffLabel::NoChanges => Some("Empty file".to_owned()),
+        _ => None,
     }
 }
 
@@ -149,5 +193,6 @@ pub(super) fn view(s: &Comet, tab: &str, path: &str, k: &Kit) -> El {
     if s.panel.diff(tab, &code).is_none() {
         return centred(k, "Reading the file…");
     }
-    lines(s, tab, &code, k).build(s, crate::theme::review_kit(k.dark)).on_mount(go_back(tab, code)).grow(1.0).min_h(0.0)
+    let view = lines(s, tab, &code, k).header_height(0.0).line_numbers(DiffNumbers::New).labels(label);
+    view.build(s, crate::theme::review_kit(k.dark)).on_mount(go_back(tab, code)).grow(1.0).min_h(0.0)
 }
