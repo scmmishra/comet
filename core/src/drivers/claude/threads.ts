@@ -1,5 +1,6 @@
 import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk"
 import { NULL_PRESENTER, THREAD_LIMIT, type CometToolPresenter, type DriverThreads, type Rewound } from "../../engine/driver"
+import { lastMessage } from "./last-message"
 import { claudeSdk, probe } from "./runtime"
 import { ThreadMapper } from "./thread"
 import { readContext } from "./usage"
@@ -34,7 +35,9 @@ export const claudeThreads = (presenter: CometToolPresenter = NULL_PRESENTER): D
   history: async (dir, id) => new ThreadMapper(dir, presenter).history(await (await claudeSdk()).getSessionMessages(id, { dir, includeSystemMessages: true })),
   async changedAt(dir, id) {
     const info = await (await claudeSdk()).getSessionInfo(id, { dir })
-    return info && { stamp: `${info.lastModified}:${info.fileSize}`, at: info.lastModified }
+    if (!info) return undefined
+    const last = await lastMessage(info).catch(() => undefined)
+    return last ? { stamp: `${last.offset}:${last.uuid}`, at: last.at } : { stamp: `${info.lastModified}:${info.fileSize}`, at: info.lastModified }
   },
   context: (dir, id) => probe(dir, readContext, { thread: id }),
   rename: async (dir, id, title) => (await claudeSdk()).renameSession(id, title, { dir }),
