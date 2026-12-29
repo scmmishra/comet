@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import type { ClientMessage, TabInfo, ThreadEvent, ThreadItem } from "@comet/protocol"
+import type { ClientMessage, CoreMessage, TabInfo, ThreadEvent, ThreadItem } from "@comet/protocol"
 import { writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { Delegations } from "../delegate/delegations"
@@ -26,20 +26,21 @@ async function open(project = tempFolder("storefront")) {
   await until(() => agents.info("codex")?.state === "ready")
   const tools = new ToolSessions(() => "http://127.0.0.1:0/mcp")
   // What `notices` says at each moment the core asks whether to keep the Mac awake.
-  const world = { now: 1_000, asked: [] as string[][] }
+  const world = { now: 1_000, asked: [] as string[][], sent: [] as CoreMessage[] }
   const window = (desktop = openDesktop({
-    broadcast: () => {}, terminals: new Terminals({ output: () => {}, exit: () => {} }), agents, loopStore: store, delegations: new Delegations(agents), tools, now: () => world.now,
+    broadcast: (message) => world.sent.push(message), terminals: new Terminals({ output: () => {}, exit: () => {} }), agents, loopStore: store, delegations: new Delegations(agents, { tools }), tools, now: () => world.now,
     tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {}, onActiveTurnsChanged: () => world.asked.push(due()),
   }))
   const due = () => window.sessions.notices().filter((notice) => notice.due).map(({ kind }) => kind as string)
   const ask = (message: ClientMessage) => dispatch(window.handlers, message, () => {})
   const send = (text = "Go") => ask({ type: "session.send", tabId: "a", text })
+  const notify = (message: string, session = claude.sessions.at(-1)!) => tools.toolsFor(session.options.tools!.authorization)!.call("notify_user", { message }, new AbortController().signal)
   const delegate = async () => {
     void tools.toolsFor(claude.sessions[0]!.options.tools!.authorization)!.call("delegate", { agent: "codex", task: "Look", title: "Look", mode: "async" }, new AbortController().signal)
     await until(() => codex.sessions.length > 0)
     return codex.sessions[0]!
   }
-  return { window, claude, codex, world, due, ask, send, delegate, turn: () => claude.sessions.at(-1)! }
+  return { window, claude, codex, world, due, ask, send, notify, delegate, tools, turn: () => claude.sessions.at(-1)! }
 }
 
 const permission: ThreadItem = { type: "permission", id: "p1", requestId: "r1", tool: "Bash", kind: "command", detail: "ls", allowSession: true }
@@ -180,4 +181,65 @@ test("a thread in a worktree names the project's main checkout", async () => {
   await send()
   turn().finish()
   expect(window.sessions.notices().map(({ project }) => project)).toEqual([basename(repo.dir)])
+})
+
+test("a message counts for 5 minutes from the middle of a turn, and every tab that shows the thread hears it", async () => {
+  const { window, send, turn, notify, world, due } = await open()
+  await send()
+  await notify(`  ${"The tests pass. ".repeat(20)}`)
+  const message = "The tests pass. ".repeat(20).slice(0, 120)
+  expect(window.sessions.notices()).toMatchObject([{ id: `${window.store.threadIdOf("a")}:1000`, tabId: "a", kind: "message", message, due: true }])
+  expect(world.sent.filter(({ type }) => type === "thread.notice")).toEqual([{ type: "thread.notice", tabId: "a", message }])
+  turn().emit({ kind: "status", busy: true })
+  expect(due()).toEqual(["message"])
+  world.now += 5 * 60_000
+  expect(due()).toEqual([])
+})
+
+test("a turn sends one message, also once the first no longer counts, and no end after it", async () => {
+  const { send, turn, notify, world, due } = await open()
+  await send()
+  await expect(notify(" ")).rejects.toThrow("cannot be empty")
+  await notify("The tests pass.")
+  await expect(notify("And the build.")).rejects.toThrow("This turn already sent the user a notification.")
+  world.now += 5 * 60_000
+  expect(due()).toEqual([])
+  await expect(notify("And the build.")).rejects.toThrow("This turn already sent the user a notification.")
+  expect(world.sent.filter(({ type }) => type === "thread.notice")).toHaveLength(1)
+  turn().finish()
+  expect(due()).toEqual([])
+  await send()
+  await notify("The build passes.")
+  turn().finish()
+  expect(due()).toEqual(["message"])
+  await send()
+  expect(due()).toEqual([])
+})
+
+test("a failure replaces the turn's message, and a stop takes it back", async () => {
+  const { ask, send, turn, notify, world, due } = await open()
+  await send()
+  await notify("Almost done.")
+  world.now += 1
+  turn().emit(error); turn().emit(idle)
+  expect(due()).toEqual(["failed"])
+  await send()
+  await notify("Almost done.")
+  turn().emit({ kind: "stopping", since: 1, unresponsive: false })
+  expect(due()).toEqual([])
+  turn().emit(item({ type: "result", id: "r9", durationMs: 1, isError: false, stopped: true }))
+  // The agent goes on with a message it had not read, with no idle status between.
+  await notify("Done now.")
+  await ask({ type: "session.interrupt", tabId: "a" })
+  expect(due()).toEqual([])
+})
+
+test("only a thread's agent can notify the user, and not a delegated task's", async () => {
+  const { claude, send, delegate, tools, notify } = await open()
+  await send()
+  const names = (session: (typeof claude.sessions)[number]) => tools.toolsFor(session.options.tools!.authorization)!.tools.map(({ name }) => name)
+  expect(names(claude.sessions[0]!)).toContain("notify_user")
+  const task = await delegate()
+  expect(names(task)).not.toContain("notify_user")
+  await expect(notify("Done.", task)).rejects.toThrow("Comet has no tool called notify_user.")
 })

@@ -3,11 +3,12 @@ import { DELEGATE_TOOLS } from "../delegate/tools"
 import { ENGINE_TOOLS } from "../engine"
 import { ToolRegistry } from "../engine/mcp/registry"
 import { SHOW } from "../visuals/show"
+import { NOTIFY_USER } from "./notify"
 import { OPEN_DIFF, OPEN_FILE } from "./view-pane"
 
-const presenter = () => new ToolRegistry([...ENGINE_TOOLS, ...DELEGATE_TOOLS, SHOW, OPEN_FILE, OPEN_DIFF])
+const presenter = () => new ToolRegistry([...ENGINE_TOOLS, ...DELEGATE_TOOLS, SHOW, OPEN_FILE, OPEN_DIFF, NOTIFY_USER])
 
-test("marks the 14 safe Comet built-in tools auto-approved while gating external MCP execution", () => {
+test("marks the 15 safe Comet built-in tools auto-approved while gating external MCP execution", () => {
   const registry = presenter()
   expect(registry.autoApprovedNames()).toEqual([
     "mcp_search",
@@ -24,6 +25,7 @@ test("marks the 14 safe Comet built-in tools auto-approved while gating external
     "show",
     "open_file",
     "open_diff",
+    "notify_user",
   ])
   expect(registry.isAutoApproved("mcp_call")).toBe(false)
   expect(registry.isAutoApproved("mcp_read_resource")).toBe(false)

@@ -1121,6 +1121,8 @@ export type CoreMessage =
   | { readonly type: "tab.title"; readonly tabId: string; readonly title: string }
   | { readonly type: "tab.mode"; readonly tabId: string; readonly permissionMode: PermissionMode }
   | { readonly type: "thread.session"; readonly tabId: string; readonly sessionId?: string; readonly agent?: AgentId }
+  // What the thread's agent tells the user with `notify_user`. The core sends it for each tab that shows the thread.
+  | { readonly type: "thread.notice"; readonly tabId: string; readonly message: string }
   | { readonly type: "thread.rewound"; readonly tabId: string; readonly messageId: string }
   | { readonly type: "thread.forked"; readonly tabId: string; readonly agent: AgentId; readonly threadId: string; readonly title: string; /** The folder the copy works in, if it may not be the tab's. */ readonly project?: string }
   // A request with a `reqId` ends with one answer to the client that asked: its reply, an `error`, or `done`.

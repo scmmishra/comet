@@ -52,6 +52,7 @@ const REQUIRED_CORE_TYPES: Record<CoreMessage["type"], true> = {
   "terminal.screen": true,
   "thread.branch": true,
   "thread.forked": true,
+  "thread.notice": true,
   "thread.rewound": true,
   "thread.session": true,
   "worktree.losses": true,

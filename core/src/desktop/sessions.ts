@@ -26,6 +26,7 @@ import { createWorktree } from "../engine/git/worktrees"
 import { isInside, mainCheckout, matchingFolder, samePath } from "../platform/checkouts"
 import { DeltaCoalescer } from "./coalescer"
 import { LiveState } from "./live-state"
+import { notifyTools } from "./notify"
 import type { Notice, NoticeKind } from "./push"
 import { SubagentList } from "./subagent-list"
 import { handOffAgain, refAgent, refSession, sameRunSettings, type WaitingMessage } from "./state"
@@ -64,7 +65,7 @@ const movable = (agent: Driver, key: string | undefined) => !!agent.movesThreads
 const busy = (live: Live) => live.session.busy || live.handoffs.running()
 const shut = (live: Live) => { live.closing = true; live.session.close(); live.receipts.clear(); live.handoffs.close(); live.tools.close() }
 
-const ENDED_COUNTS_MS = 5 * 60_000
+const TURN_NOTICE_MS = 5 * 60_000
 const NO_SUBAGENT = "Comet could not find that subagent in this thread."
 
 export class Sessions {
@@ -74,8 +75,8 @@ export class Sessions {
   private readonly starting = new Map<string, Starting>()
   // By the id of the thread checked. `free` settles once a message need not wait for the rest.
   private readonly catchingUp = new Map<string, { readonly done: Promise<void>; readonly free: Promise<void> }>()
-  // How the last turn of each thread ended, by thread id. An entry outlives its session, which may close right after the turn.
-  private readonly ended = new Map<string, { readonly kind: "failed" | "finished"; readonly at: number }>()
+  // How the last turn of each thread ended, or the message its agent sent in it, by thread id. An entry outlives its session, which may close right after the turn.
+  private readonly turnNotices = new Map<string, { readonly kind: "failed" | "finished" | "message"; readonly at: number; readonly message?: string }>()
   private readonly coalescer: DeltaCoalescer
   private lastActiveTurns = 0
 
@@ -247,9 +248,11 @@ export class Sessions {
   /** What the user may need to hear of, for each thread that a tab shows. */
   notices(): Notice[] {
     const now = this.now()
-    for (const [threadId, { at }] of this.ended) if (now - at >= ENDED_COUNTS_MS) this.ended.delete(threadId)
+    const counts = ({ at }: { readonly at: number }) => now - at < TURN_NOTICE_MS
+    // While its turn runs, an old entry still says that the turn sent its message.
+    for (const [threadId, entry] of this.turnNotices) if (!counts(entry) && !this.sessions.get(threadId)?.liveState.busy) this.turnNotices.delete(threadId)
     return [...new Set(Object.values(this.store.saved.tabThreads))].flatMap((threadId) => {
-      const tab = this.store.primaryTab(threadId), live = this.sessions.get(threadId), ended = this.ended.get(threadId)
+      const tab = this.store.primaryTab(threadId), live = this.sessions.get(threadId), entry = this.turnNotices.get(threadId)
       if (!tab) return []
       const notice = (id: string, kind: NoticeKind, due: boolean): Notice => ({ id, tabId: tab.id, kind, thread: tab.title, project: basename(mainCheckout(tab.project)), due })
       const ask = ({ id, type }: RequestItem, due: boolean) => notice(id, type === "permission" ? "approval" : "question", due)
@@ -260,7 +263,8 @@ export class Sessions {
         // The thread's agent hears of a task's question first, and may answer it in a turn.
         ...tasks.map((asked) => ask(asked, asked.type === "permission" ? goesOn : quiet && !queued())),
         // A failed turn holds the queue, but only after its end has already asked whether to keep the Mac awake.
-        ...(ended ? [notice(`${threadId}:${ended.at}`, ended.kind, quiet && !live?.handoffs.running() && !live?.liveState.subagents.running && (ended.kind === "failed" || !queued()))] : []),
+        ...(entry && counts(entry) ? [entry.message !== undefined ? { ...notice(`${threadId}:${entry.at}`, entry.kind, goesOn), message: entry.message }
+          : notice(`${threadId}:${entry.at}`, entry.kind, quiet && !live?.handoffs.running() && !live?.liveState.subagents.running && (entry.kind === "failed" || !queued()))] : []),
       ]
     })
   }
@@ -577,8 +581,9 @@ export class Sessions {
       }
       // Set before `notifyActiveTurns`. The turn's hold on the Mac's sleep ends there, and this entry's takes over.
       const kind = ended?.outcome === "done" ? "finished" : ended?.outcome === "error" && ended.held ? "failed" : undefined
-      if (kind && liveState.busy && !liveState.isStopping) this.ended.set(threadId, { kind, at: this.now() })
-      else if (event.kind === "status" && event.busy) this.ended.delete(threadId)
+      if (kind && liveState.busy && !liveState.isStopping) { if (kind === "failed" || !this.turnNotices.has(threadId)) this.turnNotices.set(threadId, { kind, at: this.now() }) }
+      // A status may repeat busy mid-turn. A stopped turn may go on as a new one with no status between.
+      else if ((event.kind === "status" && event.busy && !liveState.busy) || (event.kind === "item" && event.item.type === "result" && event.item.stopped)) this.turnNotices.delete(threadId)
       // Taken also while no tab shows the thread, so it shows the turn so far when it comes back.
       const shown: ThreadEvent = event.kind === "item" ? { ...event, item: unwrapUserItem(event.item) } : event.kind === "status" ? { ...event, canStop: busy(session) } : event
       const told = liveState.take(shown)
@@ -601,9 +606,9 @@ export class Sessions {
 
   private tools(agent: Driver, live: () => Live, { key, project }: { readonly key: string | undefined; readonly project: string }): ToolGroup[] {
     // Beside the thread means in the tab the user looks at, if that one shows it.
-    const shownIn = () => {
+    const shownIn = (action = "open anything beside it") => {
       const { threadId } = live(), tab = this.sessions.get(threadId) === live() ? this.store.primaryTab(threadId) : undefined
-      if (!tab) throw new Error("This thread is no longer on show in its tab, so Comet cannot open anything beside it.")
+      if (!tab) throw new Error(`This thread is no longer on show in its tab, so Comet cannot ${action}.`)
       return tab.id
     }
     return [
@@ -615,6 +620,13 @@ export class Sessions {
         changes: async (scope) => (await this.turns.reviewFor(live().threadId, project, live().move, scope)).files,
         showFile: (path, line) => this.hooks.broadcast({ type: "file.show", tabId: shownIn(), path, ...(line ? { line } : {}) }),
         showReview: (scope, path) => this.hooks.broadcast({ type: "review.show", tabId: shownIn(), scope, ...(path ? { path } : {}) }),
+      }),
+      notifyTools((message) => {
+        shownIn("notify the user of it")
+        const { threadId } = live()
+        if (this.turnNotices.get(threadId)?.kind === "message") throw new Error("This turn already sent the user a notification. Each turn can send one.")
+        this.turnNotices.set(threadId, { kind: "message", message, at: this.now() })
+        for (const { id } of this.store.tabsShowing(threadId)) this.hooks.broadcast({ type: "thread.notice", tabId: id, message })
       }),
     ]
   }

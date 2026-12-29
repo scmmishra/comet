@@ -43,6 +43,15 @@ test("names what happened, then the project, with the thread below, and cuts bot
   expect(long.body.isWellFormed()).toBe(true)
 })
 
+test("a message from the agent has its own title and text, and goes to every device", async () => {
+  const { world, pusher, tick } = open({ phone, pad })
+  world.notices = [{ ...notice("message"), message: "The tests pass." }]
+  expect(textFor(world.notices[0]!)).toEqual({ title: "From your agent · storefront", body: "The tests pass." })
+  expect(pusher.holding()).toBe(true)
+  expect(sounds(await tick())).toEqual([["phone", true], ["pad", false]])
+  expect(pusher.holding()).toBe(false)
+})
+
 test("opens the saved box that the iOS tests open too", async () => {
   const { title, body } = fixture
   expect(await openBox(fixture)).toEqual({ title, body })

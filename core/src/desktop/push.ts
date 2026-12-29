@@ -10,17 +10,19 @@ const SOUND_EVERY_MS = 2 * 60_000
 const TITLE_LIMIT = 100
 const BODY_LIMIT = 200
 
-export type NoticeKind = "approval" | "question" | "failed" | "finished"
+export type NoticeKind = "approval" | "question" | "failed" | "finished" | "message"
 export interface Notice {
   readonly id: string; readonly tabId: string; readonly kind: NoticeKind; readonly thread: string; readonly project: string
+  /** What the agent wrote, on a notice of kind `message`. */
+  readonly message?: string
   /** False while it has to wait. It is then not sent, but one that was sent before must not go out again once it is due. */
   readonly due: boolean
 }
 interface Text { readonly title: string; readonly body: string }
 
-const WORDS: Record<NoticeKind, string> = { approval: "Approval needed", question: "Question for you", failed: "Stopped on an error", finished: "Finished" }
+const WORDS: Record<NoticeKind, string> = { approval: "Approval needed", question: "Question for you", failed: "Stopped on an error", finished: "Finished", message: "From your agent" }
 
-export const textFor = ({ kind, thread, project }: Notice): Text => ({ title: textStart(`${WORDS[kind]} · ${project}`, TITLE_LIMIT), body: textStart(thread, BODY_LIMIT) })
+export const textFor = ({ kind, thread, project, message }: Notice): Text => ({ title: textStart(`${WORDS[kind]} · ${project}`, TITLE_LIMIT), body: textStart(message ?? thread, BODY_LIMIT) })
 
 /** Base64 of the nonce, the ciphertext and the tag, which CryptoKit's `AES.GCM.SealedBox(combined:)` reads as it is. `tabId` is authenticated with it. */
 export async function seal(key: string, tabId: string, { title, body }: Text): Promise<string> {
@@ -62,8 +64,8 @@ export class Pusher {
   start() { this.timer = setInterval(() => void this.tick(), TICK_MS); this.timer.unref() }
   stop() { clearInterval(this.timer) }
 
-  /** Whether the end of a turn still has to reach a device. The Mac must not sleep before. */
-  holding(): boolean { return this.targets().length > 0 && this.pairs().some(({ device, notice }) => (notice.kind === "failed" || notice.kind === "finished") && notice.due && wants(device, notice) && this.told.get(pairKey(device, notice)) !== true) }
+  /** Whether the end of a turn or an agent's message still has to reach a device. The Mac must not sleep before. */
+  holding(): boolean { return this.targets().length > 0 && this.pairs().some(({ device, notice }) => notice.kind !== "approval" && notice.kind !== "question" && notice.due && wants(device, notice) && this.told.get(pairKey(device, notice)) !== true) }
 
   async tick(): Promise<void> {
     try {

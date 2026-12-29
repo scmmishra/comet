@@ -6,6 +6,7 @@ import { BACKGROUND_WAIT, DELEGATE_TOOLS, SUBMIT_OUTPUT } from "./delegate/tools
 import { openDesktop } from "./desktop"
 import { DesktopClients } from "./desktop/clients"
 import { Pusher, type PushSource } from "./desktop/push"
+import { NOTIFY_USER } from "./desktop/notify"
 import { OPEN_DIFF, OPEN_FILE } from "./desktop/view-pane"
 import { antigravityAgent } from "./drivers/antigravity"
 import { antigravityHome } from "./drivers/antigravity/home"
@@ -144,7 +145,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     makers: MAKERS, legacyAntigravityDir: join(antigravityHome(), "threads"),
     modelsChanged: () => { for (const dir of new Set(desktop.store.saved.tabs.map((t) => t.project))) stale(dir, "models") },
   })
-  engine.registerTools(...DELEGATE_TOOLS, BACKGROUND_WAIT, SUBMIT_OUTPUT, SHOW, OPEN_FILE, OPEN_DIFF)
+  engine.registerTools(...DELEGATE_TOOLS, BACKGROUND_WAIT, SUBMIT_OUTPUT, SHOW, OPEN_FILE, OPEN_DIFF, NOTIFY_USER)
   const { agents, mcp: mcpGateway, tools, store: loopStore } = engine
   const delegations = new Delegations(agents, { tools, gateway: mcpGateway })
   // The terminals that each connection that answers its terminals itself has opened.

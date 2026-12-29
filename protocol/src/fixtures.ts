@@ -67,6 +67,7 @@ export const CORE_MESSAGES = [
   { type: "thread.forked", tabId: "tab-1", agent: "claude", threadId: "s2", title: "Fix the login form (fork)" },
   { type: "thread.forked", tabId: "tab-1", agent: "codex", threadId: "s3", title: "Look", project: "/Users/me/code/web-look" },
   { type: "thread.rewound", tabId: "tab-1", messageId: "u2" },
+  { type: "thread.notice", tabId: "tab-1", message: "The tests pass." },
   {
     type: "session.history",
     tabId: "tab-1",
