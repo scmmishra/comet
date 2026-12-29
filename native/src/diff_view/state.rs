@@ -442,10 +442,11 @@ impl DiffState {
         let split = self.mode == DiffMode::Split;
         let takes = |side: Side| !split || sel.start.side == side || sel.end.side == side;
         let mark = |kind: LineKind| match kind {
-            LineKind::Context => ' ',
-            LineKind::Removed => '-',
-            LineKind::Added => '+',
+            LineKind::Context => " ",
+            LineKind::Removed => "-",
+            LineKind::Added => "+",
         };
+        let unchanged = self.files[sel.file].is_unchanged();
         let (mut out, mut added) = (Vec::new(), Vec::new());
         for r in a..=b {
             let row = self.rows[r as usize];
@@ -465,7 +466,9 @@ impl DiffState {
                 Row::Line { f, h, i } => {
                     let l = &self.files[f as usize].hunks[h as usize].lines[i as usize];
                     let side = if l.kind == LineKind::Removed { Side::Old } else { Side::New };
-                    if l.kind == LineKind::Context || takes(side) {
+                    if unchanged {
+                        out.push(l.text.clone());
+                    } else if l.kind == LineKind::Context || takes(side) {
                         out.push(format!("{}{}", mark(l.kind), l.text));
                     }
                 }
@@ -567,12 +570,17 @@ impl DiffState {
         })
     }
 
-    /// Centres a line in the view keyed `view`, and scrolls sideways to the highlight keyed `mark` in it.
-    pub fn show_mark(&mut self, view: &str, file: usize, at: LineRef, mark: &str, tx: &mut Tx) {
+    /// Whether a file has the line, though the file may be folded.
+    pub fn holds(&self, file: usize, at: LineRef) -> bool {
+        self.collapsed(file) || self.row_of.contains_key(&(file as u32, at.side, at.line))
+    }
+
+    /// Centres a line in the view keyed `view`.
+    pub fn show_line(&mut self, view: &str, file: usize, at: LineRef, tx: &mut Tx) {
         self.set_collapsed(file, false);
-        let Some(&r) = self.row_of.get(&(file as u32, at.side, at.line)) else { return };
-        tx.scroll_center_in_instant(view, self.keys[r as usize].clone());
-        tx.scroll_into_view_in(view, mark);
+        if let Some(&r) = self.row_of.get(&(file as u32, at.side, at.line)) {
+            tx.scroll_center_in_instant(view, self.keys[r as usize].clone());
+        }
     }
 
     pub fn next_hunk(&mut self, forward: bool, tx: &mut Tx) -> bool {
@@ -687,10 +695,10 @@ impl DiffState {
     }
 
     pub(crate) fn sticky(&self) -> Option<usize> {
-        if self.files.is_empty() || self.visible_rows.is_empty() {
+        let f = self.visible;
+        if self.visible_rows.is_empty() || self.files.get(f)?.is_unchanged() {
             return None;
         }
-        let f = self.visible;
         let header = *self.file_rows.get(f)? as usize;
         (self.visible_rows.start > header).then_some(f)
     }
@@ -743,13 +751,15 @@ impl DiffState {
         if self.highlighter.is_builtin() && !lang.is_some_and(rune_kit::syntax::known) {
             return Vec::new();
         }
-        let c = n.saturating_sub(1) / CHUNK;
+        // A file that is all here takes its colours in one go, so a comment or a string of many lines keeps its own.
+        let size = if self.files[f].is_unchanged() { self.files[f].last_line().max(1) } else { CHUNK };
+        let c = n.saturating_sub(1) / size;
         let key = (f as u32, side, c);
         let chunk = self.chunks.borrow().get(&key).cloned();
         let chunk = chunk.unwrap_or_else(|| {
             let mut text = String::new();
-            let mut starts = Vec::with_capacity(CHUNK as usize + 1);
-            for m in c * CHUNK + 1..=(c + 1) * CHUNK {
+            let mut starts = Vec::with_capacity(size as usize + 1);
+            for m in c * size + 1..=(c + 1) * size {
                 starts.push(text.len() as u32);
                 text.push_str(self.side_line(f, side, m).unwrap_or(""));
                 text.push('\n');
@@ -764,7 +774,7 @@ impl DiffState {
             cache.insert(key, chunk.clone());
             chunk
         });
-        let k = (n.saturating_sub(1) % CHUNK) as usize;
+        let k = (n.saturating_sub(1) % size) as usize;
         let (a, b) = (chunk.starts[k] as usize, chunk.starts[k + 1] as usize - 1);
         let first = chunk.hl.partition_point(|(r, _)| r.end <= a);
         chunk.hl[first..]
@@ -799,7 +809,9 @@ impl DiffState {
                 rows.push(Row::Section { s: s as u32, f: fu });
             }
             self.file_rows.push(rows.len() as u32);
-            rows.push(Row::File(fu));
+            if !file.is_unchanged() {
+                rows.push(Row::File(fu));
+            }
             if self.ui[f].collapsed {
                 continue;
             }
@@ -868,7 +880,7 @@ impl DiffState {
             Row::Line { f: file, h, i } => {
                 let l = &self.files[file as usize].hunks[h as usize].lines[i as usize];
                 match l.kind {
-                    LineKind::Context => format!("df{f:x}.c{}", l.old.unwrap_or(0)),
+                    LineKind::Context => format!("df{f:x}.c{}", l.old.or(l.new).unwrap_or(0)),
                     LineKind::Removed => format!("df{f:x}.o{}", l.old.unwrap_or(0)),
                     LineKind::Added => format!("df{f:x}.n{}", l.new.unwrap_or(0)),
                 }
@@ -1091,5 +1103,24 @@ mod tests {
         assert_eq!(s.set_visible_rows(7..9), (Some(2), true));
         assert_eq!((s.visible_file(), s.sticky()), (2, Some(2)));
         assert_eq!(s.row_from(7, 25.0), Some(8));
+    }
+
+    #[test]
+    fn a_whole_file_shows_only_its_lines_and_keeps_colours_over_many_lines() {
+        let text = format!("/*\n{}*/\nfn a() {{}}\n", "words\n".repeat(300));
+        let mut s = DiffState::new(vec![FileDiff::unchanged("a.rs", &text)]);
+        assert_eq!(s.rows.len(), 303);
+        assert!(s.rows.iter().all(|r| matches!(r, Row::Line { .. })), "no header and nothing hidden");
+        assert_eq!(s.keys.iter().collect::<std::collections::HashSet<_>>().len(), 303);
+        let comment = s.highlights(0, Side::New, 2);
+        assert!(!comment.is_empty());
+        assert_eq!(s.highlights(0, Side::New, 290), comment, "a comment keeps its colour to its end");
+        let at = |line| LineRef::new(Side::New, line);
+        assert_eq!(s.excerpt(&LineRange { file: 0, start: at(302), end: at(303) }).as_deref(), Some("*/\nfn a() {}"));
+        assert!(s.holds(0, at(303)) && !s.holds(0, at(304)));
+        s.set_visible_rows(20..40);
+        assert_eq!(s.sticky(), None);
+        s.set_files(vec![FileDiff::unchanged("a.rs", "")]);
+        assert_eq!(s.rows, [Row::Note(0)], "an empty file says so");
     }
 }

@@ -670,6 +670,12 @@ export interface FileTabInfo {
   readonly line?: number
 }
 
+// A tab of the pane's browser. A new one has an empty address.
+export interface PageTabInfo {
+  readonly id: string
+  readonly url: string
+}
+
 export interface FileView {
   readonly path: string
   readonly text?: string
@@ -691,6 +697,9 @@ export interface TabInfo extends RunSettings {
   readonly project: string
   readonly terminals: readonly TerminalInfo[]
   readonly files?: readonly FileTabInfo[]
+  readonly pages?: readonly PageTabInfo[]
+  // The pane's tabs in order, by id: `review`, and the ids of terminals, files, pages and plugin panels. One not listed goes last.
+  readonly panelTabs?: readonly string[]
   readonly panelActive?: string
   readonly reviewScope?: ReviewScope
   readonly panelOpen?: boolean
@@ -861,6 +870,8 @@ export type ClientMessage =
   | { readonly type: "queue.send"; readonly tabId: string; readonly id: string }
   | { readonly type: "queue.remove"; readonly tabId: string; readonly id: string }
   | { readonly type: "queue.resume"; readonly tabId: string }
+  // Answered with `files.listed`. `stamp` is the one of the list the client holds.
+  | { readonly type: "files.list"; readonly project: string; readonly stamp?: string; readonly reqId?: string }
   | { readonly type: "files.search"; readonly project: string; readonly query: string; readonly reqId?: string }
   | { readonly type: "session.interrupt"; readonly tabId: string }
   | { readonly type: "session.forceStop"; readonly tabId: string }
@@ -1077,6 +1088,8 @@ export type CoreMessage =
   | { readonly type: "tab.moved"; readonly tabId: string; readonly project: string }
   // The folder the tab's thread moves to once its turn ends. No `project` means no move waits.
   | { readonly type: "tab.moving"; readonly tabId: string; readonly project?: string }
+  // Every file of the project, by its path from the folder. With `unchanged`, `stamp` is the one the client sent and `paths` is empty.
+  | { readonly type: "files.listed"; readonly project: string; readonly paths: readonly string[]; readonly stamp: string; readonly unchanged?: boolean; readonly reqId?: string }
   | { readonly type: "files.found"; readonly project: string; readonly query: string; readonly paths: readonly string[]; readonly reqId?: string }
   // `text` holds the last rows, with a "\n" between two. Its only codes are styles, `ESC [ 0 ; ... m`. Each replaces the
   // one before, and none goes past its row. With `unchanged`, `rev` is the one the client sent and `text` is empty.

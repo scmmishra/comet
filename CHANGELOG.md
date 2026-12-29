@@ -2,6 +2,29 @@
 
 All notable changes to Comet are listed here. Changes go under `## Unreleased` until they ship. The release workflow publishes the section for the version in `native/Cargo.toml` as that release's notes.
 
+## Unreleased
+
+### Added
+
+- You can drag the tabs of the view pane to reorder them. Comet keeps the order.
+- The view pane has a start page. It opens a terminal, Review, the file tree, the browser, a file or a plugin's panel, and lists the files you closed last. The plus button shows it.
+- HTML, SVG and PDF files show as pages in the view pane. HTML and SVG also have their source. A page loads again when its file changes, and from its Reload button. ⌘F searches it. A link to another file opens it in the pane, and a web link opens in your browser.
+- The view pane has a browser, for the page your dev server shows. A link to `localhost` in a thread or a terminal opens there. ⌘L goes to the address, ⌘R reloads, and ⌘[ and ⌘] go back and forward. Tabs keep their address, and sites keep their sign-in.
+- The view pane has a file tree of the project. A click opens a file. It leaves out what Git ignores, and it needs a Git repository.
+- You can comment on the lines of an open file, as you can in Review. The comments go with your next message.
+- You can close the Review tab. The start page opens it again.
+- A right click on a tab of the view pane closes it, closes the others, or copies a file's path.
+
+### Changed
+
+- The plus button of the view pane shows the start page. Before, it opened a terminal. ⌃` still opens one.
+- The source of an open file scrolls sideways to the end of a long line. Before, the line was cut off.
+
+### Fixed
+
+- What an agent opens in the view pane no longer covers a comment while you write it. Before, the keys you typed next went to the message.
+- A search for a file no longer offers files you deleted.
+
 ## 0.8.2
 
 ### Fixed

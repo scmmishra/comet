@@ -1,0 +1,195 @@
+use rune::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use rune::{Key, KeyEvent, Mods, NativeView, Tx, Waker};
+use std::cell::RefCell;
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::ptr::NonNull;
+use std::time::Duration;
+
+/// The slot enters the window with the first frame that draws it. Nothing says so, so Comet looks again after one.
+const FIRST_FRAME: Duration = Duration::from_millis(50);
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum WebEvent {
+    OpenFile(String),
+    OpenUrl(String),
+    Found { words: String, found: bool },
+    /// A ⌘ key the page got that Comet knows.
+    Key(KeyEvent),
+    Address(String),
+    Title(String),
+    State(WebState),
+    Failed(String),
+    /// The page got a key.
+    Typed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WebState {
+    pub back: bool,
+    pub forward: bool,
+    pub loading: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WebKind {
+    /// Shows one file, and keeps nothing.
+    File,
+    /// Follows links, and keeps cookies for the next run.
+    Browser,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+pub enum FindFrom {
+    Current,
+    Next,
+    Previous,
+}
+
+struct Inbox {
+    events: RefCell<Vec<WebEvent>>,
+    waker: Waker,
+}
+
+struct Raw {
+    web: NonNull<c_void>,
+    inbox: *mut Inbox,
+}
+
+/// A page drawn by WebKit, in the place of the element that holds `slot`.
+pub struct WebView {
+    // Dropped before the slot, so the page leaves the slot's view while that still lives.
+    raw: Option<Raw>,
+    pub slot: NativeView,
+    waited: bool,
+}
+
+impl WebView {
+    pub fn new() -> WebView {
+        WebView { raw: None, slot: NativeView::new(), waited: false }
+    }
+
+    /// Makes the page once the slot is in the window, and says whether there is one to load into.
+    pub fn ready(&mut self, kind: WebKind, waker: &Waker, tx: &mut Tx) -> bool {
+        if self.raw.is_none() && self.slot.in_window() {
+            self.raw = Raw::new(&self.slot, kind, waker.clone());
+        } else if self.raw.is_none() && !std::mem::replace(&mut self.waited, true) {
+            tx.wake_after(FIRST_FRAME);
+        }
+        self.raw.is_some()
+    }
+
+    pub fn load_file(&self, path: &str, folder: &str) {
+        let (Ok(path), Ok(folder)) = (CString::new(path), CString::new(folder)) else { return };
+        // SAFETY: the call copies both strings.
+        self.with(|web| unsafe { comet_webview_load_file(web, path.as_ptr(), folder.as_ptr()) });
+    }
+
+    pub fn load_address(&self, address: &str) {
+        let Ok(address) = CString::new(address) else { return };
+        // SAFETY: the call copies the address.
+        self.with(|web| unsafe { comet_webview_load_address(web, address.as_ptr()) });
+    }
+
+    pub fn go(&self, forward: bool) {
+        // SAFETY: `web` is live.
+        self.with(|web| unsafe { comet_webview_go(web, forward) });
+    }
+
+    pub fn stop(&self) {
+        // SAFETY: `web` is live.
+        self.with(|web| unsafe { comet_webview_stop(web) });
+    }
+
+    pub fn reload(&self) {
+        // SAFETY: `web` is live.
+        self.with(|web| unsafe { comet_webview_reload(web) });
+    }
+
+    pub fn find(&self, words: &str, from: FindFrom) {
+        let Ok(words) = CString::new(words) else { return };
+        // SAFETY: the call copies the words.
+        self.with(|web| unsafe { comet_webview_find(web, words.as_ptr(), from) });
+    }
+
+    pub fn take_events(&self) -> Vec<WebEvent> {
+        // SAFETY: `inbox` lives until `raw` drops.
+        self.raw.as_ref().map(|raw| unsafe { &*raw.inbox }.events.take()).unwrap_or_default()
+    }
+
+    /// Runs `call` with the WebKit view, which lives until `raw` drops.
+    fn with(&self, call: impl FnOnce(*mut c_void)) {
+        if let Some(raw) = &self.raw {
+            call(raw.web.as_ptr());
+        }
+    }
+}
+
+impl Raw {
+    fn new(slot: &NativeView, kind: WebKind, waker: Waker) -> Option<Raw> {
+        let RawWindowHandle::AppKit(handle) = slot.window_handle().ok()?.as_raw() else { return None };
+        let inbox = Box::into_raw(Box::new(Inbox { events: RefCell::default(), waker }));
+        // SAFETY: a slot in a window has a live NSView, and is only ever there on the main thread.
+        let web = unsafe { comet_webview_new(handle.ns_view.as_ptr(), kind == WebKind::Browser, inbox.cast(), on_event) };
+        Some(Raw { web: NonNull::new(web)?, inbox })
+    }
+}
+
+impl Drop for Raw {
+    fn drop(&mut self) {
+        // SAFETY: both came from `Raw::new`. No event comes after the free, so nothing reads the inbox then.
+        unsafe {
+            comet_webview_free(self.web.as_ptr());
+            drop(Box::from_raw(self.inbox));
+        }
+    }
+}
+
+const OPEN_FILE: c_int = 0;
+const OPEN_URL: c_int = 1;
+const FOUND: c_int = 2;
+const KEY: c_int = 3;
+const ADDRESS: c_int = 4;
+const TITLE: c_int = 5;
+const STATE: c_int = 6;
+const FAILED: c_int = 7;
+const TYPED: c_int = 8;
+
+const CAN_GO_BACK: c_int = 1;
+const CAN_GO_FORWARD: c_int = 2;
+const LOADING: c_int = 4;
+
+unsafe extern "C" fn on_event(ctx: *mut c_void, event: c_int, text: *const c_char, value: c_int) {
+    // SAFETY: `ctx` is the inbox `Raw` holds, and WebKit calls this on the main thread, before the free.
+    let inbox = unsafe { &*ctx.cast::<Inbox>() };
+    // SAFETY: `text` is null or a C string that lives until this returns.
+    let text = if text.is_null() { String::new() } else { unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned() };
+    let event = match event {
+        OPEN_FILE => WebEvent::OpenFile(text),
+        OPEN_URL => WebEvent::OpenUrl(text),
+        FOUND => WebEvent::Found { words: text, found: value != 0 },
+        KEY => match text.chars().next() {
+            Some(key) => WebEvent::Key(KeyEvent { key: Key::Command(key), mods: Mods { cmd: true, shift: value != 0, ..Mods::default() } }),
+            None => return,
+        },
+        ADDRESS => WebEvent::Address(text),
+        TITLE => WebEvent::Title(text),
+        STATE => WebEvent::State(WebState { back: value & CAN_GO_BACK != 0, forward: value & CAN_GO_FORWARD != 0, loading: value & LOADING != 0 }),
+        FAILED => WebEvent::Failed(text),
+        TYPED => WebEvent::Typed,
+        _ => return,
+    };
+    inbox.events.borrow_mut().push(event);
+    (inbox.waker)();
+}
+
+unsafe extern "C" {
+    fn comet_webview_new(parent: *mut c_void, browser: bool, ctx: *mut c_void, callback: unsafe extern "C" fn(*mut c_void, c_int, *const c_char, c_int)) -> *mut c_void;
+    fn comet_webview_free(web: *mut c_void);
+    fn comet_webview_load_file(web: *mut c_void, path: *const c_char, folder: *const c_char);
+    fn comet_webview_load_address(web: *mut c_void, address: *const c_char);
+    fn comet_webview_go(web: *mut c_void, forward: bool);
+    fn comet_webview_stop(web: *mut c_void);
+    fn comet_webview_reload(web: *mut c_void);
+    fn comet_webview_find(web: *mut c_void, words: *const c_char, from: FindFrom);
+}

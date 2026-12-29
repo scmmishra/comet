@@ -85,6 +85,8 @@ pub enum FileStatus {
     Deleted,
     Renamed,
     Copied,
+    /// The whole text of one file, not a change to it. It draws with no header and one column of numbers.
+    Unchanged,
 }
 
 #[derive(Clone, Debug)]
@@ -191,6 +193,21 @@ impl FileDiff {
         f
     }
 
+    pub fn unchanged(path: impl Into<String>, text: &str) -> FileDiff {
+        let text = Source::new(text);
+        let mut f = FileDiff::empty(None, Some(path.into()));
+        f.status = FileStatus::Unchanged;
+        if text.len() > 0 {
+            let lines = (1..=text.len()).map(|n| Line::new(LineKind::Context, None, Some(n), text.line(n).unwrap_or(""))).collect();
+            f.hunks.push(Hunk { old_start: 0, old_count: 0, new_start: 1, new_count: text.len(), section: String::new(), lines });
+        }
+        f
+    }
+
+    pub fn is_unchanged(&self) -> bool {
+        self.status == FileStatus::Unchanged
+    }
+
     pub fn path(&self) -> &str {
         self.new_path.as_deref().or(self.old_path.as_deref()).unwrap_or("")
     }
@@ -231,7 +248,7 @@ impl FileDiff {
 
     pub fn sole_side(&self) -> Option<Side> {
         match self.status {
-            FileStatus::Added => Some(Side::New),
+            FileStatus::Added | FileStatus::Unchanged => Some(Side::New),
             FileStatus::Deleted => Some(Side::Old),
             FileStatus::Modified => {
                 let empty = |t: &Option<Rc<Source>>| t.as_ref().map(|t| t.text.is_empty());

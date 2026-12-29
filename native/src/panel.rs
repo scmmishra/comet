@@ -1,18 +1,26 @@
 
 use crate::format;
 use crate::protocol::{ClientMessage, FileChange, FileTabInfo, FileView, TabInfo};
+use crate::pane_start::ClosedFiles;
+use crate::pane_tabs::{FILES, PaneStrip, PaneTab, REVIEW};
 use crate::shell::Comet;
 use crate::workspace::Workspace;
-use rune::{El, ScrollSpec, Tx, col, el, icon, memo, row, text};
-use crate::diff_view::{DiffMode, DiffState, DiffView, FileDiff, FileStatus, parse};
+use rune::{Cx, El, ScrollSpec, Tx, col, el, icon, memo, row, text};
+use crate::diff_view::{DiffMode, DiffState, FileDiff, FileStatus, parse};
 use rune_kit::{ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, SegmentedControl, Select};
 use rune_theme_opencode::icons as ic;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
+use source::{Code, Source};
+
 mod comments;
+mod files;
 pub mod find;
+pub mod browser;
+pub mod page;
+mod source;
 
 const SCOPES: [(&str, &str, &str); 4] = [
     ("thread", "Thread changes", "This thread has not changed any files."),
@@ -22,10 +30,7 @@ const SCOPES: [(&str, &str, &str); 4] = [
 ];
 const OPEN_FILE_LIMIT: usize = 8;
 const HEADER_HEIGHT: f32 = 46.0;
-const REVIEW_TAB: &str = "review";
 const BODY: &str = "panel-body-";
-const LINE_HEIGHT: f32 = 20.0;
-const MARKDOWN_EXTENSIONS: [&str; 2] = ["md", "markdown"];
 
 fn scope_words(scope: &str) -> (&'static str, &'static str) {
     SCOPES.iter().find(|s| s.0 == scope).map_or((SCOPES[0].1, SCOPES[0].2), |s| (s.1, s.2))
@@ -41,25 +46,15 @@ pub struct Review {
 
 struct ShownFile {
     file: FileView,
-    lines: Vec<Range<usize>>,
-    highlights: std::rc::Rc<[rune_kit::syntax::Highlight]>,
+    /// Tells one read of the file from the next.
+    read: u64,
     picture: std::cell::OnceCell<rune::Image>,
     before: Option<rune::Image>,
 }
 
 impl ShownFile {
-    fn new(path: &str, file: FileView) -> ShownFile {
-        let text = file.text.as_deref().unwrap_or("");
-        let mut lines = Vec::new();
-        let mut start = 0;
-        for line in text.split_inclusive('\n') {
-            let end = start + line.trim_end_matches(['\n', '\r']).len();
-            lines.push(start..end);
-            start += line.len();
-        }
-        let lang = path.rsplit_once('.').map(|(_, ext)| ext);
-        let highlights = rune_kit::syntax::Highlighter::builtin().highlight(lang, text);
-        ShownFile { file, lines, highlights, picture: std::cell::OnceCell::new(), before: None }
+    fn new(file: FileView, read: u64) -> ShownFile {
+        ShownFile { file, read, picture: std::cell::OnceCell::new(), before: None }
     }
 
     fn picture(&self, images: &crate::images::Images) -> Option<&rune::Image> {
@@ -68,17 +63,6 @@ impl ShownFile {
         }
         let picture = self.picture.get()?;
         Some(if picture.is_ready() { picture } else { self.before.as_ref().unwrap_or(picture) })
-    }
-
-    fn line_spans(&self, i: usize, theme: &rune_kit::syntax::SyntaxTheme) -> Vec<rune::Span> {
-        let line = &self.lines[i];
-        let first = self.highlights.partition_point(|(r, _)| r.end <= line.start);
-        let clipped: Vec<rune_kit::syntax::Highlight> = self.highlights[first..]
-            .iter()
-            .take_while(|(r, _)| r.start < line.end)
-            .map(|(r, p)| (r.start.max(line.start) - line.start..r.end.min(line.end) - line.start, *p))
-            .collect();
-        theme.spans(&clipped, 0)
     }
 }
 
@@ -119,6 +103,9 @@ impl Read {
 enum View {
     Review { scope: String, thread: Option<String> },
     File(String),
+    Page(String),
+    Files,
+    Start,
     Other,
 }
 
@@ -128,11 +115,17 @@ pub struct Panel {
     shown: Option<Shown>,
     stale: bool,
     files: HashMap<(String, String), ShownFile>,
+    /// The lines of the files that show their source, by thread tab and path.
+    sources: HashMap<String, HashMap<String, Source>>,
+    /// The files of the projects whose tree is open, by project.
+    lists: HashMap<String, files::Listed>,
     finding: Option<Finding>,
     revealing: HashMap<String, Revealing>,
     /// The files, by tab and path, that scroll to their line once the read their opening asked for is over.
     to_line: HashSet<(String, String)>,
-    markdown_source: HashMap<String, bool>,
+    /// Whether a file with a preview shows its source, by the id of its tab, once the user chose.
+    source_shown: HashMap<String, bool>,
+    pub pages: page::Pages,
     stage: rune_kit::StageZoom,
     stage_size: [f32; 2],
     split: bool,
@@ -144,19 +137,26 @@ pub struct Panel {
     content: u64,
     review_reads: HashMap<String, Read>,
     file_reads: HashMap<(String, String), Read>,
+    list_reads: HashMap<String, Read>,
     comments: comments::Comments,
+    pub strip: PaneStrip,
+    pub closed: ClosedFiles,
 }
 
 pub fn follow_active(s: &mut Comet, tx: &mut Tx) {
     let open = s.workspace.active_tab().filter(|tab| tab.panel_open == Some(true));
-    let front = open.map(|tab| (tab.id.clone(), tab.panel_active.clone().unwrap_or_else(|| REVIEW_TAB.to_owned()), s.panel.reviewing().map(str::to_owned)));
+    let front = open.map(|tab| (tab.id.clone(), s.pane_front(tab).id().to_owned(), s.panel.reviewing().map(str::to_owned)));
     if front != s.panel.followed {
+        if s.panel.strip.pressed() {
+            return;
+        }
         if let Some((_, id, _)) = &front {
             tx.scroll_into_view_in("panel-tabs", format!("panel-{id}"));
         }
         s.panel.followed = front;
         s.panel.find = None;
     }
+    s.keep_source();
     s.reveal_file_line(tx);
 }
 
@@ -240,12 +240,12 @@ impl Comet {
         if self.panel.files.get(&key).is_some_and(|old| old.file == file) {
             return false;
         }
-        let mut shown = ShownFile::new(&key.1, file);
+        self.panel.content += 1;
+        let mut shown = ShownFile::new(file, self.panel.content);
         if let Some(old) = self.panel.files.remove(&key) {
             shown.before = old.picture.into_inner().filter(rune::Image::is_ready).or(old.before);
         }
         self.panel.files.insert(key, shown);
-        self.panel.content += 1;
         true
     }
 
@@ -260,14 +260,25 @@ impl Comet {
             self.panel.shown = None;
             return;
         }
+        // The core tells a plugin its panel shows by the id the tab names, so the tab names what is in front.
+        if let PaneTab::Plugin(panel) = self.pane_front(&tab)
+            && tab.panel_active.as_ref() != Some(&panel.id)
+        {
+            let id = panel.id.clone();
+            return self.edit(|w| w.front_pane_tab(&tab.id, &id));
+        }
         self.open_terminals();
-        let active = tab.panel_active.as_ref();
-        let drawn = self.plugins.layouts.get(&tab.id).is_some_and(|l| l.panels.iter().any(|p| Some(&p.id) == active));
-        let file = tab.files.iter().find(|f| Some(&f.id) == active);
-        let view = match file {
-            _ if drawn || awaits_plugin(self, &tab) || tab.terminals.iter().any(|t| Some(&t.id) == active) => View::Other,
-            Some(file) => View::File(file.id.clone()),
-            None => View::Review { scope: Comet::scope(&tab).to_owned(), thread: self.threads.get(&tab.id).and_then(|t| t.session_id.clone()) },
+        let (view, file) = match self.pane_front(&tab) {
+            PaneTab::Start => (View::Start, None),
+            PaneTab::Files => (View::Files, None),
+            PaneTab::Review => (View::Review { scope: Comet::scope(&tab).to_owned(), thread: self.threads.get(&tab.id).and_then(|t| t.session_id.clone()) }, None),
+            PaneTab::File(file) => (View::File(file.id.clone()), Some(file.clone())),
+            PaneTab::Page(page) => {
+                let page = page.clone();
+                self.keep_browser(&page);
+                (View::Page(page.id), None)
+            }
+            PaneTab::Terminal(_) | PaneTab::Plugin(_) | PaneTab::Late(_) => (View::Other, None),
         };
         let shown = Shown { tab: tab.id.clone(), project: tab.project.clone(), view };
         let same = self.panel.shown.as_ref() == Some(&shown);
@@ -275,6 +286,8 @@ impl Comet {
             return;
         }
         match (&shown.view, file) {
+            (View::Start, _) => self.tell(ClientMessage::ProjectGet { project: tab.project.clone(), part: "plugins".into() }),
+            (View::Files, _) => self.ask_files(&tab.project),
             (View::Review { scope, .. }, _) => {
                 let req_id = self.next_req_id();
                 self.panel.review_reads.insert(tab.id.clone(), Read::Asked(req_id.clone()));
@@ -287,7 +300,7 @@ impl Comet {
                 }
                 let req_id = self.next_req_id();
                 let key = (tab.project.clone(), file.path.clone());
-                let stamp = self.panel.files.get(&key).filter(|shown| shown.file.image).and_then(|shown| shown.file.stamp.clone());
+                let stamp = self.panel.files.get(&key).and_then(|shown| shown.file.stamp.clone());
                 self.panel.file_reads.insert(key, Read::Asked(req_id.clone()));
                 self.tell(ClientMessage::FileRead { project: tab.project.clone(), path: file.path.clone(), stamp, req_id: Some(req_id) });
             }
@@ -348,6 +361,7 @@ impl Comet {
 
     fn file_opens(&mut self, tab: &str, path: &str, line: Option<u32>) {
         self.pane_stale(tab);
+        self.select_file_line(tab, path, line);
         let key = (tab.to_owned(), path.to_owned());
         if line.is_none() {
             self.panel.to_line.remove(&key);
@@ -356,7 +370,7 @@ impl Comet {
         self.panel.to_line.insert(key);
         // A preview has no lines. The source the user chose stays, for when the file opens at no line.
         if let Some(file) = self.workspace.tab(tab).and_then(|t| t.files.iter().find(|f| f.path == path)) {
-            self.panel.markdown_source.retain(|id, source| *id != file.id || *source);
+            self.panel.source_shown.retain(|id, source| *id != file.id || *source);
         }
     }
 
@@ -371,8 +385,9 @@ impl Comet {
         if reads || !self.panel.to_line.remove(&(tab.clone(), file.path.clone())) {
             return;
         }
-        if let Some(row) = file.line.and_then(|line| line.checked_sub(1)) {
-            tx.scroll_center_in_instant(code_key(tab, &file.path), row.to_string());
+        let (tab, path) = (tab.clone(), file.path.clone());
+        if let Some(line) = file.line {
+            self.show_file_line(&tab, &path, line, tx);
         }
     }
 
@@ -408,7 +423,7 @@ impl Comet {
 
     pub fn fail_panel_req(&mut self, req_id: &str, reason: &str) {
         self.panel.finding.take_if(|f| f.req_id == req_id);
-        if let Some(read) = self.panel.review_reads.values_mut().chain(self.panel.file_reads.values_mut()).find(|read| read.asked(req_id)) {
+        if let Some(read) = self.panel.review_reads.values_mut().chain(self.panel.file_reads.values_mut()).chain(self.panel.list_reads.values_mut()).find(|read| read.asked(req_id)) {
             *read = Read::Failed(reason.to_owned());
         }
     }
@@ -418,14 +433,13 @@ impl Comet {
         self.sync_panel();
     }
 
-    fn show_panel_tab(&mut self, tab: &str, panel: Option<String>, tx: &mut Tx) {
-        let terminal = panel.clone().filter(|id| self.workspace.tab(tab).is_some_and(|t| t.terminals.iter().any(|x| x.id == *id)));
-        let body = body_key(panel.as_deref());
-        self.edit(|w| w.show_panel_tab(tab, panel));
-        if let Some(id) = terminal {
-            self.type_in_terminal(&id, tx);
+    pub fn show_pane_tab(&mut self, tab: &str, id: &str, tx: &mut Tx) {
+        let terminal = self.workspace.tab(tab).is_some_and(|t| t.terminals.iter().any(|x| x.id == id));
+        self.edit(|w| w.front_pane_tab(tab, id));
+        if terminal {
+            self.type_in_terminal(id, tx);
         } else if tx.focused().is_some_and(is_body) || tx.focus_within(find::BAR) {
-            tx.focus(body, false);
+            tx.focus(body_key(id), false);
         }
         tx.instant();
     }
@@ -443,7 +457,7 @@ impl Comet {
 fn review_in_pane(w: &mut Workspace, tab: &str, scope: &str) {
     w.change_tab(tab, |t| {
         t.panel_open = Some(true);
-        t.panel_active = None;
+        t.front_pane_tab(REVIEW);
         t.review_scope = Some(scope.to_owned());
     });
 }
@@ -467,14 +481,7 @@ impl Panel {
         self.review_reads.remove(tab);
         self.revealing.remove(tab);
         self.comments.forget_tab(tab);
-    }
-
-    fn review_diff(&self, tab: &str) -> Option<&DiffState> {
-        self.reviews.get(tab).map(|r| &r.diff)
-    }
-
-    fn review_diff_mut(&mut self, tab: &str) -> Option<&mut DiffState> {
-        self.reviews.get_mut(tab).map(|r| &mut r.diff)
+        self.closed.forget_tab(tab);
     }
 
     #[cfg(test)]
@@ -487,7 +494,17 @@ impl Panel {
         self.files.retain(|key, _| open(key));
         self.file_reads.retain(|key, _| open(key));
         self.to_line.retain(|(tab, path)| tabs.iter().any(|t| t.id == *tab && t.files.iter().any(|f| f.path == *path)));
-        self.markdown_source.retain(|id, _| tabs.iter().any(|t| t.files.iter().any(|f| f.id == *id)));
+        self.sources.retain(|tab, files| {
+            let open = tabs.iter().find(|t| t.id == *tab);
+            files.retain(|path, _| open.is_some_and(|t| t.files.iter().any(|f| f.path == *path)));
+            !files.is_empty()
+        });
+        self.comments.keep(tabs);
+        let listed = |project: &String| tabs.iter().any(|t| t.project == *project && t.panel_tabs.iter().any(|id| id == FILES));
+        self.lists.retain(|project, _| listed(project));
+        self.list_reads.retain(|project, _| listed(project));
+        self.source_shown.retain(|id, _| tabs.iter().any(|t| t.files.iter().any(|f| f.id == *id)));
+        self.pages.keep(tabs);
     }
 
     pub fn diff_mode(&self) -> DiffMode {
@@ -518,115 +535,8 @@ pub fn toggle(open: bool, k: &Kit) -> El {
     crate::keyboard::returning(button)
 }
 
-fn awaits_plugin(s: &Comet, tab: &TabInfo) -> bool {
-    s.plugins.layouts.get(&tab.id).is_some_and(|l| l.late_panels.iter().any(|id| Some(id) == tab.panel_active.as_ref()))
-}
-
-pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
-    let shown = tab.files.iter().find(|f| Some(&f.id) == tab.panel_active.as_ref());
-    let terminal = tab.terminals.iter().find(|t| Some(&t.id) == tab.panel_active.as_ref());
-    let plugin_panels: &[crate::protocol::DrawnView] = s.plugins.layouts.get(&tab.id).map_or(&[], |l| l.panels.as_slice());
-    let plugin_panel = plugin_panels.iter().find(|p| Some(&p.id) == tab.panel_active.as_ref());
-    let tab_button = |key: String, label: El, active: bool, on: El| {
-        crate::keyboard::returning(row())
-            .key(key)
-            .h(32.0)
-            .gap(7.0)
-            .items_center()
-            .px(10.0)
-            .radius(8.0)
-            .preserve_focus_on_press(true)
-            .press_on_down()
-            .fill(if active { k.c.layer_02 } else { rune::Color::TRANSPARENT })
-            .hover(k.c.hover)
-            .child(label)
-            .child(on)
-    };
-    let review_id = tab.id.clone();
-    let late = awaits_plugin(s, tab);
-    let on_review = shown.is_none() && terminal.is_none() && plugin_panel.is_none() && !late;
-    let review = tab_button(
-        format!("panel-{REVIEW_TAB}"),
-        row().gap(7.0).items_center().child(icon(&ic::REVIEW, 15.0).color(k.c.text_muted)).child(text("Review").font(crate::theme::medium(13.0)).color(if on_review { k.c.text_base } else { k.c.text_muted })),
-        on_review,
-        el(),
-    )
-    .role("tab")
-    .on_press(move |s: &mut Comet, tx: &mut Tx| s.show_panel_tab(&review_id, None, tx));
-    let files = tab.files.iter().map(|file| {
-        let active = shown.is_some_and(|f| f.id == file.id);
-        let name = file.path.rsplit('/').next().unwrap_or(&file.path).to_owned();
-        let (show_tab, show_id, close_tab, close_id) = (tab.id.clone(), file.id.clone(), tab.id.clone(), file.id.clone());
-        let close = IconButton::new(&ic::XMARK_SMALL)
-            .variant(IconButtonVariant::GhostMuted)
-            .control_size(ControlSize::Small)
-            .label(format!("Close {name}"))
-            .on_press(move |s: &mut Comet, tx: &mut Tx| {
-                s.edit(|w| w.close_file_tab(&close_tab, &close_id));
-                tx.instant();
-            })
-            .build(k)
-            .preserve_focus_on_press(true)
-            .key(format!("close-{}", file.id));
-        tab_button(
-            format!("panel-{}", file.id),
-            row().gap(7.0).items_center().child(icon(crate::icons::file_icon(&file.path), 14.0)).child(text(name).font(crate::theme::medium(13.0)).color(if active { k.c.text_base } else { k.c.text_muted })),
-            active,
-            close,
-        )
-        .role("tab")
-        .on_press(move |s: &mut Comet, tx: &mut Tx| s.show_panel_tab(&show_tab, Some(show_id.clone()), tx))
-    });
-    let terminals = tab.terminals.iter().zip(s.terminals.names(tab)).map(|(t, name)| {
-        let active = terminal.is_some_and(|x| x.id == t.id);
-        let (show_tab, show_id, close_tab, close_id) = (tab.id.clone(), t.id.clone(), tab.id.clone(), t.id.clone());
-        let close = IconButton::new(&ic::XMARK_SMALL)
-            .variant(IconButtonVariant::GhostMuted)
-            .control_size(ControlSize::Small)
-            .label("Close terminal")
-            .on_press(move |s: &mut Comet, tx: &mut Tx| {
-                s.edit(|w| w.close_terminal(&close_tab, &close_id));
-                tx.instant();
-            })
-            .build(k)
-            .preserve_focus_on_press(true)
-            .key(format!("close-{}", t.id));
-        tab_button(
-            format!("panel-{}", t.id),
-            row().gap(7.0).items_center().child(icon(&ic::TERMINAL, 15.0).color(k.c.text_muted)).child(text(name).font(crate::theme::medium(13.0)).color(if active { k.c.text_base } else { k.c.text_muted })),
-            active,
-            close,
-        )
-        .role("tab")
-        .on_press(move |s: &mut Comet, tx: &mut Tx| s.show_panel_tab(&show_tab, Some(show_id.clone()), tx))
-    });
-    let plugin_tabs = plugin_panels.iter().map(|p| {
-        let active = plugin_panel.is_some_and(|x| x.id == p.id);
-        let (show_tab, show_id, close_tab, close_id) = (tab.id.clone(), p.id.clone(), tab.id.clone(), p.id.clone());
-        let close = IconButton::new(&ic::XMARK_SMALL)
-            .variant(IconButtonVariant::GhostMuted)
-            .control_size(ControlSize::Small)
-            .label("Close panel")
-            .on_press(move |s: &mut Comet| s.tell(ClientMessage::PanelClose { tab_id: close_tab.clone(), id: close_id.clone() }))
-            .build(k)
-            .preserve_focus_on_press(true)
-            .key(format!("close-{}", p.id));
-        tab_button(format!("panel-{}", p.id), text(p.title.clone()).font(crate::theme::medium(13.0)).color(if active { k.c.text_base } else { k.c.text_muted }), active, close)
-            .role("tab")
-            .on_press(move |s: &mut Comet, tx: &mut Tx| s.show_panel_tab(&show_tab, Some(show_id.clone()), tx))
-    });
-    let tabs = row()
-        .key("panel-tabs")
-        .min_w(0.0)
-        .shrink()
-        .h_full()
-        .gap(4.0)
-        .items_center()
-        .scroll_x()
-        .children(plugin_tabs.collect::<Vec<_>>())
-        .child(review)
-        .children(terminals)
-        .children(files);
+pub fn panel(s: &Comet, tab: &TabInfo, cx: &Cx<Comet>, k: &Kit, layer: &mut Vec<El>) -> El {
+    let front = s.pane_front(tab);
     let header = row()
         .key("panel-header")
         .w_full()
@@ -635,31 +545,34 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
         .gap(4.0)
         .pl(8.0)
         .pr(10.0)
-        .child(tabs)
+        .child(crate::pane_tabs::strip(s, tab, front, cx, k, layer))
         .child(row().grow(1.0))
-        .child(crate::new_menu::button(s, tab, k, layer))
+        .child(crate::pane_start::button(tab, k))
         .child(toggle(true, k).ml(7.0));
+    let body = match front {
+        PaneTab::Start => crate::pane_start::page(s, tab, k),
+        PaneTab::Review => review_view(s, tab, k, layer),
+        PaneTab::Files => files::view(s, tab, k),
+        PaneTab::File(file) => file_view(s, tab, file, k),
+        PaneTab::Page(page) => browser::view(s, page, k),
+        PaneTab::Terminal(terminal) => crate::terminal_view::terminal(s, &terminal.id, k, layer),
+        PaneTab::Plugin(panel) => col().w_full().grow(1.0).min_h(0.0).child(crate::plugins::view(s, panel, &tab.project, crate::plugins::Frame::Panel, k)),
+        PaneTab::Late(_) => centred(k, "Waiting for the plugin…"),
+    };
     // Each tab of the pane is its own element, which swaps in at once: unkeyed, Rune would morph one tab's
     // parts into the next one's, and keyed with its default fade, it would crossfade them.
-    let body = match (terminal, shown) {
-        _ if plugin_panel.is_some() => col().w_full().grow(1.0).min_h(0.0).child(crate::plugins::view(s, plugin_panel.expect("checked"), &tab.project, crate::plugins::Frame::Panel, k)),
-        _ if late => centred(k, "Waiting for the plugin…"),
-        (Some(t), _) => crate::terminal_view::terminal(s, &t.id, k, layer),
-        (None, Some(file)) => file_view(s, tab, file, k),
-        (None, None) => review_view(s, tab, k, layer),
-    };
-    let body = col().key(body_key(tab.panel_active.as_deref())).transition(rune::Transition::none()).w_full().grow(1.0).min_h(0.0).child(body);
+    let body = col().key(body_key(front.id())).transition(rune::Transition::none()).w_full().grow(1.0).min_h(0.0).child(body);
     // Review and a file take the keyboard from a click, as a terminal does, so ⌘F finds in them.
-    let body = if terminal.is_some() || plugin_panel.is_some() || late {
-        body
-    } else {
-        body.focusable(true).no_focus_ring().label(shown.map_or("Review", |file| file.path.as_str()))
+    let body = match front {
+        PaneTab::Review => body.focusable(true).no_focus_ring().label("Review"),
+        PaneTab::File(file) if !matches!(s.file_shown_as(file), FileKind::Page | FileKind::Pdf) => body.focusable(true).no_focus_ring().label(file.path.as_str()),
+        PaneTab::Files | PaneTab::File(_) | PaneTab::Page(_) | PaneTab::Start | PaneTab::Terminal(_) | PaneTab::Plugin(_) | PaneTab::Late(_) => body,
     };
     col().key("panel").w_full().h_full().min_h(0.0).child(header).child(body)
 }
 
-fn body_key(panel: Option<&str>) -> String {
-    format!("{BODY}{}", panel.unwrap_or(REVIEW_TAB))
+fn body_key(id: &str) -> String {
+    format!("{BODY}{id}")
 }
 
 /// Whether the keyboard is in Review or a file and in none of their controls. They take ⌘F, and leave typing to the composer.
@@ -718,27 +631,14 @@ fn review_view(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
         None => unread(k, s.panel.review_reads.get(&tab.id), "Loading changes…", "Comet could not load the changes"),
         Some(r) if r.files.is_empty() => centred(k, scope_words(scope).1),
         Some(_) => {
-            let (get, get_mut) = (tab.id.clone(), tab.id.clone());
-            let mut view = DiffView::new(move |s: &Comet| &s.panel.reviews[&get].diff, move |s: &mut Comet| &mut s.panel.reviews.get_mut(&get_mut).expect("a review that showed").diff)
-                .key(review_key(&tab.id))
+            source::lines(s, &tab.id, &Code::Review, k)
                 .file_header(file_header(tab.id.clone(), k.dark))
-                .annotation(comments::annotation(tab.id.clone(), k.dark))
-                .marks(|s: &Comet, file, at| s.pane_marks(find::At::Line(file, at)))
-                .syntax_theme(crate::theme::code_colors(k.dark))
-                .code_font(crate::theme::mono(12.0));
-            if let Some(f) = comments::on_comment(s, &tab.id) {
-                view = view.on_comment(f);
-            }
-            view.build(s, crate::theme::review_kit(k.dark))
+                .build(s, crate::theme::review_kit(k.dark))
                 .grow(1.0)
                 .min_h(0.0)
         }
     };
     col().w_full().grow(1.0).min_h(0.0).child(controls).child(searched(s, content, k))
-}
-
-fn review_key(tab: &str) -> String {
-    format!("review-{tab}")
 }
 
 fn searched(s: &Comet, content: El, k: &Kit) -> El {
@@ -777,7 +677,7 @@ pub fn diff_file_header(k: &Kit, file: &FileDiff, collapsed: bool, marks: Vec<(R
         FileStatus::Deleted => Some("deleted"),
         FileStatus::Renamed => Some("renamed"),
         FileStatus::Copied => Some("copied"),
-        FileStatus::Modified => None,
+        FileStatus::Modified | FileStatus::Unchanged => None,
     };
     row()
         .key("review-file-header")
@@ -819,12 +719,50 @@ fn unread(k: &Kit, read: Option<&Read>, waiting: &str, failed: &str) -> El {
     col().w_full().grow(1.0).center().px(24.0).child(crate::ui::notice(k, failed, Some(reason), retry))
 }
 
-fn is_markdown(path: &str) -> bool {
-    path.rsplit_once('.').is_some_and(|(_, ext)| MARKDOWN_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+/// The path of a file from the root of its project, if it is in there.
+pub fn in_project<'a>(project: &str, path: &'a str) -> Option<&'a str> {
+    path.strip_prefix(project.trim_end_matches('/'))?.strip_prefix('/')
 }
 
-fn shows_source(s: &Comet, file: &FileTabInfo) -> bool {
-    s.panel.markdown_source.get(&file.id).copied().unwrap_or(file.line.is_some())
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FileKind {
+    Plain,
+    Markdown,
+    /// HTML or SVG, which WebKit draws.
+    Page,
+    Pdf,
+}
+
+impl FileKind {
+    fn of(path: &str) -> FileKind {
+        match path.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).as_deref() {
+            Some("md" | "markdown") => FileKind::Markdown,
+            Some("html" | "htm" | "svg") => FileKind::Page,
+            Some("pdf") => FileKind::Pdf,
+            _ => FileKind::Plain,
+        }
+    }
+
+    fn has_source(self) -> bool {
+        matches!(self, FileKind::Markdown | FileKind::Page)
+    }
+}
+
+impl Comet {
+    fn file_kind(&self, path: &str) -> FileKind {
+        match FileKind::of(path) {
+            // WebKit reads the file itself, from this Mac's disk.
+            FileKind::Page | FileKind::Pdf if !self.is_same_user_local() => FileKind::Plain,
+            kind => kind,
+        }
+    }
+
+    /// The kind of file to draw it as: one that shows its source is plain.
+    fn file_shown_as(&self, file: &FileTabInfo) -> FileKind {
+        let kind = self.file_kind(&file.path);
+        let source = kind.has_source() && self.panel.source_shown.get(&file.id).copied().unwrap_or(file.line.is_some());
+        if source { FileKind::Plain } else { kind }
+    }
 }
 
 fn file_view(s: &Comet, tab: &TabInfo, file: &FileTabInfo, k: &Kit) -> El {
@@ -833,15 +771,24 @@ fn file_view(s: &Comet, tab: &TabInfo, file: &FileTabInfo, k: &Kit) -> El {
     let key = (tab.project.clone(), path.to_owned());
     let shown = s.panel.files.get(&key);
     let missing = shown.is_some_and(|shown| shown.file.missing);
-    let markdown = is_markdown(path) && !missing;
-    let source = !markdown || shows_source(s, file);
-    let switch = markdown.then(|| {
+    let shown_as = s.file_shown_as(file);
+    let web = matches!(shown_as, FileKind::Page | FileKind::Pdf) && !missing;
+    let reload = web.then(|| {
+        IconButton::new(&ic::REFRESH)
+            .variant(IconButtonVariant::GhostMuted)
+            .label("Reload")
+            .help("Reload")
+            .on_press(|s: &mut Comet| s.reload_file_page())
+            .build(k)
+            .key("page-reload")
+    });
+    let switch = (s.file_kind(path).has_source() && !missing).then(|| {
         let id = file.id.clone();
-        SegmentedControl::new(&["Preview", "Source"], Some(usize::from(source)))
-            .label("Markdown view")
+        SegmentedControl::new(&["Preview", "Source"], Some(usize::from(shown_as == FileKind::Plain)))
+            .label("File view")
             .fit()
             .on_pick(move |s: &mut Comet, i, _| {
-                s.panel.markdown_source.insert(id.clone(), i == 1);
+                s.panel.source_shown.insert(id.clone(), i == 1);
             })
             .build(k)
     });
@@ -853,6 +800,7 @@ fn file_view(s: &Comet, tab: &TabInfo, file: &FileTabInfo, k: &Kit) -> El {
         .pb(8.0)
         .pt(2.0)
         .child(text(path.to_owned()).font(crate::theme::text(12.0)).color(k.c.text_faint).truncate().grow(1.0))
+        .children(reload)
         .children(switch)
         .children((!missing).then(|| {
             crate::theme::small_button("Open in editor")
@@ -863,12 +811,13 @@ fn file_view(s: &Comet, tab: &TabInfo, file: &FileTabInfo, k: &Kit) -> El {
     let body = match shown {
         None => unread(k, s.panel.file_reads.get(&key), "Reading the file…", "Comet could not read the file"),
         Some(_) if missing => centred(k, "No file is at this path."),
+        Some(_) if web => page::view(s, path, k),
         Some(shown) if shown.file.binary => centred(k, "This is a binary file. Open it in the editor to see it."),
         Some(shown) if shown.file.image && shown.file.truncated => centred(k, "This image is too large to preview."),
         Some(shown) if shown.file.image => image_view(s, path, shown, k),
         Some(shown) => {
             let truncated = shown.file.truncated.then(|| text("The file is long, so only its first megabyte shows.").font(crate::theme::text(12.0)).color(k.c.text_faint).px(12.0).pb(8.0));
-            let content = if source { code(tab, path, shown, line, k) } else { preview(s, tab, path, shown, k) };
+            let content = if shown_as == FileKind::Markdown { preview(s, tab, path, shown, k) } else { source::view(s, &tab.id, path, k) };
             col().w_full().grow(1.0).min_h(0.0).children(truncated).child(content)
         }
     };
@@ -908,44 +857,6 @@ fn preview(s: &Comet, tab: &TabInfo, path: &str, shown: &ShownFile, k: &Kit) -> 
 
 fn preview_key(tab: &str, path: &str) -> String {
     format!("preview-{tab}-{path}")
-}
-
-fn code_key(tab: &str, path: &str) -> String {
-    format!("file-{tab}-{path}")
-}
-
-fn code(tab: &TabInfo, path: &str, shown: &ShownFile, line: Option<u32>, k: &Kit) -> El {
-    let count = shown.lines.len();
-    const CH: f32 = 7.2;
-    let width = 2.0 * CH + (count.max(1).to_string().len().max(2) as f32) * CH + CH;
-    let key = (tab.project.clone(), path.to_owned());
-    let dark = k.dark;
-    let mark = k.c.text_accent.alpha(0.14);
-    let ink = crate::theme::code_foreground(dark);
-    let dim = ink.mix(k.c.bg_base, 0.35);
-    let mono = crate::theme::mono(12.0);
-    let syntax = crate::theme::code_colors(dark);
-    let find = k.find_highlight_colors();
-    // Rune virtualizes a list only on an element that grows.
-    let rows = col().w_full().growth(rune::GrowthSpec::default()).virtual_rows(
-        count,
-        LINE_HEIGHT,
-        |_: &Comet, i| std::borrow::Cow::Owned(i.to_string()),
-        move |s: &Comet, i| {
-            let Some(shown) = s.panel.files.get(&key) else { return rune::el() };
-            let words = shown.file.text.as_deref().map_or("", |t| &t[shown.lines[i].clone()]).to_owned();
-            let spans = shown.line_spans(i, &syntax);
-            let number = i as u32 + 1;
-            row()
-                .w_full()
-                .h(LINE_HEIGHT)
-                .items_center()
-                .fill(if line == Some(number) { mark } else { rune::Color::TRANSPARENT })
-                .child(row().w(width).pr(CH).justify_end().child(text(number.to_string()).font(mono).color(dim)))
-                .child(crate::find::marked(text(words).spans(spans), find, s.pane_marks(find::At::Row(i)), 0..usize::MAX).font(mono).color(ink).selectable(true).pl(CH))
-        },
-    );
-    col().key(code_key(&tab.id, path)).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(rows)
 }
 
 #[cfg(test)]
@@ -1005,7 +916,7 @@ mod tests {
         let _ = s.sent();
         s.receive(message(serde_json::json!({ "type": "review.show", "tabId": "t", "scope": "git", "path": "src/login.ts" }))).unwrap();
         let tab = s.workspace.active_tab().unwrap();
-        assert_eq!((tab.panel_open, tab.panel_active.as_deref(), tab.review_scope.as_deref()), (Some(true), None, Some("git")));
+        assert_eq!((tab.panel_open, tab.panel_active.as_deref(), tab.review_scope.as_deref()), (Some(true), Some("review"), Some("git")));
         assert!(s.workspace.settings_page.is_some(), "an agent does not close the user's settings");
         assert!(asked(&mut s));
         let review = serde_json::json!({ "type": "review", "tabId": "t", "scope": "git", "files": [{ "path": "src/login.ts", "status": "modified", "additions": 1, "deletions": 0, "patch": "--- a/src/login.ts\n+++ b/src/login.ts\n@@ -1 +1,2 @@\n one\n+two\n" }] });
@@ -1042,19 +953,6 @@ mod tests {
         rt.pointer_up(x, y);
         settle(&mut rt);
         assert_eq!(open_files(&rt.state), [("/w/side/src/login.ts".to_owned(), None)]);
-    }
-
-    #[test]
-    fn each_line_takes_the_highlights_inside_it_measured_from_its_start() {
-        let text = "let a = 1;\n// two\nlet b = \"x\";\n";
-        let shown = ShownFile::new("main.rs", FileView { path: "main.rs".into(), text: Some(text.into()), binary: false, image: false, truncated: false, missing: false, media_type: None, data: None, stamp: None, unchanged: false });
-        assert_eq!(shown.lines, vec![0..10, 11..17, 18..30]);
-        let theme = crate::theme::code_colors(true);
-        let comment = shown.line_spans(1, &theme);
-        assert!(comment.iter().any(|s| s.start == 0 && s.end == 6));
-        let third = shown.line_spans(2, &theme);
-        assert!(third.iter().all(|s| s.end <= 12), "spans stay inside the line: {third:?}");
-        assert!(third.iter().any(|s| s.start == 8 && s.end == 11));
     }
 
     #[test]
@@ -1273,7 +1171,7 @@ mod tests {
         }
         settle(&mut rt);
         let pane = rect(&rt, "panel-card");
-        for key in ["panel-toggle", "new-terminal"] {
+        for key in ["panel-toggle", "pane-new"] {
             let button = rect(&rt, key);
             assert!(button[0] >= pane[0] && button[0] + button[2] <= pane[0] + pane[2], "{key} is in the pane: {button:?} in {pane:?}");
         }
@@ -1301,7 +1199,7 @@ mod tests {
         let (x, y) = rt.find(&format!("close-{file}")).unwrap();
         rt.pointer_down(x, y);
         settle(&mut rt);
-        assert_eq!(active(&rt), None);
+        assert_eq!(active(&rt).as_deref(), Some("review"));
         rt.pointer_up(x, y + 100.0);
         let (x, y) = rt.find(&format!("panel-{file}")).unwrap();
         rt.pointer_down(x - 20.0, y);
@@ -1472,11 +1370,11 @@ mod tests {
         assert!(sent(&rt, "review.get").is_empty());
 
         get(&mut rt, review_show("u", "thread", "4"));
-        assert_eq!(rt.state.workspace.tab("u").unwrap().panel_active, None);
+        assert_eq!(rt.state.workspace.tab("u").unwrap().panel_active.as_deref(), Some("review"));
 
         typed_ago(&mut rt, 4);
         get(&mut rt, review_show("t", "thread", "2"));
-        assert_eq!(rt.state.workspace.tab("t").unwrap().panel_active, None);
+        assert_eq!(rt.state.workspace.tab("t").unwrap().panel_active.as_deref(), Some("review"));
         assert_eq!(sent(&rt, "review.get").iter().filter(|m| m["tabId"] == "t").count(), 1);
         get(&mut rt, review("t", "thread", &NINE.map(|p| (p, 1, 0))));
         assert_eq!(unfolded(&rt, "t"), ["2"]);
@@ -1576,7 +1474,7 @@ mod tests {
         rt.update(|s, _| s.open_review("t", "thread"));
         assert_eq!(rt.state.panel.files_held(), 1, "Review in front leaves the file open in its tab");
         let file = rt.state.workspace.tabs[0].files[0].id.clone();
-        rt.update(|s, _| s.edit(|w| w.close_file_tab("t", &file)));
+        rt.update(|s, _| s.close_pane_tab("t", &file));
         assert_eq!(rt.state.panel.files_held(), 0);
     }
 

@@ -149,7 +149,7 @@ A plugin to install with `add` needs a `package.json` with a `comet` field:
 - `params` lists the parameters a panel needs. A parameter is a string, a number, a boolean or null.
 - `title` is a string, or a function of the parameters.
 - Each set of parameters opens its own instance. With `single: true`, a tab has one instance, and opening another replaces it.
-- The user opens a panel with no `params` from "Open panel…" in the palette, or from the menu beside the view pane's new terminal button. A view, a command or a setup can open any panel.
+- The user opens a panel with no `params` from "Open panel…" in the palette, or from the view pane's start page, which its plus button shows. A view, a command or a setup can open any panel.
 
 ```tsx
 comet.panel<{ id: number }>("conversation", {

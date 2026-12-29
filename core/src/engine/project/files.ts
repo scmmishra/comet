@@ -33,28 +33,27 @@ export async function findNamedFile(dir: string, path: string, signal?: AbortSig
     if (isFile(candidate)) return candidate
     break
   }
-  const matches = (await projectFiles(dir, signal)).filter((f) => `/${f}`.endsWith(`/${path}`)).map((f) => join(dir, f)).filter(isFile)
+  const matches = (await projectFiles(dir, { signal })).filter((f) => `/${f}`.endsWith(`/${path}`)).map((f) => join(dir, f)).filter(isFile)
   return matches.length === 1 ? matches[0]! : literal
 }
 
 export async function readForView(dir: string, path: string, previousStamp?: string): Promise<FileView> {
   const file = namedPath(dir, path), info = await stat(file).catch(() => undefined)
   if (!info?.isFile()) return { path: file, missing: true }
-  const ext = extname(file).toLowerCase()
-  if (IMAGE_EXTENSIONS.has(ext)) {
-    // The stamp lets a client keep a decoded image until the file changes.
-    const stamp = `${info.ino}:${info.mtimeMs}:${info.size}`
-    if (previousStamp === stamp) return { path: file, image: true, stamp, unchanged: true }
-    if (info.size > MAX_IMAGE_VIEW_BYTES) return { path: file, image: true, stamp, truncated: true }
+  // The stamp lets a client keep what it made of the file until the file changes.
+  const ext = extname(file).toLowerCase(), image = IMAGE_EXTENSIONS.has(ext), stamp = `${info.ino}:${info.mtimeMs}:${info.size}`
+  if (previousStamp === stamp) return { path: file, ...(image ? { image } : {}), stamp, unchanged: true }
+  if (image) {
+    if (info.size > MAX_IMAGE_VIEW_BYTES) return { path: file, image, stamp, truncated: true }
     const data = Buffer.from(await Bun.file(file).bytes()).toString("base64")
-    return { path: file, image: true, stamp, mediaType: IMAGE_MIME[ext]!, data }
+    return { path: file, image, stamp, mediaType: IMAGE_MIME[ext]!, data }
   }
   const bytes = await Bun.file(file).slice(0, MAX_VIEW_BYTES).bytes()
-  if (bytes.subarray(0, 8000).includes(0)) return { path: file, binary: true }
+  if (bytes.subarray(0, 8000).includes(0)) return { path: file, stamp, binary: true }
   const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes, { stream: info.size > MAX_VIEW_BYTES })
-  if (info.size <= MAX_VIEW_BYTES) return { path: file, text }
+  if (info.size <= MAX_VIEW_BYTES) return { path: file, stamp, text }
   const cut = text.lastIndexOf("\n")
-  return { path: file, text: cut >= 0 ? text.slice(0, cut + 1) : text, truncated: true }
+  return { path: file, stamp, text: cut >= 0 ? text.slice(0, cut + 1) : text, truncated: true }
 }
 
 export async function readImageAsset(path: string, project?: string): Promise<{ readonly mediaType: string; readonly data: string } | undefined> {

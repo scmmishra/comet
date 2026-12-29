@@ -22,7 +22,7 @@ import { CommandsByFolder } from "./engine/project/commands"
 import { Terminals } from "./engine/terminal/terminals"
 import { snapshotFeature } from "./engine/terminal/vt"
 import { findNamedFile, openableFile, openInEditor, readForView, readImageAsset } from "./engine/project/files"
-import { searchFiles } from "./engine/project/project-files"
+import { listFiles, searchFiles } from "./engine/project/project-files"
 import { checkFileExists, listFolders } from "./engine/project/fs"
 import { consumeLaunch } from "./engine/project/launch"
 import { findIconFiles, readIconAsset } from "./engine/project/project-icons"
@@ -49,7 +49,12 @@ import { SHOW } from "./visuals/show"
 export const CORE_VERSION: string = cargo.package.version
 const MCP_PATH = "/mcp"
 const MAKERS: Record<AgentId, (host: DriverHost) => Driver> = { claude: claudeAgent, codex: codexAgent, antigravity: antigravityAgent }
-const CORRELATED = new Set<CoreMessage["type"]>(["review", "file", "asset", "file.found", "files.found", "worktree.losses", "setups", "error", "fs.entries", "file.checked", "launch.consumed", "subagent.loaded", "mcp.server.saved", "devices.state", "terminal.screen"])
+// `done` always names its request, so only the other answers get the `reqId` here.
+type Correlated<M = CoreMessage> = M extends { readonly type: infer T extends string } ? ("reqId" extends keyof M ? Exclude<T, "done"> : never) : never
+const CORRELATED: Record<Correlated, true> = {
+  "review": true, "file": true, "asset": true, "file.found": true, "files.listed": true, "files.found": true, "worktree.losses": true, "setups": true,
+  "error": true, "fs.entries": true, "file.checked": true, "launch.consumed": true, "subagent.loaded": true, "mcp.server.saved": true, "devices.state": true, "terminal.screen": true,
+}
 
 const STOP_DELAY_MS = 20
 // Exhaustive classification so every existing and future ClientMessage must choose whether remote devices may invoke it.
@@ -66,7 +71,7 @@ const REMOTE_ALLOW = [
   "commands.save", "commands.remove", "commands.run", "commands.stop",
   "review.get", "tab.reopen", "tabs.save", "thread.load", "thread.older", "window.focus",
   "file.find", "file.read", "asset.get", "fs.list", "file.check", "core.status",
-  "session.send", "queue.send", "queue.remove", "queue.resume", "files.search",
+  "session.send", "queue.send", "queue.remove", "queue.resume", "files.list", "files.search",
   "session.interrupt", "session.forceStop", "branch.restore", "tab.move",
   "worktree.check", "worktree.remove", "tasks.stop", "subagent.load", "setups.get",
   "thread.clear", "thread.rename", "thread.fork", "thread.rewind", "thread.delete",
@@ -278,6 +283,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     "agent.signIn": (m) => agents.run(m.agent, "signIn"),
     "agent.cancel": (m) => agents.cancel(m.agent),
     "window.focus": (m, reply) => layouts.setClientFocus(replyToSocket.get(reply) ?? reply, m.focused),
+    "files.list": async (m, reply, signal) => reply({ type: "files.listed", project: m.project, ...await listFiles(m.project, m.stamp, signal) }),
     "files.search": async (m, reply, signal) => reply({ type: "files.found", project: m.project, query: m.query, paths: await searchFiles(m.project, m.query, signal) }),
     "setups.get": (m, reply) => plugins.setups(m.project, (setups) => reply({ type: "setups", setups })),
     "layout.get": (m, reply) => layouts.send(m.tabId, reply),
@@ -432,7 +438,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     const scopedReply: Send = (msg) => {
       if (controller.signal.aborted) return
       answered = true
-      reply(CORRELATED.has(msg.type) && !("reqId" in msg && msg.reqId !== undefined) ? ({ ...msg, reqId } as CoreMessage) : msg)
+      reply(Object.hasOwn(CORRELATED, msg.type) && !("reqId" in msg && msg.reqId !== undefined) ? ({ ...msg, reqId } as CoreMessage) : msg)
     }
     replyToSocket.set(scopedReply, ws)
     handle(message, scopedReply, controller.signal, origin)

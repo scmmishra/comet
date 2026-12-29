@@ -17,6 +17,8 @@ pub struct Keyboard {
     wanted: Option<String>,
     types_in: Option<String>,
     typed: Option<Instant>,
+    /// Whether the last key went to a web page of the pane. Rune does not know that the page has the keyboard.
+    typed_in_page: bool,
     let_go: bool,
     asked: bool,
     answers_with: Option<Mods>,
@@ -25,7 +27,7 @@ pub struct Keyboard {
 impl Comet {
     pub fn keyboard_home(&self) -> String {
         match &self.keyboard.terminal {
-            Some(id) if self.workspace.pane_shows(id) => terminal_view::key(id),
+            Some(id) if self.pane_shows(id) => terminal_view::key(id),
             _ => COMPOSER.to_owned(),
         }
     }
@@ -49,6 +51,12 @@ impl Comet {
 
     pub fn typed_in_pane(&mut self) {
         self.keyboard.typed = Some(Instant::now());
+        self.keyboard.typed_in_page = false;
+    }
+
+    pub fn typed_in_page(&mut self) {
+        self.typed_in_pane();
+        self.keyboard.typed_in_page = true;
     }
 
     pub fn edit_for_plugin(&mut self, tab: &str, change: impl FnOnce(&mut Workspace)) {
@@ -57,12 +65,12 @@ impl Comet {
 
     pub fn edit_unasked(&mut self, tab: &str, change: impl FnOnce(&mut Workspace)) {
         let typing = self.keyboard.typed.is_some_and(|at| at.elapsed() < TYPING_HOLD);
-        let front = self.workspace.tab(tab).filter(|t| typing && self.keyboard.types_in.as_ref() == Some(&t.id)).map(|t| (t.panel_active.clone(), self.panel.reviewing().map(str::to_owned)));
+        let front = self.workspace.tab(tab).filter(|t| typing && self.keyboard.types_in.as_ref() == Some(&t.id)).map(|t| (self.pane_front(t).id().to_owned(), self.panel.reviewing().map(str::to_owned)));
         self.edit(|w| {
             change(w);
             if let Some((panel, scope)) = front {
                 w.change_tab(tab, |t| {
-                    t.panel_active = panel;
+                    t.panel_active = Some(panel);
                     t.review_scope = scope.or(t.review_scope.take());
                 });
             }
@@ -109,8 +117,8 @@ impl Comet {
 
 pub fn on_key(s: &mut Comet, event: &KeyEvent, tx: &mut Tx) -> bool {
     let Mods { cmd, ctrl, logo, .. } = event.mods;
-    // ⌘F and ⌘G find in the thread, or in Review or a file with the keyboard. A terminal takes them before this.
-    if s.workspace.settings_page.is_none() && (tx.focus_within("panel") && s.pane_find_key(event, tx) || s.thread_find_key(event, tx) || s.pane_find_key(event, tx)) {
+    // ⌘F and ⌘G find in the thread, or in what the pane shows if that has the keyboard, as its page has more ⌘ keys. A terminal takes them before this.
+    if s.workspace.settings_page.is_none() && (tx.focus_within("panel") && s.page_key(event, tx) || s.thread_find_key(event, tx) || s.pane_find_key(event, tx)) {
         return true;
     }
     // Some keyboards, such as the French one, type a number with Shift.
@@ -180,8 +188,9 @@ pub fn poll(s: &mut Comet, tx: &mut Tx) {
     let started = s.threads.shown(&tab);
     let before = s.keyboard.at.replace((tab.clone(), started));
     let stayed = before.as_ref().is_some_and(|(was, _)| *was == tab);
-    let in_field = tx.focus_within("panel") && (s.types_in_plugin() || s.finds_in_terminal() || tx.focus_within(crate::panel::find::BAR));
-    s.keyboard.types_in = (in_field || s.keyboard.terminal.is_some()).then_some(tab);
+    let in_field = tx.focus_within("panel") && tx.text_focused();
+    let in_page = s.keyboard.typed_in_page && s.front_web_view().is_some();
+    s.keyboard.types_in = (in_field || in_page || s.keyboard.terminal.is_some()).then_some(tab);
     if let Some(id) = wanted {
         tx.focus(terminal_view::key(&id), false);
     } else if !stayed {
@@ -511,22 +520,19 @@ pub mod tests {
 
     #[test]
     fn a_terminal_the_user_opens_or_shows_takes_the_keyboard() {
-        let opens: [Act; 6] = [
+        let opens: [Act; 4] = [
             ("the shortcut", |rt| run(rt, crate::shell::commands::new_terminal)),
             ("the palette", |rt| {
                 run(rt, crate::shell::commands::palette);
                 type_words(rt, "new terminal");
                 press(rt, Key::Enter);
             }),
-            ("the plus button", |rt| click(rt, "new-terminal")),
-            ("the menu", |rt| {
-                click(rt, "new-menu-trigger");
-                press(rt, Key::Down);
-                press(rt, Key::Enter);
-            }),
-            ("the menu, with the pointer", |rt| {
-                click(rt, "new-menu-trigger");
-                click(rt, "new-menu-item0");
+            ("the start page", |rt| {
+                if rt.state.workspace.tabs[0].panel_open != Some(true) {
+                    run(rt, crate::shell::commands::toggle_panel);
+                }
+                click(rt, "pane-new");
+                click(rt, "pane-open-terminal");
             }),
             ("the shortcut over Settings", |rt| {
                 run(rt, crate::shell::commands::settings);
@@ -576,10 +582,10 @@ pub mod tests {
         click(&mut rt, &closes[0]);
         typed_into_the_composer(&mut rt, "the last one closed");
         run(&mut rt, crate::shell::commands::new_terminal);
-        rt.update(|s, _| s.edit(|w| {
-                let id = w.tabs[0].terminals[0].id.clone();
-                w.close_terminal("t", &id);
-            }));
+        rt.update(|s, _| {
+            let id = s.workspace.tabs[0].terminals[0].id.clone();
+            s.close_pane_tab("t", &id);
+        });
         settle(&mut rt);
         typed_into_the_composer(&mut rt, "it closed by itself");
     }
@@ -718,7 +724,7 @@ pub mod tests {
                 let _ = rt.state.sent();
                 get(&mut rt, message(opened.clone()));
                 let tab = rt.state.workspace.tab("t").unwrap();
-                let front = if opened["type"] == "file.show" { tab.files.first().map(|f| f.id.clone()) } else { None };
+                let front = if opened["type"] == "file.show" { tab.files.first().map(|f| f.id.clone()) } else { Some("review".to_owned()) };
                 assert_eq!(tab.panel_active, if waits { Some(terminal) } else { front }, "{why}");
                 if opened["type"] == "review.show" {
                     assert_eq!(sent(&rt, "review.get").len(), usize::from(!waits), "{why}");
@@ -767,7 +773,7 @@ pub mod tests {
         let key = terminals(&rt).remove(0);
         rt.key(KeyEvent { key: Key::Command('f'), mods: Mods { cmd: true, ..Mods::default() } });
         settle(&mut rt);
-        assert!(rt.state.finds_in_terminal());
+        assert!(rt.find("find-bar").is_some());
         (rt, key)
     }
 
@@ -788,7 +794,7 @@ pub mod tests {
         let (mut rt, key) = finding_in_a_terminal();
         type_words(&mut rt, "l");
         click(&mut rt, "composer-input");
-        assert!(rt.state.finds_in_terminal(), "the find bar stays open");
+        assert!(rt.find("find-bar").is_some(), "the find bar stays open");
         get(&mut rt, message(json!({ "type": "file.show", "tabId": "t", "path": "/code/x/a.rs" })));
         assert!(rt.find(&key).is_none());
     }
@@ -880,7 +886,7 @@ pub mod tests {
 
     #[test]
     fn what_shows_over_the_session_keeps_its_keys() {
-        let opens: [Act; 11] = [
+        let opens: [Act; 10] = [
             ("the project's cards", |rt| {
                 run(rt, crate::shell::commands::toggle_panel);
                 click(rt, "space-chip");
@@ -901,10 +907,6 @@ pub mod tests {
             ("a select in Settings", |rt| {
                 run(rt, crate::shell::commands::settings);
                 click(rt, "follow-ups-trigger");
-            }),
-            ("the pane's menu", |rt| {
-                run(rt, crate::shell::commands::toggle_panel);
-                click(rt, "new-menu-trigger");
             }),
             ("Review's scopes", |rt| {
                 run(rt, crate::shell::commands::toggle_panel);
@@ -934,7 +936,7 @@ pub mod tests {
                 assert_ne!(rt.elements().len(), before, "{open} opens");
                 assert!(rt.has_focus(), "{open} holds the keyboard");
                 if lost {
-                    let box_of = ["palette", "model-picker-content", "settings-card", "new-menu-menu", "session-menu-menu"].into_iter().find_map(|key| rt.find(key));
+                    let box_of = ["palette", "model-picker-content", "settings-card", "session-menu-menu"].into_iter().find_map(|key| rt.find(key));
                     let Some((x, y)) = box_of else { continue };
                     rt.pointer_down(x, y + 4.0);
                     rt.pointer_up(x, y + 4.0);
@@ -991,12 +993,12 @@ pub mod tests {
     fn tab_visits_the_controls_that_show_and_no_tab_s_close_button() {
         let mut rt = full_window();
         let stops = walk(&mut rt);
-        for key in ["follow-up", "new-terminal", "panel-toggle", "new-tab", "decline", "allow", "edit-queued", "composer-input"] {
+        for key in ["follow-up", "pane-new", "panel-toggle", "new-tab", "decline", "allow", "edit-queued", "composer-input"] {
             assert!(stops.contains(&key.to_owned()), "{key} in {stops:?}");
         }
         assert!(!stops.contains(&"close-t".to_owned()) && !stops.contains(&"close-u".to_owned()), "{stops:?}");
         let place = |key: &str| stops.iter().position(|stop| stop == key).unwrap();
-        assert!(place("follow-up") < place("new-terminal") && place("new-terminal") < place("new-tab"), "from the composer to the pane, and round by the tab bar");
+        assert!(place("follow-up") < place("pane-new") && place("pane-new") < place("new-tab"), "from the composer to the pane, and round by the tab bar");
         assert!(place("new-tab") < place("edit-queued") && place("edit-queued") < place("decline"), "then down the session");
         run(&mut rt, crate::shell::commands::settings);
         let stops = walk(&mut rt);

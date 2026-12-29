@@ -105,13 +105,13 @@ impl Terminals {
         Some((id.clone(), (cursor.col, cursor.row)))
     }
 
-    pub fn names(&self, tab: &TabInfo) -> Vec<String> {
-        let mut names: Vec<String> = Vec::new();
+    pub fn names(&self, tab: &TabInfo) -> HashMap<String, String> {
+        let mut names: HashMap<String, String> = HashMap::new();
         for terminal in &tab.terminals {
             let title = self.screens.get(&terminal.id).and_then(|s| s.title.as_ref()).unwrap_or(&terminal.title);
             let numbered = (2..).map(|n| format!("{title} ({n})"));
-            let name = std::iter::once(title.clone()).chain(numbered).find(|name| !names.contains(name)).expect("a number is free");
-            names.push(name);
+            let name = std::iter::once(title.clone()).chain(numbered).find(|name| names.values().all(|taken| taken != name)).expect("a number is free");
+            names.insert(terminal.id.clone(), name);
         }
         names
     }
@@ -207,7 +207,7 @@ impl Comet {
     }
 
     pub fn terminal_shows(&self, id: &str) -> bool {
-        self.workspace.settings_page.is_none() && self.workspace.pane_shows(id)
+        self.workspace.settings_page.is_none() && self.pane_shows(id)
     }
 
     pub fn terminal_output(&mut self, id: &str, data: &str) {
@@ -300,7 +300,7 @@ impl Comet {
         let command = self.workspace.is_command_terminal(id);
         let used = self.terminals.shells.get(id) == Some(&Shell::Used);
         if !command && used && !killed && let Some(tab) = self.workspace.tab_of_terminal(id).map(|t| t.id.clone()) {
-            return self.edit(|w| w.close_terminal(&tab, id));
+            return self.close_pane_tab(&tab, id);
         }
         let by_core = self.core_answers_terminals();
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
@@ -783,7 +783,7 @@ mod tests {
         use crate::keyboard::tests::{run, settle, window};
         let mut rt = window();
         run(&mut rt, crate::shell::commands::new_terminal);
-        run(&mut rt, |s, _| s.edit(|w| w.show_panel_tab("t", None)));
+        run(&mut rt, |s, _| s.edit(|w| w.front_pane_tab("t", crate::pane_tabs::REVIEW)));
         rt.update(|s, _| {
             let id = s.workspace.tabs[0].terminals[0].id.clone();
             s.terminals.screens.insert(id.clone(), Screen::new(START));
@@ -824,7 +824,10 @@ mod tests {
             run(&mut rt, crate::shell::commands::new_terminal);
         }
         let ids: Vec<String> = rt.state.workspace.tabs[0].terminals.iter().map(|t| t.id.clone()).collect();
-        let names = |rt: &rune::Runtime<Comet>| rt.state.terminals.names(&rt.state.workspace.tabs[0]);
+        let names = |rt: &rune::Runtime<Comet>| {
+            let names = rt.state.terminals.names(&rt.state.workspace.tabs[0]);
+            ids.iter().map(|id| names[id].clone()).collect::<Vec<_>>()
+        };
         let output = |rt: &mut rune::Runtime<Comet>, at: usize, data: &str| {
             let event = crate::core::Event::Message(crate::protocol::CoreMessage::TerminalBytes { id: ids[at].clone(), data: data.as_bytes().to_vec(), replay: false });
             let drawn = rt.update_if(|s, tx| s.receive_if(event, tx));

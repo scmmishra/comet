@@ -70,3 +70,9 @@ pub fn popover(k: &Kit, content: El) -> El {
     let surface = col().radius(RADIUS).fill(k.c.layer_02).border(1.0, crate::theme::outline(k.dark)).padding(1.0).child(content);
     k.elevate(surface, &k.elevation.md)
 }
+
+/// A row's shortcut as one word, such as ⌘T, as T3 Code prints it: a ghost Keybind's keys with no gap
+/// between them, which rune-kit's Keybind does not offer.
+pub fn shortcut(keys: &str, k: &Kit) -> El {
+    text(rune::Chord::parse(keys).expect("a shortcut").label()).font(rune::TextStyle::new(11.0, 530.0).lh(14.0).tracking(0.05)).color(k.c.text_faint).px(1.0)
+}

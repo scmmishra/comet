@@ -54,8 +54,7 @@ impl Comet {
             return;
         }
         let Some(tab) = self.workspace.tabs.iter().find(|t| t.terminals.iter().any(|t| t.id == id)) else { return };
-        let Some(at) = tab.terminals.iter().position(|t| t.id == id) else { return };
-        let terminal = self.terminals.names(tab).swap_remove(at);
+        let Some(terminal) = self.terminals.names(tab).remove(id) else { return };
         let tab = tab.id.clone();
         self.drafts.terminal_outputs.by_tab.entry(tab).or_default().push(TerminalOutput { terminal, text });
         tx.focus(crate::keyboard::COMPOSER, false);
@@ -63,20 +62,19 @@ impl Comet {
 
     pub fn take_context(&mut self, tab: &str) -> Option<String> {
         let outputs = self.drafts.terminal_outputs.by_tab.remove(tab).unwrap_or_default();
-        let parts: Vec<String> = self.take_review_comments(tab).into_iter().chain(outputs.iter().map(TerminalOutput::message)).collect();
+        let parts: Vec<String> = self.take_comments(tab).into_iter().chain(outputs.iter().map(TerminalOutput::message)).collect();
         (!parts.is_empty()).then(|| parts.join("\n\n"))
     }
 }
 
 pub fn chips(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
-    let comments = s.review_comments(tab);
+    let comments = s.comment_count(tab);
     let outputs = s.drafts.terminal_outputs.of(tab);
     if comments == 0 && outputs.is_empty() {
         return None;
     }
     let comments = (comments > 0).then(|| {
-        let words = if comments == 1 { "1 Review comment".to_owned() } else { format!("{comments} Review comments") };
-        Badge::new(words).icon(&ic::COMMENT).standard().build(k).key("review-comments-chip")
+        Badge::new(crate::format::plural(comments, "comment")).icon(&ic::COMMENT).standard().build(k).key("comments-chip")
     });
     let outputs = outputs.iter().enumerate().map(|(index, output)| output_chip(tab, index, output, k));
     Some(row().key("context-chips").w_full().items_center().gap(8.0).flex_wrap().px(14.0).pt(12.0).children(comments).children(outputs))
@@ -133,7 +131,7 @@ mod tests {
     }
 
     fn name(rt: &Runtime<Comet>) -> String {
-        rt.state.terminals.names(&rt.state.workspace.tabs[0]).remove(0)
+        rt.state.terminals.names(&rt.state.workspace.tabs[0]).into_values().next().expect("the terminal has a name")
     }
 
     #[test]

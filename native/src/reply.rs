@@ -225,7 +225,15 @@ pub fn copied_for<'a>(copied: Option<&'a str>, id: &str) -> Option<&'a str> {
     copied.filter(|k| k.strip_prefix(id).is_some_and(|rest| rest.is_empty() || rest.starts_with('#')))
 }
 
+/// Opens a link the user pressed. A server on this Mac opens in the pane, and any other address in the user's browser.
 pub fn open_link(s: &mut Comet, url: &str, tx: &mut Tx) {
+    match s.workspace.active.clone().filter(|_| crate::address::is_loopback(url)) {
+        Some(tab) => s.open_address(&tab, url),
+        None => open_outside(s, url, tx),
+    }
+}
+
+pub fn open_outside(s: &mut Comet, url: &str, tx: &mut Tx) {
     if let Err(e) = tx.open_url(url) {
         s.toasts.show(e.to_string(), true);
     }

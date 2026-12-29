@@ -1,7 +1,7 @@
 name: CI
 
 # Runs 4 parallel jobs: OS-independent Bun checks on fast Linux runners alongside macOS
-# native checks/tests, CometKit's tests and macOS app packaging on macos-26 runners.
+# native checks/tests, CometKit's tests and macOS app packaging on Avrea's macOS 26 runners.
 on:
   push:
     branches: [main]
@@ -36,7 +36,7 @@ jobs:
       - run: bun test core protocol
 
   native-test:
-    runs-on: macos-26
+    runs-on: avrea-macos-26-8-vcpu
     steps:
       - uses: actions/checkout@v6
 
@@ -72,7 +72,7 @@ jobs:
       - run: cargo test --manifest-path native/Cargo.toml
 
   ios-kit:
-    runs-on: macos-26
+    runs-on: avrea-macos-26-8-vcpu
     steps:
       - uses: actions/checkout@v6
 
@@ -82,7 +82,7 @@ jobs:
       - run: swift test --package-path ios/CometKit
 
   package:
-    runs-on: macos-26
+    runs-on: avrea-macos-26-8-vcpu
     steps:
       - uses: actions/checkout@v6
 

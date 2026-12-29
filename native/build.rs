@@ -1,4 +1,4 @@
-// Links Ghostty's terminal library (built by vt/build.sh) and the shared shim in vt/comet-vt.c.
+// Links Ghostty's terminal library (built by vt/build.sh), the shared shim in vt/comet-vt.c and the web view in webview/.
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -22,4 +22,8 @@ fn main() {
     // By path so macOS links the static archive rather than any sibling dylib.
     println!("cargo:rustc-link-arg={}", dir.join("lib/libghostty-vt.a").display());
     println!("cargo:rustc-link-lib=c++");
+    for file in ["comet-webview.m", "comet-webview.h"] { println!("cargo:rerun-if-changed=webview/{file}"); }
+    cc::Build::new().file("webview/comet-webview.m").flag("-fobjc-arc").warnings(true).compile("comet-webview");
+    println!("cargo:rustc-link-lib=framework=AppKit");
+    println!("cargo:rustc-link-lib=framework=WebKit");
 }

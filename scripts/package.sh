@@ -37,6 +37,7 @@ xcrun actool native/assets/Comet.icon --compile "$app/Contents/Resources" --app-
   --minimum-deployment-target "$MACOSX_DEPLOYMENT_TARGET" --output-partial-info-plist "$icons/icon.plist" > /dev/null
 
 # The comet: scheme lets `bin/comet` hand a folder to the running Comet (`native/src/opening.rs`).
+# Web content may load over plain HTTP, since a dev server has no certificate.
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -54,6 +55,10 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsArbitraryLoadsInWebContent</key><true/>
+  </dict>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>

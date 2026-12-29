@@ -347,7 +347,7 @@ impl<S: 'static> View<S> {
                 if line_w <= 0.0 {
                     return 0.0;
                 }
-                BAR + 2.0 * l.number_w(st.digits(f)) + line_w + CODE_PAD.0 + CODE_PAD.1
+                self.gutter_w(st, f) + line_w + CODE_PAD.0 + CODE_PAD.1
             })
             .fold(0.0f32, f32::max)
     }
@@ -473,6 +473,7 @@ impl<S: 'static> View<S> {
         let tints = l.tints(c.kind);
         let fill = if selected { l.selected } else { tints.map_or(l.bg, |t| t.line) };
         let digits = st.digits(f);
+        let unchanged = st.files()[f].is_unchanged();
         let copy = match c.kind {
             LineKind::Context => true,
             LineKind::Added => st.copy_side() == Side::New,
@@ -485,12 +486,12 @@ impl<S: 'static> View<S> {
             .items_stretch()
             .fill(l.gutter_fill(c.kind, selected))
             .child(self.bar(c.kind))
-            .child(self.number(st, i, f, c.old, Side::Old, c.kind, selected, digits).key("no"))
+            .children((!unchanged).then(|| self.number(st, i, f, c.old, Side::Old, c.kind, selected, digits).key("no")))
             .child(self.number(st, i, f, c.new, Side::New, c.kind, selected, digits).key("nn"));
         if self.d.on_comment.is_some() {
             let at = c.new.map(|n| LineRef::new(Side::New, n)).or(c.old.map(|n| LineRef::new(Side::Old, n)));
             if let Some(at) = at {
-                gutter = gutter.child(self.plus(f, at).absolute(BAR + 2.0 * l.number_w(digits) - 10.0, 2.0));
+                gutter = gutter.child(self.plus(f, at).absolute(self.gutter_w(st, f) - 10.0, 2.0));
             }
         }
         if !st.wraps() {
@@ -504,7 +505,7 @@ impl<S: 'static> View<S> {
             .hover(l.hover)
             .hover_group()
             .role("listitem")
-            .label(c.label())
+            .label(if unchanged { format!("line {}: {}", c.source().1, c.text) } else { c.label() })
             .child(gutter)
             .child(self.code(s, st, f, &c, copy, hover_side, &st.keys[i]).key("code"))
     }
@@ -672,7 +673,7 @@ impl<S: 'static> View<S> {
 
     fn gutter_w(&self, st: &DiffState, f: usize) -> f32 {
         let n = self.look.number_w(st.digits(f));
-        BAR + if st.mode() == DiffMode::Unified { 2.0 * n } else { n }
+        BAR + if st.mode() == DiffMode::Unified && !st.files()[f].is_unchanged() { 2.0 * n } else { n }
     }
 
     fn gap(&self, st: &DiffState, f: usize, gap: usize) -> El {
@@ -745,7 +746,7 @@ impl<S: 'static> View<S> {
             "File moved without changes"
         } else if file.old_mode != file.new_mode {
             "File mode changed"
-        } else if file.status == FileStatus::Added || file.status == FileStatus::Deleted {
+        } else if matches!(file.status, FileStatus::Added | FileStatus::Deleted | FileStatus::Unchanged) {
             "Empty file"
         } else {
             "No changes"
@@ -812,7 +813,7 @@ impl<S: 'static> View<S> {
             FileStatus::Deleted => Some(("Deleted", l.del.count)),
             FileStatus::Renamed => Some(("Renamed", l.muted)),
             FileStatus::Copied => Some(("Copied", l.muted)),
-            FileStatus::Modified => None,
+            FileStatus::Modified | FileStatus::Unchanged => None,
         };
         let mut inner = row().key("inner").w_full().grow(1.0).px(10.0).gap(8.0).items_center().child(toggle).child(name);
         if let Some((word, color)) = status {

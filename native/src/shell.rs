@@ -116,7 +116,6 @@ pub struct Comet {
     pub tab_numbers: crate::tab_numbers::TabNumbers,
     pub session_menu: crate::session_menu::SessionMenu,
     pub lineage: crate::lineage::Lineage,
-    pub new_menu: crate::new_menu::NewMenu,
     pub rewind: crate::rewind::Rewind,
     pub branch_notices: crate::branch_notice::BranchNotices,
     pub worktrees: crate::worktrees::Worktrees,
@@ -175,7 +174,6 @@ impl Comet {
             tab_numbers: Default::default(),
             session_menu: Default::default(),
             lineage: Default::default(),
-            new_menu: Default::default(),
             rewind: Default::default(),
             branch_notices: Default::default(),
             worktrees: Default::default(),
@@ -335,6 +333,7 @@ impl Comet {
     fn change(&mut self, change: impl FnOnce(&mut Tabs)) {
         let mut gone: Vec<String> = self.workspace.tabs.iter().map(|t| t.id.clone()).collect();
         change(&mut self.workspace);
+        crate::pane_tabs::place(&mut self.workspace.list, &self.plugins.layouts);
         gone.retain(|id| self.workspace.tab(id).is_none());
         for id in gone {
             self.forget_tab(&id);
@@ -556,6 +555,7 @@ impl Comet {
             CoreMessage::File { project, path, file, req_id } => {
                 changed = self.take_file_req(project, path, file, req_id);
             }
+            CoreMessage::FilesListed { project, paths, stamp, unchanged, req_id } => changed = self.take_files(project, paths, stamp, unchanged, req_id.as_deref()),
             CoreMessage::Asset { key, data, missing, .. } => changed = self.images.take_asset(key, data, missing),
             CoreMessage::FileChecked { project, path, exists, .. } => changed = self.take_file_checked(project, path, exists),
             CoreMessage::LaunchConsumed { dir, prompt, error, .. } => match error {
@@ -567,7 +567,7 @@ impl Comet {
             CoreMessage::PluginOps { plugin, ops, reset } => self.take_plugin_ops(&plugin, &ops, reset),
             CoreMessage::Layout { tab_id, layout } => {
                 changed = self.workspace.active.as_deref() == Some(tab_id.as_str());
-                self.plugins.layouts.insert(tab_id, layout);
+                self.take_layout(tab_id, layout);
             }
             CoreMessage::PanelShow { tab_id, id } => self.panel_shown(&tab_id, &id),
             CoreMessage::FileShow { tab_id, path, line } => self.show_file(&tab_id, &path, line),
@@ -653,7 +653,7 @@ pub mod commands {
         }
         let Some(tab) = s.workspace.active.clone() else { return };
         match s.terminal_with_keyboard(tx) {
-            Some(terminal) => s.edit(|w| w.close_terminal(&tab, &terminal)),
+            Some(terminal) => s.close_pane_tab(&tab, &terminal),
             None => s.close_tab_in(&tab, tx),
         }
     }
@@ -725,7 +725,7 @@ pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     crate::window_frame::poll(s, tx);
     crate::appearance::poll(s, tx);
     crate::panes::poll(s, tx);
-    let composed = composer::poll(s, tx) | crate::keyboard::answers_poll(s, tx) | s.copied.state.poll(clock) | toasts_poll(s, tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | s.pane_find_on() | crate::approvals::poll(s, clock, tx) | s.images.landed() | s.viewer.zoom.poll(clock, tx) | tab_numbers_poll(s, clock, tx);
+    let composed = composer::poll(s, tx) | crate::keyboard::answers_poll(s, tx) | s.copied.state.poll(clock) | toasts_poll(s, tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | s.poll_pages(tx) | s.pane_find_on() | crate::approvals::poll(s, clock, tx) | s.images.landed() | s.viewer.zoom.poll(clock, tx) | tab_numbers_poll(s, clock, tx);
     if s.status == CoreState::Ready {
         let next = s.refresh_usage();
         tx.wake_after(next);
@@ -886,7 +886,7 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
                 Some(width) => card("session-card", session).w(width).min_w(width).grow(0.0),
                 None => card("session-card", session),
             };
-            let pane = pane_open.then(|| crate::keyboard::returning(card("panel-card", crate::panel::panel(s, tab, k, layer))));
+            let pane = pane_open.then(|| crate::keyboard::returning(card("panel-card", crate::panel::panel(s, tab, cx, k, layer))));
             let sidebar = sidebar_view.zip(placed.sidebar).map(|(view, width)| {
                 col().key("sidebar").w(width).h_full().min_h(0.0).padding(9.0).radius(PANEL_RADIUS).clip_rounded(PANEL_RADIUS).fill(k.c.layer_01).border(1.0, k.c.border_muted).child(crate::plugins::view(s, view, &tab.project, crate::plugins::Frame::Pane, k))
             });

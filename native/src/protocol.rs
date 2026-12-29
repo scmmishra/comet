@@ -91,6 +91,16 @@ pub struct FileTabInfo {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct PageTabInfo {
+    pub id: String,
+    pub url: String,
+}
+
+pub fn review_open() -> Vec<String> {
+    vec![crate::pane_tabs::REVIEW.to_owned()]
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TabInfo {
     pub id: String,
@@ -106,6 +116,10 @@ pub struct TabInfo {
     pub permission_mode: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<FileTabInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<PageTabInfo>,
+    #[serde(default = "review_open")]
+    pub panel_tabs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panel_active: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -116,10 +130,20 @@ pub struct TabInfo {
     pub rest: Map<String, Value>,
 }
 
+impl TabInfo {
+    /// Puts a tab of the pane in front. One that is not open yet goes last.
+    pub fn front_pane_tab(&mut self, id: &str) {
+        if id != crate::pane_tabs::START && !self.panel_tabs.iter().any(|open| open == id) {
+            self.panel_tabs.push(id.to_owned());
+        }
+        self.panel_active = Some(id.to_owned());
+    }
+}
+
 #[cfg(test)]
 impl TabInfo {
     pub fn test(id: &str, project: &str) -> TabInfo {
-        TabInfo { id: id.into(), title: id.into(), project: project.into(), terminals: vec![], agent: "claude".into(), model: "default".into(), effort: None, fast: None, permission_mode: "auto".into(), files: vec![], panel_active: None, review_scope: None, panel_open: None, rest: Map::new() }
+        TabInfo { id: id.into(), title: id.into(), project: project.into(), terminals: vec![], agent: "claude".into(), model: "default".into(), effort: None, fast: None, permission_mode: "auto".into(), files: vec![], pages: vec![], panel_tabs: review_open(), panel_active: None, review_scope: None, panel_open: None, rest: Map::new() }
     }
 }
 
@@ -1324,6 +1348,16 @@ pub enum CoreMessage {
         #[serde(default, rename = "reqId")]
         req_id: Option<String>,
     },
+    #[serde(rename = "files.listed")]
+    FilesListed {
+        project: String,
+        paths: Vec<String>,
+        stamp: String,
+        #[serde(default)]
+        unchanged: bool,
+        #[serde(default, rename = "reqId")]
+        req_id: Option<String>,
+    },
     #[serde(rename = "files.found")]
     FilesFound {
         project: String,
@@ -1536,6 +1570,14 @@ pub enum ClientMessage {
     CommandsRun { project: String, ids: Vec<String> },
     #[serde(rename = "commands.stop")]
     CommandsStop { project: String, ids: Vec<String> },
+    #[serde(rename = "files.list")]
+    FilesList {
+        project: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stamp: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none", rename = "reqId")]
+        req_id: Option<String>,
+    },
     #[serde(rename = "files.search")]
     FilesSearch {
         project: String,
@@ -2065,6 +2107,8 @@ mod tests {
             ClientMessage::McpServerCancel { name: "linear".into() },
             ClientMessage::McpServerStart { name: "github".into() },
             ClientMessage::FilesSearch { project: "/Users/me/code/web".into(), query: "login".into(), req_id: Some("req-1".into()) },
+            ClientMessage::FilesList { project: "/Users/me/code/web".into(), stamp: None, req_id: Some("req-13".into()) },
+            ClientMessage::FilesList { project: "/Users/me/code/web".into(), stamp: Some("1f3a".into()), req_id: Some("req-14".into()) },
             ClientMessage::FileFind { project: "/Users/me/code/web".into(), path: "login.ts".into(), req_id: Some("req-2".into()) },
             ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), stamp: None, req_id: Some("req-3".into()) },
             ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "shot.png".into(), stamp: Some("1234:1700000000000:8".into()), req_id: Some("req-9".into()) },

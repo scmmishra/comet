@@ -7,6 +7,8 @@ const TABS: TabInfo[] = [
     project: "/Users/me/code/web",
     terminals: [{ id: "term-1", title: "zsh" }, { id: "command-1", title: "web", command: true }],
     files: [{ id: "file-1", path: "/Users/me/code/web/src/login.ts", line: 12 }],
+    pages: [{ id: "page-1", url: "http://localhost:3000/login" }],
+    panelTabs: ["file-1", "review", "term-1", "page-1"],
     panelActive: "term-1",
     reviewScope: "git",
     panelOpen: true,
@@ -16,7 +18,7 @@ const TABS: TabInfo[] = [
     fast: true,
     permissionMode: "auto",
   },
-  { id: "tab-2", title: "New session", project: "/Users/me/code/api", terminals: [], agent: "codex", model: "gpt-6-astra", permissionMode: "default" },
+  { id: "tab-2", title: "New session", project: "/Users/me/code/api", terminals: [], panelTabs: ["review"], agent: "codex", model: "gpt-6-astra", permissionMode: "default" },
 ]
 
 export const CORE_MESSAGES = [
@@ -260,6 +262,8 @@ export const CORE_MESSAGES = [
     ],
   },
   { type: "files.found", project: "/Users/me/code/web", query: "login", paths: ["src/login.ts", "test/login.test.ts"] },
+  { type: "files.listed", project: "/Users/me/code/web", paths: ["README.md", "src/login.ts"], stamp: "1f3a", reqId: "req-13" },
+  { type: "files.listed", project: "/Users/me/code/web", paths: [], stamp: "1f3a", unchanged: true, reqId: "req-14" },
   { type: "queue", tabId: "tab-1", messages: [{ id: "m1", text: "Then add a test", clientId: "client-1" }, { id: "m2", text: "Comet: The Codex subagent “Review” finished.", task: true }], held: true },
   { type: "error", message: "The folder does not exist." },
   { type: "error", message: "The support plugin could not start", detail: "comet.onTurnEnd is not a function." },
@@ -553,6 +557,8 @@ export const CLIENT_MESSAGES = [
   { type: "mcp.server.cancel", name: "linear" },
   { type: "mcp.server.start", name: "github" },
   { type: "files.search", project: "/Users/me/code/web", query: "login", reqId: "req-1" },
+  { type: "files.list", project: "/Users/me/code/web", reqId: "req-13" },
+  { type: "files.list", project: "/Users/me/code/web", stamp: "1f3a", reqId: "req-14" },
   { type: "file.find", project: "/Users/me/code/web", path: "login.ts", reqId: "req-2" },
   { type: "file.read", project: "/Users/me/code/web", path: "src/login.ts", reqId: "req-3" },
   { type: "file.read", project: "/Users/me/code/web", path: "shot.png", stamp: "1234:1700000000000:8", reqId: "req-9" },

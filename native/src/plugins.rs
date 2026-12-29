@@ -270,16 +270,12 @@ impl Comet {
         let id = id.to_owned();
         self.edit_for_plugin(tab, |w| {
             w.change_tab(tab, |t| {
-                t.panel_active = Some(id);
+                t.front_pane_tab(&id);
                 if untouched {
                     t.panel_open = Some(true);
                 }
             });
         });
-    }
-
-    pub fn types_in_plugin(&self) -> bool {
-        self.plugins.inputs.values().any(|field| field.edit.focused)
     }
 
     pub fn sync_plugin_inputs(&mut self) {

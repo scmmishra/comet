@@ -1,4 +1,5 @@
 mod account;
+mod address;
 mod agents;
 mod answers;
 mod appearance;
@@ -34,12 +35,13 @@ mod meters;
 mod minimap;
 mod model_picker;
 mod models;
-mod new_menu;
 mod notifications;
 mod oauth;
 mod opening;
 mod palette;
 mod panes;
+mod pane_start;
+mod pane_tabs;
 mod panel;
 #[cfg(test)]
 mod perf;
@@ -57,6 +59,7 @@ mod session_menu;
 mod settings;
 mod shell;
 mod start_screen;
+mod strip_drag;
 mod subagent_detail;
 mod subagents;
 mod tab_bar;
@@ -74,6 +77,7 @@ mod threads;
 mod toasts;
 mod triggers;
 mod ui;
+mod web_view;
 mod window_frame;
 mod workspace;
 mod worktrees;
@@ -134,7 +138,10 @@ fn main() {
         families: (sans.leak(), mono.leak()),
         poll: Some(shell::poll),
         on_key: Some(keyboard::on_key),
-        setup: Some(|s: &mut Comet, waker| s.images.setup(waker)),
+        setup: Some(|s: &mut Comet, waker| {
+            s.images.setup(waker.clone());
+            s.panel.pages.setup(waker);
+        }),
         scenes: scenes::SCENES,
         ..AppSpec::new("Comet", (1280.0, 820.0), Comet::default, shell::view)
     })
