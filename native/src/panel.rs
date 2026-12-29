@@ -1028,17 +1028,7 @@ mod tests {
         let (x, y) = rt.find("review-t").unwrap();
         rt.wheel(x, y, -1230.0);
         settle(&mut rt);
-        // The file of the header at the top and the line under it, and how far down the view the line is.
-        let top = |rt: &rune::Runtime<Comet>| {
-            let elements = rt.elements();
-            let view = rt.presented("review-t").unwrap().0[1];
-            let first = |marks: fn(&str) -> bool| {
-                let marked = elements.iter().filter(|e| e.label.as_deref().is_some_and(marks) && e.rect[1] + e.rect[3] > view + 1.0);
-                marked.min_by(|a, b| a.rect[1].total_cmp(&b.rect[1])).expect("Review shows a line of a file")
-            };
-            let (file, line) = (first(|l| l.starts_with("Collapse ") && l != "Collapse all"), first(|l| l.contains(" line ")));
-            ((file.label.clone(), line.label.clone()), line.rect[1] - view)
-        };
+        let top = |rt: &rune::Runtime<Comet>| crate::diff_view::tests::top(rt, "review-t");
         let (row, at) = top(&rt);
         get(&mut rt, changes(&["a", "b", "c"], 100));
         assert_eq!(top(&rt).0, row, "a file that came before it moves nothing");

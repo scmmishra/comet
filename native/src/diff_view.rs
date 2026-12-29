@@ -187,8 +187,20 @@ pub fn excerpt(state: &DiffState, lines: &LineRange, marked: bool) -> Option<Str
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    /// The labels of the file's header at the top of a view and of the line under it, and how far down the line is.
+    pub fn top(rt: &rune::Runtime<crate::shell::Comet>, view: &str) -> ((Option<String>, Option<String>), f32) {
+        let elements = rt.elements();
+        let edge = rt.presented(view).expect("the diff shows").0[1];
+        let first = |marks: fn(&str) -> bool| {
+            let marked = elements.iter().filter(|e| e.label.as_deref().is_some_and(marks) && e.rect[1] + e.rect[3] > edge + 1.0);
+            marked.min_by(|a, b| a.rect[1].total_cmp(&b.rect[1])).expect("the diff shows a line of a file")
+        };
+        let (file, line) = (first(|l| l.starts_with("Collapse ") && l != "Collapse all"), first(|l| l.contains(" line ")));
+        ((file.label.clone(), line.label.clone()), line.rect[1] - edge)
+    }
 
     #[test]
     fn a_whole_file_keeps_every_line_as_it_is() {

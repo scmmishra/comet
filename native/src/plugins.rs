@@ -1,5 +1,5 @@
 
-use crate::diff_view::{self, DiffMode, DiffRowKind, DiffState, DiffView, parse};
+use crate::diff_view::{self, DiffMode, DiffRowKind, DiffView, PlacedDiff, parse};
 use crate::format;
 use crate::protocol::{ClientMessage, DrawnView, TabLayout, UiOp};
 use crate::shell::Comet;
@@ -134,7 +134,7 @@ impl Field {
 struct PluginDiff {
     source: Value,
     sections: Vec<SectionHeading>,
-    state: DiffState,
+    placed: PlacedDiff,
 }
 
 struct SectionHeading {
@@ -184,7 +184,7 @@ impl Plugins {
 
     pub fn set_diff_mode(&mut self, mode: DiffMode) {
         for diff in self.diffs.values_mut() {
-            diff_view::set_mode(&mut diff.state, mode);
+            diff_view::set_mode(&mut diff.placed.state, mode);
         }
     }
 
@@ -228,7 +228,7 @@ impl Comet {
     fn plugin_diff(&self, props: &Map<String, Value>) -> PluginDiff {
         let source = serde_json::json!([props.get("patch"), props.get("sections")]);
         let Some(sections) = props.get("sections").and_then(Value::as_array) else {
-            return PluginDiff { source, sections: Vec::new(), state: self.panel.diff_state(parse(prop(props, "patch").unwrap_or(""))) };
+            return PluginDiff { source, sections: Vec::new(), placed: PlacedDiff::new(self.panel.diff_state(parse(prop(props, "patch").unwrap_or("")))) };
         };
         let (mut files, mut headings) = (Vec::new(), Vec::new());
         for section in sections {
@@ -236,7 +236,7 @@ impl Comet {
             headings.push(SectionHeading { file: files.len(), label: text("label"), title: text("title").unwrap_or_default(), note: text("note") });
             files.extend(parse(section.get("patch").and_then(Value::as_str).unwrap_or("")));
         }
-        PluginDiff { source, sections: headings, state: diff_view::state(files, self.panel.diff_mode(), false) }
+        PluginDiff { source, sections: headings, placed: PlacedDiff::new(diff_view::state(files, self.panel.diff_mode(), false)) }
     }
 
     pub fn load_layout(&mut self) {
@@ -530,33 +530,39 @@ fn input_view(s: &Comet, plugin: &str, id: u64, props: &Map<String, Value>, k: &
 fn diff_view(s: &Comet, plugin: &str, id: u64, k: &Kit) -> El {
     let key = (plugin.to_owned(), id);
     let Some(diff) = s.plugins.diffs.get(&key) else { return el() };
-    if diff.state.files().is_empty() {
+    if diff.placed.state.files().is_empty() {
         return col().w_full().grow(1.0).center().child(text("No changes.").font(crate::theme::text(13.0)).color(k.c.text_faint));
     }
     let (get, get_mut, header_key, row_key) = (key.clone(), key.clone(), key.clone(), key.clone());
+    let view_key = format!("plugin-diff-{plugin}-{id}");
     let dark = k.dark;
-    let view = diff_view::view(move |s: &Comet| &s.plugins.diffs[&get].state, move |s: &mut Comet| &mut s.plugins.diffs.get_mut(&get_mut).expect("a diff that showed").state, dark)
-        .key(format!("plugin-diff-{plugin}-{id}"))
+    let view = diff_view::view(move |s: &Comet| &s.plugins.diffs[&get].placed.state, move |s: &mut Comet| &mut s.plugins.diffs.get_mut(&get_mut).expect("a diff that showed").placed.state, dark)
+        .key(view_key.clone())
         .decorate_row(move |s: &Comet, meta, row| {
             let Some(diff) = s.plugins.diffs.get(&row_key) else { return row };
-            let row = crate::panel::divide(&diff.state, &meta, row, dark);
+            let row = crate::panel::divide(&diff.placed.state, &meta, row, dark);
             // A section with no files has the same first file as the next one, whose heading shows.
             let heading = diff.sections.iter().rfind(|heading| meta.kind == DiffRowKind::FileHeader && heading.file == meta.file);
             let Some(heading) = heading else { return row };
-            let heading = DiffView::<Comet>::sticky_annotation(&diff.state, section_heading(heading, crate::theme::kit(dark)));
+            let heading = DiffView::<Comet>::sticky_annotation(&diff.placed.state, section_heading(heading, crate::theme::kit(dark)));
             col().w_full().child(heading).child(row)
         })
         .file_header(move |s: &Comet, f: usize, collapsed: bool| {
-            let Some(file) = s.plugins.diffs.get(&header_key).and_then(|d| d.state.files().get(f)) else { return el() };
+            let Some(file) = s.plugins.diffs.get(&header_key).and_then(|d| d.placed.state.files().get(f)) else { return el() };
             let toggle_key = header_key.clone();
             let toggle = move |s: &mut Comet| {
                 if let Some(diff) = s.plugins.diffs.get_mut(&toggle_key) {
-                    diff.state.set_collapsed(f, !collapsed);
+                    diff.placed.state.set_collapsed(f, !collapsed);
                 }
             };
             crate::panel::diff_file_header(crate::theme::kit(dark), file, collapsed, Vec::new(), toggle, None)
         })
-        .build(s, crate::theme::review_kit(dark));
+        .build(s, crate::theme::review_kit(dark))
+        .on_mount(move |s: &mut Comet, tx: &mut rune::Tx| {
+            if let Some(diff) = s.plugins.diffs.get_mut(&key) {
+                diff.placed.go_back(&view_key, tx);
+            }
+        });
     col().w_full().grow(1.0).min_h(0.0).child(view)
 }
 
@@ -658,14 +664,14 @@ mod tests {
             { "op": "insert", "parent": 1, "id": 2 }
         ])), false);
         let key = ("p".to_owned(), 2);
-        assert_eq!(s.plugins.diffs[&key].state.files().len(), 1);
-        s.plugins.diffs.get_mut(&key).unwrap().state.set_collapsed(0, true);
+        assert_eq!(s.plugins.diffs[&key].placed.state.files().len(), 1);
+        s.plugins.diffs.get_mut(&key).unwrap().placed.state.set_collapsed(0, true);
 
         s.take_plugin_ops("p", &ops(serde_json::json!([{ "op": "create", "id": 3, "type": "text" }, { "op": "insert", "parent": 1, "id": 3 }])), false);
-        assert!(s.plugins.diffs[&key].state.collapsed(0));
+        assert!(s.plugins.diffs[&key].placed.state.collapsed(0));
 
         s.take_plugin_ops("p", &ops(serde_json::json!([{ "op": "set", "id": 2, "key": "patch", "value": patch("newer") }])), false);
-        assert!(!s.plugins.diffs[&key].state.collapsed(0), "a new patch parses again");
+        assert!(!s.plugins.diffs[&key].placed.state.collapsed(0), "a new patch parses again");
 
         s.take_plugin_ops("p", &ops(serde_json::json!([{ "op": "remove", "parent": 1, "id": 2 }])), false);
         assert!(s.plugins.diffs.is_empty());
@@ -687,7 +693,7 @@ mod tests {
         ])), false);
         let key = ("p".to_owned(), 2);
         let diff = &s.plugins.diffs[&key];
-        assert_eq!(diff.state.files().iter().map(|f| f.path()).collect::<Vec<_>>(), ["a.ts", "b.ts", "a.test.ts"]);
+        assert_eq!(diff.placed.state.files().iter().map(|f| f.path()).collect::<Vec<_>>(), ["a.ts", "b.ts", "a.test.ts"]);
         assert_eq!(diff.sections.iter().map(|h| (h.label.as_deref(), h.title.as_str(), h.note.as_deref())).collect::<Vec<_>>(), [
             (Some("Runtime · 1 of 2"), "Count attempts", Some("A limiter counts them.")),
             (None, "Test the limiter", None),
@@ -695,28 +701,54 @@ mod tests {
         assert_eq!(diff.sections.iter().map(|h| h.file).collect::<Vec<_>>(), [0, 2]);
 
         s.take_plugin_ops("p", &ops(serde_json::json!([{ "op": "set", "id": 2, "key": "sections", "value": [{ "title": "All", "patch": patch("c.ts") }] }])), false);
-        assert_eq!(s.plugins.diffs[&key].state.files().len(), 1);
+        assert_eq!(s.plugins.diffs[&key].placed.state.files().len(), 1);
+    }
+
+    /// A window whose pane shows a plugin's diff.
+    fn guide(prop: &str, value: Value) -> rune::Runtime<Comet> {
+        use crate::keyboard::tests::{get, message, window};
+        let mut rt = window();
+        let ops = serde_json::json!([
+            { "op": "create", "id": 1, "type": "root" },
+            { "op": "create", "id": 2, "type": "diff" },
+            { "op": "set", "id": 2, "key": prop, "value": value },
+            { "op": "insert", "parent": 1, "id": 2 }
+        ]);
+        get(&mut rt, message(serde_json::json!({ "type": "plugin.ops", "plugin": "guide", "reset": true, "ops": ops })));
+        get(&mut rt, message(serde_json::json!({ "type": "layout", "tabId": "t", "layout": { "sidebar": null, "panels": [{ "id": "guide.p", "title": "Guide", "plugin": "guide", "root": 1 }], "cards": [] } })));
+        get(&mut rt, message(serde_json::json!({ "type": "panel.show", "tabId": "t", "id": "guide.p" })));
+        rt
+    }
+
+    #[test]
+    fn a_plugin_s_diff_keeps_its_place_over_a_tab_switch() {
+        use crate::keyboard::tests::settle;
+        let patch = |file: &str| format!("--- a/{file}\n+++ b/{file}\n@@ -1 +1,101 @@\n one\n{}", "+two\n".repeat(100));
+        let mut rt = guide("patch", format!("{}{}", patch("a"), patch("b")).into());
+        let top = |rt: &rune::Runtime<Comet>| crate::diff_view::tests::top(rt, "plugin-diff-guide-2").0;
+        let (x, y) = rt.find("plugin-diff-guide-2").unwrap();
+        rt.wheel(x, y, -2500.0);
+        settle(&mut rt);
+        let place = top(&rt);
+        assert_eq!(place.0.as_deref(), Some("Collapse b"));
+        rt.update(|s, _| s.edit(|w| w.show_tab("u")));
+        settle(&mut rt);
+        assert!(rt.find("plugin-diff-guide-2").is_none());
+        rt.update(|s, _| s.edit(|w| w.show_tab("t")));
+        settle(&mut rt);
+        assert_eq!(top(&rt), place);
     }
 
     #[test]
     fn a_section_s_heading_is_above_its_first_file_and_does_not_scroll_sideways() {
-        use crate::keyboard::tests::{get, message, settle, window};
+        use crate::keyboard::tests::settle;
         let patch = |file: &str| format!("--- a/{file}\n+++ b/{file}\n@@ -1 +1 @@\n-old\n+{}\n", "wide ".repeat(100));
         let sections = serde_json::json!([
             { "title": "Nothing here", "patch": "" },
             { "title": "First", "patch": format!("{}{}", patch("a"), patch("b")) },
             { "title": "Second", "patch": patch("c") }
         ]);
-        let mut rt = window();
-        let ops = serde_json::json!([
-            { "op": "create", "id": 1, "type": "root" },
-            { "op": "create", "id": 2, "type": "diff" },
-            { "op": "set", "id": 2, "key": "sections", "value": sections },
-            { "op": "insert", "parent": 1, "id": 2 }
-        ]);
-        get(&mut rt, message(serde_json::json!({ "type": "plugin.ops", "plugin": "guide", "reset": true, "ops": ops })));
-        get(&mut rt, message(serde_json::json!({ "type": "layout", "tabId": "t", "layout": { "sidebar": null, "panels": [{ "id": "guide.p", "title": "Guide", "plugin": "guide", "root": 1 }], "cards": [] } })));
-        get(&mut rt, message(serde_json::json!({ "type": "panel.show", "tabId": "t", "id": "guide.p" })));
+        let mut rt = guide("sections", sections);
         let shown = |rt: &rune::Runtime<Comet>, words: &str| rt.elements().into_iter().find(|e| e.text.as_deref() == Some(words) || e.label.as_deref() == Some(words)).map(|e| e.rect);
         let top = |words: &str| shown(&rt, words).unwrap_or_else(|| panic!("{words} shows"))[1];
         let tops = ["First", "Collapse a", "Collapse b", "Second", "Collapse c"].map(top);
