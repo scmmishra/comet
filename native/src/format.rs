@@ -204,14 +204,8 @@ pub fn bare_links(text: &str) -> Vec<std::ops::Range<usize>> {
             from = found + 4;
             continue;
         }
-        let mut end = found + rest.find(|c: char| c.is_whitespace() || c.is_control() || c == '<' || c == '>').unwrap_or(rest.len());
-        while let Some(last) = text[found..end].chars().next_back() {
-            let unopened = last == ')' && text[found..end].matches('(').count() < text[found..end].matches(')').count();
-            if !(".,:;!?'\"]}".contains(last) || unopened) {
-                break;
-            }
-            end -= last.len_utf8();
-        }
+        let word = rest.find(|c: char| c.is_whitespace() || c.is_control() || c == '<' || c == '>').map_or(rest, |end| &rest[..end]);
+        let end = found + crate::address::without_punctuation(word).len();
         if !text[found..end].ends_with("//") {
             links.push(found..end);
         }
@@ -239,6 +233,7 @@ mod tests {
         assert_eq!(links_in("See https://example.com/a. Or (http://example.com/b), or <https://example.com/c>."), ["https://example.com/a", "http://example.com/b", "https://example.com/c"]);
         assert_eq!(links_in("https://en.wikipedia.org/wiki/Rust_(language)"), ["https://en.wikipedia.org/wiki/Rust_(language)"]);
         assert_eq!(links_in("\"https://example.com/q?a=1\","), ["https://example.com/q?a=1"]);
+        assert_eq!(links_in(r#"{"at": ["https://example.com/a"]} http://[::1]."#), ["https://example.com/a", "http://[::1]"]);
         for text in ["no link", "xhttps://example.com", "https://", "httpx://a", "ftp://example.com", "Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED"] {
             assert!(bare_links(text).is_empty(), "{text}");
         }

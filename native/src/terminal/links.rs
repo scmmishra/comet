@@ -1,11 +1,10 @@
 
 use super::{Screen, Spot};
+use crate::address::{BRACKETS, PUNCTUATION, without_punctuation};
 use crate::reply::{FileReference, file_reference, linked_file};
 
 const SCHEMES: [&str; 4] = ["https://", "http://", "file://", "mailto:"];
 const BROWSED: [&str; 3] = ["http", "https", "mailto"];
-const AFTER: [char; 6] = ['.', ',', ';', ':', '!', '?'];
-const PAIRS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
@@ -56,7 +55,7 @@ impl Screen {
         let (target, skipped, length) = match address(&word) {
             Some((skipped, address)) => (opens(address, host)?, skipped, address.chars().count()),
             None => {
-                let path = word.trim_end_matches(AFTER).trim_end_matches([')', ']', '}']).trim_end_matches(AFTER);
+                let path = word.trim_end_matches(PUNCTUATION).trim_end_matches([')', ']', '}']).trim_end_matches(PUNCTUATION);
                 (Target::File(file_reference(path)?), 0, path.chars().count())
             }
         };
@@ -117,7 +116,7 @@ fn token(line: &[Char], at: usize) -> Option<(usize, usize)> {
     }
     let mut start = line[..at].iter().rposition(stop).map_or(0, |before| before + 1);
     let end = line[at..].iter().position(stop).map_or(line.len(), |after| at + after);
-    while start < at && PAIRS.iter().any(|(open, _)| *open == line[start].c) {
+    while start < at && BRACKETS.iter().any(|(open, _)| *open == line[start].c) {
         start += 1;
     }
     Some((start, end))
@@ -125,19 +124,7 @@ fn token(line: &[Char], at: usize) -> Option<(usize, usize)> {
 
 fn address(word: &str) -> Option<(usize, &str)> {
     let start = SCHEMES.iter().filter_map(|scheme| word.find(scheme)).min()?;
-    let mut address = &word[start..];
-    loop {
-        let mut trimmed = address.trim_end_matches(AFTER);
-        if let Some((open, close)) = PAIRS.iter().find(|(_, close)| trimmed.ends_with(*close))
-            && trimmed.matches(*open).count() < trimmed.matches(*close).count()
-        {
-            trimmed = &trimmed[..trimmed.len() - 1];
-        }
-        if trimmed.len() == address.len() {
-            break;
-        }
-        address = trimmed;
-    }
+    let address = without_punctuation(&word[start..]);
     let bare = SCHEMES.iter().any(|scheme| scheme.starts_with(address));
     (!bare).then(|| (word[..start].chars().count(), address))
 }
