@@ -14,11 +14,12 @@ export function projectDataPath(kind: string, dir: string): string {
 
 const tempPath = (path: string) => `${path}.${process.pid}.${crypto.randomUUID()}.tmp`
 
-export function writeFileAtomic(path: string, data: string | Uint8Array) {
+/** `mode` is set as the file is made, so a file with a secret is never readable by others, not even for a moment. */
+export function writeFileAtomic(path: string, data: string | Uint8Array, mode?: number) {
   mkdirSync(dirname(path), { recursive: true })
   const temporary = tempPath(path)
   try {
-    writeFileSync(temporary, data)
+    writeFileSync(temporary, data, mode === undefined ? {} : { mode })
     renameSync(temporary, path)
   } catch (error) {
     rmSync(temporary, { force: true })

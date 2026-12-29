@@ -1,6 +1,6 @@
 import { decodePublicKeyBytes, type PushRegistration } from "@comet/protocol"
 import { randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto"
-import { chmodSync, copyFileSync, existsSync, readFileSync } from "node:fs"
+import { copyFileSync, existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { z } from "zod"
 import { instanceHome, instanceName, writeFileAtomic } from "../data-files"
@@ -139,8 +139,7 @@ export class DeviceStore {
 
   private commit(next: StoredConfig): void {
     if (this.corruptError && existsSync(this.path)) try { copyFileSync(this.path, `${this.path}.corrupt.${Date.now()}.bak`) } catch {}
-    writeFileAtomic(this.path, JSON.stringify(next, null, 2))
-    chmodSync(this.path, 0o600)
+    writeFileAtomic(this.path, JSON.stringify(next, null, 2), 0o600)
     this.config = next
     this.corruptError = undefined
   }
