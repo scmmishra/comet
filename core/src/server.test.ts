@@ -4,6 +4,7 @@ import { createConnection } from "node:net"
 import { homedir, tmpdir } from "node:os"
 import { basename, join, relative, resolve } from "node:path"
 import { decodePtyFrame, encodePtyInput, encodePtyTaken, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts, type PtyFrame, type RemoteServerMessage } from "@comet/protocol"
+import * as codexRuntime from "./drivers/codex/runtime"
 import * as checkpoints from "./engine/git/checkpoints"
 import { Layouts } from "./plugins/layouts"
 import { deriveConfirmCode, DeviceStore, generateDeviceKeypair, signPairChallenge } from "./platform/remote/auth"
@@ -517,14 +518,11 @@ async function withFakeCodex(work: () => Promise<void>) {
   const bin = tempFolder("bin"), shim = join(bin, "codex")
   writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CODEX}" "$@"\n`)
   chmodSync(shim, 0o755)
-  const previous = process.env.COMET_CODEX
-  process.env.COMET_CODEX = shim
+  // The core looks for Codex once in a process, so COMET_CODEX would come too late after another test and the turns would run on the real one.
+  const path = spyOn(codexRuntime, "codexPath").mockReturnValue(shim)
   try {
     await work()
-  } finally {
-    if (previous === undefined) delete process.env.COMET_CODEX
-    else process.env.COMET_CODEX = previous
-  }
+  } finally { path.mockRestore() }
 }
 
 test("on core.stop with whenIdle, waits for the running turn to end", () =>
@@ -831,11 +829,13 @@ test("keeps the Mac awake after a turn until the end reached the device, or the 
     })
     const client = await connect(true)
     client.send({ type: "tabs.save", tabs: [{ ...tab(dir), agent: "codex" }], active: "t1" })
+    const status = (activeTurns: number) => until(() => client.messages.some((m) => m.type === "core.status" && m.activeTurns === activeTurns), 8000)
     const runTurn = async (text: string) => {
-      client.messages.length = 0
       client.send({ type: "session.send", tabId: "t1", text, newWorktree: false })
-      await until(() => client.messages.some((m) => m.type === "core.status" && m.activeTurns === 1), 8000)
-      await until(() => client.messages.some((m) => m.type === "core.status" && m.activeTurns === 0), 8000)
+      await status(1)
+      client.messages.length = 0
+      await status(0)
+      client.messages.length = 0
     }
     await runTurn("Hi")
     expect(awake).toBe(true)
