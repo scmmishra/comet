@@ -1,3 +1,4 @@
+import CometPush
 import Foundation
 import Observation
 
@@ -450,10 +451,12 @@ public final class CometStore {
 
     public let credentials: CredentialStoring
     public let assets = AssetStore()
-    public private(set) var lastOpened: OpenedTab?
+    public internal(set) var lastOpened: OpenedTab?
     private var transport: RemoteConnection?
+    // Names `transport`, so the events of a connection the store let go of count no more.
+    private var transportId: UUID?
     // The thread on the phone's screen.
-    private var viewedTabId: String?
+    private(set) var viewedTabId: String?
     private(set) var coreFeatures: Set<String> = []
     // The turns at the end of a thread that come first. The rest follow in pages.
     static let firstPageTurns = 10
@@ -510,15 +513,26 @@ public final class CometStore {
     // A saved new-thread draft, until the new-thread card first opens.
     private var savedNewThread: SavedNewThread?
     private let draftStore: DraftStoring
+    let pushKeys: PushKeyStoring
+    let defaults: UserDefaults
+    var push: PushState
     private var lastSavedDrafts = SavedDrafts()
     // Internal so a test can wait for the save itself, not for a time.
     var draftSave: Task<Void, Never>?
     // Typing saves the drafts once it pauses, so a keystroke never waits on the disk.
     static let draftSaveDelay = Duration.milliseconds(400)
 
-    public init(credentials: CredentialStoring = KeychainCredentialStore(), drafts: DraftStoring = InMemoryDraftStore()) {
+    public init(
+        credentials: CredentialStoring = KeychainCredentialStore(),
+        drafts: DraftStoring = InMemoryDraftStore(),
+        pushKeys: PushKeyStoring = InMemoryPushKeys(),
+        defaults: UserDefaults = .standard
+    ) {
         self.credentials = credentials
         self.draftStore = drafts
+        self.pushKeys = pushKeys
+        self.defaults = defaults
+        push = PushState(defaults: defaults)
         finder = ThreadFinder(sessions: sessions)
         restoreDrafts()
         if let mac = credentials.loadPairedMac() {
@@ -621,12 +635,27 @@ public final class CometStore {
     }
 
     public func unpair() {
-        Task { await transport?.disconnect() }
+        turnOffPushAndDisconnect()
+        pushKeys.delete()
         credentials.savePairedMac(nil)
         _ = try? credentials.resetKeypair()
         forgetSavedDrafts()
         resetRuntimeState()
         connectionState = .unpaired
+    }
+
+    // Lets go of the connection first, so a message that is slow to go cannot close the next pairing's.
+    private func turnOffPushAndDisconnect() {
+        let conn = transport
+        transport = nil
+        transportId = nil
+        var last: String?
+        if !demoMode, connectionState.isConnected, pushSupported { last = try? OutboundMessage.pushRegister(nil) }
+        if let last { sentForTesting?.append(last) }
+        Task {
+            if let last { await conn?.send(last) }
+            await conn?.disconnect()
+        }
     }
 
     // MARK: - Tabs & Threads
@@ -2259,6 +2288,7 @@ public final class CometStore {
                 requestProjectPluginsIfNeeded(tab.project)
             }
             if !fetchedSetups { requestSetups() }
+            openTappedTab()
 
         case .agents(let list):
             agents = list
@@ -2621,12 +2651,15 @@ public final class CometStore {
 
     private func ensureConnection() -> RemoteConnection {
         if let transport { return transport }
+        let id = UUID()
         let conn = RemoteConnection(credentials: credentials) { [weak self] event in
             Task { @MainActor [weak self] in
-                self?.handleConnectionEvent(event)
+                guard let self, transportId == id else { return }
+                handleConnectionEvent(event)
             }
         }
         transport = conn
+        transportId = id
         return conn
     }
 
@@ -2661,7 +2694,7 @@ public final class CometStore {
         case .pairingPending(let confirmCode, let hostname, _):
             connectionState = .pairingPending(confirmCode: confirmCode, hostname: hostname)
 
-        case .connected(let mac, let version, let home, let features):
+        case .connected(let mac, let version, let home, let features, let newlyPaired):
             coreVersion = version
             macHome = home ?? ""
             coreFeatures = features
@@ -2696,6 +2729,8 @@ public final class CometStore {
             for place in FileSearchPlace.allCases {
                 if let search = fileSearches[place]?.askAgain() { sendFileSearch(search) }
             }
+            if newlyPaired { pushKeys.delete() }
+            registerPush()
         case .message(let msg):
             handleIncoming(msg)
 
@@ -2918,5 +2953,6 @@ public final class CometStore {
         lastPluginVisible = nil
         viewedTabId = nil
         lastOpened = nil
+        push.tabToOpen = nil
     }
 }

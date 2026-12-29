@@ -4,25 +4,28 @@ import Synchronization
 import Testing
 @testable import CometKit
 
-// A core that takes any device's auth. It answers pings only when asked to.
+// A core that takes any device's auth and pairing. It answers pings only when asked to.
 private final class FakeCore: Sendable {
+    static let pairingCode = "AB23-CD45"
     let listener: NWListener
     let port: Int
     private let queue = DispatchQueue(label: "test.liveness.server")
     private let connections = Counter()
     private let frames = Frames()
+    private let closed = Counter()
 
     // What the app sent after its hello.
     var received: [Frames.Frame] { frames.value }
     var connectionCount: Int { connections.value }
+    var closedCount: Int { closed.value }
 
-    init(answersPings: Bool) async throws {
+    init(answersPings: Bool = true, features: [String] = ["thread-load"], dropsFirstHello: Bool = false) async throws {
         let options = NWProtocolWebSocket.Options()
         options.autoReplyPing = answersPings
         let params = NWParameters.tcp
         params.defaultProtocolStack.applicationProtocols.insert(options, at: 0)
         listener = try NWListener(using: params, on: .any)
-        let queue = queue, connections = connections, frames = frames
+        let queue = queue, connections = connections, frames = frames, closed = closed
         listener.newConnectionHandler = { conn in
             connections.add()
             @Sendable func send(_ json: [String: Any]) {
@@ -32,11 +35,17 @@ private final class FakeCore: Sendable {
             }
             @Sendable func read() {
                 conn.receiveMessage { data, context, _, error in
-                    guard error == nil else { return }
                     let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
-                    switch data.flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })?["type"] as? String {
+                    guard error == nil, metadata?.opcode != .close else { return closed.add() }
+                    let message = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                    switch message?["type"] as? String {
+                    case "remote.pair":
+                        let confirm = DeviceCrypto.deriveConfirmCode(serverId: "srv", nonce: "bm9uY2U=", pairingCode: FakeCore.pairingCode, publicKeyBase64: message?["publicKey"] as! String)
+                        send(["type": "remote.pair.pending", "confirmCode": confirm, "expiresAt": 9_999_999_999_000.0])
+                        send(["type": "remote.ready", "deviceId": "dev", "deviceName": "iPhone"])
                     case "remote.auth": send(["type": "remote.ready", "deviceId": "dev", "deviceName": "iPhone"])
-                    case "hello": send(["type": "welcome", "ok": true, "protocol": 1, "coreVersion": "test", "features": ["thread-load"]])
+                    case "hello" where dropsFirstHello && connections.value == 1: return conn.cancel()
+                    case "hello": send(["type": "welcome", "ok": true, "protocol": 1, "coreVersion": "test", "features": features])
                     default: if let data { frames.add(.init(binary: metadata?.opcode == .binary, data: data)) }
                     }
                     read()
@@ -86,7 +95,10 @@ private final class Events: Sendable {
     private let list = Mutex<[ConnectionEvent]>([])
     func add(_ event: ConnectionEvent) { list.withLock { $0.append(event) } }
     var connected: [Set<String>] {
-        list.withLock { $0.compactMap { if case .connected(_, _, _, let features) = $0 { features } else { nil } } }
+        list.withLock { $0.compactMap { if case .connected(_, _, _, let features, _) = $0 { features } else { nil } } }
+    }
+    var newlyPaired: [Bool] {
+        list.withLock { $0.compactMap { if case .connected(_, _, _, _, let newly) = $0 { newly } else { nil } } }
     }
 }
 
@@ -100,7 +112,7 @@ struct RemoteConnectionLivenessTests {
         return client
     }
 
-    private func until(_ condition: () -> Bool) async throws {
+    @MainActor private func until(_ condition: @MainActor () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(5)
         while !condition() {
             guard ContinuousClock.now < deadline else { throw CancellationError() }
@@ -140,5 +152,40 @@ struct RemoteConnectionLivenessTests {
         try await until { events.connected.count == 2 }
         #expect(core.connectionCount == 2)
         await client.disconnect()
+    }
+
+    @Test func `only the first connection after a pairing is newly paired, also if the socket dropped before the welcome`() async throws {
+        for drops in [false, true] {
+            let core = try await FakeCore(dropsFirstHello: drops)
+            let events = Events()
+            let client = RemoteConnection(credentials: InMemoryCredentialStore()) { events.add($0) }
+            await client.connect(mode: .pair(host: nil, ip: "127.0.0.1", port: core.port, pairingCode: FakeCore.pairingCode, deviceName: "iPhone"))
+            try await until { events.newlyPaired.count == 1 }
+            await client.reconnectNow()
+            try await until { events.newlyPaired.count == 2 }
+            #expect(events.newlyPaired == [true, false])
+            await client.disconnect()
+        }
+    }
+
+    @Test @MainActor func `unpair turns push off before it closes the socket, and leaves the next pairing alone`() async throws {
+        let core = try await FakeCore(features: [CometProtocol.push]), next = try await FakeCore(features: [])
+        let mac = PairedMac(deviceId: "dev", deviceName: "iPhone", hostname: "Mac", host: nil, ip: "127.0.0.1", port: core.port, serverId: "srv")
+        let store = CometStore(credentials: InMemoryCredentialStore(pairedMac: mac), defaults: try #require(UserDefaults(suiteName: "push-\(UUID().uuidString)")))
+        store.startIfPaired()
+        try await until { store.connectionState.isConnected && !core.received.isEmpty }
+        let before = core.received.count
+        store.unpair()
+        #expect(store.connectionState == .unpaired)
+        var form = ManualPairing(deviceName: "iPhone")
+        form.host = "127.0.0.1"
+        form.code = FakeCore.pairingCode
+        form.port = String(next.port)
+        store.pairManual(form)
+        try await until { core.closedCount == 1 && store.connectionState.isConnected }
+        #expect(core.received.dropFirst(before).map { String(decoding: $0.data, as: UTF8.self) } == [#"{"type":"push.register"}"#])
+        #expect(store.connectionState.pairedMac?.port == next.port)
+        #expect(next.closedCount == 0)
+        store.cancelPairing()
     }
 }

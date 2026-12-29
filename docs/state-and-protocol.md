@@ -35,6 +35,8 @@ Each device keeps this state. It never goes through the core.
 | Unsent composer drafts | `drafts.json` |
 | Last appearance, read at start-up before the core answers | `appearance.json` |
 | Single-instance lock | `app.lock` |
+| Whether an iPhone or iPad wants notifications, and those of finished turns | its `UserDefaults` |
+| The key that decrypts an iPhone's or iPad's notifications. The core has a copy in `devices.json` | its Keychain |
 | Scroll positions, focus, popovers, search text, toasts | memory only |
 
 ## Several clients on one core
