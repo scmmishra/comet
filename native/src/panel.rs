@@ -1083,6 +1083,22 @@ mod tests {
     }
 
     #[test]
+    fn review_draws_a_read_at_once_that_removes_the_file_it_shows() {
+        use crate::keyboard::tests::{get, settle, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_review("t", "thread"));
+        get(&mut rt, changes(&["b", "c"], 100));
+        let (x, y) = rt.find("review-t").unwrap();
+        rt.wheel(x, y, -500.0);
+        settle(&mut rt);
+        // Rune's check in a debug build draws again, which would hide a view left as it was.
+        rt.check_live_only(false);
+        rt.update(|s, tx| s.receive_in(changes(&["c"], 100), tx));
+        rt.frame(1.0 / 60.0);
+        assert!(shows_text(&rt, "1 file") && labelled(&rt, "Collapse b").is_none());
+    }
+
+    #[test]
     fn a_file_s_header_stays_at_the_top_and_hides_the_code_under_it() {
         use crate::keyboard::tests::{get, settle, window};
         let mut rt = window();

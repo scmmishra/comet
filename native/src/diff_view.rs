@@ -103,18 +103,19 @@ impl PlacedDiff {
         }
     }
 
-    /// Scrolls the view keyed `view` to the first row it showed that is still there.
-    pub fn go_back(&mut self, view: &str, tx: &mut Tx) {
+    /// Scrolls the view keyed `view` to the first row it showed that is still there, if one is.
+    pub fn go_back(&mut self, view: &str, tx: &mut Tx) -> bool {
         self.moved = false;
         for (path, line) in self.shown() {
             let Some(file) = self.state.file_index(&path) else { continue };
             match line.map(|at| row_key(&mut self.state, file, at)) {
-                None => return self.state.scroll_to_file(file, tx),
-                Some(Some(key)) => return tx.scroll_key_to(format!("{view}/scroll/rows/{key}"), 0.0),
-                Some(None) => {}
+                None => self.state.scroll_to_file(file, tx),
+                Some(Some(key)) => tx.scroll_key_to(format!("{view}/scroll/rows/{key}"), 0.0),
+                Some(None) => continue,
             }
+            return true;
         }
-        tx.live_only();
+        false
     }
 }
 

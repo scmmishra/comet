@@ -559,8 +559,8 @@ fn diff_view(s: &Comet, plugin: &str, id: u64, k: &Kit) -> El {
         })
         .build(s, crate::theme::review_kit(dark))
         .on_mount(move |s: &mut Comet, tx: &mut rune::Tx| {
-            if let Some(diff) = s.plugins.diffs.get_mut(&key) {
-                diff.placed.go_back(&view_key, tx);
+            if !s.plugins.diffs.get_mut(&key).is_some_and(|diff| diff.placed.go_back(&view_key, tx)) {
+                tx.live_only();
             }
         });
     col().w_full().grow(1.0).min_h(0.0).child(view)

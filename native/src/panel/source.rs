@@ -164,8 +164,8 @@ pub(super) fn lines(s: &Comet, tab: &str, code: &Code, k: &Kit) -> DiffView<Come
 pub(super) fn go_back(tab: &str, code: Code) -> impl Fn(&mut Comet, &mut Tx) + 'static {
     let tab = tab.to_owned();
     move |s, tx| {
-        if let Some(diff) = s.panel.placed_mut(&tab, &code) {
-            diff.go_back(&code.key(&tab), tx);
+        if !s.panel.placed_mut(&tab, &code).is_some_and(|diff| diff.go_back(&code.key(&tab), tx)) {
+            tx.live_only();
         }
     }
 }
