@@ -979,6 +979,26 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_that_comes_back_at_its_end_in_a_taller_window_follows_the_rows_that_stream_in() {
+        let mut rt = two_tabs();
+        let (x, y) = rt.find(THREAD).unwrap();
+        rt.wheel(x, y, 60.0);
+        settle(&mut rt);
+        assert!(rt.state.threads.get("a").unwrap().away_from_end);
+        show(&mut rt, "b");
+        rt.set_viewport((1280.0, 1000.0), 2.0);
+        settle(&mut rt);
+        show(&mut rt, "a");
+        settle(&mut rt);
+        assert_eq!(rt.scroll_at_bottom(THREAD), Some(true), "the whole end fits");
+        for count in 61..70 {
+            add(&mut rt, count);
+            settle(&mut rt);
+            assert_eq!(rt.scroll_at_bottom(THREAD), Some(true), "with {count} rows");
+        }
+    }
+
+    #[test]
     fn settings_and_the_pane_keep_the_place_for_a_switch() {
         let mut rt = two_tabs();
         let (row, at) = scroll_up(&mut rt);
