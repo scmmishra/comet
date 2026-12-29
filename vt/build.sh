@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds libghostty-vt for a Zig target into a shared checkout cache; `core` also links comet-vt.c into vt/lib;
-# `key` prints the host cache key for CI.
+# `key` and `core-key` print the host cache keys for CI.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=vt/ghostty.env
@@ -17,14 +17,49 @@ host_target() {
   esac
 }
 
-zig="${ZIG:-$( (cd "$here" && mise which zig 2>/dev/null) || command -v zig || true)}"
-[ -n "$zig" ] || { echo "vt/build.sh: Zig is missing. Run 'mise install', or set ZIG." >&2; exit 1; }
-zig_version="$("$zig" version)"
+pinned_zig() { sed -n 's/^zig = "\(.*\)"$/\1/p' "$here/../mise.toml" 2>/dev/null | head -1; }
+
+# On a cache hit CI skips installing Zig, so resolve the version from mise.toml before requiring the binary.
+zig="${ZIG:-$( (cd "$here" && mise which zig 2>/dev/null) || true)}"
+if [ -n "$zig" ]; then
+  zig_version="$("$zig" version)"
+else
+  zig_version="$(pinned_zig)"
+  if [ -z "$zig_version" ] && zig="$(command -v zig 2>/dev/null || true)" && [ -n "$zig" ]; then
+    zig_version="$("$zig" version)"
+  fi
+fi
+
+require_zig() {
+  if [ -z "$zig" ]; then
+    zig="$(command -v zig 2>/dev/null || true)"
+    [ -n "$zig" ] || { echo "vt/build.sh: Zig is missing. Run 'mise install', or set ZIG." >&2; exit 1; }
+    zig_version="$("$zig" version)"
+  fi
+}
+
 flags() { echo -Demit-lib-vt=true -Doptimize=ReleaseFast -Dsimd=true -Dtarget="$1" -Dcpu=baseline -Dversion-string="$GHOSTTY_VERSION" -Dapp-runtime=none -Demit-xcframework=false -Demit-themes=false; }
 digest() { shasum -a 256 | cut -c1-12; }
 key() { echo "${GHOSTTY_COMMIT:0:12}-$1-$(printf '%s\n' "$GHOSTTY_SHA256" "$zig_version" "$(flags "$1")" | digest)"; }
 
+core_spec() {
+  case "$(uname -s)" in
+    Darwin) name=libcomet-vt.dylib; named=(-Wl,-install_name,"@rpath/$name") ;;
+    *) name=libcomet-vt.so; named=(-Wl,-soname,"$name") ;;
+  esac
+}
+
+# Path-independent so a cached vt/lib validates across runners without Zig installed.
+core_key() {
+  local target="$1" name; local -a named
+  core_spec
+  printf '%s\n' "$(key "$target")" -shared -O2 -target "$target" "${named[@]}" -DCOMET_SNAPSHOT_FORMAT="\"${GHOSTTY_COMMIT:0:12}\"" -lc++ | cat - "$here/comet-vt.c" | digest
+}
+
 library() {
+  built="$cache/$(key "$1")"
+  [ -f "$built/.built" ] && return
+  require_zig
   built="$cache/$(key "$1")"
   [ -f "$built/.built" ] && return
   mkdir -p "$cache"
@@ -43,19 +78,18 @@ library() {
 case "${1:-}" in
   core)
     target="$(host_target)"; library "$target"
-    case "$(uname -s)" in
-      Darwin) name=libcomet-vt.dylib; named=(-Wl,-install_name,"@rpath/$name") ;;
-      *) name=libcomet-vt.so; named=(-Wl,-soname,"$name") ;;
-    esac
-    link=("$zig" cc -shared -O2 -target "$target" "${named[@]}" -DCOMET_SNAPSHOT_FORMAT="\"${GHOSTTY_COMMIT:0:12}\"" -I "$built/include" "$here/comet-vt.c" "$built/lib/libghostty-vt.a" -lc++ -o "$here/lib/$name.tmp")
-    linked="$(printf '%s\n' "${link[@]}" | cat - "$here/comet-vt.c" | digest)"
+    core_spec
+    linked="$(core_key "$target")"
     mkdir -p "$here/lib"
     if [ ! -f "$here/lib/$name" ] || [ "$(cat "$here/lib/.linked" 2> /dev/null)" != "$linked" ]; then
-      "${link[@]}"
+      require_zig
+      linked="$(core_key "$target")"
+      "$zig" cc -shared -O2 -target "$target" "${named[@]}" -DCOMET_SNAPSHOT_FORMAT="\"${GHOSTTY_COMMIT:0:12}\"" -I "$built/include" "$here/comet-vt.c" "$built/lib/libghostty-vt.a" -lc++ -o "$here/lib/$name.tmp"
       mv "$here/lib/$name.tmp" "$here/lib/$name"
       echo "$linked" > "$here/lib/.linked"
     fi
     echo "$here/lib/$name" ;;
   key) key "$(host_target)" ;;
+  core-key) core_key "$(host_target)" ;;
   *) library "${1:-$(host_target)}"; echo "$built" ;;
 esac
