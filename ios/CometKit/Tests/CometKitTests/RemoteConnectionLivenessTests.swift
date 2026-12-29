@@ -188,4 +188,40 @@ struct RemoteConnectionLivenessTests {
         #expect(next.closedCount == 0)
         store.cancelPairing()
     }
+
+    @Test(arguments: [false, true]) @MainActor func `a new pairing turns push off on the old Mac, and a cancelled one registers there again`(link: Bool) async throws {
+        let core = try await FakeCore(features: [CometProtocol.push])
+        let mac = PairedMac(deviceId: "dev", deviceName: "iPhone", hostname: "Mac", host: nil, ip: "127.0.0.1", port: core.port, serverId: "srv")
+        let store = CometStore(credentials: InMemoryCredentialStore(pairedMac: mac), defaults: try #require(UserDefaults(suiteName: "push-\(UUID().uuidString)")))
+        store.notificationsOn = true
+        store.setPushDevice(token: "ab12", phone: true)
+        // Whether each registration the Mac got is on.
+        func registrations() -> [Bool] {
+            core.received.compactMap { try? JSONSerialization.jsonObject(with: $0.data) as? [String: Any] }
+                .filter { $0["type"] as? String == "push.register" }
+                .map { $0["push"] != nil }
+        }
+        store.startIfPaired()
+        try await until { registrations() == [true] }
+
+        // No Mac listens on port 1, so the pairing waits until it is cancelled.
+        if link {
+            store.pair(uri: "comet://pair?host=127.0.0.1&port=1&code=\(FakeCore.pairingCode)", deviceName: "iPhone")
+        } else {
+            var form = ManualPairing(deviceName: "iPhone")
+            form.host = "127.0.0.1"
+            form.code = FakeCore.pairingCode
+            form.port = "1"
+            store.pairManual(form)
+        }
+        try await until { core.closedCount == 1 }
+        #expect(registrations() == [true, false])
+
+        store.cancelPairing()
+        store.reconnect()
+        try await until { registrations().count == 3 }
+        #expect(registrations() == [true, false, true])
+        #expect(store.connectionState == .connected(mac))
+        store.cancelPairing()
+    }
 }

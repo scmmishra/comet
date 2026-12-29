@@ -575,7 +575,10 @@ public final class CometStore {
 
     public func reconnect() {
         guard !demoMode else { return }
-        if transport != nil {
+        if case .disconnected(let mac, _) = connectionState {
+            // After a cancelled pairing, the transport would dial the other Mac again.
+            connectAuth(mac: mac)
+        } else if transport != nil {
             Task { await transport?.reconnectNow() }
         } else if let mac = credentials.loadPairedMac() {
             connectAuth(mac: mac)
@@ -586,19 +589,13 @@ public final class CometStore {
     public func pair(uri rawURI: String, deviceName: String) {
         do {
             let parsed = try DeviceCrypto.parsePairingURI(rawURI)
-            demoMode = false
-            demoShown = false
-            resetRuntimeState()
-            let conn = ensureConnection()
-            Task {
-                await conn.connect(mode: .pair(
-                    host: parsed.host,
-                    ip: parsed.ip,
-                    port: parsed.port,
-                    pairingCode: parsed.code,
-                    deviceName: deviceName
-                ))
-            }
+            startPairing(.pair(
+                host: parsed.host,
+                ip: parsed.ip,
+                port: parsed.port,
+                pairingCode: parsed.code,
+                deviceName: deviceName
+            ))
         } catch {
             if connectionState.pairedMac == nil {
                 connectionState = .pairingFailed(reason: error.localizedDescription)
@@ -610,19 +607,24 @@ public final class CometStore {
 
     public func pairManual(_ form: ManualPairing) {
         guard let target = form.target else { return }
+        startPairing(.pair(
+            host: target.host,
+            ip: target.ip,
+            port: target.port,
+            pairingCode: target.code,
+            deviceName: target.deviceName
+        ))
+    }
+
+    // The Mac it leaves would keep sending notifications. If the pairing fails, the next connection to that Mac
+    // registers again.
+    private func startPairing(_ mode: ConnectionMode) {
+        if connectionState.isConnected { turnOffPushAndDisconnect() }
         demoMode = false
         demoShown = false
         resetRuntimeState()
         let conn = ensureConnection()
-        Task {
-            await conn.connect(mode: .pair(
-                host: target.host,
-                ip: target.ip,
-                port: target.port,
-                pairingCode: target.code,
-                deviceName: target.deviceName
-            ))
-        }
+        Task { await conn.connect(mode: mode) }
     }
 
     public func cancelPairing() {
