@@ -559,6 +559,8 @@ public final class CometStore {
             }
         } else if case .reconnecting = connectionState {
             Task { await transport?.reconnectNow() }
+        } else if case .connectingToMac = connectionState {
+            Task { await transport?.redialIfStuck() }
         } else if case .disconnected(let mac, _) = connectionState {
             connectAuth(mac: mac)
         }

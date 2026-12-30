@@ -36,6 +36,7 @@ public final actor RemoteConnection {
     private var generation: UInt64 = 0
     private var stopped = false
     private var reconnectTask: Task<Void, Never>?
+    private var dialledAt: ContinuousClock.Instant?
     private var backoffSeconds: TimeInterval = 1
     private var candidateIndex = 0
     private var candidates: [String] = []
@@ -115,6 +116,13 @@ public final actor RemoteConnection {
             candidates = uniqueNonEmpty([host, ip])
         }
         dialCurrentCandidate()
+    }
+
+    // The user may have left the app to turn Tailscale on, so an address that failed or does not answer is tried again at
+    // once. At a start the app comes to the front just as it dials, and that dial goes on.
+    public func redialIfStuck(for age: Duration = .seconds(1)) {
+        guard !stopped, phase != .live, let dialledAt, ContinuousClock.now - dialledAt >= age else { return }
+        reconnectNow()
     }
 
     public func disconnect() {
@@ -213,6 +221,7 @@ public final actor RemoteConnection {
         let gen = generation
         let target = candidates[candidateIndex % candidates.count]
         activeHostTried = target
+        dialledAt = .now
         let wsOptions = NWProtocolWebSocket.Options()
         wsOptions.autoReplyPing = true
         wsOptions.maximumMessageSize = Self.socketFrameBytes
