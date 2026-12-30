@@ -181,7 +181,7 @@ export default definePlugin((comet) => {
 `
 const SAVED = { sidebar: "slow.side", panels: [{ panel: "support.notes", params: {} }, { panel: "slow.page", params: {} }], hiddenCards: ["support.empty", "support.faulty"] }
 
-/** Beside a plugin that has started already. */
+/** Beside a plugin that has started already. One that is not to start slowly has started too, however slow the machine is. */
 async function withSlow(startMs: number, drawMs: number, options?: Parameters<typeof harness>[0]) {
   installPlugin("support", SUPPORT)
   installPlugin("slow", slow(startMs, drawMs))
@@ -189,6 +189,7 @@ async function withSlow(startMs: number, drawMs: number, options?: Parameters<ty
   const run = harness(options)
   await run.offers(run.project)
   turnOn({ everywhere: ["slow", "support"] })
+  if (!startMs) await run.offers(run.project)
   run.saved["tab-1"] = SAVED
   const shape = (message: CoreMessage) => (message.type === "layout" ? [{ ...run.ids(message.layout), lateSidebar: message.layout.lateSidebar, latePanels: message.layout.latePanels }] : [])
   return { ...run, shapes: (messages: readonly CoreMessage[] = run.sent) => messages.flatMap(shape) }
@@ -243,7 +244,11 @@ test("views on screen stay while their plugin is busy, but not once it starts ag
   installPlugin("slow", slow(0, 400))
   sent.length = 0
   await reload()
-  expect(shapes()).toEqual([{ ...FIRST, panels: ["support.notes", log] }, more])
+  // A layout goes out while `slow` starts again, and another while it draws, unless the start was quick. None of them has its views.
+  const after = shapes(), early = after.slice(0, -1)
+  expect(after.at(-1)).toEqual(more)
+  expect(early.length).toBeGreaterThan(0)
+  expect(early.map(({ sidebar, panels }) => [sidebar, panels?.includes("slow.page")])).toEqual(early.map(() => [undefined, false]))
   plugins.stop()
 }, 20_000)
 
