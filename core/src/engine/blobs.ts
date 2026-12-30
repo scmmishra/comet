@@ -84,7 +84,7 @@ export class BlobStore {
       if (!BLOB_ID.test(name) || referencedIds.has(name)) continue
       const target = join(folder, name)
       try {
-        // Skip files newer than the cutoff, so active uploads never race cleanup. `put` could renew the file between the check and the removal, so there is no await there.
+        // Skip files newer than the cutoff, so active uploads never race cleanup. `put` in this process could renew the file between the check and the removal, so there is no await there. Another Comet on the same folder still could, in the microseconds between the two.
         const info = statSync(target)
         if (!info.isFile() || info.mtimeMs >= cutoff) continue
         rmSync(target)

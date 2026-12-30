@@ -589,6 +589,49 @@ describe("a blob sweep reads the items in slices", () => {
     expect(files()).toEqual([image(1), image(10)].map(idOf).toSorted())
   })
 
+  test("it keeps an old image that an older Comet adds in a new message after the last slice", async () => {
+    const { store, id, path, files, age } = manySlices()
+    const [ref] = store.blobs.externalize([image(12)])
+    age()
+    const newest = store.db.query<{ last: number }, []>("SELECT MAX(rowid) AS last FROM items").get()!.last, query = store.db.query.bind(store.db)
+    let added = false
+    const spy = spyOn(store.db, "query").mockImplementation(((sql: string) => {
+      const statement = query(sql)
+      if (!sql.includes("payload_json LIKE")) return statement
+      return { all: (...args: [number, number]) => {
+        const rows = statement.all(...args) as { rowid: number }[]
+        if (!added && rows.at(-1)?.rowid === newest) {
+          added = true
+          queueMicrotask(() => {
+            const other = new Database(path)
+            other.query("INSERT INTO items (thread_id, seq, id, kind, payload_json) VALUES (?, 999, 'late', 'user', ?)").run(id, JSON.stringify({ type: "user", id: "late", text: "Late", blobs: [ref] }))
+            other.close()
+          })
+        }
+        return rows
+      } }
+    }) as typeof store.db.query)
+    const deleted = await store.sweepBlobs()
+    spy.mockRestore()
+    expect(added).toBe(true)
+    expect(deleted).toBe(0)
+    expect(files()).toContain(ref!.id)
+  })
+
+  test("rows deleted earlier cost it no slices", async () => {
+    const { store, id, files, age } = manySlices()
+    store.db.exec("UPDATE items SET rowid = rowid + 1000000 WHERE id = 'last'")
+    store.blobs.externalize([image(13)])
+    age()
+    const spy = spyOn(store.db, "query")
+    expect(await store.sweepBlobs()).toBe(1)
+    const slices = spy.mock.calls.filter(([sql]) => sql.includes("payload_json LIKE")).length
+    spy.mockRestore()
+    expect(slices).toBeLessThan(15)
+    expect(files()).toEqual([idOf(image(1))])
+    expect(store.getItemsById(id).at(-1)).toMatchObject({ images: [image(1)] })
+  })
+
   test("it deletes nothing if the store closes before it has read every item", async () => {
     const { store, files, age } = manySlices()
     store.blobs.externalize([image(11)])

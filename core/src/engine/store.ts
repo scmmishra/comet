@@ -737,9 +737,12 @@ export class LoopStore implements ThreadMirror {
     }
     // `BlobStore.put` renews a file's date, so an image saved while this runs is safe. An older Comet on this database does not renew it, and can move a message from the queue to the items or back in the meantime. So the queue is read before the items and after them.
     keepQueued()
-    // New rows, such as the copies a fork makes, go to the end. So this asks for the last row each time.
-    for (let from = 0; from < this.lastItemRow(); from += SWEEP_ROWS) {
-      for (const r of this.q<{ payload_json: string }>("SELECT payload_json FROM items WHERE rowid > ? AND rowid <= ? AND payload_json LIKE '%\"blobs\"%'").all(from, from + SWEEP_ROWS)) {
+    // New rows, such as the copies a fork makes, go to the end. So this goes on until a read finds no more rows.
+    for (let last = 0; ;) {
+      const rows = this.q<{ rowid: number; payload_json: string | null }>("SELECT rowid, CASE WHEN payload_json LIKE '%\"blobs\"%' THEN payload_json END AS payload_json FROM items WHERE rowid > ? ORDER BY rowid LIMIT ?").all(last, SWEEP_ROWS)
+      if (!rows.length) break
+      last = rows.at(-1)!.rowid
+      for (const r of rows) {
         const parsed = parseJson<StoredThreadItem>(r.payload_json)
         if (parsed) for (const id of this.blobs.storedItemBlobIds(parsed)) referenced.add(id)
       }
@@ -750,7 +753,6 @@ export class LoopStore implements ThreadMirror {
     keepQueued()
     return this.blobs.sweep(referenced, cutoff)
   }
-  private lastItemRow = () => this.q<{ last: number | null }>("SELECT MAX(rowid) AS last FROM items").get()?.last ?? 0
 
   close() { if (!this.closed) { this.closed = true; this.db.close() } }
 }
