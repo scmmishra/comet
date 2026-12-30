@@ -330,7 +330,7 @@ fn hash_item(c: &Ctx, item: &ThreadItem, h: &mut DefaultHasher) {
         ThreadItem::Changes { id, .. } => {
             (c.thread.latest_changes() == Some(id.as_str())).hash(h);
         }
-        ThreadItem::Handoff { .. } => c.thread.handed_off.filter(|at| at.fresh()).map(motion::Moment::id).hash(h),
+        ThreadItem::Handoff { id, .. } => c.thread.handed_off_at(id).map(motion::Moment::id).hash(h),
         ThreadItem::User { .. }
         | ThreadItem::Compaction { .. }
         | ThreadItem::Error { .. }
@@ -385,7 +385,7 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
             col().w_full().gap(4.0).hover_group().child(reply).children(cut).children(done.then(|| message_meta(c, item.id(), words, [])))
         }
         ThreadItem::Compaction { status, pre_tokens, post_tokens, error, .. } => compaction_view(c, status, *pre_tokens, *post_tokens, error.as_deref()),
-        ThreadItem::Handoff { from, to, .. } => handoff_view(c, from, to),
+        ThreadItem::Handoff { id, from, to } => handoff_view(c, id, from, to),
         ThreadItem::Error { message, .. } => error_view(k, c.size, message, &marks),
         ThreadItem::Notice { text: words, warning, .. } => notice_view(k, words, *warning, &marks),
         ThreadItem::Changes { id, files } => changes_view(c, id, files, &marks),
@@ -550,7 +550,7 @@ fn compaction_view(c: &Ctx, status: &str, pre: Option<f64>, post: Option<f64>, e
     row().w_full().gap(12.0).items_center().py(4.0).role("separator").label(label).child(line()).child(words).child(line())
 }
 
-fn handoff_view(c: &Ctx, from: &HandoffEnd, to: &HandoffEnd) -> El {
+fn handoff_view(c: &Ctx, id: &str, from: &HandoffEnd, to: &HandoffEnd) -> El {
     let k = c.k;
     let ink = k.c.text_faint;
     let words = |end: &HandoffEnd| {
@@ -561,7 +561,7 @@ fn handoff_view(c: &Ctx, from: &HandoffEnd, to: &HandoffEnd) -> El {
         }
     };
     let side = |end: &HandoffEnd| row().gap(6.0).items_center().shrink().min_w(0.0).child(crate::agents::mark(&end.agent, crate::icons::SIZE, k)).child(text(words(end)).font(crate::theme::text(12.0)).color(ink).truncate().shrink().min_w(0.0));
-    let new = c.thread.handed_off.is_some_and(motion::Moment::fresh);
+    let new = c.thread.handed_off_at(id).is_some();
     let line = |inner: f32| {
         let line = el().h(1.0).grow(1.0).fill(k.c.border_base).origin(inner, 0.5);
         if new { motion::grow(line) } else { line }

@@ -161,7 +161,7 @@ fn popover_body(s: &Comet, tab: &TabInfo, selected: Option<&ModelOption>, k: &Ki
             .on_pick(move |s: &mut Comet, i, _| s.edit(|w| w.change_tab(&id, |t| t.fast = Some(i == 1))))
             .build(k)
     });
-    let hands_off = !own && s.threads.shown(&tab.id) && s.account.agent(viewed).is_some_and(|a| a.state == AgentState::Ready) && !s.can_stop(&tab.id);
+    let hands_off = !own && s.threads.shown(&tab.id) && s.account.agent(viewed).is_some_and(lists_models) && !s.can_stop(&tab.id);
     let footer = row()
         .w_full()
         .items_center()
@@ -253,12 +253,17 @@ fn heading(k: &Kit, words: String, aside: Option<String>) -> El {
     row().w_full().h(36.0).items_center().px(14.0).pt(6.0).gap(8.0).child(faint(words).grow(1.0)).children(aside.map(|a| faint(a).truncate()))
 }
 
+/// Whether the picker lists the agent's models to pick from. An agent that updates keeps its models.
+fn lists_models(agent: &AgentInfo) -> bool {
+    agent.state == AgentState::Ready || !agent.models.is_empty()
+}
+
 fn model_column(s: &Comet, tab: &TabInfo, viewed: &str, k: &Kit) -> El {
     let agent = s.account.agent(viewed);
     let name = s.agent_name(viewed).to_owned();
     let plan = agent.and_then(|a| a.account.as_ref()?.plan.as_deref()).map(|p| format!("{} plan", agents::capitalized(p)));
     let content = match agent {
-        Some(agent) if agent.state == AgentState::Ready || !agent.models.is_empty() => model_list(s, tab, agent, k),
+        Some(agent) if lists_models(agent) => model_list(s, tab, agent, k),
         Some(agent) => not_ready(agent, k),
         None => col().w_full().padding(6.0).child(row().px(10.0).py(8.0).child(text("Loading models…").font(crate::theme::text(13.0)).color(k.c.text_faint))),
     };
@@ -585,5 +590,23 @@ mod tests {
         assert_eq!(super::subtitle(&make(Some("GPT-6"), "General coding")), "GPT-6 · General coding");
         assert_eq!(super::subtitle(&make(None, "Fast model")), "Fast model");
         assert_eq!(super::subtitle(&make(Some("Opus 5.5"), "Opus 5.5 · For complex work")), "Opus 5.5 · For complex work");
+    }
+
+    #[test]
+    fn the_picker_says_a_pick_hands_the_thread_over_whenever_it_offers_the_pick() {
+        use crate::keyboard::tests::{click, get, message, window};
+        let strip = |rt: &rune::Runtime<Comet>| rt.elements().iter().any(|e| e.text.as_deref() == Some("Codex gets a transcript of this thread."));
+        for (state, models, says) in [("ready", 1, true), ("updating", 1, true), ("signed-out", 0, false)] {
+            let mut rt = window();
+            let model = serde_json::json!({ "value": "gpt", "label": "GPT", "description": "", "efforts": [], "fast": false, "permissionModes": ["default"] });
+            get(&mut rt, message(serde_json::json!({ "type": "agents", "agents": [
+                { "id": "claude", "name": "Claude Code", "state": "ready", "features": [], "models": [] },
+                { "id": "codex", "name": "Codex", "state": state, "features": [], "models": vec![model; models] },
+            ] })));
+            click(&mut rt, "model-picker");
+            assert!(!strip(&rt), "not on the thread's own agent");
+            click(&mut rt, "agent-codex");
+            assert_eq!((strip(&rt), rt.find("model-codex-gpt").is_some()), (says, says), "{state}");
+        }
     }
 }

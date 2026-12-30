@@ -50,6 +50,10 @@ pub enum ThreadState {
     Finished,
 }
 
+fn fresh(moment: &Option<(String, Moment)>, id: &str) -> Option<Moment> {
+    moment.as_ref().filter(|(of, at)| of == id && at.fresh()).map(|(_, at)| *at)
+}
+
 /// The queued message that just became a message of the thread, which gave it an id of its own.
 #[derive(Debug)]
 pub struct Landed {
@@ -98,7 +102,8 @@ pub struct Thread {
     left_queue: Vec<(String, String)>,
     came: Vec<(String, String)>,
     pub landed: Option<Landed>,
-    pub handed_off: Option<Moment>,
+    /// The handoff that came while the thread was open.
+    handed_off: Option<(String, Moment)>,
     /// The row a jump went to.
     pub arrival: Option<(String, Moment)>,
 }
@@ -167,7 +172,11 @@ impl Thread {
     }
 
     pub fn arrived_at(&self, row: &str) -> Option<Moment> {
-        self.arrival.as_ref().filter(|(id, at)| id == row && at.fresh()).map(|(_, at)| *at)
+        fresh(&self.arrival, row)
+    }
+
+    pub fn handed_off_at(&self, item: &str) -> Option<Moment> {
+        fresh(&self.handed_off, item)
     }
 
     pub fn left_at(&self) -> Option<(&str, f32)> {
@@ -297,8 +306,8 @@ impl Thread {
         for item in items {
             self.put(item, revision);
         }
-        if had_items && self.last_handoff.is_some() && handoff(self) != before {
-            self.handed_off = Some(Moment::now());
+        if let Some(id) = handoff(self).filter(|id| had_items && before.as_ref() != Some(id)) {
+            self.handed_off = Some((id, Moment::now()));
         }
         let Thread { pictures, index, queue, .. } = self;
         pictures.keep(|id| index.contains_key(id) || queue.iter().any(|m| m.id == id));
@@ -951,12 +960,15 @@ mod tests {
 
     #[test]
     fn a_thread_that_gets_a_handoff_while_it_shows_notes_when() {
-        let handoff = || serde_json::from_value::<ThreadItem>(serde_json::json!({ "type": "handoff", "id": "h", "from": { "agent": "claude" }, "to": { "agent": "codex" } })).unwrap();
+        let handoff = |id: &str| serde_json::from_value::<ThreadItem>(serde_json::json!({ "type": "handoff", "id": id, "from": { "agent": "claude" }, "to": { "agent": "codex" } })).unwrap();
         let mut threads = Threads::default();
-        threads.history("t", vec![user("u1", false), handoff()], None);
-        assert!(threads.get("t").unwrap().handed_off.is_none(), "an old one, read back");
+        threads.history("t", vec![user("u1", false), handoff("h")], None);
+        assert!(threads.get("t").unwrap().handed_off_at("h").is_none(), "an old one, read back");
         threads.history("u", vec![user("u1", false)], None);
-        threads.history("u", vec![user("u1", false), handoff()], None);
-        assert!(threads.get("u").unwrap().handed_off.is_some_and(Moment::fresh));
+        threads.history("u", vec![user("u1", false), handoff("h")], None);
+        assert!(threads.get("u").unwrap().handed_off_at("h").is_some());
+        threads.history("u", vec![user("u1", false), handoff("h"), user("u2", false), handoff("i")], None);
+        let thread = threads.get("u").unwrap();
+        assert!(thread.handed_off_at("i").is_some() && thread.handed_off_at("h").is_none(), "only the new one");
     }
 }
