@@ -275,11 +275,12 @@ mod tests {
         let mut rt = window();
         type_words(&mut rt, "a long draft");
         get(&mut rt, asked("r", false));
+        let folded = |rt: &Runtime<Comet>| rt.elements().iter().any(|e| e.key.as_deref() == Some("question-fold-body") && e.inert && e.rect[3] < 1.0);
         click(&mut rt, "question-fold");
-        assert!(rt.find("own-answer").is_none());
+        assert!(folded(&rt));
         click(&mut rt, "composer-input");
         for _ in 0..4 {
-            if rt.find("own-answer").is_none() {
+            if folded(&rt) {
                 rt.key(KeyEvent { key: Key::Tab, mods: rune::Mods { shift: true, ..Default::default() } });
                 settle(&mut rt);
                 if rt.presented_focus_key() == Some("question-fold") {
@@ -287,7 +288,7 @@ mod tests {
                 }
             }
         }
-        assert!(rt.find("own-answer").is_some(), "the fold is a Tab stop");
+        assert!(!folded(&rt), "the fold is a Tab stop");
         assert_eq!(rt.state.drafts.text("t"), "a long draft");
     }
 

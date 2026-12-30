@@ -1,10 +1,11 @@
 //! Rune's TabStrip sets its titles in the kit's medium weight and shrinks its tabs to fit, so Comet draws its own.
 
+use crate::motion;
 use crate::shell::{Comet, tab_mark};
 use crate::strip_drag::StripDrag;
 use crate::threads::{Thread, ThreadState};
 use crate::workspace::Place;
-use rune::{Color, Drag, El, Phase, Tx, el, row, text};
+use rune::{Beat, Color, Drag, Easing, El, Phase, Sequence, Tx, el, icon, row, text};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Spinner};
 use rune_theme_opencode::icons as ic;
 
@@ -16,6 +17,8 @@ const TITLE_FADE: f32 = 30.0;
 
 const MARK: f32 = 14.0;
 const DOT: f32 = 7.0;
+const CHECK: &[Beat] = &[Beat::new(0.0).opacity(0.0).scale(0.6), Beat::new(0.16).easing(Easing::EASE_OUT), Beat::new(1.4), Beat::new(1.56).opacity(0.0).scale(0.6)];
+const DOT_AFTER_CHECK: &[Beat] = &[Beat::new(0.0).opacity(0.0), Beat::new(1.4).opacity(0.0), Beat::new(1.56)];
 
 #[derive(Default)]
 pub struct TabBar {
@@ -33,11 +36,14 @@ pub fn follow_active(s: &mut Comet, tx: &mut Tx) {
 }
 
 fn mark(state: ThreadState, k: &Kit) -> El {
-    let dot = |color| el().size(MARK, MARK).center().child(el().size(DOT, DOT).radius(DOT / 2.0).fill(color));
+    let place = |key: &str| el().key(key.to_owned()).size(MARK, MARK).center();
+    let dot = |color| el().size(DOT, DOT).radius(DOT / 2.0).fill(color);
     match state {
-        ThreadState::Waiting => dot(k.c.warning.fg),
-        ThreadState::Working => Spinner::new().size(MARK).color(k.c.text_accent).build(k),
-        ThreadState::Finished => dot(k.c.icon_muted),
+        ThreadState::Waiting => motion::appear(place("mark-waiting")).child(motion::breathe(dot(k.c.warning.fg))),
+        ThreadState::Working => motion::appear(place("mark-working")).child(Spinner::new().size(MARK).color(k.c.text_accent).build(k)),
+        ThreadState::Finished => place("mark-finished")
+            .child(dot(k.c.icon_muted).sequence(Sequence::new(DOT_AFTER_CHECK)))
+            .child(place("check").absolute(0.0, 0.0).child(icon(&ic::CHECK, MARK).color(k.c.success.fg)).sequence(Sequence::new(CHECK)).a11y_hidden()),
     }
 }
 

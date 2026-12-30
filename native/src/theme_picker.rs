@@ -42,7 +42,7 @@ pub fn modes(s: &Comet, k: &Kit) -> El {
             .role("radio")
             .checked(picked)
             .label(choice.label())
-            .on_press(move |s: &mut Comet| s.set_theme(choice.id()))
+            .on_press(move |s: &mut Comet| s.set_mode(choice))
             .child(drawing)
             .child(text(choice.label()).font(theme::medium(12.0)).color(if picked { k.c.text_base } else { k.c.text_muted }));
         if picked { tile.border(RING, k.c.border_focus) } else { tile.border(1.0, k.c.border_muted) }

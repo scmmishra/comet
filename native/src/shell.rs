@@ -3,6 +3,7 @@ use crate::account::Account;
 use crate::composer::{self, Drafts};
 use crate::core::{Core, Event};
 use crate::format;
+use crate::motion::SWAP;
 use crate::protocol::{ClientMessage, CoreMessage, TabInfo, ThemeChoice};
 use crate::theme;
 use crate::thread_view;
@@ -25,7 +26,6 @@ const COVERED_SCALE: f32 = 0.98;
 const COVERED_OPACITY: f32 = 0.7;
 const HEADER_HEIGHT: f32 = 46.0;
 const PROJECT_MARK: f32 = 16.0;
-const NUMBER_SWAP: rune::Anim = rune::Anim::new(rune::Curve::tween(0.16, rune::Easing::CubicBezier(rune::CubicBezier::new(0.0, 0.0, 0.58, 1.0))));
 const NUMBER_RISE: f32 = 6.0;
 const NUMBER_BLUR: f32 = 1.0;
 const CORE_STOPPED: &str = "Core is stopped.";
@@ -240,6 +240,7 @@ impl Comet {
         self.status = status;
         self.core_status = None;
         self.asks_lost = true;
+        self.rewind.refused();
         self.workspace.awaiting_core_tabs = true;
     }
 
@@ -415,9 +416,12 @@ impl Comet {
                 needs_folder = res;
             }
         }
+        let (mut landed, mut cut) = (false, false);
         if saw_settle_work {
             self.keep_threads();
             self.settle();
+            landed = self.threads.land(self.workspace.active.as_deref());
+            cut = self.rewind.settle(&self.threads);
         }
         if let Some(tx) = tx {
             if needs_folder.is_err() {
@@ -429,10 +433,17 @@ impl Comet {
             if saw_settle_work {
                 self.scroll_review(tx);
             }
+            if landed {
+                tx.animated();
+                tx.motion(rune::tok::motion::GLIDE);
+                tx.unclipped_flights();
+            }
+            if cut {
+                tx.animated();
+            }
             if saw_settings {
                 let (sans, mono) = self.account.font_families();
                 tx.set_font_families(sans, mono);
-                tx.set_color_scheme(self.account.color_scheme());
             }
         }
         (changed, needs_folder)
@@ -587,6 +598,7 @@ impl Comet {
                     self.fail_subagent_load(id);
                     self.fail_folder_listing(id, &message);
                 }
+                self.rewind.refused();
                 if !listed {
                     self.toasts.error(message, detail);
                 }
@@ -718,7 +730,7 @@ pub mod commands {
 }
 
 pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
-    s.sync_palette();
+    let previewed = s.sync_palette();
     s.sync_plugin_inputs();
     s.sync_branch_notice();
     crate::tab_bar::follow_active(s, tx);
@@ -728,7 +740,7 @@ pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     crate::window_frame::poll(s, tx);
     crate::appearance::poll(s, tx);
     crate::panes::poll(s, tx);
-    let composed = composer::poll(s, tx) | crate::keyboard::answers_poll(s, tx) | s.copied.state.poll(clock) | toasts_poll(s, tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | s.poll_pages(tx) | s.pane_find_on() | crate::approvals::poll(s, clock, tx) | s.images.landed() | s.viewer.zoom.poll(clock, tx) | tab_numbers_poll(s, clock, tx);
+    let composed = composer::poll(s, tx) | crate::keyboard::answers_poll(s, tx) | s.copied.poll(clock, tx) | s.toasts.poll(tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | s.poll_pages(tx) | s.pane_find_on() | crate::approvals::poll(s, clock, tx) | s.images.landed() | s.viewer.zoom.poll(clock, tx) | tab_numbers_poll(s, clock, tx) | previewed;
     if s.status == CoreState::Ready {
         let next = s.refresh_usage();
         tx.wake_after(next);
@@ -748,14 +760,6 @@ pub fn quitting(s: &mut Comet, _: &mut Tx) {
     crate::window_frame::quitting(s);
     crate::appearance::quitting(s);
     crate::panes::quitting(s);
-}
-
-fn toasts_poll(s: &mut Comet, tx: &mut Tx) -> bool {
-    let (changed, next) = s.toasts.expire();
-    if let Some(next) = next {
-        tx.wake_after(next);
-    }
-    changed
 }
 
 fn tab_numbers_poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
@@ -780,6 +784,14 @@ pub struct Copied {
 impl Copied {
     pub fn key(&self) -> Option<&str> {
         self.state.is_copied().then_some(self.key.as_str())
+    }
+
+    fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let over = self.state.poll(clock);
+        if over {
+            tx.animated();
+        }
+        over
     }
 
     pub fn copy(&mut self, key: &str, tx: &mut Tx) {
@@ -1008,7 +1020,6 @@ fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window:
         .children(crate::lineage::source_link(s, tab, k))
         .child(text(tab.title.clone()).font(crate::theme::medium(13.0)).color(k.c.text_base).truncate())
         .children(crate::session_menu::button(s, tab, k, layer));
-    crate::rewind::dialog(s, &tab.id, k, layer);
     crate::branch_notice::dialog(s, &tab.id, k, layer);
     crate::worktrees::remove_dialog(s, tab, k, layer);
     crate::extensions::approval_dialog(s, &tab.id, k, layer);
@@ -1098,9 +1109,9 @@ pub fn tab_mark(s: &Comet, project: &str, number: Option<usize>, numbered: bool,
             .opacity(if shown { 1.0 } else { 0.0 })
             .offset(0.0, if shown { 0.0 } else { rise })
             .blur(if shown { 0.0 } else { NUMBER_BLUR })
-            .opacity_motion(NUMBER_SWAP)
-            .offset_motion(NUMBER_SWAP)
-            .blur_motion(NUMBER_SWAP)
+            .opacity_motion(SWAP)
+            .offset_motion(SWAP)
+            .blur_motion(SWAP)
             .child(content)
     };
     let number = avatar_text(&number.to_string(), k);

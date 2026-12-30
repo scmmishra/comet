@@ -1,10 +1,11 @@
 use crate::format;
 use crate::icons;
+use crate::motion;
 use crate::protocol::{Changes, ClientMessage, Space, TabInfo};
 use crate::shell::Comet;
 use crate::subagent_detail::From;
 use crate::subagents;
-use rune::{El, ScrollSpec, col, icon, row, text};
+use rune::{El, ScrollSpec, col, el, icon, row, text};
 use rune_kit::{Badge, BadgeVariant, IconButton, IconButtonVariant, Kit, Placement, popover};
 use rune_theme_opencode::icons as ic;
 
@@ -16,6 +17,7 @@ const EDGE: f32 = 16.0;
 // The rows past these scroll inside the card, so the cards below keep their place.
 const SUBAGENT_ROWS: f32 = 9.0;
 const SUBAGENTS_FADE: f32 = 28.0;
+const BRANCH: &str = "space-branch";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lane {
@@ -136,6 +138,10 @@ fn heading(words: String, k: &Kit) -> El {
 }
 
 fn line(k: &Kit, mark: &'static rune::Icon, words: String, detail: Option<El>) -> El {
+    marked_line(k, icon(mark, icons::SIZE).color(k.c.text_muted), words, detail)
+}
+
+fn marked_line(k: &Kit, mark: El, words: String, detail: Option<El>) -> El {
     row()
         .w_full()
         .gap(10.0)
@@ -143,7 +149,7 @@ fn line(k: &Kit, mark: &'static rune::Icon, words: String, detail: Option<El>) -
         .px(8.0)
         .py(7.0)
         .radius(7.0)
-        .child(icon(mark, 15.0).color(k.c.text_muted))
+        .child(mark)
         .child(text(words).font(crate::theme::text(13.0)).color(k.c.text_base).truncate().grow(1.0))
         .children(detail)
 }
@@ -160,7 +166,7 @@ fn space_card(s: &Comet, space: &Space, tab: &str, k: &Kit) -> El {
     let place = crate::worktrees::space_line(space, tab, k).unwrap_or_else(|| line(k, &ic::FOLDER, s.short_path(&space.root), None));
     let tab = tab.to_owned();
     let changes_line = line(k, &ic::REVIEW, "Changes".into(), changes).hover(k.c.bg_base).role("button").on_press(move |s: &mut Comet| s.open_review(&tab, "git"));
-    let local = col().w_full().padding(6.0).child(place).children(moving).child(line(k, &ic::BRANCH, space.branch.clone(), upstream)).child(changes_line);
+    let local = col().w_full().padding(6.0).child(place).children(moving).child(branch_line(s, space.branch.clone(), upstream, k)).child(changes_line);
     let pr = space.pr.as_ref().map(|pr| {
         let (state, accent) = match (pr.state.as_str(), pr.draft) {
             ("MERGED", _) => ("Merged", false),
@@ -207,6 +213,23 @@ fn space_card(s: &Comet, space: &Space, tab: &str, k: &Kit) -> El {
         col().w_full().padding(6.0).pt(7.0).border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted).child(head).children(checks)
     });
     card(k, 0.0).key("space-card").child(local).children(pr)
+}
+
+fn branch_line(s: &Comet, branch: String, upstream: Option<El>, k: &Kit) -> El {
+    let copied = s.copied.key() == Some(BRANCH);
+    let words = branch.clone();
+    let mark = |shape, color, shown| motion::face(icon(shape, icons::SIZE).color(color), shown);
+    let marks = el().size(icons::SIZE, icons::SIZE).child(mark(&ic::BRANCH, k.c.text_muted, !copied)).child(mark(&ic::CHECK, k.c.success.fg, copied).absolute(0.0, 0.0).a11y_hidden());
+    marked_line(k, marks, branch, upstream)
+        .key(BRANCH)
+        .hover(k.c.bg_base)
+        .role("button")
+        .label(if copied { "Branch copied".to_owned() } else { format!("Copy branch {words}") })
+        .help("Copy branch name")
+        .on_press(move |s: &mut Comet, tx: &mut rune::Tx| {
+            tx.copy(words.clone());
+            s.copied.copy(BRANCH, tx);
+        })
 }
 
 fn subagents_card(s: &Comet, tab: &TabInfo, k: &Kit) -> Option<El> {
@@ -416,5 +439,23 @@ mod tests {
         assert_eq!(words(serde_json::json!({ "files": 0 })), "None");
         assert_eq!(words(serde_json::json!({ "files": 2 })), "2 files");
         assert_eq!(words(serde_json::Value::Null), "Could not count");
+    }
+
+    #[test]
+    fn a_click_on_the_branch_copies_its_name_and_says_so() {
+        use crate::keyboard::tests::{click, get, message, settle, window};
+        let mut rt = window();
+        get(&mut rt, message(serde_json::json!({ "type": "project", "project": "/code/x", "part": "space", "value": { "name": "x", "root": "/code/x", "branch": "fix-login", "changes": {} } })));
+        let says = |rt: &rune::Runtime<Comet>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(BRANCH)).and_then(|e| e.label).unwrap_or_default();
+        assert_eq!(says(&rt), "Copy branch fix-login");
+        click(&mut rt, BRANCH);
+        assert_eq!(rt.copy_request.as_deref(), Some("fix-login"));
+        assert_eq!(says(&rt), "Branch copied");
+        assert!(rt.state.toasts.messages().is_empty());
+        for _ in 0..4 {
+            rt.frame(1.0);
+            settle(&mut rt);
+        }
+        assert_eq!(says(&rt), "Copy branch fix-login");
     }
 }

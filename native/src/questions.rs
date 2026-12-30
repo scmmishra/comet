@@ -7,6 +7,8 @@ pub struct QuestionDraft {
     pub index: usize,
     pub selected: HashMap<String, Vec<String>>,
     pub custom: HashMap<String, String>,
+    /// Whether the last turn to another question went back.
+    pub turned_back: bool,
 }
 
 pub fn answer_of(question: &Question, draft: &QuestionDraft) -> Option<String> {
@@ -52,6 +54,7 @@ pub fn advance(questions: &[Question], draft: &mut QuestionDraft) -> Option<Adva
     answer_of(question, draft)?;
     if draft.index + 1 < questions.len() {
         draft.index += 1;
+        draft.turned_back = false;
         return Some(Advance::Next);
     }
     questions.iter().map(|q| answer_of(q, draft).map(|a| (q.key().to_owned(), a))).collect::<Option<_>>().map(Advance::Answers)
@@ -59,6 +62,7 @@ pub fn advance(questions: &[Question], draft: &mut QuestionDraft) -> Option<Adva
 
 pub fn back(draft: &mut QuestionDraft) {
     draft.index = draft.index.saturating_sub(1);
+    draft.turned_back = true;
 }
 
 #[cfg(test)]

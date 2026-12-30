@@ -1,5 +1,6 @@
 use crate::approvals::Approval;
 use crate::images::Pictures;
+use crate::motion::Moment;
 use crate::protocol::{ContextReading, Question, QueuedMessage, Retry, Subagent, SubagentMeta, ThreadEvent, ThreadItem, ThreadRow};
 use rune::Live;
 use std::cell::RefCell;
@@ -49,6 +50,18 @@ pub enum ThreadState {
     Finished,
 }
 
+fn fresh(moment: &Option<(String, Moment)>, id: &str) -> Option<Moment> {
+    moment.as_ref().filter(|(of, at)| of == id && at.fresh()).map(|(_, at)| *at)
+}
+
+/// The queued message that just became a message of the thread, which gave it an id of its own.
+#[derive(Debug)]
+pub struct Landed {
+    pub queued: String,
+    pub item: String,
+    pub at: Moment,
+}
+
 #[derive(Default)]
 pub struct Thread {
     pub items: Vec<ThreadItem>,
@@ -85,6 +98,14 @@ pub struct Thread {
     pub pictures: Pictures,
     sent: u64,
     followed: u64,
+    /// The queued messages that left and the messages that came since `Threads::land`, each by its id and its text.
+    left_queue: Vec<(String, String)>,
+    came: Vec<(String, String)>,
+    pub landed: Option<Landed>,
+    /// The handoff that came while the thread was open.
+    handed_off: Option<(String, Moment)>,
+    /// The row a jump went to.
+    pub arrival: Option<(String, Moment)>,
 }
 
 impl Thread {
@@ -130,6 +151,32 @@ impl Thread {
         let new = self.sent != self.followed;
         self.followed = self.sent;
         new
+    }
+
+    /// Pairs the message that left the queue with the one it became. The core sends the two together.
+    fn land(&mut self) -> bool {
+        let (left, came) = (std::mem::take(&mut self.left_queue), std::mem::take(&mut self.came));
+        let landed = left.into_iter().find_map(|(queued, text)| {
+            let (item, _) = came.iter().find(|(_, said)| *said == text)?;
+            Some(Landed { queued, item: item.clone(), at: Moment::now() })
+        });
+        let any = landed.is_some();
+        if any {
+            self.landed = landed;
+        }
+        any
+    }
+
+    pub fn landed_as(&self, item: &str) -> Option<&Landed> {
+        self.landed.as_ref().filter(|landed| landed.item == item && landed.at.fresh())
+    }
+
+    pub fn arrived_at(&self, row: &str) -> Option<Moment> {
+        fresh(&self.arrival, row)
+    }
+
+    pub fn handed_off_at(&self, item: &str) -> Option<Moment> {
+        fresh(&self.handed_off, item)
     }
 
     pub fn left_at(&self) -> Option<(&str, f32)> {
@@ -246,6 +293,8 @@ impl Thread {
     }
 
     fn replace_history(&mut self, items: Vec<ThreadItem>, context: Option<ContextReading>, revision: u64) {
+        let handoff = |thread: &Thread| thread.last_handoff.map(|i| thread.items[i].id().to_owned());
+        let (had_items, before) = (!self.items.is_empty(), handoff(self));
         self.items.clear();
         self.index.clear();
         self.messages.clear();
@@ -256,6 +305,9 @@ impl Thread {
         self.reset_live();
         for item in items {
             self.put(item, revision);
+        }
+        if let Some(id) = handoff(self).filter(|id| had_items && before.as_ref() != Some(id)) {
+            self.handed_off = Some((id, Moment::now()));
         }
         let Thread { pictures, index, queue, .. } = self;
         pictures.keep(|id| index.contains_key(id) || queue.iter().any(|m| m.id == id));
@@ -391,6 +443,9 @@ impl Threads {
             ThreadEvent::Item { item } => {
                 if item.is_message() && thread.item(item.id()).is_none() {
                     thread.sent += 1;
+                    if let ThreadItem::User { id, text, .. } = &item {
+                        thread.came.push((id.clone(), text.clone()));
+                    }
                     thread.place.visible.clear();
                 }
                 if matches!(item, ThreadItem::Result { .. }) {
@@ -453,8 +508,15 @@ impl Threads {
 
     pub fn queue(&mut self, tab: &str, messages: Vec<QueuedMessage>, held: bool) {
         let thread = self.get_mut(tab);
-        thread.queue = messages;
+        let left = std::mem::replace(&mut thread.queue, messages);
+        let gone = left.into_iter().filter(|m| !thread.queue.iter().any(|kept| kept.id == m.id));
+        thread.left_queue.extend(gone.map(|m| (m.id, m.text)));
         thread.queue_held = held;
+    }
+
+    /// Whether a queued message of `shown` just became a message of its thread.
+    pub fn land(&mut self, shown: Option<&str>) -> bool {
+        self.by_tab.iter_mut().fold(false, |any, (tab, thread)| (thread.land() && Some(tab.as_str()) == shown) | any)
     }
 
     pub fn seen(&mut self, tab: &str) {
@@ -877,5 +939,36 @@ mod tests {
         threads.patch_rows("t", 0, vec![item("z")]);
         assert_eq!(threads.get("t").unwrap().rows, vec![item("z")]);
         assert!(threads.get("t").unwrap().rows_version > v_before);
+    }
+
+    #[test]
+    fn a_queued_message_is_paired_with_the_one_it_became_only_if_both_came_together() {
+        let queued = |id: &str, text: &str| serde_json::from_value::<QueuedMessage>(serde_json::json!({ "id": id, "text": text })).unwrap();
+        let mut threads = Threads::default();
+        let landed = |threads: &Threads| threads.get("t").unwrap().landed_as("u1").map(|landed| landed.queued.clone());
+        threads.queue("t", vec![queued("q1", "hi"), queued("q2", "later")], false);
+        threads.queue("t", vec![queued("q2", "later")], false);
+        threads.apply("t", ThreadEvent::Item { item: user("u1", false) });
+        assert!(threads.land(Some("t")));
+        assert_eq!(landed(&threads).as_deref(), Some("q1"));
+        assert!(!threads.land(Some("t")), "once");
+        threads.queue("t", Vec::new(), false);
+        assert!(!threads.land(Some("t")), "the user removed it");
+        threads.apply("t", ThreadEvent::Item { item: ThreadItem::User { id: "u2".into(), text: "later".into(), images: vec![], at: None, steered: false, waiting: false, self_started: false, task: false } });
+        assert!(!threads.land(Some("t")), "so one sent after with the same words is not it");
+    }
+
+    #[test]
+    fn a_thread_that_gets_a_handoff_while_it_shows_notes_when() {
+        let handoff = |id: &str| serde_json::from_value::<ThreadItem>(serde_json::json!({ "type": "handoff", "id": id, "from": { "agent": "claude" }, "to": { "agent": "codex" } })).unwrap();
+        let mut threads = Threads::default();
+        threads.history("t", vec![user("u1", false), handoff("h")], None);
+        assert!(threads.get("t").unwrap().handed_off_at("h").is_none(), "an old one, read back");
+        threads.history("u", vec![user("u1", false)], None);
+        threads.history("u", vec![user("u1", false), handoff("h")], None);
+        assert!(threads.get("u").unwrap().handed_off_at("h").is_some());
+        threads.history("u", vec![user("u1", false), handoff("h"), user("u2", false), handoff("i")], None);
+        let thread = threads.get("u").unwrap();
+        assert!(thread.handed_off_at("i").is_some() && thread.handed_off_at("h").is_none(), "only the new one");
     }
 }

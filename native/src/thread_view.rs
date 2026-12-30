@@ -1,12 +1,13 @@
 use crate::diff::{LineKind, line_diff};
 use crate::format;
+use crate::motion;
 use crate::protocol::{HandoffEnd, StepKind, TextEdit, ThreadItem, ThreadRow, VisualPart};
 use crate::shell::Comet;
 use crate::theme;
 use crate::cards::Lane;
 use crate::thread_find::{Marks, Part};
 use crate::threads::Thread;
-use rune::{Color, El, GrowthSpec, Icon, Link, ScrollSpec, Span, Tx, col, el, icon, memo, row, text};
+use rune::{Color, El, GrowthSpec, Icon, Link, ScrollSpec, Span, Transition, Tx, col, el, icon, memo, row, text};
 use rune_kit::{ButtonVariant, CopyButton, Highlight, IconButton, IconButtonVariant, Kit, Spinner};
 use rune_theme_opencode::icons as ic;
 use std::borrow::Cow;
@@ -21,6 +22,7 @@ const LANE_TOP: f32 = 10.0;
 const ROW_ESTIMATE: f32 = 64.0;
 pub const BUBBLE_SHARE: f32 = 0.8;
 const BUBBLE_PAD_X: f32 = 14.0;
+const SCROLL_TO_END: &str = "Scroll to end";
 const STEP_HEIGHT: f32 = 24.0;
 const STEP_ICON: f32 = crate::icons::SIZE;
 const SPINNER: f32 = 14.0;
@@ -37,6 +39,13 @@ const BUBBLE_RADIUS: f32 = 12.0;
 pub const STEPS: &str = "steps";
 pub const DETAIL: &str = "detail";
 pub const AREA: &str = "area";
+const CUT_WORDS: &str = "Goes back to here";
+const CUT_LINE: f32 = 16.0;
+const CUT_OPACITY: f32 = 0.28;
+const WASH: f32 = 0.14;
+const PILL: f32 = 28.0;
+const PILL_PAD: f32 = 12.0;
+const PILL_MARK: f32 = 14.0;
 const STEERED: &str = "Steered";
 const STEER_WAITING: &str = "Waiting to steer";
 
@@ -62,6 +71,8 @@ struct Ctx<'a> {
     size: f32,
     bubble_max: f32,
     now: f64,
+    /// The message a rewind goes back to, while the user considers one.
+    cut: Option<&'a str>,
 }
 
 impl Ctx<'_> {
@@ -71,7 +82,10 @@ impl Ctx<'_> {
 
     fn toggle(&self, id: &str) -> impl Fn(&mut Comet, &mut Tx) + 'static {
         let (tab, id) = (self.tab.to_owned(), id.to_owned());
-        move |s: &mut Comet, _| s.threads.toggle(&tab, &id)
+        move |s: &mut Comet, tx: &mut Tx| {
+            tx.motion_curve(motion::SWAP);
+            s.threads.toggle(&tab, &id);
+        }
     }
 }
 
@@ -111,7 +125,7 @@ pub fn thread(s: &Comet, tab: &str, dark: bool, lane: Option<Lane>) -> El {
         .on_mount(move |s: &mut Comet, tx: &mut Tx| land(s, &mount_tab, tx))
         .children(forked)
         .child(list);
-    col().w_full().grow(1.0).min_h(0.0).child(scroll).children(thread.away_from_end.then(|| scroll_to_end(&key, k))).children(crate::thread_find::bar(s, tab, k).map(|bar| crate::thread_find::over_lane(bar, lane)))
+    col().w_full().grow(1.0).min_h(0.0).child(scroll).children(thread.away_from_end.then(|| scroll_to_end(&key, thread, k))).children(crate::thread_find::bar(s, tab, k).map(|bar| crate::thread_find::over_lane(bar, lane)))
 }
 
 fn land(s: &Comet, tab: &str, tx: &mut Tx) {
@@ -142,22 +156,44 @@ pub fn make_room(s: &mut Comet, tab: &str, height: f32, tx: &mut Tx) {
     if before > 0.0 && height > before { tx.follow_edge() } else { tx.live_only() }
 }
 
-fn scroll_to_end(thread_key: &str, k: &Kit) -> El {
+/// What goes on past the end of what shows, else where a press leads.
+fn below(thread: &Thread, k: &Kit) -> (&'static str, El) {
+    let asks = || el().size(PILL_MARK, PILL_MARK).center().child(motion::breathe(el().size(7.0, 7.0).radius(3.5).fill(k.c.warning.fg)));
+    if thread.approvals().next().is_some() {
+        ("Needs approval", asks())
+    } else if thread.pending_question().is_some() {
+        ("Needs an answer", asks())
+    } else if thread.busy {
+        ("Working", Spinner::new().size(PILL_MARK).build(k))
+    } else {
+        (SCROLL_TO_END, icon(&ic::CHEVRON_DOWN, crate::icons::SIZE).color(k.c.text_muted))
+    }
+}
+
+fn scroll_to_end(thread_key: &str, thread: &Thread, k: &Kit) -> El {
+    const FACE: &str = "scroll-to-end-face";
     let key = thread_key.to_owned();
+    let (words, mark) = below(thread, k);
+    let face = row().key(words).gap(6.0).items_center().child(mark).child(text(words).font(crate::theme::text(12.0)).color(k.c.text_muted));
+    let face = row().key(FACE).child(motion::drop_in(face));
     let pill = row()
         .key("scroll-to-end")
-        .h(28.0)
-        .gap(6.0)
-        .items_center()
-        .px(12.0)
-        .radius(14.0)
-        .fill(k.c.layer_01.alpha(0.9))
+        .h(PILL)
+        .center()
+        .radius(PILL / 2.0)
+        .clip_rounded(PILL / 2.0)
+        .label(if words == SCROLL_TO_END { words.to_owned() } else { format!("{words}. {SCROLL_TO_END}") })
+        .fill(k.c.layer_01)
         .border(1.0, k.c.border_base)
         .role("button")
         .on_press(move |_: &mut Comet, tx: &mut Tx| tx.scroll_to_bottom(key.clone()))
-        .child(icon(&ic::CHEVRON_DOWN, crate::icons::SIZE).color(k.c.text_muted))
-        .child(text("Scroll to end").font(crate::theme::text(12.0)).color(k.c.text_muted));
-    row().pin(Some(0.0), None, Some(0.0), Some(8.0)).justify_center().child(k.elevate(pill, &k.elevation.md))
+        .child(face);
+    let pill = match memo::layout_size(FACE) {
+        Some([width, _]) => pill.animated_width(width + 2.0 * PILL_PAD, motion::SWAP),
+        None => pill.px(PILL_PAD),
+    };
+    let rises = Transition::offset(0.0, 8.0).combined(Transition::opacity());
+    row().key("scroll-to-end-place").pin(Some(0.0), None, Some(0.0), Some(8.0)).justify_center().transition(rises).transition_motion(motion::SWAP, motion::SWAP).child(k.elevate(pill, &k.elevation.md))
 }
 
 pub fn in_lane(content: El, lane: Option<Lane>) -> El {
@@ -175,18 +211,41 @@ fn lane_row(s: &Comet, i: usize, dark: bool, lane: Option<Lane>) -> El {
     let (Some(tab), Some(thread)) = (s.workspace.active.as_deref(), active_thread(s)) else { return el() };
     let k = theme::kit(dark);
     let row_width = lane.map_or(COLUMN, |l| l.width.min(COLUMN)) - 2.0 * LANE_PADDING;
-    let c = Ctx { s, tab, thread, k, size: s.account.text_size(), bubble_max: row_width.max(0.0) * BUBBLE_SHARE, now: format::now_ms() };
+    let c = Ctx { s, tab, thread, k, size: s.account.text_size(), bubble_max: row_width.max(0.0) * BUBBLE_SHARE, now: format::now_ms(), cut: s.rewind.cut(s, tab) };
     let r = &thread.rows[i];
     let mut h = DefaultHasher::new();
-    (version(&c, r), lane.map(|l| (l.left.to_bits(), l.width.to_bits()))).hash(&mut h);
+    let gone = past_cut(&c, &thread.rows, i);
+    let arrival = thread.arrived_at(r.key());
+    (version(&c, r), gone, arrival.map(motion::Moment::id), lane.map(|l| (l.left.to_bits(), l.width.to_bits()))).hash(&mut h);
     memo(r.key().to_owned(), h.finish(), || {
-        let content = col().w_full().px(LANE_PADDING).pb(ROW_GAP).drawn_rect_into(&thread.place.row(r.key())).child(row_view(&c, r));
+        let wash = arrival.map(|at| motion::glow(el().key(format!("arrival-{}", at.id())).pin(Some(LANE_PADDING / 2.0), Some(-LANE_PADDING / 4.0), Some(LANE_PADDING / 2.0), Some(ROW_GAP / 2.0)).radius(BUBBLE_RADIUS).fill(k.c.text_accent.alpha(WASH)).inert()));
+        let content = col().w_full().px(LANE_PADDING).pb(ROW_GAP).drawn_rect_into(&thread.place.row(r.key())).child(faded(row_view(&c, r), gone)).children(wash);
         in_lane(content, lane)
     })
 }
 
+fn holds(r: &ThreadRow, id: &str) -> bool {
+    r.key() == id || matches!(r, ThreadRow::Fold { rows, .. } if rows.iter().any(|inner| inner.key() == id))
+}
+
+/// Whether a rewind takes row `i` of `rows` away, as it does each one after the message it goes back to.
+fn past_cut(c: &Ctx, rows: &[ThreadRow], i: usize) -> bool {
+    c.cut.and_then(|cut| rows.iter().position(|r| holds(r, cut))).is_some_and(|at| i > at)
+}
+
+fn faded(content: El, gone: bool) -> El {
+    content.opacity(if gone { CUT_OPACITY } else { 1.0 }).opacity_motion(motion::SWAP)
+}
+
+fn cut_line(k: &Kit) -> El {
+    let ink = k.c.warning.fg;
+    let line = |inner: f32| motion::grow(el().h(1.0).grow(1.0).fill(ink).origin(inner, 0.5));
+    row().key("cut").pin(Some(0.0), Some(-(ROW_GAP + CUT_LINE) / 2.0), Some(0.0), None).h(CUT_LINE).gap(8.0).items_center().inert().child(line(1.0)).child(text(CUT_WORDS).font(crate::theme::text(11.0)).color(ink)).child(line(0.0))
+}
+
 fn version(c: &Ctx, r: &ThreadRow) -> u64 {
     let mut h = DefaultHasher::new();
+    c.cut.filter(|cut| holds(r, cut)).hash(&mut h);
     theme::look_key(c.k, c.s.account.color_theme(), c.size).hash(&mut h);
     hash_row(c, r, &mut h);
     h.finish()
@@ -257,6 +316,7 @@ fn hash_item(c: &Ctx, item: &ThreadItem, h: &mut DefaultHasher) {
             }
             (c.s.copied.key() == Some(id.as_str())).hash(h);
             (c.thread.busy, c.thread.can_stop(), c.thread.session_id.is_some(), c.s.tab_can(c.tab, "rewind"), c.s.tab_can(c.tab, "fork"), c.thread.before_handoff(id)).hash(h);
+            c.thread.landed_as(id).map(|landed| landed.at.id()).hash(h);
         }
         ThreadItem::Text { id, at, .. } => {
             at.map(|at| format::message_time_key(at, c.now)).hash(h);
@@ -270,9 +330,9 @@ fn hash_item(c: &Ctx, item: &ThreadItem, h: &mut DefaultHasher) {
         ThreadItem::Changes { id, .. } => {
             (c.thread.latest_changes() == Some(id.as_str())).hash(h);
         }
+        ThreadItem::Handoff { id, .. } => c.thread.handed_off_at(id).map(motion::Moment::id).hash(h),
         ThreadItem::User { .. }
         | ThreadItem::Compaction { .. }
-        | ThreadItem::Handoff { .. }
         | ThreadItem::Error { .. }
         | ThreadItem::Notice { .. }
         | ThreadItem::Thinking { .. }
@@ -292,15 +352,24 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
         ThreadItem::User { text: words, task: true, .. } => notice_view(k, words, false, &marks),
         ThreadItem::User { text: words, steered, waiting, images, .. } => {
             let pictures = (!images.is_empty()).then(|| row().gap(8.0).flex_wrap().justify_end().max_w(c.bubble_max).children(images.iter().enumerate().map(|(index, image)| message_image(c, item.id(), index, image))));
+            let said = (!words.is_empty()).then(|| {
+                let bubble = bubble(k, c.size, c.bubble_max, words, &marks);
+                match c.thread.landed_as(item.id()) {
+                    Some(landed) => bubble.matched(crate::composer::queued_flight(&landed.queued)),
+                    None => bubble,
+                }
+            });
+            let cut = c.cut == Some(item.id());
+            let message = col().w_full().items_end().gap(4.0).children(steered.then(|| steer_mark(k, *waiting))).children(pictures).children(said);
             col()
                 .w_full()
                 .items_end()
                 .gap(4.0)
                 .hover_group()
-                .children(steered.then(|| steer_mark(k, *waiting)))
-                .children(pictures)
-                .children((!words.is_empty()).then(|| bubble(k, c.size, c.bubble_max, words, &marks)))
+                // Its buttons stay bright, since the pointer is on one of them.
+                .child(faded(message, cut))
                 .child(message_meta(c, item.id(), words, message_actions(c, item.id(), words, images).into_iter().flatten()))
+                .children(cut.then(|| cut_line(k)))
         }
         ThreadItem::Text { text: words, done, interrupted, interrupted_reason, .. } => {
             let copied = c.s.copied.key();
@@ -316,7 +385,7 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
             col().w_full().gap(4.0).hover_group().child(reply).children(cut).children(done.then(|| message_meta(c, item.id(), words, [])))
         }
         ThreadItem::Compaction { status, pre_tokens, post_tokens, error, .. } => compaction_view(c, status, *pre_tokens, *post_tokens, error.as_deref()),
-        ThreadItem::Handoff { from, to, .. } => handoff_view(c, from, to),
+        ThreadItem::Handoff { id, from, to } => handoff_view(c, id, from, to),
         ThreadItem::Error { message, .. } => error_view(k, c.size, message, &marks),
         ThreadItem::Notice { text: words, warning, .. } => notice_view(k, words, *warning, &marks),
         ThreadItem::Changes { id, files } => changes_view(c, id, files, &marks),
@@ -418,8 +487,17 @@ fn message_actions(c: &Ctx, id: &str, words: &str, images: &[crate::protocol::Im
         .label("Rewind to this message")
         .help(if c.thread.can_stop() { format!("Stop {} to rewind", c.s.what_stops(c.tab)) } else { "Rewind and edit".to_owned() })
         .disabled(c.thread.can_stop())
-        .on_press(move |s: &mut Comet| s.ask_rewind(&rewind_tab, &rewind_message, &rewind_words, &rewind_images))
+        .on_press(move |s: &mut Comet, tx: &mut Tx| {
+            s.ask_rewind(&rewind_tab, &rewind_message, &rewind_words, &rewind_images);
+            tx.focus(crate::rewind::CONFIRM, false);
+        })
         .build(k);
+    let rewind = if c.thread.can_stop() {
+        rewind
+    } else {
+        let (tab, message) = (tab.clone(), message.clone());
+        rewind.on_hover_change(move |s: &mut Comet, over, _| s.rewind.preview(&tab, &message, over))
+    };
     let fork = IconButton::new(&ic::FORK)
         .variant(IconButtonVariant::GhostMuted)
         .label("Fork from this message")
@@ -472,7 +550,7 @@ fn compaction_view(c: &Ctx, status: &str, pre: Option<f64>, post: Option<f64>, e
     row().w_full().gap(12.0).items_center().py(4.0).role("separator").label(label).child(line()).child(words).child(line())
 }
 
-fn handoff_view(c: &Ctx, from: &HandoffEnd, to: &HandoffEnd) -> El {
+fn handoff_view(c: &Ctx, id: &str, from: &HandoffEnd, to: &HandoffEnd) -> El {
     let k = c.k;
     let ink = k.c.text_faint;
     let words = |end: &HandoffEnd| {
@@ -483,9 +561,13 @@ fn handoff_view(c: &Ctx, from: &HandoffEnd, to: &HandoffEnd) -> El {
         }
     };
     let side = |end: &HandoffEnd| row().gap(6.0).items_center().shrink().min_w(0.0).child(crate::agents::mark(&end.agent, crate::icons::SIZE, k)).child(text(words(end)).font(crate::theme::text(12.0)).color(ink).truncate().shrink().min_w(0.0));
-    let line = || el().h(1.0).grow(1.0).fill(k.c.border_base);
+    let new = c.thread.handed_off_at(id).is_some();
+    let line = |inner: f32| {
+        let line = el().h(1.0).grow(1.0).fill(k.c.border_base).origin(inner, 0.5);
+        if new { motion::grow(line) } else { line }
+    };
     let ends = row().gap(8.0).items_center().shrink().min_w(0.0).child(side(from)).child(icon(&ic::ARROW_RIGHT, crate::icons::SIZE).color(ink)).child(side(to));
-    row().w_full().gap(12.0).items_center().py(4.0).role("separator").label(format!("Handed off from {} to {}", words(from), words(to))).child(line()).child(ends).child(line())
+    row().w_full().gap(12.0).items_center().py(4.0).role("separator").label(format!("Handed off from {} to {}", words(from), words(to))).child(line(1.0)).child(ends).child(line(0.0))
 }
 
 fn fold_view(c: &Ctx, id: &str, rows: &[ThreadRow], duration_ms: Option<f64>, stopped: bool) -> El {
@@ -507,7 +589,7 @@ fn fold_view(c: &Ctx, id: &str, rows: &[ThreadRow], duration_ms: Option<f64>, st
         .child(crate::icons::chevron(k, open))
         .hover_group()
         .on_press(c.toggle(id));
-    col().w_full().gap(ROW_GAP).child(head).children(open.then(|| rows.iter().map(|inner| row_view(c, inner).key(inner.key().to_owned())).collect::<Vec<_>>()).into_iter().flatten())
+    col().w_full().gap(ROW_GAP).child(head).children(open.then(|| rows.iter().enumerate().map(|(i, inner)| revealed(faded(row_view(c, inner), past_cut(c, rows, i)).key(inner.key().to_owned()))).collect::<Vec<_>>()).into_iter().flatten())
 }
 
 fn group_view(c: &Ctx, id: &str, steps: &[String], live: bool, summary: &str, kind: Option<StepKind>) -> El {
@@ -534,7 +616,7 @@ fn group_view(c: &Ctx, id: &str, steps: &[String], live: bool, summary: &str, ki
             row().w_full().gap(8.0).child(icon(kind_icon(StepKind::Thought), STEP_ICON).color(k.c.text_faint).mt(3.0)).child(words)
         });
     let list = open.then(|| {
-        col()
+        revealed(col())
             .key(STEPS)
             .w_full()
             .max_h(STEP_LIST_MAX)
@@ -545,6 +627,11 @@ fn group_view(c: &Ctx, id: &str, steps: &[String], live: bool, summary: &str, ki
             .child(col().w_full().children(items.iter().map(|step| step_in_thread(c, step).key(step.id().to_owned()))))
     });
     col().w_full().gap(6.0).children(thought).child(head).children(list)
+}
+
+/// What a click opens, in step with the chevron and the room it makes.
+fn revealed(content: El) -> El {
+    content.transition(Transition::opacity()).transition_motion(motion::SWAP, motion::SWAP)
 }
 
 fn step_name(item: &ThreadItem) -> (StepKind, &str) {
@@ -579,7 +666,7 @@ pub fn step_view(k: &Kit, item: &ThreadItem, marks: &Marks, open: bool, on_toggl
     if has_detail {
         head = head.child(crate::icons::chevron(k, open)).role("button").expanded(open).hover_group().on_press(on_toggle);
     }
-    col().w_full().child(head).children(open.then(|| col().key(DETAIL).w_full().pl(DETAIL_INDENT).mt(4.0).mb(8.0).child(step_detail(k, item, marks))))
+    col().w_full().child(head).children(open.then(|| revealed(col()).key(DETAIL).w_full().pl(DETAIL_INDENT).mt(4.0).mb(8.0).child(step_detail(k, item, marks))))
 }
 
 fn step_detail(k: &Kit, item: &ThreadItem, marks: &Marks) -> El {
@@ -842,7 +929,7 @@ mod tests {
 
     fn version_at(s: &Comet, i: usize, now: f64) -> u64 {
         let thread = s.threads.get("a").unwrap();
-        let c = super::Ctx { s, tab: "a", thread, k: crate::theme::kit(true), size: s.account.text_size(), bubble_max: 500.0, now };
+        let c = super::Ctx { s, tab: "a", thread, k: crate::theme::kit(true), size: s.account.text_size(), bubble_max: 500.0, now, cut: None };
         super::version(&c, &thread.rows[i])
     }
 
@@ -1112,7 +1199,7 @@ mod tests {
     }
 
     fn heights(rt: &Runtime<Comet>, words: &str) -> Vec<f32> {
-        rt.elements().iter().filter(|e| e.text.as_deref().is_some_and(|text| text.trim_start_matches("· ").starts_with(words))).map(|e| e.rect[3]).collect()
+        rt.elements().iter().filter(|e| !e.path.contains("question-fold-body") && e.text.as_deref().is_some_and(|text| text.trim_start_matches("· ").starts_with(words))).map(|e| e.rect[3]).collect()
     }
 
     #[test]
