@@ -129,21 +129,19 @@ export class Tabs {
     const show = (client: Send, items: readonly ThreadItem[]) => { client(this.transcripts.message(tabId, this.sessions.mergeLiveItems(tabId, items))); this.sessions.catchUp(tabId, client) }
     const whole = (items: readonly ThreadItem[]) => { for (const [client, state] of this.clients) if (!state.asks && wants(state)) show(client, items) }
     const current = () => { if (this.resuming.get(tabId) === read) this.resuming.delete(tabId); return still() }
-    const loadAgain = () => { for (const { client, state, turns } of holders) if (this.clients.get(client) === state) void this.hydrateOne(client, state, tabId, turns) }
     let items: readonly ThreadItem[]
-    // If the tab got another thread meanwhile, a send for that one found no holders, so these load what the tab shows now.
     try { items = await reading } catch (error) {
-      if (!current()) { loadAgain(); return false }
+      if (!current()) return false
       whole([])
       for (const { client, state, turns } of holders) { state.hydrated.set(tabId, turns); show(client, []) }
       reply(this.transcripts.unreadable(tabId, error))
       return false
     }
-    if (!current()) { loadAgain(); return false }
+    if (!current()) return false
     whole(items)
     // A client that has the thread whole need not read it again once the tab comes to the front.
     for (const state of this.clients.values()) if (wants(state)) state.pending.delete(tabId)
-    loadAgain()
+    for (const { client, state, turns } of holders) if (this.clients.get(client) === state) void this.hydrateOne(client, state, tabId, turns)
     return true
   }
   private send(reply: Send) { const { tabs, active } = this.store.saved; reply({ type: "recent", projects: this.store.recent() }); reply({ type: "tabs", tabs, active }) }

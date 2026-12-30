@@ -441,7 +441,7 @@ export class Sessions {
     const row = this.store.threadRow(tab.id)
     if (row?.handoff && !publicSessionId(row)) void this.showAgain(tab.id)
   }
-  private async showAgain(tabId: string) { await this.hooks.reload(tabId); this.transcripts.fillContext(tabId) }
+  private async showAgain(tabId: string) { await this.transcripts.show(tabId, this.hooks.broadcast, (items) => this.mergeLiveItems(tabId, items)); this.catchUp(tabId, this.hooks.broadcast) }
 
   async openKey(tabId: string, { key, title, prompt }: KeyedThread) {
     const leaving = this.store.threadRow(tabId)

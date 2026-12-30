@@ -472,8 +472,6 @@ test("a started thread handed to another agent shows its earlier turns, and its 
   const project = tempFolder("handoff")
   const { window, sent, claude, codex } = openWithAgents({ tabs: [codexTab("a", project)], threads: { a: { sessionId: "x1", agent: "codex", context: reading, turnChanges: { "x1-u1": [{ path: "a.ts", status: "modified", additions: 1, deletions: 0 }] } } }, recent: [] })
   codex.history = [{ type: "user", id: "x1-u1", text: "Fix the form" }, { type: "text", id: "x1-x1", text: "Fixed it.", done: true }, { type: "result", id: "result:x1-u1", durationMs: 1, isError: false }]
-  await window.tabs.greet((message) => sent.push(message))
-  sent.length = 0
   await saveTabs(window, [{ ...tab("a", project), model: "opus" }], "a")
   const sourceId = window.loopStore.findByNative("codex", "x1")!.id
   expect(window.store.thread("a")).toMatchObject({ handoff: { from: sourceId, fromModel: "default" } })
@@ -504,8 +502,6 @@ test("a thread handed to another agent and back before its next message goes on 
   const rewind = { at: "a0", from: "x1-u2" }
   const { window, sent, codex } = openWithAgents({ tabs: [codexTab("a", project)], threads: { a: { sessionId: "x1", agent: "codex", rewind } }, recent: [] })
   codex.history = [{ type: "user", id: "x1-u1", text: "Kept" }, { type: "user", id: "x1-u2", text: "Rewound" }]
-  await window.tabs.greet((message) => sent.push(message))
-  sent.length = 0
   await saveTabs(window, [tab("a", project)], "a")
   const x1Id = window.loopStore.findByNative("codex", "x1")!.id
   expect(window.store.thread("a").handoff).toEqual({ from: x1Id, fromModel: "default", rewind })
@@ -553,8 +549,6 @@ test("a handed-off session that the agent lost waits to be handed over again, an
 test("a thread waiting for its first turn on another agent shows the model it goes to", async () => {
   const project = tempFolder("handoff")
   const { window, sent } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { handoff: { from: "codex\nx1" } } }, recent: [] })
-  await window.tabs.greet((message) => sent.push(message))
-  sent.length = 0
   await saveTabs(window, [{ ...tab("a", project), model: "sonnet" }], "a")
   await until(() => sent.some((message) => message.type === "session.history"))
   expect(sent.findLast((message) => message.type === "session.history")).toMatchObject({ items: [{ id: "x1-u1" }, { type: "handoff", from: { agent: "codex" }, to: { agent: "claude", model: "sonnet" } }] })
@@ -2547,10 +2541,7 @@ test("a thread away from its tab keeps whether it can be stopped, and says so wh
 
 test("a setting changed in a handed-over thread's first turn sends the turn again after the history", async () => {
   const { window, sent, codex } = openWithAgents({ tabs: [tab("a", tempFolder("handed"))], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
-  await window.tabs.greet((message) => sent.push(message))
-  sent.length = 0
   await saveTabs(window, [codexTab("a", window.store.projectOf("a"))], "a")
-  await until(() => sent.some((message) => message.type === "session.history"))
   await send(window, "a", "Go on")
   const row = window.store.threadIdOf("a")!
   window.loopStore.updateThreadById(row, { nativeSessionId: null })
