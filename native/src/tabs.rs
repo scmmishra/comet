@@ -128,7 +128,7 @@ impl Comet {
         if let Some(tab) = self.tab_with(thread).map(|t| t.id.clone()) {
             return self.edit(|w| w.show_tab(&tab));
         }
-        let free = |t: &&TabInfo| t.project == thread.project && !self.threads.shown(&t.id) && !self.worktrees.making(&t.id);
+        let free = |t: &&TabInfo| t.project == thread.project && !self.threads.shown(&t.id) && !self.worktrees.making(&t.id) && !self.has_draft(&t.id);
         let tab = match self.workspace.active_tab().filter(free).cloned() {
             Some(tab) => tab,
             None => self.new_tab(thread.project.clone()),
@@ -225,6 +225,16 @@ mod tests {
         s.open_thread(&side());
         assert_eq!(s.workspace.active.as_deref(), Some("a"), "a tab that has it open shows it");
         assert!(s.sent().iter().all(|m| m["type"] != "thread.resume"));
+    }
+
+    #[test]
+    fn a_thread_does_not_take_a_tab_that_holds_a_draft() {
+        let mut s = comet(&[("w", "/w/side")]);
+        s.drafts.edit("w").insert("Look at billing");
+        s.open_thread(&side());
+        let id = resumed(&mut s);
+        assert_ne!(id, "w");
+        assert_eq!((s.drafts.text("w"), s.drafts.text(&id)), ("Look at billing", ""), "the draft stays in its tab");
     }
 
     #[test]

@@ -99,7 +99,8 @@ export class DelegatedTask implements LiveTask {
     }, {
       held: () => this.tasks.running(), began: () => this.began(), background: () => this.waitIdle(), ended: (outcome, unread) => this.ended(outcome, unread),
       item: (item) => this.show(unwrapUserItem(item)), removeItems: (ids) => { if (this.first && ids.includes(this.first)) this.first = undefined; tracker.removeItems(id, ids) },
-      request: (item) => {
+      request: (asked) => {
+        const item = { ...asked, subagentId: id }
         const asks = item.type === "question" && !item.answered && !this.requests.has(item.requestId)
         if (item.answered) { this.requests.delete(item.requestId); this.heard.delete(item.requestId) } else this.requests.set(item.requestId, item)
         tracker.ask(id, askedBy(this.pending))

@@ -1,7 +1,7 @@
 use crate::protocol::{ClientMessage, TabInfo, ThreadItem};
 use crate::shell::Comet;
 use crate::theme;
-use rune::{El, Spring, Tx, col, el, icon, memo, row, text};
+use rune::{El, Key, KeyEvent, Mods, Spring, Tx, col, el, icon, memo, row, text};
 use rune_kit::{ButtonVariant, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement};
 use rune_theme_opencode::icons as ic;
 
@@ -16,7 +16,6 @@ const LEAVES: f64 = 0.4;
 const CONFIRM: Spring = Spring::new(0.16, 0.0);
 const STRIKE: Spring = Spring::new(0.2, 0.0);
 const LINE: f32 = 20.0;
-const DETAIL_MAX: f32 = 160.0;
 const DETAIL_FADE: f32 = 16.0;
 const PAD: f32 = 16.0;
 const BUTTON: f32 = 26.0;
@@ -24,6 +23,9 @@ const BUTTON_RADIUS: f32 = 6.0;
 const FADED: f32 = 0.35;
 const DOCK: &str = "approval-dock";
 const MENU: &str = "approval-menu";
+const APPROVE_KEYS: &str = "⌃⏎";
+const DECLINE_KEYS: &str = "⌃⌫";
+const KEYS_ALPHA: f32 = 0.6;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Approval {
@@ -118,7 +120,7 @@ impl Approvals {
 }
 
 impl Comet {
-    fn answer_approval(&mut self, tab: &str, request: &str, answer: Answer, tx: &mut Tx) {
+    fn answer_approval(&mut self, tab: &str, request: &str, answer: Answer, by_key: bool, tx: &mut Tx) {
         self.approvals.menu = None;
         if self.approvals.answered.as_ref().is_some_and(|a| a.tab == tab && a.stage == Stage::Shown) {
             return;
@@ -130,10 +132,26 @@ impl Comet {
         let Some(approval) = waiting.iter().find(|a| a.request == request).cloned() else { return };
         self.tell(ClientMessage::PermissionAnswer { tab_id: tab.to_owned(), request_id: approval.request.clone(), answer: answer.wire().to_owned() });
         // From the keyboard the request goes as soon as the core has the answer.
-        let by_key = tx.focus_visible() && tx.focus_within(DOCK);
         let until = tx.clock() + if by_key { 0.0 } else { SHOWN };
         self.approvals.answered = Some(Answered { tab: tab.to_owned(), approval, waiting: waiting.len(), answer, stage: Stage::Shown, until });
         tx.wake_at(until);
+    }
+
+    /// Control with Return approves the request in front, and with Delete declines it.
+    pub fn approval_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        let answer = match event.key {
+            Key::Enter => Answer::Allow,
+            Key::Backspace => Answer::Decline,
+            _ => return false,
+        };
+        if event.mods != (Mods { ctrl: true, ..Mods::default() }) || !self.hears_approval(tx) {
+            return false;
+        }
+        let Some((tab, request)) = self.approvals.front.as_ref().map(|f| (f.tab.clone(), f.live.then(|| f.request.clone()))) else { return false };
+        if let Some(request) = request.filter(|_| !tx.key_repeat()) {
+            self.answer_approval(&tab, &request, answer, true, tx);
+        }
+        true
     }
 }
 
@@ -196,6 +214,10 @@ fn shown(s: &Comet, tab: &str) -> Option<(Approval, usize, Option<Answer>)> {
     }
 }
 
+pub fn key(request: &str) -> String {
+    format!("approval-{request}")
+}
+
 pub fn dock(s: &Comet, info: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
     let shown = shown(s, &info.id);
     let open = shown.is_some();
@@ -208,13 +230,19 @@ pub fn dock(s: &Comet, info: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
 }
 
 fn request(s: &Comet, info: &TabInfo, approval: &Approval, waiting: usize, answer: Option<Answer>, k: &Kit, layer: &mut Vec<El>) -> El {
-    let title = format!("{} {}", s.agent_name(&info.agent), approval.asks());
+    let asker = s.threads.get(&info.id).and_then(|t| t.asker(&approval.request));
+    let agent = asker.and_then(|task| task.agent.as_deref()).unwrap_or(&info.agent);
+    let title = format!("{} {}", s.agent_name(agent), approval.asks());
+    let task = asker.map(crate::subagents::place);
+    let label = task.as_ref().map_or_else(|| title.clone(), |task| format!("{title}, {task}"));
     let head = row()
         .w_full()
         .gap(8.0)
         .items_center()
-        .child(crate::agents::mark(&info.agent, crate::icons::SIZE, k))
-        .child(text(title.clone()).font(theme::medium(13.0)).color(k.c.text_base).truncate().grow(1.0).min_w(0.0))
+        .child(crate::agents::mark(agent, crate::icons::SIZE, k))
+        .child(text(title).font(theme::medium(13.0)).color(k.c.text_base).truncate().min_w(0.0))
+        .children(task.map(|task| text(task.clone()).key("approval-task").font(theme::text(12.0)).color(k.c.text_muted).truncate().min_w(0.0).shrink().help_when_truncated(task)))
+        .child(row().grow(1.0))
         .children((waiting > 1).then(|| text(format!("1 of {waiting}")).font(theme::text(12.0)).color(k.c.text_muted)));
     let foot = row()
         .w_full()
@@ -223,7 +251,7 @@ fn request(s: &Comet, info: &TabInfo, approval: &Approval, waiting: usize, answe
         .child(col().grow(1.0).min_w(0.0).children(approval.reason.clone().map(|reason| text(reason).font(theme::text(12.0)).color(k.c.text_muted).wrap_anywhere().selectable(true).py(4.0))))
         .child(answers(s, &info.id, approval, answer, k, layer));
     let content = crate::keyboard::returning(col())
-        .key(format!("approval-{}", approval.request))
+        .key(key(&approval.request))
         .w_full()
         .px(PAD)
         .pt(12.0)
@@ -231,15 +259,15 @@ fn request(s: &Comet, info: &TabInfo, approval: &Approval, waiting: usize, answe
         .gap(8.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_base)
         .role("group")
-        .label(title)
+        .label(label)
         .child(head)
-        .child(detail(approval, answer, k))
+        .child(detail(approval, answer, s.detail_room(&info.id), k))
         .child(foot);
     let live = s.approvals.front.as_ref().is_some_and(|f| f.live && f.tab == info.id && f.request == approval.request);
     if answer.is_some() || !live { content.inert() } else { content }
 }
 
-fn detail(approval: &Approval, answer: Option<Answer>, k: &Kit) -> El {
+fn detail(approval: &Approval, answer: Option<Answer>, room: f32, k: &Kit) -> El {
     let key = format!("approval-detail-{}", approval.request);
     let declined = answer.is_some_and(|a| !a.allows());
     // One line is struck through. More lines only dim, since a line through each would hide them.
@@ -250,7 +278,7 @@ fn detail(approval: &Approval, answer: Option<Answer>, k: &Kit) -> El {
         col()
             .key("approval-scroll")
             .w_full()
-            .max_h(DETAIL_MAX)
+            .max_h(room)
             .scroll(rune::ScrollSpec { stick_bottom: false })
             .scroll_edge_fade(DETAIL_FADE)
             .child(row().w_full().child(row().shrink().min_w(0.0).child(words.shrink().min_w(0.0)).children(strike))),
@@ -260,12 +288,19 @@ fn detail(approval: &Approval, answer: Option<Answer>, k: &Kit) -> El {
 fn answers(s: &Comet, tab: &str, approval: &Approval, answer: Option<Answer>, k: &Kit, layer: &mut Vec<El>) -> El {
     let press = |answer: Answer| {
         let (tab, request) = (tab.to_owned(), approval.request.clone());
-        move |s: &mut Comet, tx: &mut Tx| s.answer_approval(&tab, &request, answer, tx)
+        move |s: &mut Comet, tx: &mut Tx| {
+            let by_key = tx.focus_visible() && tx.focus_within(DOCK);
+            s.answer_approval(&tab, &request, answer, by_key, tx);
+        }
     };
     let allowed = answer.is_some_and(Answer::allows);
     let shown = |on: bool| if on { 1.0 } else { 0.0 };
-    let decline = theme::small_button("Decline").variant(ButtonVariant::GhostMuted).on_press(press(Answer::Decline)).build(k).key("decline").h(BUTTON).opacity(shown(!allowed)).opacity_motion(CONFIRM);
-    let allow = theme::small_button("Approve").variant(ButtonVariant::Submit).on_press(press(Answer::Allow)).build(k).key("allow").h(BUTTON).corners([BUTTON_RADIUS, 0.0, 0.0, BUTTON_RADIUS]);
+    let button = |label: &str, keys: &str| {
+        let (button, keys) = (theme::small_button(label), keys.to_owned());
+        if s.approves_by_key() { button.trailing_with(move |ink| text(keys.clone()).font(theme::text(12.0)).color(ink.alpha(KEYS_ALPHA))) } else { button }
+    };
+    let decline = button("Decline", DECLINE_KEYS).variant(ButtonVariant::GhostMuted).on_press(press(Answer::Decline)).build(k).key("decline").h(BUTTON).opacity(shown(!allowed)).opacity_motion(CONFIRM);
+    let allow = button("Approve", APPROVE_KEYS).variant(ButtonVariant::Submit).on_press(press(Answer::Allow)).build(k).key("allow").h(BUTTON).corners([BUTTON_RADIUS, 0.0, 0.0, BUTTON_RADIUS]);
     let open = s.approvals.menu.as_ref() == Some(&approval.request) && answer.is_none();
     let request = approval.request.clone();
     let more = IconButton::new(&ic::CHEVRON_DOWN)
@@ -295,7 +330,7 @@ mod tests {
     use super::*;
     use crate::core::Event;
     use crate::protocol::{CoreMessage, TabInfo};
-    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+    use rune::{Env, Runtime};
     use serde_json::{Value, json};
 
     const FRAME: f64 = 1.0 / 60.0;
@@ -491,6 +526,53 @@ mod tests {
         }
     }
 
+    fn chord(rt: &mut Runtime<Comet>, key: Key) {
+        rt.key(KeyEvent { key, mods: Mods { ctrl: true, ..Mods::default() } });
+        rt.frame(FRAME);
+    }
+
+    #[test]
+    fn control_with_return_or_delete_answers_from_the_composer_and_leaves_the_draft() {
+        for (key, answer) in [(Key::Enter, "allow"), (Key::Backspace, "decline")] {
+            for focused in [true, false] {
+                let mut rt = window(&["a", "b"]);
+                rt.update(move |s, tx| {
+                    s.drafts.edit("t").insert("Then ship");
+                    if focused { tx.focus(crate::keyboard::COMPOSER, false) } else { tx.blur() }
+                });
+                frames(&mut rt, 2);
+                chord(&mut rt, key.clone());
+                chord(&mut rt, key.clone());
+                assert_eq!(answers(&rt), [("a".to_owned(), answer.to_owned())], "focused: {focused}");
+                assert_eq!(rt.state.drafts.text("t"), "Then ship");
+                send(&mut rt, item("a", COMMAND, true));
+                rt.frame(FRAME);
+                chord(&mut rt, key.clone());
+                assert!(answers(&rt).is_empty(), "the next request settles first");
+                frames(&mut rt, 30);
+                chord(&mut rt, key.clone());
+                assert_eq!(answers(&rt), [("b".to_owned(), answer.to_owned())]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_plain_return_approves_nothing_and_with_no_request_the_chord_does_nothing() {
+        let mut rt = window(&["a"]);
+        rt.update(|_, tx| tx.focus(crate::keyboard::COMPOSER, false));
+        rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+        frames(&mut rt, 2);
+        assert!(answers(&rt).is_empty());
+        let mut rt = window(&[]);
+        rt.update(|s, tx| {
+            s.drafts.edit("t").insert("Then ship");
+            tx.focus(crate::keyboard::COMPOSER, false);
+        });
+        frames(&mut rt, 2);
+        chord(&mut rt, Key::Enter);
+        assert!(rt.state.sent().iter().all(|m| m["type"] != "permission.answer"));
+    }
+
     #[test]
     fn a_request_the_core_did_not_take_asks_again() {
         let mut rt = window(&["a"]);
@@ -513,5 +595,26 @@ mod tests {
         frames(&mut rt, 60);
         assert!(answers(&rt).is_empty() && waits(&rt));
         assert_eq!(rt.state.toasts.messages(), [crate::composer::NOT_CONNECTED]);
+    }
+
+    #[test]
+    fn a_request_names_the_agent_that_asks_and_its_task() {
+        let task = json!({ "id": "s", "description": "Test the retry fix", "agent": "codex", "branch": "comet/retry", "status": "running", "startedAt": 0.0, "items": [] });
+        for (subagent, agent, place) in [(None, "Claude Code", None), (Some("s"), "Codex", Some("Test the retry fix · comet/retry")), (Some("gone"), "Claude Code", None)] {
+            let mut rt = window(&[]);
+            send(&mut rt, json!({ "type": "session.event", "tabId": "t", "event": { "kind": "subagent", "subagent": task } }));
+            let mut request = item("r", COMMAND, false);
+            request["event"]["item"]["subagentId"] = json!(subagent);
+            send(&mut rt, request);
+            send(&mut rt, json!({ "type": "session.event", "tabId": "t", "event": { "kind": "item", "item": { "type": "question", "id": "q", "requestId": "q", "questions": [{ "header": "File", "question": "Which file?", "options": [], "multiSelect": false }], "subagentId": subagent } } }));
+            frames(&mut rt, 60);
+            let shows = |words: &str| rt.elements().iter().any(|e| e.text.as_deref() == Some(words));
+            assert!(shows(&format!("{agent} wants to run a command")), "{subagent:?}");
+            assert_eq!(rt.find("approval-task").is_some(), place.is_some(), "{subagent:?}");
+            assert_eq!(rt.find("question-task").is_some(), place.is_some(), "{subagent:?}");
+            if let Some(place) = place {
+                assert!(shows(place) && shows(&format!("{agent} · {place}")));
+            }
+        }
     }
 }

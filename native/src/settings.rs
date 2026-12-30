@@ -444,7 +444,7 @@ fn new_tabs(s: &Comet, threads: &crate::protocol::ThreadSettings, k: &Kit, layer
         setting(
             k,
             title(k, "Default agent"),
-            Some("The agent a new tab starts on. A tab can change it in the model picker until its first message.".into()),
+            Some("The agent a new tab starts on. A thread can switch to another one later, in the model picker.".into()),
             Some(select(s, k, layer, "default-agent", &agents, &threads.agent, |s: &mut Comet, value: &str| s.update_settings(json!({ "threads": { "agent": value } })))),
         ),
         setting(

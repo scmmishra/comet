@@ -20,6 +20,7 @@ pub struct Keyboard {
     let_go: bool,
     asked: bool,
     answers_with: Option<Mods>,
+    approves: bool,
 }
 
 impl Comet {
@@ -97,6 +98,16 @@ impl Comet {
         self.keyboard.answers_with.map(|mods| mods.ctrl.then(|| "⌃".to_owned()).into_iter().chain([number]).collect())
     }
 
+    /// Whether the keys that answer an approval reach it. A field other than the composer keeps them.
+    pub fn hears_approval(&self, tx: &Tx) -> bool {
+        self.answers_with(tx).is_some() && (!tx.text_focused() || tx.focused() == Some(COMPOSER))
+    }
+
+    /// The same, as of the last frame.
+    pub fn approves_by_key(&self) -> bool {
+        self.keyboard.approves
+    }
+
     fn take_up_field(&mut self, tab: &str, tx: &mut Tx) -> &mut TextEdit {
         tx.focus(COMPOSER, false);
         let field = self.field_mut(tab);
@@ -116,11 +127,14 @@ pub fn on_key(s: &mut Comet, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key == Key::Escape && (tx.focused().is_none() || tx.focus_within("ground")) && s.cancel_rewind(tx) {
         return true;
     }
+    if s.approval_key(event, tx) {
+        return true;
+    }
     // Some keyboards, such as the French one, type a number with Shift.
     if let Key::Text(number) = &event.key
         && s.answers_with(tx) == Some(Mods { shift: false, ..event.mods })
         && !tx.key_repeat()
-        && s.pick_number(number)
+        && s.pick_number(number, tx)
     {
         return true;
     }
@@ -153,8 +167,10 @@ pub fn returning(el: El) -> El {
 }
 
 pub fn answers_poll(s: &mut Comet, tx: &Tx) -> bool {
-    let now = s.answers_with(tx);
-    std::mem::replace(&mut s.keyboard.answers_with, now) != now
+    let now = (s.answers_with(tx), s.hears_approval(tx));
+    let was = (s.keyboard.answers_with, s.keyboard.approves);
+    (s.keyboard.answers_with, s.keyboard.approves) = now;
+    was != now
 }
 
 pub fn poll(s: &mut Comet, tx: &mut Tx) {

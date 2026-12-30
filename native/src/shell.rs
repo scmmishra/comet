@@ -17,6 +17,8 @@ use rune_kit::shell::WindowTitlebar;
 
 pub const TITLEBAR_HEIGHT: f32 = 44.0;
 const PANEL_INSET: f32 = 8.0;
+/// Below this width, a session's header leaves out the project's name and the change counts, so the thread's title fits.
+const NARROW: f32 = 480.0;
 const TOGGLE_INSET: (f32, f32) = (9.0, 10.0);
 const ANIMATION_SPEED: f32 = 1.2;
 const PANEL_RADIUS: f32 = 12.0;
@@ -111,6 +113,7 @@ pub struct Comet {
     pub plugins: crate::plugins::Plugins,
     pub settings: crate::settings::SettingsUi,
     pub notifier: crate::notifications::Notifier,
+    pub session_height: f32,
     cmd_held: bool,
     pub tab_bar: crate::tab_bar::TabBar,
     pub tab_numbers: crate::tab_numbers::TabNumbers,
@@ -180,6 +183,7 @@ impl Comet {
             panes: Default::default(),
             keyboard: Default::default(),
             window_frame: Default::default(),
+            session_height: crate::room::SESSION_HEIGHT,
             core_info: Default::default(),
             core_status: Default::default(),
             asks_lost: Default::default(),
@@ -1008,15 +1012,21 @@ fn retry_button(variant: ButtonVariant, k: &rune_kit::Kit) -> El {
 fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window: Option<[f32; 2]>, layer: &mut Vec<El>) -> El {
     let width = size.map(|size| size[0]);
     let k = theme::kit(dark);
-    let name = project_label(s, &tab.project);
+    let narrow = width.is_some_and(|width| width < NARROW);
+    let project = (!narrow).then(|| {
+        row()
+            .gap(7.0)
+            .items_center()
+            .child(text(project_label(s, &tab.project)).font(crate::theme::text(13.0)).color(k.c.text_muted))
+            .child(text("/").font(crate::theme::text(13.0)).color(k.c.text_faint))
+    });
     let place = row()
         .min_w(0.0)
         .shrink()
         .gap(7.0)
         .items_center()
         .child(project_mark(s, &tab.project, k))
-        .child(text(name).font(crate::theme::text(13.0)).color(k.c.text_muted))
-        .child(text("/").font(crate::theme::text(13.0)).color(k.c.text_faint))
+        .children(project)
         .children(crate::lineage::source_link(s, tab, k))
         .child(text(tab.title.clone()).font(crate::theme::medium(13.0)).color(k.c.text_base).truncate())
         .children(crate::session_menu::button(s, tab, k, layer));
@@ -1029,33 +1039,34 @@ fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window:
         .gap(4.0)
         .items_center()
         .children(s.threads.get(&tab.id).and_then(|t| t.context.as_ref()).map(|reading| crate::meters::context_ring(s, tab, reading, k, layer)))
-        .children(width.filter(|w| !crate::cards::Lane::rail(*w)).map(|_| crate::cards::space_chip(s, tab, k, layer)))
+        .children(width.filter(|w| !crate::cards::Lane::rail(*w)).map(|_| crate::cards::space_chip(s, tab, narrow, k, layer)))
         .children(crate::lineage::menu(s, tab, k, layer))
         .children(crate::extensions::button(s, tab, k, layer));
+    let pane_open = tab.panel_open == Some(true);
     let header = row()
         .key("session-header")
         .w_full()
         .h(HEADER_HEIGHT)
         .items_center()
         .pl(16.0)
-        .pr(48.0)
+        .pr(if pane_open { 16.0 } else { 48.0 })
         .gap(8.0)
         .child(place)
         .child(row().grow(1.0))
         .child(end)
-        .children((tab.panel_open != Some(true)).then(|| crate::panel::toggle(false, k).pin(None, Some(TOGGLE_INSET.0), Some(TOGGLE_INSET.1), None)));
+        .children((!pane_open).then(|| crate::panel::toggle(false, k).pin(None, Some(TOGGLE_INSET.0), Some(TOGGLE_INSET.1), None)));
     let started = s.threads.shown(&tab.id);
     let lane = width.map(|w| crate::cards::Lane::for_session(w, thread_view::COLUMN));
     let sidebar = s.plugins.layouts.get(&tab.id).is_some_and(|l| l.sidebar.is_some());
     let body = if started {
-        col().w_full().grow(1.0).min_h(0.0).child(thread_view::thread(s, &tab.id, dark, lane)).child(thread_composer(s, tab, lane, window, k, layer))
+        col().w_full().grow(1.0).min_h(0.0).child(thread_view::thread(s, &tab.id, dark, lane)).child(thread_composer(s, tab, lane, k, layer))
     } else if sidebar {
         col()
             .w_full()
             .grow(1.0)
             .min_h(0.0)
             .child(col().w_full().grow(1.0).center().px(24.0).child(text("Pick something in the sidebar to open its thread.").font(crate::theme::text(13.0)).color(k.c.text_faint)))
-            .child(thread_composer(s, tab, lane, window, k, layer))
+            .child(thread_composer(s, tab, lane, k, layer))
     } else {
         crate::start_screen::start_screen(s, tab, lane, window, k, layer)
     };
@@ -1065,11 +1076,11 @@ fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window:
         (true, Some(lane), Some([_, height]), Some(thread)) => crate::minimap::minimap(s, &tab.id, thread, lane.left, height, k),
         _ => None,
     };
-    let body = col().w_full().grow(1.0).min_h(0.0).child(body).children(rail).children(minimap);
+    let body = col().w_full().grow(1.0).min_h(0.0).on_layout(|s: &mut Comet, [_, _, _, height]| s.session_height = height).child(body).children(rail).children(minimap);
     col().key(format!("session-{}", tab.id)).transition(rune::Transition::none()).w_full().grow(1.0).min_h(0.0).child(header).child(body)
 }
 
-fn thread_composer(s: &Comet, tab: &TabInfo, lane: Option<crate::cards::Lane>, window: Option<[f32; 2]>, k: &rune_kit::Kit, layer: &mut Vec<El>) -> El {
+fn thread_composer(s: &Comet, tab: &TabInfo, lane: Option<crate::cards::Lane>, k: &rune_kit::Kit, layer: &mut Vec<El>) -> El {
     let now = crate::thread_now::lines(s, &tab.id, k);
     let now = (!now.is_empty()).then(|| col().w_full().pb(8.0).children(now));
     let id = tab.id.clone();
@@ -1081,7 +1092,7 @@ fn thread_composer(s: &Comet, tab: &TabInfo, lane: Option<crate::cards::Lane>, w
         .pb(16.0)
         .on_layout_tx(move |s: &mut Comet, [_, _, _, height], tx| thread_view::make_room(s, &id, height, tx))
         .children(now)
-        .child(composer::composer(s, tab, composer::ListAt::Above, window, k, layer));
+        .child(composer::composer(s, tab, composer::ListAt::Above, k, layer));
     thread_view::in_lane(composer, lane).shrink().min_h(0.0)
 }
 

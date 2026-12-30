@@ -889,6 +889,7 @@ pub enum ThreadItem {
         allow_session: bool,
         #[serde(default)]
         answered: bool,
+        subagent_id: Option<String>,
     },
     Question {
         id: String,
@@ -896,6 +897,7 @@ pub enum ThreadItem {
         questions: Vec<Question>,
         #[serde(default)]
         answered: bool,
+        subagent_id: Option<String>,
     },
     Compaction { id: String, status: String, pre_tokens: Option<f64>, post_tokens: Option<f64>, error: Option<String> },
     Result {

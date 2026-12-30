@@ -4,7 +4,7 @@ use rune::{El, TextStyle, col, row, text};
 use rune_kit::{Keybind, KeybindVariant, Kit, Link, LinkVariant};
 
 pub fn diff_changes(k: &Kit, added: u32, removed: u32) -> El {
-    let font = TextStyle::new(11.0, 440.0).lh(11.0).tracking(0.05);
+    let font = TextStyle::new(11.0, 440.0).lh(11.0).tracking(0.05).features("'tnum' 1");
     row().gap(8.0).items_center().child(text(format!("+{}", grouped(added.into()))).font(font).color(k.c.success.fg)).child(text(format!("-{}", grouped(removed.into()))).font(font).color(k.c.danger.fg))
 }
 
@@ -24,7 +24,9 @@ pub fn folded(words: El, lines: usize, open: bool, button: &str, toggle: impl Fn
     let label = if open { "Show less" } else { "Show all" };
     let button = Link::new(label).variant(LinkVariant::Muted).font(crate::theme::text(12.0)).on_press(toggle).build(k).expanded(open).key(button);
     let whole = col().min_w(0.0).items_start();
-    if open { whole.child(words).child(button) } else { whole.child(words.max_lines(lines).ellipsis("… ").ellipsis_el(button)) }
+    // Rune gives a button it has no use for no room, but still paints it. The clip hides it.
+    let at_cut = |button: El| rune::row().clip_rounded(0.0).child(button);
+    if open { whole.child(words).child(button) } else { whole.child(words.max_lines(lines).ellipsis("… ").ellipsis_el(at_cut(button))) }
 }
 
 /// The surface of a popover that takes the keyboard. rune-kit's Popover leaves it with what had it, so keys

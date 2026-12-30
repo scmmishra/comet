@@ -607,7 +607,10 @@ fn review_view(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
         row()
             .gap(8.0)
             .items_center()
-            .child(text(format::plural(r.files.len(), "file")).font(crate::theme::text(13.0)).color(k.c.text_faint))
+            .min_w(0.0)
+            .shrink()
+            .clip_rounded(0.0)
+            .child(text(format::plural(r.files.len(), "file")).font(crate::theme::text(13.0)).color(k.c.text_faint).truncate().min_w(0.0).shrink())
             .child(crate::ui::diff_changes(k, added, removed))
     });
     let style = SegmentedControl::icons_only(&[("Unified diff", &ic::UNIFIED), ("Split diff", &ic::SPLIT)], Some(usize::from(s.panel.split)))

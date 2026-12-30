@@ -58,6 +58,7 @@ Each device keeps this state. It never goes through the core.
 - A core without this resume sends every client the whole thread. A phone that sends `thread.load` after the resume then gets the whole thread and a first page, and keeps the whole thread. So the phone needs no feature flag for it.
 - `tab.reopen` answers only the client that asked, with `tab.reopened`. That client then saves its tabs, and the save reaches the others.
 - Every client sees each permission prompt and question. The first answer wins. It settles the request, and every client gets the item with `answered: true`. A later answer for the same request does nothing and returns no error.
+- The request of a delegated task shows in the thread at the top, whatever its depth. Its item carries `subagentId`, the id of the task, so a client can say which agent asks. An older core leaves it out.
 
 ## Connection and versions
 

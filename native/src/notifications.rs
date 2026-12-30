@@ -1,7 +1,7 @@
 
 use crate::protocol::{TabInfo, ThreadEvent, ThreadItem};
 use crate::shell::Comet;
-use crate::threads::Thread;
+use crate::threads::{Thread, TurnEnd};
 
 const TAB: &str = "tab";
 const FROM_AGENT: &str = "From your agent";
@@ -113,16 +113,11 @@ fn kind(thread: Option<&Thread>, event: &ThreadEvent) -> Option<Kind> {
 }
 
 fn turn_end(thread: &Thread) -> Option<Kind> {
-    let mut failed = false;
-    for item in thread.items.iter().rev() {
-        match item {
-            ThreadItem::User { .. } => break,
-            ThreadItem::Result { stopped: true, .. } => return None,
-            ThreadItem::Result { is_error: true, .. } | ThreadItem::Error { .. } => failed = true,
-            _ => {}
-        }
+    match thread.turn_end() {
+        TurnEnd::Completed => Some(Kind::Completed),
+        TurnEnd::Failed => Some(Kind::Failed),
+        TurnEnd::Stopped => None,
     }
-    Some(if failed { Kind::Failed } else { Kind::Completed })
 }
 
 #[cfg(test)]
@@ -139,11 +134,11 @@ mod tests {
     }
 
     fn permission(id: &str, answered: bool) -> ThreadItem {
-        ThreadItem::Permission { id: id.into(), request_id: id.into(), tool: "Bash".into(), kind: "exec".into(), detail: "ls".into(), reason: None, allow_session: false, answered }
+        ThreadItem::Permission { id: id.into(), request_id: id.into(), tool: "Bash".into(), kind: "exec".into(), detail: "ls".into(), reason: None, allow_session: false, answered, subagent_id: None }
     }
 
     fn question(id: &str, answered: bool) -> ThreadItem {
-        ThreadItem::Question { id: id.into(), request_id: id.into(), questions: vec![], answered }
+        ThreadItem::Question { id: id.into(), request_id: id.into(), questions: vec![], answered, subagent_id: None }
     }
 
     fn running(items: Vec<ThreadItem>) -> Threads {

@@ -78,6 +78,12 @@ impl Status {
     }
 }
 
+/// What a delegated task does, and its branch if it has one of its own.
+pub fn place(subagent: &SubagentMeta) -> String {
+    let task = format::one_line(&subagent.description);
+    subagent.branch.as_ref().map_or_else(|| task.clone(), |branch| format!("{task} · {branch}"))
+}
+
 /// How long it has run or ran. None for one that ended at a time the core does not know, as when Comet quit during its run.
 pub fn elapsed(subagent: &SubagentMeta, now: f64) -> Option<String> {
     let end = subagent.ended_at.or((subagent.status == "running").then_some(now))?;
@@ -133,7 +139,7 @@ pub fn row(subagent: &SubagentMeta, thread_agent: &str, now: f64, k: &Kit) -> El
         .role("button")
         .child(mark(subagent, thread_agent, 16.0, k))
         .child(text(format::one_line(&subagent.description)).font(crate::theme::text(13.0)).color(k.c.text_base).truncate().grow(1.0).help_when_truncated(subagent.description.clone()))
-        .children(words.map(|words| text(words).font(crate::theme::text(12.0)).color(ink)))
+        .children(words.map(|words| text(words).font(crate::theme::figures(12.0)).color(ink)))
         .child(icon(&ic::CHEVRON_RIGHT, icons::SIZE).color(k.c.text_faint))
 }
 

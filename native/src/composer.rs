@@ -18,9 +18,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Instant;
 
 const CARD_RADIUS: f32 = 12.0;
-const MAX_LINES: usize = 12;
 const STOP_AGAIN: std::time::Duration = std::time::Duration::from_millis(1500);
 const STOP_AGAIN_WORDS: &str = "Esc again to stop";
+const ESC_AGAIN: &str = "Esc again";
 const ROUND: f32 = 32.0;
 const ROUND_ICON: f32 = 16.0;
 const DRAIN: f32 = 2.0;
@@ -36,10 +36,11 @@ const ANSWER_PLACEHOLDER: &str = "Type your own answer, or leave this blank to u
 const NUMBERED_OPTIONS: usize = 9;
 const QUEUE_SHOWN: usize = 3;
 const QUEUED_LINES: usize = 4;
-/// The most of the window's height the queue takes before it scrolls.
-const QUEUE_SHARE: f32 = 0.4;
 const QUEUE_FADE: f32 = 16.0;
-const QUESTION_MAX: f32 = 320.0;
+/// The key of what holds the draft, and the space above its first line.
+pub const DRAFT: &str = "composer-draft";
+pub const DRAFT_TOP: f32 = 14.0;
+const OPTIONS_FADE: f32 = 16.0;
 const THUMB: f32 = 56.0;
 const REMOTE_DROP: &str = "Only images can be dropped when connected to a remote core.";
 const LIST_MAX: f32 = 280.0;
@@ -122,7 +123,8 @@ pub struct Drafts {
     questions: HashMap<String, QuestionDraft>,
     asked: Option<Asked>,
     pub answers: Answers,
-    folded: HashSet<String>,
+    /// The questions the user folded or opened. The rest go by the room there is.
+    folded: HashMap<String, bool>,
     all_queued: HashSet<String>,
     open_queued: Option<String>,
     edited_at: Option<Instant>,
@@ -272,6 +274,11 @@ impl Drafts {
 }
 
 impl Comet {
+    /// Whether the tab holds something the next message takes: words, images, terminal output or comments.
+    pub fn has_draft(&self, tab: &str) -> bool {
+        self.drafts.has_content(tab) || self.comment_count(tab) > 0
+    }
+
     fn follow_up(&self, alternate: bool) -> FollowUp {
         let chosen = FollowUp::from_setting(self.account.settings.as_ref().map_or("steer", |s| s.threads.follow_up.as_str()));
         if alternate { chosen.other() } else { chosen }
@@ -323,17 +330,29 @@ impl Comet {
         }
     }
 
+    pub fn is_folded(&self, tab: &str, request: &str) -> bool {
+        self.drafts.folded.get(request).copied().unwrap_or_else(|| self.is_crowded(tab))
+    }
+
+    /// The key of the options in view. Each question of a request has its own, so one can slide in as the last leaves.
+    pub fn options_key(&self, request: &str) -> String {
+        format!("question-body-{}", self.drafts.questions.get(request).map_or(0, |draft| draft.index))
+    }
+
     /// The number that picks the option at `index`. The panel shows it, and the keyboard asks for it.
-    fn option_number(&self, request: &str, index: usize) -> Option<String> {
-        let open = !self.drafts.folded.contains(request) && !self.drafts.answers.sent(request);
+    fn option_number(&self, tab: &str, request: &str, index: usize) -> Option<String> {
+        let open = !self.is_folded(tab, request) && !self.drafts.answers.sent(request);
         (open && index < NUMBERED_OPTIONS).then(|| (index + 1).to_string())
     }
 
-    pub fn pick_number(&mut self, number: &str) -> bool {
+    pub fn pick_number(&mut self, number: &str, tx: &mut rune::Tx) -> bool {
         let Some(tab) = self.workspace.active.clone() else { return false };
         let Some((request, questions)) = self.question(&tab) else { return false };
         let Some(current) = questions.get(self.drafts.questions.get(&request).map_or(0, |draft| draft.index)) else { return false };
-        let Some(at) = (0..current.options.len()).find(|&i| self.option_number(&request, i).as_deref() == Some(number)) else { return false };
+        let Some(at) = (0..current.options.len()).find(|&i| self.option_number(&tab, &request, i).as_deref() == Some(number)) else { return false };
+        if current.multi_select {
+            tx.scroll_into_view_in(self.options_key(&request), format!("option-{at}"));
+        }
         self.pick(&tab, &request, &current.options[at].label);
         true
     }
@@ -581,7 +600,7 @@ pub enum ListAt {
     Below,
 }
 
-pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, window: Option<[f32; 2]>, k: &Kit, layer: &mut Vec<El>) -> El {
+pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: &Kit, layer: &mut Vec<El>) -> El {
     let tab = info.id.as_str();
     if let Some(list) = suggestion_list(s, tab, k) {
         let placement = if list_at == ListAt::Above { Placement::TopStart } else { Placement::BottomStart };
@@ -611,6 +630,10 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, win
         .on_input_paste(|s: &mut Comet, content, _| s.paste(content))
         .on_input_key(|s: &mut Comet, key: &KeyEvent, tx| {
             let Some(tab) = s.workspace.active.clone() else { return false };
+            // The field would take these before the window hears them.
+            if s.approval_key(key, tx) {
+                return true;
+            }
             // Rune's field submits on Enter alone.
             if key.key == Key::Enter && key.mods.cmd && !key.mods.shift && !key.mods.alt {
                 // One press sends once, as Rune's own Enter does. The answer it sent may have given the field
@@ -640,7 +663,7 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, win
             }
             true
         });
-    let input = col().w_full().px(16.0).pt(14.0).child(auto_grow(field, 2, MAX_LINES));
+    let input = col().key(DRAFT).w_full().px(16.0).pt(DRAFT_TOP).child(auto_grow(field, 2, s.draft_lines(tab)));
     let answer = question.as_ref().filter(|(request, questions)| answering || s.answers_picked(request, questions)).map(|(request, questions)| answer_button(s, tab, request, questions, k));
     let send = (!answering).then(|| send_button(s, tab, empty, k));
     let attach = IconButton::new(&ic::PLUS)
@@ -661,7 +684,7 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, win
         })
         .build(k)
         .size(32.0, 32.0).radius(16.0);
-    let actions = row().w_full().items_center().gap(4.0).px(10.0).pb(10.0).pt(4.0).child(attach).child(row().grow(1.0)).children((!answering).then(|| send_hint(s, tab, empty, k)).flatten()).child(crate::model_picker::model_picker(s, info, k, layer)).children(answer).children(send);
+    let actions = row().w_full().items_center().gap(4.0).px(10.0).pb(10.0).pt(4.0).child(attach).child(row().grow(1.0)).children(send_hint(s, tab, empty, answering, k)).child(crate::model_picker::model_picker(s, info, k, layer)).children(answer).children(send);
     let thumbs = (!attached.is_empty()).then(|| row().w_full().gap(8.0).flex_wrap().px(14.0).pt(12.0).children(attached.iter().enumerate().map(|(i, image)| thumbnail(s, tab, i, image, k))));
     let border = if edit.focused { k.c.layer_03 } else { k.c.border_base };
     let returned = s.drafts.returned.as_ref().filter(|(to, at)| to == tab && at.fresh()).map(|(_, at)| {
@@ -684,8 +707,7 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, win
         .child(actions)
         .children(returned)
         .on_drop_files(|s: &mut Comet, paths: &[std::path::PathBuf], _| s.add_files(paths));
-    // Only the queue gives up room in a short window, so the composer and a question stay whole.
-    col().w_full().shrink().min_h(0.0).children(queue_view(s, tab, window, k)).children(crate::branch_notice::notice(s, info, k)).child(card)
+    col().w_full().shrink().min_h(0.0).children(queue_view(s, tab, k)).children(crate::branch_notice::notice(s, info, k)).child(card)
 }
 
 fn suggestion_name(s: &Suggestion) -> &str {
@@ -946,15 +968,13 @@ fn question_dock(s: &Comet, tab: &str, k: &Kit) -> El {
 fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k: &Kit) -> El {
     let draft = s.drafts.question(request, questions);
     let Some(current) = questions.get(draft.index) else { return el() };
-    let folded = s.drafts.folded.contains(request);
+    let folded = s.is_folded(tab, request);
     let fold = {
         let request = request.to_owned();
         move |s: &mut Comet, tx: &mut rune::Tx| {
             tx.motion(crate::approvals::TRAVEL);
             tx.follow_edge();
-            if !s.drafts.folded.remove(&request) {
-                s.drafts.folded.insert(request.clone());
-            }
+            s.drafts.folded.insert(request.clone(), !folded);
         }
     };
     let dismiss = {
@@ -962,6 +982,7 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
         move |s: &mut Comet| s.tell(ClientMessage::QuestionAnswer { tab_id: tab.clone(), request_id: request.clone(), answers: None })
     };
     let small = |words: String, color| text(words).font(crate::theme::text(12.0)).color(color);
+    let asker = s.threads.get(tab).and_then(|t| t.asker(request)).and_then(|task| Some((task.agent.as_deref()?, crate::subagents::place(task))));
     let back = (draft.index > 0 && !s.drafts.answers.sent(request)).then(|| {
         let (request, questions) = (request.to_owned(), questions.to_vec());
         let button = IconButton::new(&ic::CHEVRON_LEFT)
@@ -987,18 +1008,20 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
                 .role("button")
                 .focusable(true)
                 .expanded(!folded)
-                .on_press(fold)
+                .on_press(fold.clone())
+                .children(asker.as_ref().map(|(agent, _)| crate::agents::mark(agent, crate::icons::SIZE, k).label(s.agent_name(agent).to_owned())))
                 .child(small(current.header.clone(), k.c.text_faint))
                 .children(folded.then(|| small(crate::format::one_line(&current.question), k.c.text_muted).truncate())),
         )
         .children(back)
         .children((questions.len() > 1).then(|| small(format!("{}/{}", draft.index + 1, questions.len()), k.c.text_faint)))
-        .child(crate::icons::chevron(k, !folded))
+        // The row beside it is what the keyboard and a screen reader get.
+        .child(el().key("question-chevron").on_press(fold).focusable(false).a11y_hidden().child(crate::icons::chevron(k, !folded)))
         .child(IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label("Dismiss question without answering").on_press(dismiss).build(k));
     let body = {
         let options = current.options.iter().enumerate().map(|(i, option)| {
             let picked = questions::is_picked(current, &draft, &option.label);
-            let keys = s.option_number(request, i).and_then(|number| s.answer_keys(number));
+            let keys = s.option_number(tab, request, i).and_then(|number| s.answer_keys(number));
             let (tab, request, label) = (tab.to_owned(), request.to_owned(), option.label.clone());
             row()
                 .key(format!("option-{i}"))
@@ -1052,12 +1075,14 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
         let from = if draft.turned_back { -QUESTION_SLIDE } else { QUESTION_SLIDE };
         let slides = rune::Transition::offset(from, 0.0).combined(rune::Transition::opacity());
         let body = col()
-            .key(format!("question-body-{}", draft.index))
+            .key(s.options_key(request))
             .transition(rune::Transition::asymmetric(slides, rune::Transition::none()))
             .w_full()
             .mx(-6.0)
-            .max_h(QUESTION_MAX)
+            .max_h(s.options_room(tab))
             .scroll(rune::ScrollSpec { stick_bottom: false })
+            .scroll_edge_fade(OPTIONS_FADE)
+            .children(asker.map(|(agent, task)| small(format!("{} · {task}", s.agent_name(agent)), k.c.text_muted).key("question-task").truncate().px(6.0).pt(4.0)))
             .child(col().w_full().px(6.0).pt(6.0).child(question_md))
             .child(col().w_full().mt(6.0).children(options).children(own));
         let fold = col().key("question-fold-body").w_full().animated_height_auto(!folded, crate::approvals::TRAVEL).child(body);
@@ -1074,7 +1099,7 @@ fn option_mark(checked: bool, multiple: bool, k: &Kit) -> El {
     shape().border(1.0, k.c.text_faint).children(picked)
 }
 
-fn queue_view(s: &Comet, tab: &str, window: Option<[f32; 2]>, k: &Kit) -> Option<El> {
+fn queue_view(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
     let thread = s.threads.get(tab)?;
     if thread.queue.is_empty() {
         return None;
@@ -1082,6 +1107,9 @@ fn queue_view(s: &Comet, tab: &str, window: Option<[f32; 2]>, k: &Kit) -> Option
     let all = s.drafts.all_queued.contains(tab);
     let shown = if all { thread.queue.len() } else { QUEUE_SHOWN.min(thread.queue.len()) };
     let small = |words: &str| text(words.to_owned()).font(crate::theme::text(12.0)).color(k.c.text_faint);
+    let Some(room) = s.queue_room(tab) else {
+        return Some(small(&format!("{} queued", thread.queue.len())).key("queue-count").mb(8.0));
+    };
     let held = thread.queue_held.then(|| {
         let tab = tab.to_owned();
         crate::keyboard::returning(row())
@@ -1100,13 +1128,12 @@ fn queue_view(s: &Comet, tab: &str, window: Option<[f32; 2]>, k: &Kit) -> Option
             }
         })
     });
-    let height = window.map_or(820.0, |[_, height]| height);
     let list = col()
         .key("queue-list")
         .w_full()
         .shrink()
         .min_h(0.0)
-        .max_h(QUEUE_SHARE * height)
+        .max_h(room)
         .scroll(rune::ScrollSpec { stick_bottom: false })
         .scroll_edge_fade(QUEUE_FADE)
         .child(col().w_full().items_end().gap(6.0).children(messages));
@@ -1261,35 +1288,51 @@ fn send_button(s: &Comet, tab: &str, empty: bool, k: &Kit) -> El {
         el().size(ROUND_ICON, ROUND_ICON).children(faces)
     });
     let button = match round {
-        Round::Stop => {
-            let tab = tab.to_owned();
-            button.variant(IconButtonVariant::Contrast).label("Stop").help("Stop. Pressing Esc twice does it too.").on_press(move |s: &mut Comet, tx: &mut rune::Tx| {
-                if !s.drafts.send_clicked_at.is_some_and(|at| tx.clock() - at < STOP_AFTER_SEND) {
-                    s.interrupt(&tab);
-                }
-                tx.focus(COMPOSER, false);
-            })
-        }
+        Round::Stop => stops(button, tab),
         Round::Send => button.variant(IconButtonVariant::Submit).label("Send").help("Send ↵").disabled(empty).on_press(send),
         Round::FollowUp(follow) => {
             let usual = s.follow_up(false);
             button.variant(IconButtonVariant::Submit).label(follow.label()).help(format!("Click to {}, ⌘-click or ⌘Enter to {}", usual.name(), usual.other().name())).on_press(send)
         }
     };
-    let button = button.control_size(ControlSize::Large).build(k).size(ROUND, ROUND).radius(ROUND / 2.0).preserve_focus_on_press(true).key("send");
+    let button = round_button(button, k).key("send");
+    if round == Round::Stop { drained(s, tab, button, k) } else { button }
+}
+
+fn round_button(button: IconButton, k: &Kit) -> El {
+    button.control_size(ControlSize::Large).build(k).size(ROUND, ROUND).radius(ROUND / 2.0).preserve_focus_on_press(true)
+}
+
+fn stops(button: IconButton, tab: &str) -> IconButton {
+    let tab = tab.to_owned();
+    button.variant(IconButtonVariant::Contrast).label("Stop").help("Stop. Pressing Esc twice does it too.").on_press(move |s: &mut Comet, tx: &mut rune::Tx| {
+        if !s.drafts.send_clicked_at.is_some_and(|at| tx.clock() - at < STOP_AFTER_SEND) {
+            s.interrupt(&tab);
+        }
+        tx.focus(COMPOSER, false);
+    })
+}
+
+/// A Stop button, in a ring that shows how long a second Esc stops the agent.
+fn drained(s: &Comet, tab: &str, stop: El, k: &Kit) -> El {
     let drain = s.drafts.armed_in(tab).map(|armed| {
         el().key("stop-drain").absolute(0.0, 0.0).size(ROUND, ROUND).radius(ROUND / 2.0).inert().border(DRAIN, k.c.warning.fg).border_dash(DRAIN_LENGTH, DRAIN_LENGTH).live_dash_phase(&armed.drain)
     });
-    el().size(ROUND, ROUND).child(button).children(drain)
+    el().size(ROUND, ROUND).child(stop).children(drain)
 }
 
 /// What the next key or press does, beside the model.
-fn send_hint(s: &Comet, tab: &str, empty: bool, k: &Kit) -> Option<El> {
+fn send_hint(s: &Comet, tab: &str, empty: bool, answering: bool, k: &Kit) -> Option<El> {
     let words = |key: &str, words: &str, color| text(words.to_owned()).key(key.to_owned()).font(theme::text(12.0)).color(color).truncate().shrink().min_w(0.0).mr(6.0);
     if s.drafts.armed_in(tab).is_some() {
-        return Some(words("stop-again", STOP_AGAIN_WORDS, k.c.warning.fg).live_region(rune::LiveRegion::Polite));
+        // The round button is Stop only while there is nothing to send, so the ring brings its own.
+        let stop = (answering || !empty).then(|| drained(s, tab, round_button(stops(IconButton::new(&ic::STOP), tab), k).key("stop"), k));
+        // Beside its own Stop button, the short words say it all, and they fit in a narrow pane.
+        let shown = if stop.is_some() { ESC_AGAIN } else { STOP_AGAIN_WORDS };
+        let words = words("stop-again", shown, k.c.warning.fg).label(STOP_AGAIN_WORDS).live_region(rune::LiveRegion::Polite);
+        return Some(row().shrink().min_w(0.0).items_center().child(words).children(stop));
     }
-    (alternate_shown(s) && s.busy(tab) && !empty).then(|| {
+    (alternate_shown(s) && s.busy(tab) && !empty && !answering).then(|| {
         let follow = s.follow_up(true);
         words("alternate", if follow == FollowUp::Steer { "Steer" } else { "Queue" }, k.c.text_muted)
     })
@@ -1912,7 +1955,7 @@ mod tests {
         assert!(!says_failed(&rt));
         assert!(rt.state.drafts.armed.is_none(), "the Escape that closes the list is not the first of two that stop the agent");
         press(&mut rt, Key::Escape);
-        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(STOP_AGAIN_WORDS)));
+        assert!(rt.find("stop-again").is_some());
 
         for (key, sent) in [(Key::Tab, 0), (Key::Enter, 1)] {
             let mut rt = window();
@@ -2362,6 +2405,29 @@ mod tests {
             get(&mut rt, status(false));
             assert!(rt.state.drafts.armed.is_none());
             assert_eq!(round(&rt), "Send");
+        }
+
+        #[test]
+        fn the_first_escape_brings_a_stop_button_when_the_round_one_does_something_else() {
+            let question = json!({ "type": "question", "id": "r", "requestId": "r", "answered": false, "questions": [{ "question": "Which test?", "header": "Tests", "options": [{ "label": "Unit", "description": "" }], "multiSelect": false }] });
+            for answering in [true, false] {
+                let mut rt = window();
+                get(&mut rt, status(true));
+                if answering {
+                    get(&mut rt, message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "item", "item": question } })));
+                    assert!(rt.find("send").is_none(), "the answer has the button's place");
+                } else {
+                    type_words(&mut rt, "Then ship");
+                    assert_eq!(round(&rt), "Steer message");
+                }
+                assert!(rt.find("stop").is_none());
+                press(&mut rt, Key::Escape);
+                let at = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} shows")).rect;
+                assert!(rt.find("stop-again").is_some());
+                assert_eq!(at("stop-drain"), at("stop"), "the ring is on Stop, not on what sends");
+                crate::keyboard::tests::click(&mut rt, "stop");
+                assert_eq!(crate::keyboard::tests::sent(&rt, "session.interrupt").len(), 1, "answering: {answering}");
+            }
         }
 
         #[test]

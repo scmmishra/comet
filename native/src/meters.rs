@@ -80,7 +80,7 @@ pub fn usage_button(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
         .on_press(|s: &mut Comet| s.meters.open = !s.meters.open)
         .child(icon(&crate::icons::GAUGE, 15.0).color(k.c.text_muted))
         .child(meter(fullest.percent as f32 / 100.0, k))
-        .child(text(format!("{}%", fullest.percent.round())).font(crate::theme::text(12.0)).color(k.c.text_muted));
+        .child(text(format!("{}%", fullest.percent.round())).font(crate::theme::figures(12.0)).color(k.c.text_muted));
     if s.meters.open {
         let usage = crate::ui::popover(k, usage_popover(&read, k)).modal(true, |s: &mut Comet| s.meters.open = false);
         layer.push(popover::anchored(k, usage, "usage-button", Placement::BottomEnd, 8.0));
@@ -157,7 +157,7 @@ pub fn context_ring(s: &Comet, tab: &TabInfo, reading: &ContextReading, k: &Kit,
             }
         })
         .child(ring(filled, k).label("Context"))
-        .child(text(format!("{}%", reading.percent.round())).font(crate::theme::text(13.0)).color(fullness(filled, k)));
+        .child(text(format!("{}%", reading.percent.round())).font(crate::theme::figures(13.0)).color(fullness(filled, k)));
     if show {
         let card = crate::ui::popover(k, context_popover(s, tab, reading, k));
         let card = if pinned { card.modal(true, |s: &mut Comet| s.meters.clear_context()) } else { card };
