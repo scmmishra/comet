@@ -1989,6 +1989,54 @@ test("the note about a task stopped in the subagents menu survives a forced stop
 
 const subagentEvents = (sent: readonly CoreMessage[]) => sent.flatMap((m) => (m.type === "session.event" && m.event.kind.startsWith("subagent") ? [m.event] : []))
 
+// A client that saw every message, with the reply of a task as it shows it.
+const replyShown = (sent: readonly CoreMessage[]) => {
+  const items = new Map<string, ThreadItem>()
+  for (const event of subagentEvents(sent)) {
+    if (event.kind === "subagent.items") for (const item of event.items) items.set(item.id, item)
+    if (event.kind === "subagent.items.remove") for (const id of event.ids) items.delete(id)
+  }
+  const reply = items.get("m1")
+  return reply?.type === "text" ? reply.text : undefined
+}
+const REPLY = "word ".repeat(400)
+async function writingTask() {
+  const delegating = await openDelegating(), { answer, task } = await delegate(delegating), id = JSON.parse((await answer).text).task as string
+  task.emit({ kind: "item", item: { type: "text", id: "m1", text: "", done: false } })
+  for (const word of REPLY.match(/\S+ /g)!) task.emit({ kind: "text.delta", id: "m1", delta: word })
+  return { ...delegating, task, id }
+}
+
+test("a client that connects or opens a subagent in the middle of its reply gets the text so far", async () => {
+  const { window, sent, id } = await writingTask(), caught: CoreMessage[] = [], loaded: CoreMessage[] = []
+  expect(replyShown(sent)!.length).toBeLessThan(REPLY.length)
+  window.sessions.catchUp("a", (message) => caught.push(message))
+  window.handlers["subagent.load"]({ type: "subagent.load", tabId: "a", id }, (message) => loaded.push(message))
+  const whole = expect.arrayContaining([expect.objectContaining({ id: "m1", text: REPLY })])
+  expect(subagentEvents(caught)).toMatchObject([{ kind: "subagent", subagent: { id, items: whole } }])
+  expect(loaded).toMatchObject([{ type: "subagent.loaded", subagent: { id, items: whole } }])
+})
+
+type Writing = Awaited<ReturnType<typeof writingTask>>
+test.each<[string, (w: Writing) => unknown, string | undefined]>([
+  ["is finished", ({ task }) => task.emit({ kind: "item", item: { type: "text", id: "m1", text: `${REPLY}end`, done: true } }), `${REPLY}end`],
+  ["is stopped", async ({ window, task }) => { await ask(window, { type: "session.interrupt", tabId: "a" }); task.finish() }, REPLY],
+  ["fails", ({ task }) => { task.emit({ kind: "item", item: { type: "error", id: "e1", message: "No quota" } }); task.emit({ kind: "status", busy: false }) }, REPLY],
+  ["loses its process", ({ task }) => { task.options.onExit!("Codex exited."); task.emit({ kind: "item", item: { type: "error", id: "e1", message: "Codex exited." } }); task.emit({ kind: "status", busy: false }) }, REPLY],
+  ["loses its session", ({ task }) => task.options.onSessionLost!(), REPLY],
+  ["asks for permission", ({ task }) => task.emit({ kind: "item", item: permission }), REPLY],
+  ["starts again with a new message", async ({ task, tools, claude, id }) => {
+    await tools.toolsFor(claude.sessions[0]!.options.tools!.authorization)!.call("task_send", { task: id, message: "Do this", mode: "restart" }, new AbortController().signal)
+    task.finish()
+  }, REPLY],
+  ["is taken back", ({ task }) => task.emit({ kind: "items.remove", ids: ["m1"] }), undefined],
+  ["ends with the thread's session", ({ window }) => window.sessions.endSession("a"), REPLY],
+])("the clients have the whole text of a task's reply once it %s", async (_, end, shown) => {
+  const writing = await writingTask()
+  await end(writing)
+  expect(replyShown(writing.sent)).toBe(shown)
+})
+
 test("a subagent that works is not read for turns from outside, and one that has ended is", async () => {
   const delegating = await openDelegating(), { window, codex } = delegating, { answer, task } = await delegate(delegating), id = JSON.parse((await answer).text).task as string
   const look = () => window.sessions.catchUpThread(window.loopStore.getThreadById(id)!)
