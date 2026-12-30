@@ -13,8 +13,10 @@ const POLL_MS = 50
 const CLI_VERSION = "cli"
 const EXIT_RESTART = 75
 const LAUNCHCTL = "/bin/launchctl"
-const RELOAD_WAIT_MS = 5_000
-const RELOAD_TRIES = 50
+// A core that gives up waiting serves, and a late helper would then end it with its turns. On a busy Mac the old job slows the helper too.
+const RELOAD_WAIT_MS = 15_000
+// launchd gives a job 5 seconds to end.
+const RELOAD_TRIES = 25
 // The job passes this to the core. A core launchd started without it runs under a job loaded from an older plist.
 const APP_PRIORITY = "--app-priority"
 // Runs apart from the core that starts it, since the bootout ends that core. 36 means that the job is still ending.
