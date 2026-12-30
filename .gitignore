@@ -1,4 +1,5 @@
 node_modules
+.wrangler
 out
 dist
 .DS_Store

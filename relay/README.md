@@ -17,25 +17,23 @@ An answer other than `200` has an `error`, which is APNs' reason if APNs gave on
 
 ## Deploy
 
-The script needs `bun`, and these in the environment:
+Cloudflare deploys the relay itself, on each push to `main` that changes `relay/` (Workers Builds). It reads `wrangler.jsonc`, which names the Worker, its address `push.cometcode.dev`, the rate limit and the two plain settings. The repo does not depend on Wrangler. Cloudflare runs it.
 
-- `CLOUDFLARE_API_TOKEN`, a token that may edit Workers scripts in the account.
-- `CLOUDFLARE_ACCOUNT_ID`.
+Set it up once, in Cloudflare's dashboard. `cometcode.dev` must be a zone in the same account.
 
-```sh
-relay/deploy.sh
-```
+1. Open Workers & Pages → Create → Import a repository, and pick this repo. Name the Worker `comet-relay`, as `wrangler.jsonc` does.
+2. Set these under Settings → Build:
+   - Root directory: `relay`
+   - Build command: `bun install && bun test`, so a failing test stops the deploy.
+   - Deploy command: `npx wrangler deploy`, which is the default.
+   - Build variable: `BUN_VERSION` = the Bun version in `mise.toml`.
+   - Build watch paths, include: `relay/*`
+   - Branch control: `main` is the production branch. Turn off Enable Preview Builds, so no other branch deploys.
+3. After the first deploy, add two secrets under Settings → Variables and Secrets, each as type Secret. A deploy never removes them.
+   - `APNS_KEY`: the whole text of the `.p8` file, for a key that works in APNs production.
+   - `APNS_KEY_ID`: that key's id.
 
-After the first deploy, set the two secrets. Later deploys keep them.
-
-```sh
-relay/deploy.sh secret APNS_KEY < AuthKey_XXXXXXXXXX.p8
-echo XXXXXXXXXX | relay/deploy.sh secret APNS_KEY_ID
-```
-
-`APNS_KEY` is the whole `.p8` file, for a key that works in APNs production. `APNS_KEY_ID` is that key's id.
-
-Then add the domain, once. In Cloudflare's dashboard, open Workers & Pages → `comet-relay` → Settings → Domains & Routes → Add → Custom Domain, and enter `push.cometcode.dev`. Cloudflare makes the DNS record and the certificate. If the same page lists a `workers.dev` address as on, turn it off.
+To try a change without deploying it, run `npx wrangler deploy --dry-run` in `relay/`. It builds the Worker and lists its bindings.
 
 ## Check
 
