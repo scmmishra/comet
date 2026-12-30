@@ -2,10 +2,13 @@ name: CI
 
 # Runs OS-independent Bun checks on Linux alongside macOS native checks/tests (plus CometKit when iOS or
 # shared protocol/theme files change) on MacRunner. Full macOS app packaging runs nightly on macos-26.
+# Draft pull requests run nothing.
 on:
   push:
     branches: [main]
   pull_request:
+    # `ready_for_review` is not a default type. Without it, a draft marked ready gets no run until its next push.
+    types: [opened, synchronize, reopened, ready_for_review]
   schedule:
     - cron: "0 6 * * *"
   workflow_dispatch:
@@ -20,6 +23,7 @@ concurrency:
 
 jobs:
   core:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -40,6 +44,7 @@ jobs:
       - run: bun test core protocol relay
 
   native-test:
+    if: github.event.pull_request.draft != true
     runs-on: macrunner
     steps:
       - uses: actions/checkout@v6
