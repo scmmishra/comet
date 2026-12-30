@@ -1,7 +1,7 @@
-import { existsSync, lstatSync, readdirSync, realpathSync, rmdirSync, rmSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs"
 import { rename, rm, rmdir } from "node:fs/promises"
 import { isAbsolute, join } from "node:path"
-import { instanceHome, readJsonFile, writeJsonFile } from "../../platform/data-files"
+import { instanceHome, readJsonFile } from "../../platform/data-files"
 import { execOutput } from "../../platform/environment"
 import { errorMessage } from "../../platform/errors"
 import { git } from "./git"
@@ -24,7 +24,9 @@ export async function moveAway(worktree: Removable): Promise<string | undefined>
   const folder = join(removedHome(), crypto.randomUUID())
   if (await holdsVolume(worktree.root).catch(() => true)) return undefined
   try {
-    writeJsonFile(recordIn(folder), worktree)
+    mkdirSync(folder, { recursive: true })
+    // Not through a temporary file: a crash would leave it in a folder with no record, which no start cleans up.
+    writeFileSync(recordIn(folder), JSON.stringify(worktree))
     await rename(worktree.root, filesIn(folder))
     return folder
   } catch {

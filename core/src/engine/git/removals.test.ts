@@ -1,7 +1,8 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs"
+import * as fs from "node:fs"
 import * as files from "node:fs/promises"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import * as environment from "../../platform/environment"
 import { instanceHome } from "../../platform/data-files"
 import { gitRepo, repoWithWorktree, tempFolder, until, useTempHome } from "../../test-support"
@@ -82,6 +83,21 @@ test("a start after a crash leaves a worktree that had not moved whole", async (
   expect(readdirSync(removedHome())).toEqual([])
   expect(await branches(repo.dir)).toEqual(["main", "side"])
   expect(repo.git("-C", worktree, "status", "--porcelain")).toBe("")
+})
+
+test("a start after a crash while the record was being saved leaves nothing behind", async () => {
+  const { repo, worktree } = repoWithWorktree(), written = spyOn(fs, "writeFileSync"), moved = spyOn(files, "rename").mockImplementation(() => new Promise(() => {}))
+  void moveAway(await requireRemovable(worktree))
+  await until(() => unfinishedRemovals().length === 1)
+  expect(written.mock.calls.map(([path]) => basename(String(path)))).toEqual(["worktree.json"])
+  written.mockRestore()
+  moved.mockRestore()
+  const [folder] = unfinishedRemovals()
+  expect(readdirSync(folder!)).toEqual(["worktree.json"])
+  writeFileSync(join(folder!, "worktree.json"), '{"root":')
+  await finishRemovals(unfinishedRemovals())
+  expect(readdirSync(removedHome())).toEqual([])
+  expect(await branches(repo.dir)).toEqual(["main", "side"])
 })
 
 test("a start after a crash leaves a new worktree at the same path alone", async () => {
