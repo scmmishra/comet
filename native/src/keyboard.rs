@@ -134,7 +134,7 @@ pub fn on_key(s: &mut Comet, event: &KeyEvent, tx: &mut Tx) -> bool {
     if let Key::Text(number) = &event.key
         && s.answers_with(tx) == Some(Mods { shift: false, ..event.mods })
         && !tx.key_repeat()
-        && s.pick_number(number)
+        && s.pick_number(number, tx)
     {
         return true;
     }

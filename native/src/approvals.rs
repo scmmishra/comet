@@ -16,7 +16,6 @@ const LEAVES: f64 = 0.4;
 const CONFIRM: Spring = Spring::new(0.16, 0.0);
 const STRIKE: Spring = Spring::new(0.2, 0.0);
 const LINE: f32 = 20.0;
-const DETAIL_MAX: f32 = 160.0;
 const DETAIL_FADE: f32 = 16.0;
 const PAD: f32 = 16.0;
 const BUTTON: f32 = 26.0;
@@ -215,6 +214,10 @@ fn shown(s: &Comet, tab: &str) -> Option<(Approval, usize, Option<Answer>)> {
     }
 }
 
+pub fn key(request: &str) -> String {
+    format!("approval-{request}")
+}
+
 pub fn dock(s: &Comet, info: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
     let shown = shown(s, &info.id);
     let open = shown.is_some();
@@ -242,7 +245,7 @@ fn request(s: &Comet, info: &TabInfo, approval: &Approval, waiting: usize, answe
         .child(col().grow(1.0).min_w(0.0).children(approval.reason.clone().map(|reason| text(reason).font(theme::text(12.0)).color(k.c.text_muted).wrap_anywhere().selectable(true).py(4.0))))
         .child(answers(s, &info.id, approval, answer, k, layer));
     let content = crate::keyboard::returning(col())
-        .key(format!("approval-{}", approval.request))
+        .key(key(&approval.request))
         .w_full()
         .px(PAD)
         .pt(12.0)
@@ -252,13 +255,13 @@ fn request(s: &Comet, info: &TabInfo, approval: &Approval, waiting: usize, answe
         .role("group")
         .label(title)
         .child(head)
-        .child(detail(approval, answer, k))
+        .child(detail(approval, answer, s.detail_room(&info.id), k))
         .child(foot);
     let live = s.approvals.front.as_ref().is_some_and(|f| f.live && f.tab == info.id && f.request == approval.request);
     if answer.is_some() || !live { content.inert() } else { content }
 }
 
-fn detail(approval: &Approval, answer: Option<Answer>, k: &Kit) -> El {
+fn detail(approval: &Approval, answer: Option<Answer>, room: f32, k: &Kit) -> El {
     let key = format!("approval-detail-{}", approval.request);
     let declined = answer.is_some_and(|a| !a.allows());
     // One line is struck through. More lines only dim, since a line through each would hide them.
@@ -269,7 +272,7 @@ fn detail(approval: &Approval, answer: Option<Answer>, k: &Kit) -> El {
         col()
             .key("approval-scroll")
             .w_full()
-            .max_h(DETAIL_MAX)
+            .max_h(room)
             .scroll(rune::ScrollSpec { stick_bottom: false })
             .scroll_edge_fade(DETAIL_FADE)
             .child(row().w_full().child(row().shrink().min_w(0.0).child(words.shrink().min_w(0.0)).children(strike))),

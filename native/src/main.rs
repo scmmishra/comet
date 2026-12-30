@@ -54,6 +54,7 @@ mod questions;
 mod quit;
 mod reply;
 mod rewind;
+mod room;
 mod scenes;
 mod search;
 mod session_menu;

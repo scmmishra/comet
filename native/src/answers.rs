@@ -445,7 +445,7 @@ mod tests {
         assert!(bottom(&rt, "composer") <= 480.0);
         get(&mut rt, asked("r", false));
         assert!(bottom(&rt, "composer") <= 480.0 && bottom(&rt, "answer") <= 480.0);
-        assert!(rect(&rt, "queue-list")[3] > 0.0, "the queue still shows");
+        assert!(rt.find("queue-list").is_none() && rt.find("queue-count").is_some(), "a line says how many wait");
     }
 
     #[test]

@@ -111,6 +111,7 @@ pub struct Comet {
     pub plugins: crate::plugins::Plugins,
     pub settings: crate::settings::SettingsUi,
     pub notifier: crate::notifications::Notifier,
+    pub session_height: f32,
     cmd_held: bool,
     pub tab_bar: crate::tab_bar::TabBar,
     pub tab_numbers: crate::tab_numbers::TabNumbers,
@@ -180,6 +181,7 @@ impl Comet {
             panes: Default::default(),
             keyboard: Default::default(),
             window_frame: Default::default(),
+            session_height: crate::room::SESSION_HEIGHT,
             core_info: Default::default(),
             core_status: Default::default(),
             asks_lost: Default::default(),
@@ -1048,14 +1050,14 @@ fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window:
     let lane = width.map(|w| crate::cards::Lane::for_session(w, thread_view::COLUMN));
     let sidebar = s.plugins.layouts.get(&tab.id).is_some_and(|l| l.sidebar.is_some());
     let body = if started {
-        col().w_full().grow(1.0).min_h(0.0).child(thread_view::thread(s, &tab.id, dark, lane)).child(thread_composer(s, tab, lane, window, k, layer))
+        col().w_full().grow(1.0).min_h(0.0).child(thread_view::thread(s, &tab.id, dark, lane)).child(thread_composer(s, tab, lane, k, layer))
     } else if sidebar {
         col()
             .w_full()
             .grow(1.0)
             .min_h(0.0)
             .child(col().w_full().grow(1.0).center().px(24.0).child(text("Pick something in the sidebar to open its thread.").font(crate::theme::text(13.0)).color(k.c.text_faint)))
-            .child(thread_composer(s, tab, lane, window, k, layer))
+            .child(thread_composer(s, tab, lane, k, layer))
     } else {
         crate::start_screen::start_screen(s, tab, lane, window, k, layer)
     };
@@ -1065,11 +1067,11 @@ fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window:
         (true, Some(lane), Some([_, height]), Some(thread)) => crate::minimap::minimap(s, &tab.id, thread, lane.left, height, k),
         _ => None,
     };
-    let body = col().w_full().grow(1.0).min_h(0.0).child(body).children(rail).children(minimap);
+    let body = col().w_full().grow(1.0).min_h(0.0).on_layout(|s: &mut Comet, [_, _, _, height]| s.session_height = height).child(body).children(rail).children(minimap);
     col().key(format!("session-{}", tab.id)).transition(rune::Transition::none()).w_full().grow(1.0).min_h(0.0).child(header).child(body)
 }
 
-fn thread_composer(s: &Comet, tab: &TabInfo, lane: Option<crate::cards::Lane>, window: Option<[f32; 2]>, k: &rune_kit::Kit, layer: &mut Vec<El>) -> El {
+fn thread_composer(s: &Comet, tab: &TabInfo, lane: Option<crate::cards::Lane>, k: &rune_kit::Kit, layer: &mut Vec<El>) -> El {
     let now = crate::thread_now::lines(s, &tab.id, k);
     let now = (!now.is_empty()).then(|| col().w_full().pb(8.0).children(now));
     let id = tab.id.clone();
@@ -1081,7 +1083,7 @@ fn thread_composer(s: &Comet, tab: &TabInfo, lane: Option<crate::cards::Lane>, w
         .pb(16.0)
         .on_layout_tx(move |s: &mut Comet, [_, _, _, height], tx| thread_view::make_room(s, &id, height, tx))
         .children(now)
-        .child(composer::composer(s, tab, composer::ListAt::Above, window, k, layer));
+        .child(composer::composer(s, tab, composer::ListAt::Above, k, layer));
     thread_view::in_lane(composer, lane).shrink().min_h(0.0)
 }
 
