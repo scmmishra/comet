@@ -17,7 +17,7 @@ runs:
           vt/lib
         key: ghostty-vt-v2-${{ steps.vt.outputs.key }}-${{ steps.vt.outputs.core_key }}
         restore-keys: ghostty-vt-v2-${{ steps.vt.outputs.key }}-
-    - if: steps.cache.outputs.cache-hit != 'true'
+    - if: steps.cache.outputs.cache-hit != 'true' && runner.os != 'macOS'
       uses: jdx/mise-action@v2
       with:
         install_args: zig
