@@ -78,7 +78,9 @@ export function createTailscaleProvider(deps: { readonly exec?: ExecRunner; read
       if (!findCli()) return local.all.length > 0 ? { available: true, ips: local.all } : { available: false, ips: [], error: "Tailscale is not installed or not running on this Mac." }
       const parsed = await execJson(["status", "--json"], 2_000)
       if (!parsed) return local.all.length > 0 ? { available: true, ips: local.all } : { available: false, ips: [], error: "Could not read Tailscale status. Make sure Tailscale is running." }
-      const backend = trimString(parsed.BackendState), self = isRecord(parsed.Self) ? parsed.Self : undefined, dnsName = stripDot(self?.DNSName)
+      const backend = trimString(parsed.BackendState), self = isRecord(parsed.Self) ? parsed.Self : undefined
+      // Tailscale may name the Mac even when the tailnet's DNS is off. No device can look the name up then, and the iPhone app tries it before the IP.
+      const dnsName = isRecord(parsed.CurrentTailnet) && parsed.CurrentTailnet.MagicDNSEnabled === false ? undefined : stripDot(self?.DNSName)
       const rawIps = Array.isArray(self?.TailscaleIPs) ? self.TailscaleIPs.filter((v): v is string => typeof v === "string").map(normalizeIp) : []
       const ips = uniqueSortedIps(rawIps)
       if (backend && backend !== "Running") return { available: false, ...(dnsName ? { dnsName } : {}), ips: [], error: `Tailscale is ${backend.toLowerCase()}. Start Tailscale to allow other devices.` }

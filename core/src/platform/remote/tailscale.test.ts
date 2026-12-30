@@ -79,3 +79,13 @@ test("runs the binary in Tailscale.app as the CLI, which hangs as the app withou
     expect(await provider.whois("100.88.1.12")).toEqual({ node: "iphone", user: "me@example.com" })
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }, 10_000)
+
+test("leaves the Mac's name out when no device in the tailnet can look it up", async () => {
+  const nameWith = (tailnet: object) => createTailscaleProvider({
+    findCli: () => "/bin/tailscale", interfaces: () => ({}),
+    exec: async () => cliOk({ BackendState: "Running", Self: { DNSName: "mac.tailnet.ts.net.", TailscaleIPs: ["100.88.1.9"] }, ...tailnet }),
+  }).status()
+  expect(await nameWith({ CurrentTailnet: { MagicDNSEnabled: false } })).toEqual({ available: true, ips: ["100.88.1.9"] })
+  expect(await nameWith({ CurrentTailnet: { MagicDNSEnabled: true } })).toMatchObject({ dnsName: "mac.tailnet.ts.net" })
+  expect(await nameWith({})).toMatchObject({ dnsName: "mac.tailnet.ts.net" })
+})
