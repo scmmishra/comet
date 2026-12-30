@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test"
+import { afterEach, beforeEach, expect, jest, mock, spyOn, test } from "bun:test"
 import { decodePtyFrame, encodePtyOutput, type AgentFeature, type ClientMessage, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
@@ -1988,6 +1988,77 @@ test("the note about a task stopped in the subagents menu survives a forced stop
 })
 
 const subagentEvents = (sent: readonly CoreMessage[]) => sent.flatMap((m) => (m.type === "session.event" && m.event.kind.startsWith("subagent") ? [m.event] : []))
+
+// A client that saw every message, with the reply of a task as it shows it.
+const replyShown = (sent: readonly CoreMessage[]) => {
+  const items = new Map<string, ThreadItem>()
+  for (const event of subagentEvents(sent)) {
+    if (event.kind === "subagent.items") for (const item of event.items) items.set(item.id, item)
+    if (event.kind === "subagent.items.remove") for (const id of event.ids) items.delete(id)
+  }
+  const reply = items.get("m1")
+  return reply?.type === "text" ? reply.text : undefined
+}
+const REPLY = "word ".repeat(400)
+function writeReply(task: Awaited<ReturnType<typeof delegate>>["task"]) {
+  task.emit({ kind: "item", item: { type: "text", id: "m1", text: "", done: false } })
+  for (const word of REPLY.match(/\S+ /g)!) task.emit({ kind: "text.delta", id: "m1", delta: word })
+}
+async function writingTask() {
+  const delegating = await openDelegating(), { answer, task } = await delegate(delegating), id = JSON.parse((await answer).text).task as string
+  writeReply(task)
+  return { ...delegating, task, id }
+}
+
+test("a client that connects or opens a subagent in the middle of its reply gets the text so far", async () => {
+  const { window, sent, id } = await writingTask(), caught: CoreMessage[] = [], loaded: CoreMessage[] = []
+  expect(replyShown(sent)!.length).toBeLessThan(REPLY.length)
+  window.sessions.catchUp("a", (message) => caught.push(message))
+  window.handlers["subagent.load"]({ type: "subagent.load", tabId: "a", id }, (message) => loaded.push(message))
+  const whole = expect.arrayContaining([expect.objectContaining({ id: "m1", text: REPLY })])
+  expect(subagentEvents(caught)).toMatchObject([{ kind: "subagent", subagent: { id, items: whole } }])
+  expect(loaded).toMatchObject([{ type: "subagent.loaded", subagent: { id, items: whole } }])
+})
+
+type Writing = Awaited<ReturnType<typeof writingTask>>
+test.each<[string, (w: Writing) => unknown, string | undefined]>([
+  ["is finished", ({ task }) => task.emit({ kind: "item", item: { type: "text", id: "m1", text: `${REPLY}end`, done: true } }), `${REPLY}end`],
+  ["is stopped", async ({ window, task }) => { await ask(window, { type: "session.interrupt", tabId: "a" }); task.finish() }, REPLY],
+  ["fails", ({ task }) => { task.emit({ kind: "item", item: { type: "error", id: "e1", message: "No quota" } }); task.emit({ kind: "status", busy: false }) }, REPLY],
+  ["loses its process", ({ task }) => { task.options.onExit!("Codex exited."); task.emit({ kind: "item", item: { type: "error", id: "e1", message: "Codex exited." } }); task.emit({ kind: "status", busy: false }) }, REPLY],
+  ["loses its session", ({ task }) => task.options.onSessionLost!(), REPLY],
+  ["asks for permission", ({ task }) => task.emit({ kind: "item", item: permission }), REPLY],
+  ["starts again with a new message", async ({ task, tools, claude, id }) => {
+    await tools.toolsFor(claude.sessions[0]!.options.tools!.authorization)!.call("task_send", { task: id, message: "Do this", mode: "restart" }, new AbortController().signal)
+    task.finish()
+  }, REPLY],
+  ["is taken back", ({ task }) => task.emit({ kind: "items.remove", ids: ["m1"] }), undefined],
+  ["ends with the thread's session", ({ window }) => window.sessions.endSession("a"), REPLY],
+])("the clients have the whole text of a task's reply once it %s", async (_, end, shown) => {
+  const writing = await writingTask()
+  await end(writing)
+  expect(replyShown(writing.sent)).toBe(shown)
+})
+
+test.each([
+  ["another tab still shows", "b", () => sharedThread()],
+  ["a plugin keeps open", "a", async () => { const delegating = await openDelegating({ a: { key: "x.one" } }); return { ...delegating, ...(await delegate(delegating)) } }],
+] as const)("a tab that leaves a thread %s gets nothing more of a task that writes there", async (_, tabId, open) => {
+  const { window, sent, task } = await open(), ofTab = () => subagentEvents(sent.filter((m) => "tabId" in m && m.tabId === tabId))
+  jest.useFakeTimers()
+  try {
+    writeReply(task)
+    expect(replyShown(sent)!.length).toBeLessThan(REPLY.length)
+    const left = window.store.threadIdOf(tabId)
+    const switching = window.sessions.openKey(tabId, { key: "x.two" })
+    expect(window.store.threadIdOf(tabId)).not.toBe(left)
+    const before = ofTab().length
+    jest.advanceTimersByTime(10_000)
+    expect(ofTab()).toHaveLength(before)
+    jest.useRealTimers()
+    await switching
+  } finally { jest.useRealTimers() }
+})
 
 test("a subagent that works is not read for turns from outside, and one that has ended is", async () => {
   const delegating = await openDelegating(), { window, codex } = delegating, { answer, task } = await delegate(delegating), id = JSON.parse((await answer).text).task as string
