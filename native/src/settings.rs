@@ -209,15 +209,18 @@ impl Comet {
         }
     }
 
-    pub fn set_theme(&self, theme: &str) {
-        self.update_settings(json!({ "appearance": { "theme": theme } }));
+    pub fn set_mode(&mut self, mode: ThemeChoice) {
+        self.account.choose_look(self.account.saved_look().0, mode);
+        self.update_settings(json!({ "appearance": { "theme": mode.id() } }));
     }
 
-    pub fn set_color_theme(&self, theme: ColorTheme) {
+    pub fn set_color_theme(&mut self, theme: ColorTheme) {
+        self.account.choose_look(theme, self.account.saved_look().1);
         self.update_settings(json!({ "appearance": { "colorTheme": theme.id() } }));
     }
 
-    pub fn set_look(&self, theme: ColorTheme, mode: ThemeChoice) {
+    pub fn set_look(&mut self, theme: ColorTheme, mode: ThemeChoice) {
+        self.account.choose_look(theme, mode);
         self.update_settings(json!({ "appearance": { "colorTheme": theme.id(), "theme": mode.id() } }));
     }
 
@@ -1164,9 +1167,10 @@ mod tests {
 
     #[test]
     fn the_colour_theme_starts_as_comet_and_a_flavour_sets_its_theme_and_mode_in_one_change() {
-        let s = comet();
+        let mut s = comet();
         assert_eq!(s.account.color_theme(), ColorTheme::Comet);
         s.set_look(ColorTheme::Verdigris, ThemeChoice::Light);
+        assert_eq!((s.account.color_theme(), s.account.theme()), (ColorTheme::Verdigris, ThemeChoice::Light), "at once");
         let sent = s.sent();
         let changes: Vec<_> = sent.iter().filter(|m| m["type"] == "settings.update").collect();
         assert_eq!(changes.len(), 1);

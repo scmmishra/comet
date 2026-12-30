@@ -1,7 +1,7 @@
 
 use crate::file_search::FileSearch;
 use crate::format;
-use crate::protocol::{ClientMessage, ThemeChoice, ThreadSummary};
+use crate::protocol::{ClientMessage, ColorTheme, ThemeChoice, ThreadSummary};
 use crate::shell::{self, Comet, commands::keys};
 use crate::workspace::Place;
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, icon, row, text, text_input};
@@ -26,6 +26,7 @@ pub enum Page {
     SearchThreadsIn,
     Setups,
     Panels,
+    Themes,
     Modes,
     Settings,
     Input(String, String, String),
@@ -40,6 +41,7 @@ impl Page {
             Page::SearchThreadsIn => "Search threads in".into(),
             Page::Setups => "Open setup".into(),
             Page::Panels => "Open panel".into(),
+            Page::Themes => "Change theme".into(),
             Page::Modes => "Change mode".into(),
             Page::Settings => "Open settings".into(),
             Page::Input(_, _, prompt) => prompt.clone(),
@@ -58,6 +60,7 @@ enum Action {
     Setup(String, String, String),
     Panel(String),
     Command(String, Option<String>),
+    Look(ColorTheme, ThemeChoice),
     Mode(ThemeChoice),
     Settings(&'static str),
 }
@@ -111,6 +114,7 @@ pub struct Palette {
     /// Rune calls `on_edit` for every key the field sees, the arrows too, so the reset can't sit there.
     typed: String,
     active: usize,
+    moved: bool,
     pick_waiting: Option<String>,
     files: FileSearch,
     setups_req: Option<String>,
@@ -234,13 +238,25 @@ impl Comet {
                 entry
             }).collect()
         };
-        let mode = self.account.settings.as_ref().map(|x| x.appearance.theme);
+        let saved = self.account.settings.is_some().then(|| self.account.saved_look());
+        let themes = || -> Vec<Entry> {
+            ColorTheme::ALL
+                .iter()
+                .flat_map(|theme| [ThemeChoice::Dark, ThemeChoice::Light].map(|mode| (*theme, mode)))
+                .map(|(theme, mode)| {
+                    let mut entry = Entry::new("Theme", format!("{} {}", theme.label(), mode.id()), Action::Look(theme, mode));
+                    entry.icon = Some(if mode == ThemeChoice::Dark { &crate::icons::MOON } else { &crate::icons::SUN });
+                    entry.checked = saved == Some((theme, mode));
+                    entry
+                })
+                .collect()
+        };
         let modes = || -> Vec<Entry> {
             ThemeChoice::ALL.iter().map(|t| {
                 let mut entry = Entry::new("Mode", t.label(), Action::Mode(*t));
                 entry.also = THEME;
                 entry.icon = Some(if *t == ThemeChoice::Auto { &ic::MONITOR } else { &ic::APPEARANCE });
-                entry.checked = mode == Some(*t);
+                entry.checked = saved.is_some_and(|(_, mode)| mode == *t);
                 entry
             }).collect()
         };
@@ -273,6 +289,7 @@ impl Comet {
         };
         match self.palette.pages.last() {
             Some(Page::Threads(project)) => threads(project),
+            Some(Page::Themes) => themes(),
             Some(Page::Modes) => modes(),
             Some(Page::Settings) => settings(),
             Some(Page::Files(_)) if self.palette_files_failed().is_some() => Vec::new(),
@@ -329,6 +346,7 @@ impl Comet {
                     root.push(action("Open panel…", &crate::icons::PANEL, None, Action::Open(Page::Panels)));
                 }
                 root.push(action("Reload plugins", &ic::REFRESH, None, Action::Run(shell::commands::reload_plugins)));
+                root.push(action("Change theme…", &crate::icons::MOON, None, Action::Open(Page::Themes)));
                 root.push(Entry { also: THEME, ..action("Change mode…", &ic::APPEARANCE, None, Action::Open(Page::Modes)) });
                 root.push(action("Open settings…", &ic::SETTINGS_GEAR, None, Action::Open(Page::Settings)));
                 root.extend(self.offered().into_iter().flat_map(|o| o.commands.iter()).map(|c| {
@@ -350,6 +368,7 @@ impl Comet {
                     root.extend(project.as_deref().map(threads).unwrap_or_default().into_iter().take(RECENT_THREADS));
                 } else {
                     root.extend(modes());
+                    root.extend(themes());
                     root.extend(settings());
                     root.extend(projects(Action::NewSessionIn));
                     root.extend(setups());
@@ -433,7 +452,8 @@ impl Comet {
                     self.ask_plugin(ClientMessage::PluginCommand { tab_id: tab, command, input });
                 }
             }
-            Action::Mode(mode) => self.set_theme(mode.id()),
+            Action::Look(theme, mode) => self.set_look(theme, mode),
+            Action::Mode(mode) => self.set_mode(mode),
             Action::Settings(page) => {
                 if self.workspace.settings_page.is_some() {
                     tx.instant();
@@ -446,7 +466,9 @@ impl Comet {
 
     fn show_level(&mut self, tx: &mut Tx) {
         self.palette.query = TextEdit::new("");
-        self.palette.active = 0;
+        self.palette.typed = String::new();
+        self.palette.active = self.matches().iter().position(|e| e.checked).unwrap_or(0);
+        self.palette.moved = false;
         tx.focus("palette-input", false);
         tx.instant();
     }
@@ -459,6 +481,7 @@ impl Comet {
                     return false;
                 }
                 self.palette.active = if event.key == Key::Down { (self.palette.active + 1) % count } else { (self.palette.active + count - 1) % count };
+                self.palette.moved = true;
                 tx.scroll_into_view_in("palette", format!("palette-{}", self.palette.active));
             }
             Key::Enter if !self.files_current() && self.palette_files_failed().is_none() => self.palette.pick_waiting = Some(self.palette.query.text.clone()),
@@ -477,10 +500,23 @@ impl Comet {
         true
     }
 
-    pub fn sync_palette(&mut self) {
+    // What the page would show before the user moved is only its first row, so it changes nothing yet.
+    fn previewed_look(&self) -> Option<(ColorTheme, ThemeChoice)> {
+        if !self.palette.moved || !matches!(self.palette.pages.last(), Some(Page::Themes | Page::Modes)) {
+            return None;
+        }
+        match self.matches().get(self.palette.active)?.action {
+            Action::Look(theme, mode) => Some((theme, mode)),
+            Action::Mode(mode) => Some((self.account.saved_look().0, mode)),
+            _ => None,
+        }
+    }
+
+    pub fn sync_palette(&mut self) -> bool {
         if self.palette.query.text != self.palette.typed {
             self.palette.typed = self.palette.query.text.clone();
             self.palette.active = 0;
+            self.palette.moved = true;
         }
         if self.palette.pick_waiting.as_ref().is_some_and(|q| *q != self.palette.query.text) {
             self.palette.pick_waiting = None;
@@ -499,6 +535,8 @@ impl Comet {
             let search = self.palette.files.ask(&project, &self.palette.query.text, req_id);
             self.tell(search);
         }
+        let preview = self.previewed_look();
+        std::mem::replace(&mut self.account.preview, preview) != preview
     }
 }
 
@@ -611,6 +649,7 @@ fn entry_row(s: &Comet, entry: &Entry, index: usize, active: bool, k: &Kit) -> E
                 tx.live_only();
             } else {
                 s.palette.active = index;
+                s.palette.moved = true;
             }
         })
         .on_press(move |s: &mut Comet, tx: &mut Tx| s.select(picked.clone(), tx))
@@ -932,7 +971,9 @@ mod tests {
             press(&mut rt, Key::Escape);
         }
         searching(&mut rt, "theme");
-        assert_eq!(titles(&rt.state), ["Change mode…", "Dark", "Light", "System"]);
+        assert_eq!(titles(&rt.state)[..5], ["Change theme…", "Change mode…", "Dark", "Light", "System"]);
+        press(&mut rt, Key::Escape);
+        searching(&mut rt, "mode");
         assert_eq!(row(&rt, "Dark"), Some(vec!["Dark".to_owned()]), "a word that is not on the row adds nothing to it");
         press(&mut rt, Key::Enter);
         settle(&mut rt);
@@ -940,5 +981,28 @@ mod tests {
         press(&mut rt, Key::Down);
         press(&mut rt, Key::Enter);
         assert_eq!(sent(&rt, "settings.update")[0]["change"], serde_json::json!({ "appearance": { "theme": "light" } }));
+    }
+
+    #[test]
+    fn a_look_shows_while_the_palette_is_on_it_and_escape_puts_the_saved_one_back() {
+        let mut rt = window();
+        let settings = serde_json::json!({ "type": "settings", "settings": { "appearance": { "theme": "dark", "colorTheme": "verdigris", "fontSize": 14 }, "threads": { "agent": "claude", "followUp": "steer" }, "agents": {}, "projects": {} } });
+        get(&mut rt, message(settings));
+        let look = |rt: &rune::Runtime<Comet>| (rt.state.account.color_theme(), rt.state.account.theme());
+        let saved = (ColorTheme::Verdigris, ThemeChoice::Dark);
+        for leave in [Key::Escape, Key::Enter] {
+            searching(&mut rt, "change theme");
+            press(&mut rt, Key::Enter);
+            assert_eq!(look(&rt), saved, "the page opens on the saved one");
+            press(&mut rt, Key::Down);
+            settle(&mut rt);
+            assert_eq!(look(&rt), (ColorTheme::Verdigris, ThemeChoice::Light));
+            assert!(sent(&rt, "settings.update").is_empty());
+            let escaped = leave == Key::Escape;
+            press(&mut rt, leave);
+            assert_eq!(look(&rt), if escaped { saved } else { (ColorTheme::Verdigris, ThemeChoice::Light) });
+            press(&mut rt, Key::Escape);
+        }
+        assert_eq!(sent(&rt, "settings.update")[0]["change"], serde_json::json!({ "appearance": { "colorTheme": "verdigris", "theme": "light" } }));
     }
 }

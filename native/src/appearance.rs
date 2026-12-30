@@ -13,6 +13,7 @@ pub struct LastAppearance {
     file: Option<PathBuf>,
     saved: Option<AppearanceSettings>,
     changed: Option<(AppearanceSettings, Instant)>,
+    scheme: Option<rune::ColorScheme>,
 }
 
 impl LastAppearance {
@@ -22,7 +23,7 @@ impl LastAppearance {
 
     fn load_from(file: PathBuf) -> LastAppearance {
         let saved = std::fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str(&text).ok());
-        LastAppearance { file: Some(file), saved, changed: None }
+        LastAppearance { file: Some(file), saved, ..Default::default() }
     }
 
     pub fn get(&self) -> Option<&AppearanceSettings> {
@@ -43,7 +44,12 @@ impl LastAppearance {
 }
 
 pub fn poll(s: &mut Comet, tx: &mut Tx) {
+    let scheme = s.account.color_scheme();
     let last = &mut s.account.last_appearance;
+    if last.scheme != Some(scheme) {
+        last.scheme = Some(scheme);
+        tx.set_color_scheme(scheme);
+    }
     let Some((_, at)) = &last.changed else { return };
     match SAVE_DELAY.checked_sub(at.elapsed()) {
         Some(left) if !left.is_zero() => tx.wake_after(left),

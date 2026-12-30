@@ -10,6 +10,8 @@ pub struct Account {
     pub settings: Option<CometSettings>,
     pub last_appearance: LastAppearance,
     pub agents: Vec<AgentInfo>,
+    /// The look the palette tries out, in place of the saved one.
+    pub preview: Option<(ColorTheme, ThemeChoice)>,
 }
 
 impl Account {
@@ -83,7 +85,7 @@ impl Account {
     }
 
     pub fn theme(&self) -> ThemeChoice {
-        self.appearance().map_or(ThemeChoice::Auto, |a| a.theme)
+        self.preview.map_or_else(|| self.saved_look().1, |(_, mode)| mode)
     }
 
     pub fn color_scheme(&self) -> rune::ColorScheme {
@@ -95,7 +97,18 @@ impl Account {
     }
 
     pub fn color_theme(&self) -> ColorTheme {
-        self.appearance().map_or(ColorTheme::Comet, |a| a.color_theme)
+        self.preview.map_or_else(|| self.saved_look().0, |(theme, _)| theme)
+    }
+
+    pub fn saved_look(&self) -> (ColorTheme, ThemeChoice) {
+        self.appearance().map_or((ColorTheme::Comet, ThemeChoice::Auto), |a| (a.color_theme, a.theme))
+    }
+
+    /// Takes a look before the core has saved it, so it shows with no wait for the answer.
+    pub fn choose_look(&mut self, theme: ColorTheme, mode: ThemeChoice) {
+        if let Some(settings) = &mut self.settings {
+            (settings.appearance.color_theme, settings.appearance.theme) = (theme, mode);
+        }
     }
 
     pub fn text_size(&self) -> f32 {
