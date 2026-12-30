@@ -5,7 +5,7 @@ import { bundledCommand, linkCommand } from "./platform/command-line-tool"
 import { errorMessage } from "./platform/errors"
 import { takeLoginEnvironment } from "./platform/login-environment"
 import { LATEST_RELEASE } from "./platform/releases"
-import { handOver, reloadOldJob, startedByOldJob } from "./platform/service"
+import { handOver } from "./platform/service"
 import { CoreAlreadyRunningError, defaultSocketPath, prepareSocketPath, socketPathFromArgs, writeCoreMeta } from "./platform/socket"
 import { CORE_VERSION, startCore, type CoreServer } from "./server"
 
@@ -25,7 +25,6 @@ try {
   console.error(error.message)
   process.exit(0)
 }
-if (startedByOldJob(socket)) await reloadOldJob(socket)
 // Wait for the login shell's PATH before opening the socket, so the first client does not see agents as missing.
 await environment.ready
 
