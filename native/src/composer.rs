@@ -635,7 +635,9 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, win
             if key.key != Key::Escape {
                 return false;
             }
-            s.escape(&tab, tx.key_repeat());
+            if !s.cancel_rewind(tx) {
+                s.escape(&tab, tx.key_repeat());
+            }
             true
         });
     let input = col().w_full().px(16.0).pt(14.0).child(auto_grow(field, 2, MAX_LINES));

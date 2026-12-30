@@ -416,11 +416,12 @@ impl Comet {
                 needs_folder = res;
             }
         }
-        let mut landed = false;
+        let (mut landed, mut cut) = (false, false);
         if saw_settle_work {
             self.keep_threads();
             self.settle();
             landed = self.threads.land(self.workspace.active.as_deref());
+            cut = self.rewind.settle(&self.threads);
         }
         if let Some(tx) = tx {
             if needs_folder.is_err() {
@@ -437,7 +438,7 @@ impl Comet {
                 tx.motion(rune::tok::motion::GLIDE);
                 tx.unclipped_flights();
             }
-            if self.rewind.done(&self.threads) {
+            if cut {
                 tx.animated();
             }
             if saw_settings {

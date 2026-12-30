@@ -3,7 +3,7 @@ use crate::keyboard::COMPOSER;
 use crate::protocol::{ClientMessage, ImageAttachment, ThreadItem};
 use crate::shell::Comet;
 use crate::theme;
-use crate::threads::Threads;
+use crate::threads::{Thread, Threads};
 use rune::{El, Tx, col, row, text};
 use rune_kit::{ButtonVariant, Checkbox, Kit};
 
@@ -46,8 +46,12 @@ impl Rewind {
         self.cutting = None;
     }
 
-    /// Whether what the core cut off has just left its thread.
-    pub fn done(&mut self, threads: &Threads) -> bool {
+    /// Lets go of a preview and a question once their thread works, since the core rewinds only an idle one. Returns
+    /// whether what the core cut off has just left its thread.
+    pub fn settle(&mut self, threads: &Threads) -> bool {
+        let works = |tab: &str| threads.get(tab).is_some_and(Thread::can_stop);
+        self.previewed.take_if(|(tab, _)| works(tab));
+        self.asking.take_if(|ask| works(&ask.tab));
         self.cutting.take_if(|(tab, message)| threads.get(tab).is_none_or(|thread| thread.item(message).is_none())).is_some()
     }
 }
@@ -404,6 +408,49 @@ mod tests {
                 assert_eq!(cut(&rt), None);
                 assert!(rt.state.rewind.cutting.is_none());
             }
+        }
+
+        fn status(busy: bool) -> crate::core::Event {
+            message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "status", "busy": busy } }))
+        }
+
+        #[test]
+        fn a_turn_that_starts_ends_the_preview_and_the_question() {
+            let mut rt = thread();
+            let (x, y) = rewind_at(&rt, "u2");
+            rt.pointer_move(x, y);
+            settle(&mut rt);
+            get(&mut rt, status(true));
+            assert_eq!(cut(&rt), None);
+            rt.pointer_move(5.0, 5.0);
+            get(&mut rt, status(false));
+            assert_eq!(cut(&rt), None, "nor does it come back");
+            ask(&mut rt);
+            rt.pointer_move(5.0, 5.0);
+            get(&mut rt, status(true));
+            assert!(rt.find(QUESTION).is_none());
+            assert_eq!((cut(&rt), rt.presented_focus_key()), (None, Some(COMPOSER)));
+        }
+
+        #[test]
+        fn a_preview_ends_when_its_message_leaves_the_screen() {
+            let mut rt = thread();
+            let (x, y) = rewind_at(&rt, "u2");
+            rt.pointer_move(x, y);
+            settle(&mut rt);
+            crate::keyboard::tests::run(&mut rt, |s, _| s.edit(|w| w.active = Some("u".into())));
+            rt.pointer_move(5.0, 5.0);
+            crate::keyboard::tests::run(&mut rt, |s, _| s.edit(|w| w.active = Some("t".into())));
+            assert_eq!(cut(&rt), None);
+        }
+
+        #[test]
+        fn escape_in_the_message_box_cancels_the_question() {
+            let mut rt = thread();
+            ask(&mut rt);
+            click(&mut rt, COMPOSER);
+            press(&mut rt, Key::Escape);
+            assert!(rt.find(QUESTION).is_none());
         }
     }
 }
