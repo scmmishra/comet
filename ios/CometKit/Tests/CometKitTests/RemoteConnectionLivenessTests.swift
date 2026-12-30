@@ -226,7 +226,7 @@ struct RemoteConnectionLivenessTests {
             .map { $0["push"] != nil }
     }
 
-    // No Mac listens on port 1, so a pairing there waits until it is cancelled.
+    // No Mac listens on port 1, so a pairing there fails.
     @MainActor private func pair(_ store: CometStore, port: Int = 1) {
         var form = ManualPairing(deviceName: "iPhone")
         form.host = "127.0.0.1"
@@ -366,6 +366,30 @@ struct RemoteConnectionAddressTests {
         try await until { events.reconnecting >= 2 }
         try await Task.sleep(for: .milliseconds(1500))
         #expect(events.dialled == [Self.noSuchName])
+        await client.disconnect()
+    }
+
+    // The system does not always tell the open receive about a refused dial. Here it never does, since the core took the
+    // socket and says nothing, so only the state can end the dial.
+    @Test func `a dial that only its state calls refused is tried again, once`() async throws {
+        let core = try await FakeCore(ignoresFirst: true), events = Events(), client = client(events: events)
+        await client.connect(mode: .auth(PairedMac(deviceId: "dev", deviceName: "iPhone", hostname: "Mac", host: nil, ip: "127.0.0.1", port: core.port, serverId: "srv")))
+        try await until { core.connectionCount == 1 }
+        let dial = try #require(await client.connection), generation = await client.generation
+        await client.handleStateChange(.waiting(.posix(.ECONNREFUSED)), conn: dial, gen: generation)
+        await client.handleStateChange(.waiting(.posix(.ECONNREFUSED)), conn: dial, gen: generation)
+        try await until { events.connected.count == 1 }
+        #expect(events.dialled.count == 2)
+        #expect(events.reconnecting == 1)
+        await client.disconnect()
+    }
+
+    @Test func `a pairing tries each address that refuses it, and ends with an error`() async throws {
+        let events = Events(), client = client(events: events)
+        await client.connect(mode: .pair(host: "::1", ip: "127.0.0.1", port: 1, pairingCode: "AB23-CD45", deviceName: "iPhone"))
+        try await until { !events.failed.isEmpty }
+        #expect(events.dialled == ["::1", "127.0.0.1"])
+        #expect(events.failed.count == 1)
         await client.disconnect()
     }
 

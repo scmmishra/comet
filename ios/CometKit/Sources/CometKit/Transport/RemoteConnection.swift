@@ -24,6 +24,7 @@ public final actor RemoteConnection {
     // reconnect. So its limit sits far above the app's, matching the core's limit for the Mac app, and the app checks
     // the app's limit itself and keeps the connection.
     private static let socketFrameBytes = 256 * 1024 * 1024
+    private static let longestBackoffSeconds: TimeInterval = 3
     private static let log = Logger(subsystem: "dev.comet.ios", category: "connection")
 
     private let credentials: CredentialStoring
@@ -31,9 +32,9 @@ public final actor RemoteConnection {
     private let interface: NWInterface.InterfaceType?
     private let decoder = JSONDecoder()
 
-    private var connection: NWConnection?
+    private(set) var connection: NWConnection?
     private var mode: ConnectionMode?
-    private var generation: UInt64 = 0
+    private(set) var generation: UInt64 = 0
     private var stopped = false
     private var reconnectTask: Task<Void, Never>?
     private var dialledAt: ContinuousClock.Instant?
@@ -263,7 +264,7 @@ public final actor RemoteConnection {
         old?.cancel()
     }
 
-    private func handleStateChange(_ state: NWConnection.State, conn: NWConnection, gen: UInt64) {
+    func handleStateChange(_ state: NWConnection.State, conn: NWConnection, gen: UInt64) {
         // A dead socket also ends its open receive with an error, which must not count as a second drop.
         guard gen == generation, connection === conn, !stopped else { return }
         switch state {
@@ -271,9 +272,10 @@ public final actor RemoteConnection {
             handleDrop(reason: friendlyNetworkReason(error), closeCode: nil)
         case .waiting(let error):
             let reason = friendlyNetworkReason(error)
-            // Network.framework tries a name again only once the network changes, so the next address must not wait for
-            // it. With no network, a name can fail this way too, and then the wait is right.
-            if case .dns = error, conn.currentPath?.status == .satisfied {
+            // Network.framework dials again only once the network changes, so with a network this address failed. The open
+            // receive may not say so: it gets no error if the Mac refuses the dial too soon. With no network, the wait is
+            // right.
+            if conn.currentPath?.status == .satisfied {
                 handleDrop(reason: reason, closeCode: nil)
                 return
             }
@@ -498,7 +500,7 @@ public final actor RemoteConnection {
         }
 
         let wait = backoffSeconds
-        backoffSeconds = min(backoffSeconds * 2, 15)
+        backoffSeconds = min(backoffSeconds * 2, Self.longestBackoffSeconds)
         let msg = closeCode == CometProtocol.closeCoreStopped ? "Comet paused on Mac. Reconnecting…" : reason
         emit(.reconnecting(reason: msg))
 
