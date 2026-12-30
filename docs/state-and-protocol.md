@@ -62,7 +62,7 @@ Each device keeps this state. It never goes through the core.
 ## Connection and versions
 
 - The core runs on its own, apart from the app. Quitting the app leaves it running. launchd starts it at login once `comet core install-service` has run.
-- launchd runs the core at the priority of an app (`ProcessType` `Interactive`), and so everything the core starts. launchd reads this only when it loads the job, so a job that is already loaded gets it at the next login.
+- launchd runs the core at the priority of an app (`ProcessType` `Interactive`), and so everything the core starts. launchd reads this only when it loads the job, so a job that is already loaded gets it at the next login. Only `comet core install-service` writes the job's file. `mise run install` runs it, and an update from a release does not.
 - The client connects with a WebSocket over a Unix domain socket. The installed Comet uses `~/.comet/run/core.sock`. Dev Comet uses `~/.comet/native/run/core.sock`. `COMET_SOCKET` names another socket.
 - The socket has mode `0600`, in a `run` folder with mode `0700`. Only this user can connect, so the connection carries no token.
 - If no core answers on the socket, the app starts one.
