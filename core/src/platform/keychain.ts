@@ -12,6 +12,11 @@ export type SecurityRunner = (args: readonly string[], input?: string) => Promis
 /** Where one 32 byte key is kept. `make` replaces the key that is there. */
 export type KeyStore = { find(): Promise<Buffer | undefined>; make(): Promise<Buffer> }
 
+export function memoryKey(): KeyStore {
+  let key: Buffer | undefined
+  return { find: async () => key, make: async () => (key = randomBytes(KEY_BYTES)) }
+}
+
 // Comet.app is signed ad hoc, so each build is a new code identity. An item the bundled Bun wrote
 // itself (Bun.secrets) would ask for the password after every update. Items written through
 // Apple's `security` tool keep one access list. `security -i` takes a line of about 4,000
