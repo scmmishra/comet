@@ -215,7 +215,7 @@ export class Delegations {
   private async send(thread: ThreadTasks, { task: id, message, mode, clientRequestId: requestId, outputSchema }: ReturnType<typeof readSend>, caller: string | undefined) {
     refuseIfStopping(thread, caller)
     const { live } = this, { halts } = thread, row = this.find(thread, id), found = live.get(id)
-    const state = () => { const { run, status } = this.statusOf(this.find(thread, id), live.get(id)); return { run, status } }
+    const state = () => { const { run, status, next } = this.statusOf(this.find(thread, id), live.get(id)); return { run, status, ...(caller && next ? { next } : {}) } }
     if (requestId && found?.taken.has(requestId)) return { task: id, ...state() }
     const task = found ?? this.reopen(thread, row)
     if (requestId) task.taken.add(requestId)
@@ -384,7 +384,7 @@ const namedTasks = (tasks: readonly MirroredThreadMeta[]) => tasks.slice(0, TASK
 
 function stoppedNote(stopped: readonly MirroredThreadMeta[]): string {
   const more = stopped.length - TASKS_NAMED
-  return `Note: Stop on this thread also stopped these delegated tasks before they finished. They will not report back on their own, so check them with task_status and start again what you still need:${namedTasks(stopped)}${more > 0 ? `\nAnd ${more} more.` : ""}`
+  return `Note: The user stopped these delegated tasks before they finished. They will not report back on their own. Check them with task_status, and start one again only if the user still wants it:${namedTasks(stopped)}${more > 0 ? `\nAnd ${more} more.` : ""}`
 }
 
 const tooLong = (text: string) => Buffer.byteLength(text) > WAKE_BYTES

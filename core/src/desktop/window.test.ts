@@ -1976,7 +1976,7 @@ test("a stop ends the work the agent handed off too", async () => {
   expect(JSON.parse((await answer).text)).toMatchObject({ status: "cancelled", workState: "result_available" })
 })
 
-const stopNote = (id: string, title = "Look") => `<comet-context>\nNote: Stop on this thread also stopped these delegated tasks before they finished. They will not report back on their own, so check them with task_status and start again what you still need:\n- ${id} (${title})\n</comet-context>\n\n`
+const stopNote = (id: string, title = "Look") => `<comet-context>\nNote: The user stopped these delegated tasks before they finished. They will not report back on their own. Check them with task_status, and start one again only if the user still wants it:\n- ${id} (${title})\n</comet-context>\n\n`
 
 test("a stop while only tasks run stops them, and the next message that is no slash command tells the agent once, unseen in the thread", async () => {
   const delegating = await openDelegating()

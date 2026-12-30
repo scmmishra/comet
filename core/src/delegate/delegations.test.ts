@@ -304,6 +304,7 @@ test("the user's stop of a subagent stops the tasks it started, and it can start
   expect(handoffs.stopTask("sub-1")).toBe(false)
   expect(latestRun(store, mine)).toMatchObject({ status: "cancelled", stoppedBy: "user", summary: "Stopped when the user stopped the agent that delegated it.\n\nThe task was stopped before it finished." })
   for (const id of [other, own]) expect(await use("task_status", { task: id })).toMatchObject({ status: "running" })
+  expect(handoffs.stopNote()?.text).toStartWith("Note: The user stopped these delegated tasks")
   const refused = "Nothing was started: this subagent was stopped."
   await expect(useAs("sub-1", "delegate", { agent: "codex", task: "More." })).rejects.toThrow(refused)
   await expect(useAs("sub-1", "task_send", { task: mine, message: "Go on." })).rejects.toThrow(refused)
@@ -363,12 +364,17 @@ test("a result goes to the agent that wrote the task last", async () => {
   answered(session, "The tests pass.")
   await Bun.sleep(0)
   expect(wakes).toHaveLength(1)
-  await useAs("sub-1", "task_send", { task, message: "Fix them." })
-  answered(session, "Fixed.")
-  expect(wakes).toHaveLength(1)
-  end()
+  expect(await use("task_send", { task, message: "Look again." })).not.toHaveProperty("next")
+  answered(session, "Still two.")
+  await Bun.sleep(0)
   expect(wakes).toHaveLength(2)
-  expect(wakes[1]).toContain("Fixed.")
+  // The answer tells the subagent how to get the result, also when the call is a repeat.
+  for (const _ of ["first", "repeat"]) expect(await useAs("sub-1", "task_send", { task, message: "Fix them.", clientRequestId: "fix" })).toMatchObject({ status: "running", next: expect.stringContaining("call task_wait") })
+  answered(session, "Fixed.")
+  expect(wakes).toHaveLength(2)
+  end()
+  expect(wakes).toHaveLength(3)
+  expect(wakes[2]).toContain("Fixed.")
 })
 
 test("a question of a subagent's task still reaches the main agent at once", async () => {
@@ -843,7 +849,7 @@ test("Stop on the thread stops every running task, also one from an earlier turn
   expect(wakes).toEqual([])
 })
 
-const noteOf = (...lines: string[]) => `Note: Stop on this thread also stopped these delegated tasks before they finished. They will not report back on their own, so check them with task_status and start again what you still need:\n${lines.join("\n")}`
+const noteOf = (...lines: string[]) => `Note: The user stopped these delegated tasks before they finished. They will not report back on their own. Check them with task_status, and start one again only if the user still wants it:\n${lines.join("\n")}`
 
 test("the note names the tasks Stop stopped until it is sent, and no finished, cancelled or restarted one", async () => {
   const { handoffs, codex, detached, use } = await delegations()
