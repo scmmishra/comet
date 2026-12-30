@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { MIN_PROTOCOL_VERSION, PROTOCOL_FEATURES, PROTOCOL_VERSION } from "@comet/protocol"
 import { tempFolder, useTempHome } from "../test-support"
 import { answerHello } from "./handshake"
-import { LAUNCH_AGENT_LABEL, coreLogPath, handOver, launchAgentPath, queryCoreStatus, renderLaunchAgentPlist, startDetachedCore, stopCoreOverSocket, waitForCoreStop, writeLaunchAgent } from "./service"
+import { LAUNCH_AGENT_LABEL, coreLogPath, handOver, launchAgentPath, queryCoreStatus, reloadOldJob, renderLaunchAgentPlist, startDetachedCore, startedByOldJob, stopCoreOverSocket, waitForCoreStop, writeLaunchAgent } from "./service"
 
 beforeEach(() => useTempHome())
 
@@ -49,7 +49,7 @@ test("renders a launch agent that restarts a crashed core and leaves a stopped o
   const plist = renderLaunchAgentPlist({ bun: "/A&B/bun", coreDir: "/core <dir>", coreArgs: ["--aot-program-file", "/core/main.aot"], logPath: "/logs/core.log" })
   expect(plist).toStartWith('<?xml version="1.0" encoding="UTF-8"?>')
   expect(plist).toContain(`<key>Label</key>\n  <string>${LAUNCH_AGENT_LABEL}</string>`)
-  expect(plist).toContain("<array>\n    <string>/A&amp;B/bun</string>\n    <string>--aot-program-file</string>\n    <string>/core/main.aot</string>\n  </array>")
+  expect(plist).toContain("<array>\n    <string>/A&amp;B/bun</string>\n    <string>--aot-program-file</string>\n    <string>/core/main.aot</string>\n    <string>--app-priority</string>\n  </array>")
   expect(plist).toContain("<key>WorkingDirectory</key>\n  <string>/core &lt;dir&gt;</string>")
   expect(plist).toContain("<key>ProcessType</key>\n  <string>Interactive</string>")
   expect(plist).toContain("<key>RunAtLoad</key>\n  <true/>")
@@ -115,13 +115,13 @@ test("writeLaunchAgent makes the plist's folder and a log folder only its owner 
   const home = tempFolder("agent")
   const plistPath = join(home, "Library", "LaunchAgents", `${LAUNCH_AGENT_LABEL}.plist`)
   const logPath = join(home, "comet", "run", "core.log")
-  const plist = { bun: "/bin/bun", coreDir: "/core", coreArgs: ["--aot-program-file", "/core/main.aot"], logPath }
-  writeLaunchAgent({ plistPath, ...plist })
+  const core = { bun: "/bin/bun", coreDir: "/core", coreArgs: ["--aot-program-file", "/core/main.aot"] }
+  writeLaunchAgent({ plistPath, logPath, core })
   expect(existsSync(join(home, "Library", "LaunchAgents"))).toBe(true)
   expect(mode(join(home, "comet", "run"))).toBe(0o700)
   expect(existsSync(logPath)).toBe(false)
   const written = readFileSync(plistPath, "utf8")
-  expect(written).toBe(renderLaunchAgentPlist(plist))
+  expect(written).toBe(renderLaunchAgentPlist({ ...core, logPath }))
   if (process.platform === "darwin") {
     expect(Bun.spawnSync(["/usr/bin/plutil", "-lint", plistPath], { stdout: "pipe" }).exitCode).toBe(0)
   }
@@ -175,7 +175,7 @@ test("a core that must restart has launchd start the next one, only on the servi
   const start = (plist: string) => void started.push(plist)
   expect(handOver(socket, home, start)).toBe(75)
   expect(started).toEqual([])
-  writeLaunchAgent({ plistPath: launchAgentPath(home), bun: "/bin/bun", coreDir: "/core", coreArgs: [], logPath: coreLogPath(socket) })
+  writeLaunchAgent({ plistPath: launchAgentPath(home), logPath: coreLogPath(socket) })
   expect(handOver(join(home, "other.sock"), home, start)).toBe(75)
   expect(started).toEqual([])
   expect(handOver(socket, home, start)).toBe(75)
@@ -189,4 +189,59 @@ test("sees that a core stopped when the next one already took its socket", async
   first.stop()
   startFakeCore(socket)
   expect(await stopped).toBe(true)
+})
+
+test("only a core that launchd started from an older plist has its job loaded again", () => {
+  const home = tempFolder("old-job"), socket = join(home, ".comet", "run", "core.sock")
+  const old = { home, argv: ["bun", "main.ts"], ppid: 1, service: LAUNCH_AGENT_LABEL }
+  expect(startedByOldJob(socket, old)).toBe(false)
+  writeLaunchAgent({ plistPath: launchAgentPath(home), logPath: coreLogPath(socket) })
+  expect(startedByOldJob(socket, old)).toBe(true)
+  const plist = readFileSync(launchAgentPath(home), "utf8")
+  const argv = [...plist.match(/<array>([^]*)<\/array>/)![1]!.matchAll(/<string>(.*)<\/string>/g)].map((match) => match[1]!)
+  expect(startedByOldJob(socket, { ...old, argv })).toBe(false)
+  expect(startedByOldJob(join(home, "other.sock"), old)).toBe(false)
+  expect(startedByOldJob(socket, { ...old, ppid: 4242 })).toBe(false)
+  expect(startedByOldJob(socket, { ...old, service: "application.app.comet" })).toBe(false)
+})
+
+async function reloadWith(launchctl: string) {
+  const home = tempFolder("reload"), socket = join(home, ".comet", "run", "core.sock"), calls = join(home, "calls"), core = join(home, "core.sh"), fake = join(home, "launchctl")
+  mkdirSync(join(home, "Library", "LaunchAgents"), { recursive: true })
+  writeFileSync(launchAgentPath(home), "an older plist")
+  writeFileSync(calls, "")
+  writeFileSync(fake, `#!/bin/sh\necho "$@" >> ${calls}\ntried=$(grep -c bootstrap ${calls})\n${launchctl}\n`)
+  writeFileSync(core, `#!/bin/sh\necho "core $@ as \${XPC_SERVICE_NAME:-nobody}" >> ${calls}\n`)
+  for (const file of [fake, core]) chmodSync(file, 0o755)
+  const previous = process.env.XPC_SERVICE_NAME
+  process.env.XPC_SERVICE_NAME = LAUNCH_AGENT_LABEL
+  try {
+    await reloadOldJob(socket, { home, core: { bun: core, coreDir: home, coreArgs: ["main"] }, launchctl: fake, tries: 3 })
+  } finally {
+    if (previous === undefined) delete process.env.XPC_SERVICE_NAME
+    else process.env.XPC_SERVICE_NAME = previous
+  }
+  const domain = `gui/${process.getuid!()}`, plist = launchAgentPath(home)
+  expect(readFileSync(plist, "utf8")).toContain("<string>Interactive</string>")
+  return {
+    calls: readFileSync(calls, "utf8").trim().split("\n"),
+    bootout: `bootout ${domain}/${LAUNCH_AGENT_LABEL}`, bootstrap: `bootstrap ${domain} ${plist}`, core: `core main --socket ${socket} as nobody`,
+  }
+}
+
+test("loads an old job again from a new plist, and waits for the old one to end", async () => {
+  const now = await reloadWith("exit 0")
+  expect(now.calls).toEqual([now.bootout, now.bootstrap])
+  const ending = await reloadWith('[ "$1" = bootout ] && exit 36; [ "$tried" -ge 2 ]')
+  expect(ending.calls).toEqual([ending.bootout, ending.bootstrap, ending.bootstrap])
+})
+
+test("leaves the core running when launchd keeps the old job", async () => {
+  const kept = await reloadWith("exit 1")
+  expect(kept.calls).toEqual([kept.bootout])
+})
+
+test("starts a core without launchd when launchd never takes the new job", async () => {
+  const refused = await reloadWith('[ "$1" = bootout ]')
+  expect(refused.calls).toEqual([refused.bootout, refused.bootstrap, refused.bootstrap, refused.bootstrap, refused.core])
 })
