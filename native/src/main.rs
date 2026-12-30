@@ -127,7 +127,7 @@ fn main() {
     let core = core::Core::default();
     let state = core.clone();
     let frame = if headless { window_frame::WindowFrame::default() } else { window_frame::WindowFrame::load() };
-    let placement = frame.placement();
+    let (placement, owes_full_screen) = (frame.placement(), frame.owes_full_screen());
     let last_appearance = if headless { appearance::LastAppearance::default() } else { appearance::LastAppearance::load() };
     let account = account::Account { last_appearance, ..Default::default() };
     let panes = if headless { panes::Panes::default() } else { panes::Panes::load() };
@@ -170,6 +170,9 @@ fn main() {
     .titlebar(Titlebar::new(shell::TITLEBAR_HEIGHT));
     if let Some(placement) = placement {
         app = app.window_placement(placement);
+    }
+    if owes_full_screen {
+        app = app.on_power(window_frame::on_power);
     }
     for &(title, shortcut, menu, action) in COMMANDS {
         let mut item = MenuItem::new(title, action);
