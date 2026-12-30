@@ -48,7 +48,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUser
         _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        if let tabId = response.notification.request.content.tabId { store?.openFromNotification(tabId: tabId) }
+        let content = response.notification.request.content
+        if let tabId = content.tabId, let box = content.userInfo["box"] as? String { store?.openFromNotification(tabId: tabId, box: box) }
         completionHandler()
     }
 }

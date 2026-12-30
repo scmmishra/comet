@@ -1,4 +1,5 @@
 import CometPush
+import CryptoKit
 import Foundation
 import Testing
 @testable import CometKit
@@ -35,6 +36,13 @@ struct PushNotificationsTests {
     private func on(finished: Bool = false, token: String = "ab12", phone: Bool = true) -> NSDictionary {
         let key = keys.load()?.base64EncodedString() ?? "no key"
         return ["type": "push.register", "push": ["token": token, "key": key, "finished": finished, "phone": phone]]
+    }
+
+    // A box as the Mac seals one for this device and tab.
+    private func box(_ tabId: String, key: Data? = nil) throws -> String {
+        let text = try JSONSerialization.data(withJSONObject: ["title": "Approval needed", "body": "Fix the build"])
+        let sealed = try AES.GCM.seal(text, using: SymmetricKey(data: try key ?? keys.loadOrCreate()), authenticating: Data(tabId.utf8))
+        return try #require(sealed.combined).base64EncodedString()
     }
 
     private func tabs(_ ids: String...) -> IncomingMessage {
@@ -189,17 +197,17 @@ struct PushNotificationsTests {
         try withStore { store, _ in
             connect(store)
             store.handleIncoming(tabs("a", "b"))
-            store.openFromNotification(tabId: "b")
+            store.openFromNotification(tabId: "b", box: try box("b"))
             let first = try #require(store.lastOpened)
             #expect(first.tabId == "b")
-            store.openFromNotification(tabId: "b")
+            store.openFromNotification(tabId: "b", box: try box("b"))
             #expect(store.lastOpened != first, "a second tap opens it again")
         }
     }
 
     @Test func `a tap before the tabs arrive opens its thread when they do, once`() throws {
         try withStore { store, _ in
-            store.openFromNotification(tabId: "b")
+            store.openFromNotification(tabId: "b", box: try box("b"))
             #expect(store.lastOpened == nil)
             connect(store)
             store.handleIncoming(tabs("a", "b"))
@@ -210,11 +218,24 @@ struct PushNotificationsTests {
         }
     }
 
+    @Test func `a tap opens no thread unless the Mac sealed the notification for it`() throws {
+        try withStore { store, _ in
+            connect(store)
+            store.handleIncoming(tabs("a", "b"))
+            store.openFromNotification(tabId: "b", box: "AAAA")
+            store.openFromNotification(tabId: "b", box: try box("a"))
+            store.openFromNotification(tabId: "b", box: try box("b", key: Data(repeating: 7, count: 32)))
+            #expect(store.lastOpened == nil)
+            store.openFromNotification(tabId: "b", box: try box("b"))
+            #expect(store.lastOpened?.tabId == "b")
+        }
+    }
+
     @Test func `a tap on a thread that is gone is dropped at the next tabs`() throws {
         try withStore { store, _ in
             connect(store)
             store.handleIncoming(tabs("a"))
-            store.openFromNotification(tabId: "b")
+            store.openFromNotification(tabId: "b", box: try box("b"))
             store.handleIncoming(tabs("a"))
             store.handleIncoming(tabs("a", "b"))
             #expect(store.lastOpened == nil)
