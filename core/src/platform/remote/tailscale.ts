@@ -10,7 +10,7 @@ const TAILSCALE_IFACE = /^tailscale\d*$/i
 
 export interface TailscalePeer { readonly node?: string; readonly user?: string; readonly userId?: number }
 export interface TailscaleProvider { status(): Promise<TailscaleStatus>; whois(address: string): Promise<TailscalePeer | undefined> }
-export type ExecRunner = (command: string[], options?: { readonly timeout?: number }) => Promise<{ code: number; stdout: string; stderr: string; timedOut: boolean }>
+export type ExecRunner = (command: string[], options?: { readonly timeout?: number; readonly env?: Record<string, string> }) => Promise<{ code: number; stdout: string; stderr: string; timedOut: boolean }>
 
 export function normalizeIp(raw: string): string {
   const clean = raw.trim().split("%")[0]!.toLowerCase()
@@ -66,7 +66,8 @@ export function createTailscaleProvider(deps: { readonly exec?: ExecRunner; read
     const cli = findCli()
     if (!cli) return undefined
     try {
-      const res = await exec([cli, ...args], { timeout })
+      // The binary in Tailscale.app is the app and the CLI. A core that launchd or the app started has none of the shell's variables, so without this one the binary takes itself for the app and never answers.
+      const res = await exec([cli, ...args], { timeout, env: { TAILSCALE_BE_CLI: "1" } })
       const parsed = res.code === 0 && !res.timedOut ? parseJson(res.stdout) : undefined
       return isRecord(parsed) ? parsed : undefined
     } catch { return undefined }
@@ -77,7 +78,9 @@ export function createTailscaleProvider(deps: { readonly exec?: ExecRunner; read
       if (!findCli()) return local.all.length > 0 ? { available: true, ips: local.all } : { available: false, ips: [], error: "Tailscale is not installed or not running on this Mac." }
       const parsed = await execJson(["status", "--json"], 2_000)
       if (!parsed) return local.all.length > 0 ? { available: true, ips: local.all } : { available: false, ips: [], error: "Could not read Tailscale status. Make sure Tailscale is running." }
-      const backend = trimString(parsed.BackendState), self = isRecord(parsed.Self) ? parsed.Self : undefined, dnsName = stripDot(self?.DNSName)
+      const backend = trimString(parsed.BackendState), self = isRecord(parsed.Self) ? parsed.Self : undefined
+      // Tailscale may name the Mac even when the tailnet's DNS is off. No device can look the name up then, and the iPhone app tries it before the IP.
+      const dnsName = isRecord(parsed.CurrentTailnet) && parsed.CurrentTailnet.MagicDNSEnabled === false ? undefined : stripDot(self?.DNSName)
       const rawIps = Array.isArray(self?.TailscaleIPs) ? self.TailscaleIPs.filter((v): v is string => typeof v === "string").map(normalizeIp) : []
       const ips = uniqueSortedIps(rawIps)
       if (backend && backend !== "Running") return { available: false, ...(dnsName ? { dnsName } : {}), ips: [], error: `Tailscale is ${backend.toLowerCase()}. Start Tailscale to allow other devices.` }

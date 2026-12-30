@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test"
-import type { NetworkInterfaceInfo } from "node:os"
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir, type NetworkInterfaceInfo } from "node:os"
+import { join } from "node:path"
 import { createTailscaleProvider, discoverTailscaleIps, findTailscaleCli, isTailscaleIpv4, isTailscaleIpv6 } from "./tailscale"
 
 const iface = (address: string, family: "IPv4" | "IPv6", internal = false) =>
@@ -63,4 +65,27 @@ test("checks CGNAT/ULA boundaries and handles CLI errors, timeouts, and malforme
     expect(status.available).toBe(false); expect(status.ips).toEqual([]); expect(status.error).toBeDefined()
     expect(await provider.whois("100.88.1.9")).toBeUndefined()
   }
+})
+
+test("runs the binary in Tailscale.app as the CLI, which hangs as the app without TAILSCALE_BE_CLI", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "comet-tailscale-")), cli = join(dir, "Tailscale")
+  const status = JSON.stringify({ BackendState: "Running", Self: { DNSName: "mac.tailnet.ts.net.", TailscaleIPs: ["100.88.1.9"] } })
+  const whois = JSON.stringify({ Node: { ComputedName: "iphone" }, UserProfile: { LoginName: "me@example.com" } })
+  writeFileSync(cli, `#!/bin/sh\n[ "$TAILSCALE_BE_CLI" = 1 ] || exec sleep 10\ncase "$1" in status) echo '${status}';; whois) echo '${whois}';; esac\n`)
+  chmodSync(cli, 0o755)
+  try {
+    const provider = createTailscaleProvider({ findCli: () => cli, interfaces: () => ({}) })
+    expect(await provider.status()).toEqual({ available: true, dnsName: "mac.tailnet.ts.net", ips: ["100.88.1.9"] })
+    expect(await provider.whois("100.88.1.12")).toEqual({ node: "iphone", user: "me@example.com" })
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+}, 10_000)
+
+test("leaves the Mac's name out when no device in the tailnet can look it up", async () => {
+  const nameWith = (tailnet: object) => createTailscaleProvider({
+    findCli: () => "/bin/tailscale", interfaces: () => ({}),
+    exec: async () => cliOk({ BackendState: "Running", Self: { DNSName: "mac.tailnet.ts.net.", TailscaleIPs: ["100.88.1.9"] }, ...tailnet }),
+  }).status()
+  expect(await nameWith({ CurrentTailnet: { MagicDNSEnabled: false } })).toEqual({ available: true, ips: ["100.88.1.9"] })
+  expect(await nameWith({ CurrentTailnet: { MagicDNSEnabled: true } })).toMatchObject({ dnsName: "mac.tailnet.ts.net" })
+  expect(await nameWith({})).toMatchObject({ dnsName: "mac.tailnet.ts.net" })
 })
