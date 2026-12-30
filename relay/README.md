@@ -26,12 +26,13 @@ Set it up once, in Cloudflare's dashboard. `cometcode.dev` must be a zone in the
    - Root directory: `relay`
    - Build command: `bun install && bun test`, so a failing test stops the deploy.
    - Deploy command: `npx wrangler deploy`, which is the default.
-   - Build variable: `BUN_VERSION` = the Bun version in `mise.toml`.
    - Build watch paths, include: `relay/*`
    - Branch control: `main` is the production branch. Turn off Enable Preview Builds, so no other branch deploys.
 3. After the first deploy, add two secrets under Settings → Variables and Secrets, each as type Secret. A deploy never removes them.
    - `APNS_KEY`: the whole text of the `.p8` file, for a key that works in APNs production.
    - `APNS_KEY_ID`: that key's id.
+
+The build runs the Bun that `packageManager` in the root `package.json` names. Keep it the same as the Bun in `mise.toml`.
 
 To try a change without deploying it, run `npx wrangler deploy --dry-run` in `relay/`. It builds the Worker and lists its bindings.
 
