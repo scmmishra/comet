@@ -15,7 +15,7 @@ const recordIn = (folder: string) => join(folder, "worktree.json"), filesIn = (f
 
 // macOS renames a folder with a volume mounted inside it, and then cannot unmount the volume.
 async function holdsVolume(root: string): Promise<boolean> {
-  const plain = (text: string) => text.normalize("NFC").toLowerCase(), { code, stdout } = await execOutput(["/sbin/mount"])
+  const plain = (text: string) => text.normalize("NFC").toLowerCase(), { code, stdout } = await execOutput(["mount"])
   return code !== 0 || plain(stdout).includes(plain(`${root}/`))
 }
 
