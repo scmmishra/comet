@@ -10,16 +10,19 @@ private final class FakeCore: Sendable {
     let listener: NWListener
     let port: Int
     private let queue = DispatchQueue(label: "test.liveness.server")
-    private let connections = Counter()
+    private let connections = Connections()
     private let frames = Frames()
     private let closed = Counter()
 
     // What the app sent after its hello.
     var received: [Frames.Frame] { frames.value }
-    var connectionCount: Int { connections.value }
+    var connectionCount: Int { connections.count }
     var closedCount: Int { closed.value }
 
-    init(answersPings: Bool = true, features: [String] = ["thread-load"], dropsFirstHello: Bool = false, declinesPairing: Bool = false) async throws {
+    // Resets every socket, as when the core dies.
+    func drop() { connections.drop() }
+
+    init(answersPings: Bool = true, ignoresFirst: Bool = false, features: [String] = ["thread-load"], dropsFirstHello: Bool = false, declinesPairing: Bool = false) async throws {
         let options = NWProtocolWebSocket.Options()
         options.autoReplyPing = answersPings
         let params = NWParameters.tcp
@@ -27,7 +30,9 @@ private final class FakeCore: Sendable {
         listener = try NWListener(using: params, on: .any)
         let queue = queue, connections = connections, frames = frames, closed = closed
         listener.newConnectionHandler = { conn in
-            connections.add()
+            connections.add(conn)
+            // As an address that does not answer, since no challenge comes.
+            if ignoresFirst, connections.count == 1 { return conn.start(queue: queue) }
             @Sendable func send(_ json: [String: Any]) {
                 let meta = NWProtocolWebSocket.Metadata(opcode: .text)
                 let context = NWConnection.ContentContext(identifier: "srv", metadata: [meta])
@@ -45,7 +50,7 @@ private final class FakeCore: Sendable {
                         send(["type": "remote.pair.pending", "confirmCode": confirm, "expiresAt": 9_999_999_999_000.0])
                         send(["type": "remote.ready", "deviceId": "dev", "deviceName": "iPhone"])
                     case "remote.auth": send(["type": "remote.ready", "deviceId": "dev", "deviceName": "iPhone"])
-                    case "hello" where dropsFirstHello && connections.value == 1: return conn.cancel()
+                    case "hello" where dropsFirstHello && connections.count == 1: return conn.cancel()
                     case "hello": send(["type": "welcome", "ok": true, "protocol": 1, "coreVersion": "test", "features": features])
                     default: if let data { frames.add(.init(binary: metadata?.opcode == .binary, data: data)) }
                     }
@@ -81,6 +86,13 @@ private final class Counter: Sendable {
     func add() { count.withLock { $0 += 1 } }
 }
 
+private final class Connections: Sendable {
+    private let list = Mutex<[NWConnection]>([])
+    var count: Int { list.withLock { $0.count } }
+    func add(_ connection: NWConnection) { list.withLock { $0.append(connection) } }
+    func drop() { for connection in list.withLock({ $0 }) { connection.forceCancel() } }
+}
+
 private final class Frames: Sendable {
     struct Frame: Sendable {
         let binary: Bool
@@ -95,6 +107,15 @@ private final class Frames: Sendable {
 private final class Events: Sendable {
     private let list = Mutex<[ConnectionEvent]>([])
     func add(_ event: ConnectionEvent) { list.withLock { $0.append(event) } }
+    var dialled: [String] {
+        list.withLock { $0.compactMap { if case .connecting(let host) = $0 { host } else { nil } } }
+    }
+    var reconnecting: Int {
+        list.withLock { $0.count { if case .reconnecting = $0 { true } else { false } } }
+    }
+    var failed: [String] {
+        list.withLock { $0.compactMap { if case .disconnected(let reason, _) = $0 { reason } else { nil } } }
+    }
     var connected: [Set<String>] {
         list.withLock { $0.compactMap { if case .connected(_, _, _, let features, _) = $0 { features } else { nil } } }
     }
@@ -277,5 +298,120 @@ struct RemoteConnectionLivenessTests {
         try await Task.sleep(for: .milliseconds(300))
         #expect(store.connectionState == .disconnected(mac, reason: "Disconnected"))
         #expect(core.connectionCount == 1)
+    }
+}
+
+struct RemoteConnectionAddressTests {
+    // Longer than a DNS label may be, so the system refuses it as a DNS error and asks no server.
+    private static let noSuchName = String(repeating: "a", count: 64) + ".invalid"
+
+    // Not on the main actor, which the other tests can keep busy for longer than this waits.
+    private func until(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    private func client(over interface: NWInterface.InterfaceType = .loopback, events: Events) -> RemoteConnection {
+        RemoteConnection(credentials: InMemoryCredentialStore(), interface: interface) { events.add($0) }
+    }
+
+    private func paired(ip: String?, port: Int) -> ConnectionMode {
+        .auth(PairedMac(deviceId: "dev", deviceName: "iPhone", hostname: "Mac", host: Self.noSuchName, ip: ip, port: port, serverId: "srv"))
+    }
+
+    private func pairing(ip: String?, port: Int) -> ConnectionMode {
+        .pair(host: Self.noSuchName, ip: ip, port: port, pairingCode: "AB23-CD45", deviceName: "iPhone")
+    }
+
+    @Test func `a paired phone that cannot resolve the name connects over the IP`() async throws {
+        let core = try await FakeCore(answersPings: true), events = Events(), client = client(events: events)
+        await client.connect(mode: paired(ip: "127.0.0.1", port: core.port))
+        try await until { events.connected.count == 1 }
+        #expect(events.dialled == [Self.noSuchName, "127.0.0.1"])
+        #expect(events.reconnecting == 0)
+        await client.disconnect()
+    }
+
+    @Test func `pairing goes on to the IP when the name does not resolve`() async throws {
+        let core = try await FakeCore(answersPings: true), events = Events(), client = client(events: events)
+        await client.connect(mode: pairing(ip: "127.0.0.1", port: core.port))
+        try await until { core.connectionCount == 1 }
+        #expect(events.dialled == [Self.noSuchName, "127.0.0.1"])
+        await client.disconnect()
+    }
+
+    @Test func `pairing with only a name that does not resolve ends with an error`() async throws {
+        let events = Events(), client = client(events: events)
+        await client.connect(mode: pairing(ip: nil, port: 9))
+        try await until { !events.failed.isEmpty }
+        #expect(events.failed == ["Can't resolve Mac on Tailscale. Check that Tailscale is on."])
+        await client.disconnect()
+    }
+
+    @Test func `a paired phone with only a name that does not resolve waits longer before each try`() async throws {
+        let events = Events(), client = client(events: events), start = ContinuousClock.now
+        await client.connect(mode: paired(ip: nil, port: 9))
+        try await until { events.dialled.count == 3 }
+        #expect(ContinuousClock.now - start >= .seconds(3))
+        await client.disconnect()
+    }
+
+    // No Mac has a cellular interface, so this phone has no network. The system still calls the name a DNS error.
+    @Test func `with no network the phone waits for one, and dials nothing more`() async throws {
+        let events = Events(), client = client(over: .cellular, events: events)
+        await client.connect(mode: paired(ip: "127.0.0.1", port: 9))
+        try await until { events.reconnecting >= 2 }
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(events.dialled == [Self.noSuchName])
+        await client.disconnect()
+    }
+
+    @Test func `coming to the front ends the wait before the next try`() async throws {
+        let events = Events(), client = client(events: events)
+        await client.connect(mode: paired(ip: nil, port: 9))
+        try await until { events.reconnecting == 1 }
+        await client.redialIfStuck(for: .zero)
+        #expect(events.dialled.count == 2)
+        await client.disconnect()
+        await client.redialIfStuck(for: .zero)
+        #expect(events.dialled.count == 2, "a connection the app closed stays closed")
+    }
+
+    @Test func `coming to the front keeps a dial that has just begun, and a live connection`() async throws {
+        let core = try await FakeCore(answersPings: true), events = Events(), client = client(events: events)
+        await client.connect(mode: .auth(PairedMac(deviceId: "dev", deviceName: "iPhone", hostname: "Mac", host: nil, ip: "127.0.0.1", port: core.port, serverId: "srv")))
+        await client.redialIfStuck()
+        try await until { events.connected.count == 1 }
+        await client.redialIfStuck(for: .zero)
+        #expect(events.dialled.count == 1)
+        await client.disconnect()
+    }
+
+    @MainActor
+    @Test(.timeLimit(.minutes(1))) func `an app whose first dial gets no answer dials again as it comes to the front`() async throws {
+        let core = try await FakeCore(answersPings: true, ignoresFirst: true), credentials = InMemoryCredentialStore()
+        credentials.savePairedMac(PairedMac(deviceId: "dev", deviceName: "iPhone", hostname: "Mac", host: nil, ip: "127.0.0.1", port: core.port, serverId: "srv"))
+        let store = CometStore(credentials: credentials)
+        store.startIfPaired()
+        while core.connectionCount == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        // By now the dial has begun, however busy the other tests keep the machine. It must be over a second old.
+        try await Task.sleep(for: .milliseconds(1200))
+        guard case .connectingToMac = store.connectionState else { Issue.record("The store is \(store.connectionState)"); return }
+        store.handleForeground()
+        while !store.connectionState.isConnected { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(core.connectionCount == 2)
+    }
+
+    @Test func `a lost socket counts as one drop`() async throws {
+        let core = try await FakeCore(answersPings: true), events = Events(), client = client(events: events)
+        await client.connect(mode: .auth(PairedMac(deviceId: "dev", deviceName: "iPhone", hostname: "Mac", host: nil, ip: "127.0.0.1", port: core.port, serverId: "srv")))
+        try await until { events.connected.count == 1 }
+        core.drop()
+        try await until { events.connected.count == 2 }
+        #expect(events.reconnecting == 1)
+        await client.disconnect()
     }
 }

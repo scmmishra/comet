@@ -28,6 +28,7 @@ public final actor RemoteConnection {
 
     private let credentials: CredentialStoring
     private let onEvent: @Sendable (ConnectionEvent) -> Void
+    private let interface: NWInterface.InterfaceType?
     private let decoder = JSONDecoder()
 
     private var connection: NWConnection?
@@ -65,7 +66,13 @@ public final actor RemoteConnection {
     }
 
     public init(credentials: CredentialStoring, onEvent: @escaping @Sendable (ConnectionEvent) -> Void) {
+        self.init(credentials: credentials, interface: nil, onEvent: onEvent)
+    }
+
+    // Tests name an interface, so they need no network and can have none.
+    init(credentials: CredentialStoring, interface: NWInterface.InterfaceType?, onEvent: @escaping @Sendable (ConnectionEvent) -> Void) {
         self.credentials = credentials
+        self.interface = interface
         self.onEvent = onEvent
     }
 
@@ -212,6 +219,7 @@ public final actor RemoteConnection {
 
         let params = NWParameters.tcp
         params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
+        if let interface { params.requiredInterfaceType = interface }
 
         phase = .awaitingChallenge
         emit(.connecting(host: target))
@@ -228,8 +236,9 @@ public final actor RemoteConnection {
 
     private func startSocket(_ conn: NWConnection, gen: UInt64) {
         self.connection = conn
-        conn.stateUpdateHandler = { [weak self] state in
-            Task { await self?.handleStateChange(state, gen: gen) }
+        conn.stateUpdateHandler = { [weak self, weak conn] state in
+            guard let conn else { return }
+            Task { await self?.handleStateChange(state, conn: conn, gen: gen) }
         }
         conn.start(queue: DispatchQueue(label: "dev.comet.ios.ws.\(gen)"))
         receiveNext(on: conn, gen: gen)
@@ -245,13 +254,20 @@ public final actor RemoteConnection {
         old?.cancel()
     }
 
-    private func handleStateChange(_ state: NWConnection.State, gen: UInt64) {
-        guard gen == generation, !stopped else { return }
+    private func handleStateChange(_ state: NWConnection.State, conn: NWConnection, gen: UInt64) {
+        // A dead socket also ends its open receive with an error, which must not count as a second drop.
+        guard gen == generation, connection === conn, !stopped else { return }
         switch state {
         case .failed(let error):
             handleDrop(reason: friendlyNetworkReason(error), closeCode: nil)
         case .waiting(let error):
             let reason = friendlyNetworkReason(error)
+            // Network.framework tries a name again only once the network changes, so the next address must not wait for
+            // it. With no network, a name can fail this way too, and then the wait is right.
+            if case .dns = error, conn.currentPath?.status == .satisfied {
+                handleDrop(reason: reason, closeCode: nil)
+                return
+            }
             if case .auth = mode {
                 emit(.reconnecting(reason: reason))
             }
