@@ -357,6 +357,22 @@ mod tests {
     }
 
     #[test]
+    fn a_long_edit_of_a_subagent_scrolls_to_its_last_line() {
+        let after = (0..3000).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+        let edit = json!({ "type": "tool", "id": "e", "name": "Edit", "summary": "a.rs", "label": "Edited a.rs", "kind": "edit", "file": "a.rs", "edits": [{ "before": "", "after": after }] });
+        let (mut rt, _) = opened("t", json!({ "items": [edit] }));
+        press(&mut rt, "step-head");
+        assert!(has(&said(&rt), "line 0") && !has(&said(&rt), "line 2999"));
+        let [x, y, _, h] = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("line 1")).unwrap().rect;
+        rt.pointer_move(x + 5.0, y + h / 2.0);
+        rt.wheel(x + 5.0, y + h / 2.0, -h * 3000.0);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(has(&said(&rt), "line 2999"));
+    }
+
+    #[test]
     fn a_deep_task_names_its_parent_and_a_link_or_a_row_shows_another_in_its_place() {
         let chain = [("t0", None), ("t1", Some("t0")), ("t2", Some("t1")), ("t3", Some("t2"))].map(|(id, parent)| subagent(id, json!({ "parentId": parent })));
         let mut rt = window(&chain, &[]);

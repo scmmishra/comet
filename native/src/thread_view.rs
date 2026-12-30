@@ -31,12 +31,24 @@ const OUTPUT_MAX: f32 = 256.0;
 const EDIT_MAX: f32 = STEP_LIST_MAX;
 const MESSAGE_IMAGE: [f32; 2] = [crate::images::ATTACHED_POINTS, 192.0];
 const VISUAL_GAP: f32 = 10.0;
+const LINE_HEIGHT: f32 = 20.0;
+/// A longer edit builds only the lines near those in view, in blocks.
+const LINES_BUILT: usize = 100;
+/// Rune copies at most 10,000 rows it has not built, and drops the rest without a word. Blocks of lines keep a long edit far below that.
+pub const LINE_BLOCK: usize = 20;
+/// Rune's copy also drops what is over 4 MiB of rows it has not built. An edit with more text than this has them all built.
+const EDIT_COPY_MAX: usize = 1 << 20;
+/// The most characters a line of an edit fits before it wraps, in the widest lane.
+const LINE_COLUMNS: usize = 85;
+/// A match in a line, and whether the search is at it.
+type LineMark = (Range<usize>, bool);
 const BOX_RADIUS: f32 = 10.0;
 const BUBBLE_RADIUS: f32 = 12.0;
 /// The keys of the elements a match in the thread can sit in.
 pub const STEPS: &str = "steps";
 pub const DETAIL: &str = "detail";
 pub const AREA: &str = "area";
+pub const LINES: &str = "lines";
 const STEERED: &str = "Steered";
 const STEER_WAITING: &str = "Waiting to steer";
 
@@ -632,22 +644,44 @@ fn edit_view(k: &Kit, file: &str, edits: &[TextEdit], marks: &Marks) -> El {
         .child(icon(&ic::EDIT, 15.0).color(k.c.text_muted))
         .child(marked(text(file.to_owned()), k, marks, Part::Words).font(crate::theme::mono(12.0)).color(k.c.text_base).truncate().grow(1.0))
         .child(crate::ui::diff_changes(k, added as u32, removed as u32));
-    let line_font = crate::theme::mono(12.0).lh(20.0);
-    let body = col().key(AREA).w_full().max_h(EDIT_MAX).scroll(ScrollSpec { stick_bottom: false }).children(lines.iter().enumerate().map(|(i, (kind, line))| {
-        let (mark, fill, ink) = match kind {
-            LineKind::Add => ("+", Some(k.c.success.bg), k.c.success.fg),
-            LineKind::Del => ("−", Some(k.c.danger.bg), k.c.danger.fg),
-            LineKind::Same => (" ", None, k.c.text_muted),
-        };
-        let line_row = row().w_full().items_start().px(10.0).child(text(mark).font(line_font).color(ink).mr(8.0)).child(marked(text((*line).to_owned()), k, marks, Part::Row(i)).font(line_font).color(k.c.text_base).wrap_anywhere().grow(1.0).shrink().min_w(0.0).selectable(true));
-        match fill {
-            Some(fill) => line_row.fill(fill),
-            None => line_row,
-        }
-    }));
+    let rows = col().key(LINES).w_full();
+    let size: usize = lines.iter().map(|(_, line)| line.len()).sum();
+    let rows = if lines.len() <= LINES_BUILT || size > EDIT_COPY_MAX {
+        rows.children(lines.iter().enumerate().map(|(i, (kind, line))| edit_line(k, *kind, line, line_marks(marks, i))))
+    } else {
+        let dark = k.dark;
+        let lines: Vec<(LineKind, String, Vec<LineMark>)> = lines.into_iter().enumerate().map(|(i, (kind, line))| (kind, line.to_owned(), line_marks(marks, i))).collect();
+        let heights: Vec<f32> = lines.chunks(LINE_BLOCK).map(|block| block.iter().map(|(_, line, _)| line.chars().count().div_ceil(LINE_COLUMNS).max(1) as f32 * LINE_HEIGHT).sum()).collect();
+        rows.virtual_rows_key_with(heights.len(), LINE_BLOCK as f32 * LINE_HEIGHT, |_: &Comet, i, key| key(&i.to_string()), move |_: &Comet, i| {
+            let k = theme::kit(dark);
+            let block = lines.chunks(LINE_BLOCK).nth(i).unwrap_or_default();
+            col().w_full().children(block.iter().map(|(kind, line, marks)| edit_line(k, *kind, line, marks.iter().cloned())))
+        })
+        .virtual_row_estimates(move |_: &Comet, i| heights[i])
+        .no_scroll_anchor()
+    };
+    let body = col().key(AREA).w_full().max_h(EDIT_MAX).scroll(ScrollSpec { stick_bottom: false }).child(rows);
     col().w_full().radius(BOX_RADIUS).clip_rounded(BOX_RADIUS).fill(k.c.bg_deep).border(1.0, k.c.border_base).child(head).child(body)
 }
 
+fn line_marks(marks: &Marks, i: usize) -> Vec<LineMark> {
+    marks.of(Part::Row(i)).flat_map(|(ranges, current)| ranges.iter().map(move |r| (r.clone(), current))).collect()
+}
+
+fn edit_line(k: &Kit, kind: LineKind, line: &str, marks: impl IntoIterator<Item = LineMark>) -> El {
+    let font = crate::theme::mono(12.0).lh(LINE_HEIGHT);
+    let (mark, fill, ink) = match kind {
+        LineKind::Add => ("+", Some(k.c.success.bg), k.c.success.fg),
+        LineKind::Del => ("−", Some(k.c.danger.bg), k.c.danger.fg),
+        LineKind::Same => (" ", None, k.c.text_muted),
+    };
+    let words = crate::find::marked(text(line.to_owned()), k.find_highlight_colors(), marks, 0..usize::MAX);
+    let row = row().w_full().items_start().px(10.0).child(text(mark).font(font).color(ink).mr(8.0)).child(words.font(font).color(k.c.text_base).wrap_anywhere().grow(1.0).shrink().min_w(0.0).selectable(true));
+    match fill {
+        Some(fill) => row.fill(fill),
+        None => row,
+    }
+}
 
 fn visual_view(c: &Ctx, id: &str, title: Option<&str>, parts: &[VisualPart], marks: &Marks) -> El {
     let k = c.k;
@@ -1034,6 +1068,75 @@ mod tests {
         let text = elements.iter().find(|e| e.text.as_deref() == Some(line.as_str())).expect("the line");
         assert!(text.rect[0] + text.rect[2] <= detail[0] + detail[2], "the line ends at {} in a box that ends at {}", text.rect[0] + text.rect[2], detail[0] + detail[2]);
         assert!(text.rect[3] > 40.0, "it wraps");
+    }
+
+    fn open_edit(lines: usize) -> Runtime<Comet> {
+        let mut rt = runtime(0);
+        edited(&mut rt, lines);
+        rt.update(|s, _| s.threads.toggle("a", "e"));
+        settle(&mut rt);
+        rt
+    }
+
+    fn edited(rt: &mut Runtime<Comet>, lines: usize) {
+        let after = (0..lines).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+        send(rt, json!({ "type": "session.event", "tabId": "a", "event": { "kind": "item", "item": { "type": "tool", "id": "e", "name": "Edit", "summary": "a.rs", "label": "Edited a.rs", "kind": "edit", "file": "a.rs", "edits": [{ "before": "", "after": after }] } } }));
+        send(rt, json!({ "type": "session.rows", "tabId": "a", "rows": [{ "type": "item", "id": "e" }] }));
+        settle(rt);
+    }
+
+    fn edit_lines_built(rt: &Runtime<Comet>) -> Vec<rune::ElementInfo> {
+        rt.elements().into_iter().filter(|e| e.path.contains("/area/") && e.text.as_deref().is_some_and(|t| t.starts_with("line "))).collect()
+    }
+
+    #[test]
+    fn a_long_edit_builds_only_the_lines_near_those_in_view() {
+        for (count, most) in [(1, 1), (super::LINES_BUILT, super::LINES_BUILT), (5000, 90)] {
+            let built = edit_lines_built(&open_edit(count)).len();
+            assert!(built <= most && built >= count.min(14), "{built} rows of {count} lines");
+        }
+    }
+
+    #[test]
+    fn an_open_edit_that_grows_or_shrinks_shows_its_lines() {
+        let mut rt = open_edit(3);
+        for count in [400, 120, 4] {
+            edited(&mut rt, count);
+            let lines = edit_lines_built(&rt);
+            assert_eq!(lines[0].text.as_deref(), Some("line 0"));
+            assert!(lines.len() >= count.min(14), "{count} lines");
+        }
+    }
+
+    #[test]
+    fn a_copy_of_a_long_edit_takes_the_lines_that_are_not_built() {
+        let whole = (0..12_000).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+        let key = |rt: &mut Runtime<Comet>, letter| {
+            rt.key(rune::KeyEvent { key: rune::Key::Command(letter), mods: rune::Mods { cmd: true, ..Default::default() } });
+            settle(rt);
+        };
+        let mut rt = open_edit(12_000);
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        let [x, y, _, h] = edit_lines_built(&rt)[0].rect;
+        rt.pointer_down(x + 5.0, y + h / 2.0);
+        rt.pointer_up(x + 5.0, y + h / 2.0);
+        settle(&mut rt);
+        key(&mut rt, 'a');
+        key(&mut rt, 'c');
+        assert!(clipboard.text().is_some_and(|t| t.as_str() == whole), "select all");
+
+        rt.pointer_down(x, y + h / 2.0);
+        rt.pointer_move(x + 5.0, y + h * 2.0);
+        rt.frame(1.0 / 60.0);
+        rt.wheel(x + 5.0, y + h * 2.0, -h * 3000.0);
+        settle(&mut rt);
+        rt.pointer_move(x + 500.0, y + h * 2.5);
+        rt.pointer_up(x + 500.0, y + h * 2.5);
+        settle(&mut rt);
+        key(&mut rt, 'c');
+        let text = clipboard.text().unwrap();
+        assert!(text.starts_with("line 0\nline 1\n") && text.lines().count() > 3000 && whole.starts_with(text.as_str()), "a drag over {} lines", text.lines().count());
     }
 
     #[test]

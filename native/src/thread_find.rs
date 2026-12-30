@@ -1,7 +1,7 @@
 use crate::find::{CURRENT, FindKey, step};
 use crate::protocol::{StepKind, ThreadItem, ThreadRow, VisualPart};
 use crate::shell::Comet;
-use crate::thread_view::{AREA, DETAIL, STEPS, command_line, edit_lines, row_key};
+use crate::thread_view::{AREA, DETAIL, LINE_BLOCK, LINES, STEPS, command_line, edit_lines, row_key};
 use rune::{El, KeyEvent, TextEdit, Tx};
 use rune_kit::Kit;
 use rune_kit::search::Fold;
@@ -259,6 +259,10 @@ impl Comet {
             (ThreadItem::Changes { .. }, _) => Some(AREA.to_owned()),
             _ => None,
         };
+        if let (ThreadItem::Tool { .. }, Part::Row(line)) = (item, found.part) {
+            // The line may not be built, and then the mark in it has no place yet. This builds it first.
+            tx.scroll_center_highlight_in(format!("thread-{tab}"), format!("rows/{}/{DETAIL}/{AREA}/{LINES}/{}", path.join("/"), line / LINE_BLOCK), CURRENT);
+        }
         // Rune centres a match only in the innermost area that scrolls, so each area around it is centred too.
         tx.scroll_center(format!("{}/{CURRENT}", row_key(&tab, &path[0])));
         if let Some(steps) = path.iter().position(|key| key == STEPS) {
@@ -507,7 +511,7 @@ mod tests {
             for i in 0..30 {
                 items.push(match i {
                     10 => command("s10", "Ran ten", "ten", &deep),
-                    20 => json!({ "type": "tool", "id": "s20", "name": "Edit", "summary": name, "label": "Edited a file", "kind": "edit", "file": name, "edits": [{ "before": "", "after": deep }], "result": { "output": "ok", "isError": false } }),
+                    20 => json!({ "type": "tool", "id": "s20", "name": "Edit", "summary": name, "label": "Edited a file", "kind": "edit", "file": name, "edits": [{ "before": "", "after": if at == 200 { deep.replace("line with needle", &format!("{} needle", "a tall line ".repeat(500))) } else { deep.clone() } }], "result": { "output": "ok", "isError": false } }),
                     _ => command(&format!("s{i}"), &format!("Ran {i}"), "true", ""),
                 });
                 steps.push(format!("s{i}"));
