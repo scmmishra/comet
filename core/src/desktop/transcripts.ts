@@ -13,8 +13,10 @@ const kept = (items: readonly ThreadItem[], rewind: Handoff["rewind"]) => {
   return (cut < 0 ? items : items.slice(0, cut)).map(unwrapUserItem)
 }
 const end = (agent: AgentId, model: string | undefined): HandoffEnd => ({ agent, ...(model ? { model } : {}) })
-// A page stays far below what a phone reads in one frame (24 MB), and is quick to send over a slow link.
-export const PAGE_BYTES = 4_000_000
+// Far below what a phone reads in one frame (24 MB).
+export const FIRST_PAGE_BYTES = 4_000_000
+// An older page holds up all that follows it on the connection. When the iOS app comes to the front, it drops one that does not answer a ping in 3 seconds. This takes 2 at 1 Mbit/s.
+export const OLDER_PAGE_BYTES = 256_000
 const GONE = "Comet could not find that part of the thread. Open it again."
 const isBoundary = (i: ThreadItem) => i.type === "user" || i.type === "handoff"
 // A message waits for the check, so an agent that is slow to read its history must not hold it.
@@ -23,7 +25,7 @@ export const itemBytes = (item: ThreadItem) => Buffer.byteLength(JSON.stringify(
 
 // The first page starts at the last `turns` turns, or later if those pass the budget. It always holds the newest item
 // and every live item, since live items still change and their deltas must reach a client that holds them.
-export function firstPageStart(items: readonly ThreadItem[], turns: number, live: ReadonlySet<string>, budget = PAGE_BYTES): number {
+export function firstPageStart(items: readonly ThreadItem[], turns: number, live: ReadonlySet<string>, budget = FIRST_PAGE_BYTES): number {
   let turnStart = 0, seen = 0
   for (let i = items.length - 1; i >= 0; i--) if (isBoundary(items[i]!) && ++seen === turns) { turnStart = i; break }
   let start = items.length, bytes = 0
@@ -161,7 +163,7 @@ export class Transcripts {
     let bytes = 0, more = false
     for (const item of found) {
       const size = itemBytes(item)
-      if (page.length && bytes + size > PAGE_BYTES) { more = true; break }
+      if (page.length && bytes + size > OLDER_PAGE_BYTES) { more = true; break }
       page.push(item); bytes += size
     }
     page.reverse()
