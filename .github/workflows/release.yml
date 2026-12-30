@@ -27,15 +27,25 @@ jobs:
             exit 1
           fi
 
+      - id: versions
+        run: |
+          echo "bun=$(sed -n 's/^bun = "\(.*\)"$/\1/p' mise.toml | head -1)" >> "$GITHUB_OUTPUT"
+          echo "rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' native/rust-toolchain.toml | head -1)" >> "$GITHUB_OUTPUT"
+
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.5.0
+          bun-version: ${{ steps.versions.outputs.bun }}
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.versions.outputs.rust }}
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native
+          shared-key: native-test
+          cache-bin: false
+          save-if: false
 
       # Zig builds Ghostty's terminal library, which the core and the app both run. The step takes the build
       # from the cache that CI saved, since Zig cannot always fetch its dependencies from codeberg.org.

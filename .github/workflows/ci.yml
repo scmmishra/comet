@@ -1,7 +1,7 @@
 name: CI
 
-# Runs OS-independent Bun checks on Linux alongside macOS native checks/tests (plus CometKit when iOS or
-# shared protocol/theme files change) on MacRunner. Full macOS app packaging runs nightly on macos-26.
+# Path-gated checks: OS-independent Bun checks on Linux and conditional macOS checks (native, macOS-only core,
+# CometKit) in a single MacRunner job. Full macOS app packaging runs only on manual workflow_dispatch.
 # Draft pull requests run nothing.
 on:
   push:
@@ -9,8 +9,6 @@ on:
   pull_request:
     # `ready_for_review` is not a default type. Without it, a draft marked ready gets no run until its next push.
     types: [opened, synchronize, reopened, ready_for_review]
-  schedule:
-    - cron: "0 6 * * *"
   workflow_dispatch:
 
 permissions:
@@ -18,90 +16,198 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
+  # A push to main is diffed against the prior push, so cancelling one would leave its paths untested.
+  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  core:
+  changes:
     if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    outputs:
+      bun: ${{ steps.versions.outputs.bun }}
+      rust: ${{ steps.versions.outputs.rust }}
+      core: ${{ steps.decide.outputs.core }}
+      core_macos: ${{ steps.decide.outputs.core_macos }}
+      native: ${{ steps.decide.outputs.native }}
+      ios: ${{ steps.decide.outputs.ios }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # `paths-filter` diffs before..after on push; pull requests use the GitHub API.
+          fetch-depth: ${{ github.event_name == 'push' && 0 || 1 }}
+
+      - id: versions
+        run: |
+          echo "bun=$(sed -n 's/^bun = "\(.*\)"$/\1/p' mise.toml | head -1)" >> "$GITHUB_OUTPUT"
+          echo "rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' native/rust-toolchain.toml | head -1)" >> "$GITHUB_OUTPUT"
+
+      - id: filter
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            core:
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+              - 'mise.toml'
+              - 'vt/**'
+              - 'bun.lock'
+              - 'package.json'
+              - 'tsconfig.base.json'
+              - 'core/**'
+              - 'protocol/**'
+              - 'plugin/**'
+              - 'relay/**'
+              - 'examples/**'
+              - 'native/src/**'
+              - 'native/Cargo.toml'
+              - 'bin/comet'
+            core_macos:
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+              - 'mise.toml'
+              - 'vt/**'
+              - 'bun.lock'
+              - 'package.json'
+              - 'tsconfig.base.json'
+              - 'core/**'
+              - 'protocol/**'
+              - 'plugin/**'
+            native:
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+              - 'mise.toml'
+              - 'vt/**'
+              - 'bun.lock'
+              - 'package.json'
+              - 'tsconfig.base.json'
+              - 'native/**'
+              - 'protocol/**'
+              - 'assets/agents/**'
+              - 'examples/plugins/support/**'
+            ios:
+              - '.github/workflows/ci.yml'
+              - 'ios/**'
+              - 'protocol/**'
+              - 'native/src/theme.rs'
+            changelog:
+              - '.github/workflows/ci.yml'
+              - 'CHANGELOG.md'
+              - 'native/Cargo.toml'
+              - 'scripts/release-notes.ts'
+
+      - id: decide
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ steps.filter.outcome }}" != "success" ]; then
+            echo "core=true" >> "$GITHUB_OUTPUT"
+            echo "core_macos=true" >> "$GITHUB_OUTPUT"
+            echo "native=true" >> "$GITHUB_OUTPUT"
+            echo "ios=true" >> "$GITHUB_OUTPUT"
+            echo "changelog=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "core=${{ steps.filter.outputs.core }}" >> "$GITHUB_OUTPUT"
+            echo "core_macos=${{ steps.filter.outputs.core_macos }}" >> "$GITHUB_OUTPUT"
+            echo "native=${{ steps.filter.outputs.native }}" >> "$GITHUB_OUTPUT"
+            echo "ios=${{ steps.filter.outputs.ios }}" >> "$GITHUB_OUTPUT"
+            echo "changelog=${{ steps.filter.outputs.changelog }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.decide.outputs.changelog == 'true'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ steps.versions.outputs.bun }}
+
+      - name: Check CHANGELOG.md has a section for the app's version
+        if: steps.decide.outputs.changelog == 'true'
+        run: bun scripts/release-notes.ts > /dev/null
+
+  core:
+    needs: changes
+    if: needs.changes.outputs.core == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: ${{ needs.changes.outputs.bun }}
 
       - run: bun install --frozen-lockfile
 
       - uses: ./.github/actions/vt
-
-      - name: Check CHANGELOG.md has a section for the app's version
-        run: bun scripts/release-notes.ts > /dev/null
 
       - run: bun run typecheck
 
       - run: bun test core protocol relay
 
   native-test:
-    if: github.event.pull_request.draft != true
+    needs: changes
+    if: needs.changes.outputs.native == 'true' || needs.changes.outputs.core_macos == 'true' || needs.changes.outputs.ios == 'true'
     runs-on: macrunner
     steps:
       - uses: actions/checkout@v6
-        with:
-          # `paths-filter` reads git history on push events; pull requests use the GitHub API.
-          fetch-depth: ${{ github.event_name == 'push' && 20 || 1 }}
 
-      - id: ios
-        if: github.event_name == 'push' || github.event_name == 'pull_request'
-        uses: dorny/paths-filter@v3
+      - if: needs.changes.outputs.native == 'true' || needs.changes.outputs.core_macos == 'true'
+        uses: oven-sh/setup-bun@v2
         with:
-          filters: |
-            changed:
-              - 'ios/**'
-              - 'protocol/**'
-              - 'native/src/theme.rs'
-              - '.github/workflows/ci.yml'
+          bun-version: ${{ needs.changes.outputs.bun }}
 
-      - uses: oven-sh/setup-bun@v2
+      - if: needs.changes.outputs.native == 'true'
+        uses: dtolnay/rust-toolchain@master
         with:
-          bun-version: latest
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
+          toolchain: ${{ needs.changes.outputs.rust }}
           components: clippy
 
       # Rune and its dependencies take minutes to build from nothing. PRs restore main's cache without uploading.
-      - uses: Swatinem/rust-cache@v2
+      - id: rust-cache
+        if: needs.changes.outputs.native == 'true'
+        uses: Swatinem/rust-cache@v2
         with:
           workspaces: native
+          shared-key: native-test
+          cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - run: bun install --frozen-lockfile
+      # Cargo's per-crate build/<crate>/<hash> folders keep old hashes across lockfile bumps; wipe before saving a fresh cache.
+      - name: Drop stale build artifacts before saving a new Rust cache
+        if: needs.changes.outputs.native == 'true' && github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+        run: rm -rf native/target
 
-      - uses: ./.github/actions/vt
+      - if: needs.changes.outputs.native == 'true' || needs.changes.outputs.core_macos == 'true'
+        run: bun install --frozen-lockfile
+
+      - if: needs.changes.outputs.native == 'true' || needs.changes.outputs.core_macos == 'true'
+        uses: ./.github/actions/vt
 
       - name: Run macOS-only core tests
+        if: needs.changes.outputs.core_macos == 'true'
         run: |
           bun test \
             core/src/main.test.ts \
             core/src/platform/login-environment.test.ts \
+            core/src/platform/service.test.ts \
             core/src/engine/terminal/terminals.test.ts \
             core/src/engine/terminal/terminal-flow.test.ts \
-            core/src/drivers/antigravity/install.test.ts
+            core/src/drivers/antigravity/install.test.ts \
+            core/test/wire/assets.wire.test.ts
 
-      - run: cargo clippy --manifest-path native/Cargo.toml --all-targets -- -D warnings
+      - if: needs.changes.outputs.native == 'true'
+        run: cargo clippy --manifest-path native/Cargo.toml --all-targets -- -D warnings
 
       # Some tests start a real core, which the bun install above makes ready.
-      - run: cargo test --manifest-path native/Cargo.toml
+      - if: needs.changes.outputs.native == 'true'
+        run: cargo test --manifest-path native/Cargo.toml
 
       # CometKit builds for the Mac too, so its tests need no simulator.
       - name: Run CometKit tests
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.ios.outputs.changed == 'true'
+        if: needs.changes.outputs.ios == 'true'
         run: swift test --package-path ios/CometKit
 
   package:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: changes
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v6
@@ -111,14 +217,18 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: ${{ needs.changes.outputs.bun }}
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ needs.changes.outputs.rust }}
 
-      # Rune and its dependencies take minutes to build from nothing.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native
+          shared-key: native-test
+          cache-bin: false
+          save-if: false
 
       - uses: ./.github/actions/vt
 
