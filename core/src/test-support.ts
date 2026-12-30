@@ -8,7 +8,7 @@ import { ToolRegistry } from "./engine/mcp/registry"
 import type { Transport } from "./platform/json-rpc"
 import type { Process } from "./platform/process"
 import { SHOW } from "./visuals/show"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import * as files from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -27,6 +27,17 @@ const tempDirs: string[] = []
 afterAll(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
+
+let rewrites = 0
+/**
+ * Writes a file that a test writes again. The core tells a changed file by its times and size (`fileStamp`). A file
+ * system's clock ticks every few milliseconds on Linux, and a test rewrites a file faster than that, often at the same
+ * size. So each write gets a time of its own.
+ */
+export function rewriteFile(path: string, text: string) {
+  writeFileSync(path, text)
+  utimesSync(path, ++rewrites, rewrites)
+}
 
 export function tempFolder(prefix: string) {
   const dir = mkdtempSync(join(tmpdir(), `comet-${prefix}-`))
