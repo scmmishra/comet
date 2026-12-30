@@ -9,23 +9,29 @@ import { importHarnessMcpConfigs, isHttpServer, loadMcpServers, mcpConfigPath, m
 import { memoryCredentials, type CredentialStore } from "./credentials"
 import type { ToolResult } from "./server"
 
-export type GatewayOptions = { readonly autoImport?: boolean; readonly connect?: (entry: McpServerEntry, cwd: string, options?: ClientOptions) => Promise<UpstreamClient>; readonly credentials?: CredentialStore; readonly now?: () => number }
+export type GatewayOptions = { readonly autoImport?: boolean; readonly connect?: (entry: McpServerEntry, cwd: string, options?: ClientOptions) => Promise<UpstreamClient>; readonly credentials?: CredentialStore; readonly now?: () => number; readonly searchWaitMs?: number }
 /** Holds the servers of one session that is no tab's: the folder whose MCP settings apply to it, and the folder its servers work in. */
 export interface McpLease { readonly settings: string; readonly dir: string }
 /** The tabs of a project use the gateway as one, by the project's folder. */
 export type McpUser = string | McpLease
 export type McpServerState = { readonly status: McpServer["status"]; readonly tools: readonly UpstreamTool[]; readonly error?: string }
 type PoolBase = { readonly key: string; readonly name: string; readonly fingerprint: string; readonly users: Set<McpUser> }
-type PoolState = { readonly kind: "pending"; readonly abort: AbortController; readonly promise: Promise<UpstreamClient> } | { readonly kind: "connected"; readonly client: UpstreamClient } | { readonly kind: "failed"; readonly status: "failed" | "needs-auth"; readonly error: string; readonly retryAt: number }
+/** `searchWait` ends when a search of every server stops waiting for this start. `lastError` is why the start before it failed, if that one outlasted its wait. */
+type Pending = { readonly kind: "pending"; readonly abort: AbortController; readonly promise: Promise<UpstreamClient>; readonly searchWait: Promise<void>; readonly lastError?: string }
+type Failed = { readonly kind: "failed"; readonly status: "failed" | "needs-auth"; readonly error: string; readonly retryAt: number; readonly outlastedWait?: boolean }
+type PoolState = Pending | { readonly kind: "connected"; readonly client: UpstreamClient } | Failed
 type PoolEntry = PoolBase & PoolState
 
 export const RETRY_WAIT_MS = 30_000
+// Three servers that `npx` starts at once take 1.5 to 2.5 seconds. A shorter wait would leave them out of the first search.
+export const SEARCH_WAIT_MS = 3_000
 
 export class McpGateway {
   private readonly pool = new Map<string, PoolEntry>()
   private readonly connectUpstreamFn: NonNullable<GatewayOptions["connect"]>
   private readonly released = new WeakSet<McpLease>()
   private readonly now: () => number
+  private readonly searchWaitMs: number
   private closed = false
   readonly credentials: CredentialStore
 
@@ -33,6 +39,7 @@ export class McpGateway {
     this.connectUpstreamFn = options.connect ?? connectUpstream
     this.credentials = options.credentials ?? memoryCredentials()
     this.now = options.now ?? Date.now
+    this.searchWaitMs = options.searchWaitMs ?? SEARCH_WAIT_MS
     if ((options.autoImport ?? !process.env.COMET_HOME) && !existsSync(mcpConfigPath())) importHarnessMcpConfigs()
   }
 
@@ -67,11 +74,11 @@ export class McpGateway {
     }
     const targets = all.filter((s) => s.enabled && (!serverFilter || s.name === serverFilter))
     if (!targets.length) return "No external MCP servers are enabled in Comet."
-    await Promise.allSettled(targets.map((s) => this.ensureConnected(user, s)))
+    await Promise.allSettled(targets.map((s) => (serverFilter ? this.ensureConnected(user, s) : this.connectedOrWaited(user, s))))
     const terms = (query ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean)
     const sections = targets.flatMap((server) => {
       const entry = this.pool.get(poolKey(folderOf(user), server))
-      if (!entry || entry.kind === "pending") return [`## ${server.name} (pending)`]
+      if (!entry || entry.kind === "pending") return [stillConnecting(server.name, entry?.lastError)]
       if (entry.kind === "failed") return [`## ${server.name} (${entry.status}): ${entry.error}`]
       const { tools, resources } = entry.client
       const matchedTools = tools.filter((t) => matchesTerms(terms, [server.name, t.name, t.description]))
@@ -159,6 +166,12 @@ export class McpGateway {
     }
   }
 
+  /** Settles once the server has connected or failed, or its search wait is over. The start itself goes on. */
+  private connectedOrWaited(user: McpUser, server: ResolvedMcpServer): Promise<unknown> {
+    const connected = this.ensureConnected(user, server), entry = this.pool.get(poolKey(folderOf(user), server))
+    return entry?.kind === "pending" ? Promise.race([connected, entry.searchWait]) : connected
+  }
+
   private async ensureConnected(user: McpUser, server: ResolvedMcpServer, options: { readonly retryFailed?: boolean } = {}): Promise<UpstreamClient> {
     if (this.closed) throw new Error("Comet's MCP gateway is closed.")
     if (typeof user !== "string" && this.released.has(user)) throw new Error("The session that asked for this MCP server is closed.")
@@ -168,8 +181,10 @@ export class McpGateway {
     if (existing?.kind === "failed" && !options.retryFailed && this.now() < existing.retryAt) throw new Error(existing.error)
     const base: PoolBase = { key, name: server.name, fingerprint: server.fingerprint, users: existing ? existing.users : new Set([user]) }
     const set = (state: PoolState, users = base.users) => this.pool.set(key, { ...base, users, ...state })
-    const abort = new AbortController()
-    let pending!: Extract<PoolEntry, { kind: "pending" }>, connectedClient: UpstreamClient | undefined, ended: Error | undefined
+    const abort = new AbortController(), lastError = existing?.kind === "failed" && existing.outlastedWait ? existing.error : undefined
+    // A server that outlasted the wait may be down for good, so a search does not wait for its next start.
+    const startedAt = performance.now(), searchWait = Bun.sleep(lastError === undefined ? this.searchWaitMs : 0)
+    let pending!: PoolBase & Pending, connectedClient: UpstreamClient | undefined, ended: Error | undefined
     // Async, since a command that does not exist or a bad URL throws at once.
     const promise = (async () => this.connectUpstreamFn(server.entry, dir, {
       signal: abort.signal,
@@ -189,10 +204,10 @@ export class McpGateway {
         return set({ kind: "connected", client }), client
       },
     ).catch((error) => {
-      if (!this.closed && this.pool.get(key) === pending) set(failure(error, this.now() + RETRY_WAIT_MS))
+      if (!this.closed && this.pool.get(key) === pending) set({ ...failure(error, this.now() + RETRY_WAIT_MS), outlastedWait: performance.now() - startedAt >= this.searchWaitMs })
       throw error
     })
-    this.pool.set(key, (pending = { ...base, kind: "pending", abort, promise }))
+    this.pool.set(key, (pending = { ...base, kind: "pending", abort, promise, searchWait, lastError }))
     return promise
   }
 
@@ -217,9 +232,11 @@ export class McpGateway {
 }
 
 // Only the user can sign in, so an agent's use never retries a server that asks for it.
-const failure = (error: unknown, retryAt: number): PoolState => ({ kind: "failed", error: errorMessage(error), ...(error instanceof McpAuthError ? { status: "needs-auth", retryAt: Infinity } : { status: "failed", retryAt }) })
+const failure = (error: unknown, retryAt: number): Failed => ({ kind: "failed", error: errorMessage(error), ...(error instanceof McpAuthError ? { status: "needs-auth", retryAt: Infinity } : { status: "failed", retryAt }) })
 const entryState = (entry: PoolEntry | undefined, fallback: McpServer["status"]): McpServerState =>
   entry?.kind === "connected" ? { status: "connected", tools: entry.client.tools } : entry?.kind === "failed" ? { status: entry.status, tools: [], error: entry.error } : { status: entry?.kind === "pending" ? "pending" : fallback, tools: [] }
+const stillConnecting = (name: string, lastError?: string) =>
+  `## ${name} (still connecting)\nIts tools and resources are missing from this result, so a tool you do not see may still exist. If you need this server, call \`mcp_search\` with \`server\` set to "${name}", which waits for it.${lastError === undefined ? "" : ` The last try to connect failed: ${lastError}`}`
 const settingsOf = (user: McpUser) => (typeof user === "string" ? user : user.settings)
 const folderOf = (user: McpUser) => (typeof user === "string" ? user : user.dir)
 const poolKey = (dir: string, s: ResolvedMcpServer) => (isHttpServer(s.entry) || s.entry.cwd ? `shared:${s.name}\0${s.fingerprint}` : `dir:${dir}\0${s.name}\0${s.fingerprint}`)
