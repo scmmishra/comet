@@ -227,18 +227,27 @@ test("a forked thread pages through the items it copied, as its whole history do
   expect(items).toEqual([...full.items])
 })
 
-test("a handed-over thread comes whole, since it reads from more than one thread", async () => {
+test("a handed-over thread comes in pages across the handoff, before and after its next agent starts", async () => {
   const project = tempFolder("handed")
-  const { codex, client } = open({ tabs: [tab("a", project, "codex")], active: "a", threads: { a: { sessionId: "x1", agent: "codex" } }, recent: [] })
+  const { window, codex, claude, client } = open({ tabs: [tab("a", project, "codex")], active: "a", threads: { a: { sessionId: "x1", agent: "codex" } }, recent: [] })
   codex.history = turns(30)
-  const mac = await client(false)
-  await whole(mac, "a")
-  await dispatch(windows[0]!.handlers, { type: "tabs.save", tabs: [{ ...tab("a", project), model: "opus" }], active: "a" }, () => {})
-  const phone = await client()
-  const { first, pages } = await paged(phone, "a")
-  expect(pages).toEqual([])
-  expect(first.items.at(-1)).toMatchObject({ type: "handoff" })
-  expect(first.items).toEqual((await whole(await client(false), "a")).items)
+  await whole(await client(false), "a")
+  const same = async () => {
+    const full = await whole(await client(false), "a"), { first, pages, items } = await paged(await client(), "a")
+    expect(full.older).toBeUndefined()
+    expect(pages.length).toBeGreaterThan(0)
+    expect(first.rows).toEqual(threadRows(full.items, false))
+    expect(items).toEqual([...full.items])
+    return first
+  }
+  await dispatch(window.handlers, { type: "tabs.save", tabs: [{ ...tab("a", project), model: "opus" }], active: "a" }, () => {})
+  const waiting = await same()
+  expect(waiting.items.at(-1)).toMatchObject({ type: "handoff", from: { agent: "codex" }, to: { agent: "claude", model: "opus" } })
+  // The handoff counts as one of the ten turns, and the app finds the cursor among the items it holds.
+  expect([waiting.items[0]!.id, waiting.older]).toEqual(["u21", "u21"])
+  await sendText(window, "Go on")
+  claude.sessions[0]!.finish()
+  expect((await same()).items.slice(-3).map((i) => i.type)).toEqual(["handoff", "user", "result"])
 })
 
 test("a client that asks for each history gets none for the front tab, on connect or when the front tab changes", async () => {

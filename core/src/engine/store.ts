@@ -380,13 +380,7 @@ export class LoopStore implements ThreadMirror {
   /** The time of the newest message or reply, the only items that carry one. */
   lastItemAt = (threadId: string) =>
     this.closed ? undefined : this.q<{ at: number }>("SELECT payload_json ->> 'at' AS at FROM items WHERE thread_id = ? AND kind IN ('user', 'text') AND payload_json ->> 'at' IS NOT NULL ORDER BY seq DESC LIMIT 1").get(threadId)?.at
-  // The items above `beforeId`, newest first, so a reader stops once it has enough. Undefined if the thread has no such item.
-  itemsBefore(threadId: string, beforeId: string): Iterable<ThreadItem> | undefined {
-    const at = this.closed ? null : this.q<{ seq: number }>("SELECT seq FROM items WHERE thread_id = ? AND id = ?").get(threadId, beforeId)
-    if (!at) return undefined
-    const older = this.itemsNewestFirst(threadId, at.seq)
-    return (function* () { for (const { item } of older) yield item })()
-  }
+  itemPosition(threadId: string, itemId: string) { return this.closed ? undefined : this.q<{ seq: number }>("SELECT seq FROM items WHERE thread_id = ? AND id = ?").get(threadId, itemId)?.seq }
   *itemsNewestFirst(threadId: string, beforeSeq?: number): Generator<{ readonly position: number; readonly item: ThreadItem }> {
     if (this.closed) return
     const stmt = this.db.prepare<{ seq: number; payload_json: string }, (string | number)[]>(`SELECT seq, payload_json FROM items WHERE thread_id = ?${beforeSeq === undefined ? "" : " AND seq < ?"} ORDER BY seq DESC`)
