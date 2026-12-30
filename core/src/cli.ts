@@ -173,8 +173,8 @@ async function core({ command, options }: GroupCommand<"core">): Promise<string>
     case "install-service": {
       const plist = launchAgentPath(), serviceSocket = serviceSocketPath()
       writeLaunchAgent({ plistPath: plist, bun: process.execPath, coreDir: CORE_ROOT, coreArgs: CORE_ARGS, logPath: coreLogPath(serviceSocket) })
-      // Loading the job starts a core. With one running already, the second would exit, so the job loads at the next start.
-      if (await queryCoreStatus(serviceSocket)) return `Wrote ${plist}. launchd takes it over the next time the core starts.`
+      // Loading the job starts a core. With one running already, the second would exit. So a new job loads at the next start, and launchd reads the file of a loaded one again at the next login.
+      if (await queryCoreStatus(serviceSocket)) return `Wrote ${plist}. If launchd already runs the core, the change takes effect at your next login. If not, launchd takes the core over the next time it starts.`
       loadLaunchAgent(plist)
       return `Installed ${plist} and started Comet core.`
     }

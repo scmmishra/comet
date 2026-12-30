@@ -33,6 +33,9 @@ export function renderLaunchAgentPlist({ bun, coreDir, coreArgs, logPath }: { bu
   </array>
   <key>WorkingDirectory</key>
   ${string(coreDir)}
+  <!-- Without this, launchd throttles the core and every agent, terminal and build it starts. -->
+  <key>ProcessType</key>
+  <string>Interactive</string>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>

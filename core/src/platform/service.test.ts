@@ -51,6 +51,7 @@ test("renders a launch agent that restarts a crashed core and leaves a stopped o
   expect(plist).toContain(`<key>Label</key>\n  <string>${LAUNCH_AGENT_LABEL}</string>`)
   expect(plist).toContain("<array>\n    <string>/A&amp;B/bun</string>\n    <string>--aot-program-file</string>\n    <string>/core/main.aot</string>\n  </array>")
   expect(plist).toContain("<key>WorkingDirectory</key>\n  <string>/core &lt;dir&gt;</string>")
+  expect(plist).toContain("<key>ProcessType</key>\n  <string>Interactive</string>")
   expect(plist).toContain("<key>RunAtLoad</key>\n  <true/>")
   expect(plist).toMatch(/<key>KeepAlive<\/key>\s*<dict>[\s\S]*<key>SuccessfulExit<\/key>\s*<false\/>\s*<\/dict>/)
   expect(plist.match(/<string>\/logs\/core\.log<\/string>/g)).toHaveLength(2)
