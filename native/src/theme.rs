@@ -51,7 +51,7 @@ const COMET: Flavours = Flavours {
         outline: ("#ffffff", 0.04),
         fg: "#e3e4e8",
         fg_2: "#8a8f98",
-        fg_3: "#62666d",
+        fg_3: "#777c86",
         accent: "#6ea8fe",
         add: ("#62c28a", 0.09),
         del: ("#e8777e", 0.09),
@@ -77,7 +77,7 @@ const COMET: Flavours = Flavours {
         outline: ("#000000", 0.07),
         fg: "#1c1d20",
         fg_2: "#5f646d",
-        fg_3: "#8b9099",
+        fg_3: "#6e737d",
         accent: "#2b6be0",
         add: ("#1f8a4c", 0.09),
         del: ("#cf3b45", 0.08),
@@ -106,7 +106,7 @@ const VERDIGRIS: Flavours = Flavours {
         outline: ("#ffffff", 0.04),
         fg: "#d0d7d3",
         fg_2: "#8e9a96",
-        fg_3: "#75827d",
+        fg_3: "#778480",
         accent: "#82c3b4",
         add: ("#a3c18d", 0.09),
         del: ("#e38d86", 0.09),
@@ -132,7 +132,7 @@ const VERDIGRIS: Flavours = Flavours {
         outline: ("#000000", 0.07),
         fg: "#252d2a",
         fg_2: "#5c6763",
-        fg_3: "#6f7975",
+        fg_3: "#66706c",
         accent: "#2c6e64",
         add: ("#496c35", 0.09),
         del: ("#a8423f", 0.08),
@@ -161,7 +161,7 @@ const DRACULA: Flavours = Flavours {
         outline: ("#ffffff", 0.05),
         fg: "#f1f2f8",
         fg_2: "#9aa3c4",
-        fg_3: "#6272a4",
+        fg_3: "#7080b0",
         accent: "#bd93f9",
         add: ("#50fa7b", 0.09),
         del: ("#ff5555", 0.09),
@@ -187,7 +187,7 @@ const DRACULA: Flavours = Flavours {
         outline: ("#000000", 0.07),
         fg: "#1e1f29",
         fg_2: "#575f80",
-        fg_3: "#868ba6",
+        fg_3: "#6c718c",
         accent: "#644ac9",
         add: ("#14710a", 0.09),
         del: ("#cb3a2a", 0.08),
@@ -407,6 +407,11 @@ pub const fn medium(size: f32) -> TextStyle {
     TextStyle::new(size, 530.0).lh(size * 1.5)
 }
 
+/// Digits of one width, so a time or a count that changes does not move what is beside it.
+pub fn figures(size: f32) -> TextStyle {
+    text(size).features("'tnum' 1")
+}
+
 pub const fn mono(size: f32) -> TextStyle {
     TextStyle::new(size, 400.0).mono().lh(size * 1.5)
 }
@@ -480,6 +485,17 @@ pub const FAMILIES: (&str, &str) = (r#""System Font", ".SF NS""#, "ui-monospace"
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn faint_text_reads_in_every_theme() {
+        for theme in ColorTheme::ALL {
+            for dark in [true, false] {
+                let c = flavour(theme, dark);
+                let found = contrast(color(c.fg_3), color(c.panel));
+                assert!(found >= 4.5, "{theme:?}, dark {dark}: faint text has a contrast of {found:.2}");
+            }
+        }
+    }
 
     #[test]
     fn the_terminal_s_colours_read_in_every_theme() {

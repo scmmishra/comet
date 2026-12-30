@@ -133,7 +133,7 @@ pub fn row(subagent: &SubagentMeta, thread_agent: &str, now: f64, k: &Kit) -> El
         .role("button")
         .child(mark(subagent, thread_agent, 16.0, k))
         .child(text(format::one_line(&subagent.description)).font(crate::theme::text(13.0)).color(k.c.text_base).truncate().grow(1.0).help_when_truncated(subagent.description.clone()))
-        .children(words.map(|words| text(words).font(crate::theme::text(12.0)).color(ink)))
+        .children(words.map(|words| text(words).font(crate::theme::figures(12.0)).color(ink)))
         .child(icon(&ic::CHEVRON_RIGHT, icons::SIZE).color(k.c.text_faint))
 }
 

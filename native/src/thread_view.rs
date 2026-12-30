@@ -125,7 +125,7 @@ pub fn thread(s: &Comet, tab: &str, dark: bool, lane: Option<Lane>) -> El {
         .on_mount(move |s: &mut Comet, tx: &mut Tx| land(s, &mount_tab, tx))
         .children(forked)
         .child(list);
-    col().w_full().grow(1.0).min_h(0.0).child(scroll).children(thread.away_from_end.then(|| scroll_to_end(&key, thread, k))).children(crate::thread_find::bar(s, tab, k).map(|bar| crate::thread_find::over_lane(bar, lane)))
+    col().w_full().grow(1.0).min_h(0.0).child(scroll).children(thread.away_from_end.then(|| scroll_to_end(&key, thread, lane, k))).children(crate::thread_find::bar(s, tab, k).map(|bar| crate::thread_find::over_lane(bar, lane)))
 }
 
 fn land(s: &Comet, tab: &str, tx: &mut Tx) {
@@ -170,7 +170,7 @@ fn below(thread: &Thread, k: &Kit) -> (&'static str, El) {
     }
 }
 
-fn scroll_to_end(thread_key: &str, thread: &Thread, k: &Kit) -> El {
+fn scroll_to_end(thread_key: &str, thread: &Thread, lane: Option<Lane>, k: &Kit) -> El {
     const FACE: &str = "scroll-to-end-face";
     let key = thread_key.to_owned();
     let (words, mark) = below(thread, k);
@@ -193,7 +193,8 @@ fn scroll_to_end(thread_key: &str, thread: &Thread, k: &Kit) -> El {
         None => pill.px(PILL_PAD),
     };
     let rises = Transition::offset(0.0, 8.0).combined(Transition::opacity());
-    row().key("scroll-to-end-place").pin(Some(0.0), None, Some(0.0), Some(8.0)).justify_center().transition(rises).transition_motion(motion::SWAP, motion::SWAP).child(k.elevate(pill, &k.elevation.md))
+    let place = in_lane(row().w_full().justify_center().child(k.elevate(pill, &k.elevation.md)), lane);
+    row().key("scroll-to-end-place").pin(Some(0.0), None, Some(0.0), Some(8.0)).transition(rises).transition_motion(motion::SWAP, motion::SWAP).child(place)
 }
 
 pub fn in_lane(content: El, lane: Option<Lane>) -> El {
@@ -528,7 +529,7 @@ fn working_view(c: &Ctx, since: Option<f64>) -> El {
         Some(since) => format!("Working for {}", format::duration(working_seconds(c.s.now_ms, since) as f64 * 1000.0)),
         None => "Working…".to_owned(),
     };
-    row().gap(8.0).items_center().child(Spinner::new().size(SPINNER).build(c.k)).child(small(label).color(c.k.c.text_faint))
+    row().gap(8.0).items_center().child(Spinner::new().size(SPINNER).build(c.k)).child(small(label).font(crate::theme::figures(13.0)).color(c.k.c.text_faint))
 }
 
 fn compaction_view(c: &Ctx, status: &str, pre: Option<f64>, post: Option<f64>, error: Option<&str>) -> El {

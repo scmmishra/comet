@@ -115,6 +115,8 @@ pub fn model_picker(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> E
     let faint = |words: String| text(words).font(crate::theme::text(13.0)).color(k.c.text_faint);
     let trigger = row()
         .key("model-picker")
+        .min_w(0.0)
+        .shrink()
         .h(32.0)
         .gap(8.0)
         .items_center()
@@ -127,7 +129,7 @@ pub fn model_picker(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> E
         .expanded(s.picker.open)
         .on_press(|s: &mut Comet| s.toggle_picker())
         .child(agent_mark(&tab.agent, runs_fast(selected, tab.fast), k))
-        .child(text(name).font(crate::theme::text(13.0)).color(k.c.text_base))
+        .child(text(name).font(crate::theme::text(13.0)).color(k.c.text_base).truncate().min_w(0.0).shrink())
         .children(effort.map(|e| faint(effort_label(&e))))
         .children((tab.permission_mode != "default").then(|| row().gap(8.0).child(faint("·".into())).child(faint(permission(&tab.permission_mode).0.to_owned()))))
         .child(icon(&ic::CHEVRON_DOWN, crate::icons::SIZE).color(k.c.text_faint));

@@ -69,7 +69,7 @@ pub fn rail(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
     cards(s, tab, k, layer).key("rail").pb(8.0).pin(None, Some(0.0), Some(RAIL_EDGE), Some(0.0))
 }
 
-pub fn space_chip(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
+pub fn space_chip(s: &Comet, tab: &TabInfo, narrow: bool, k: &Kit, layer: &mut Vec<El>) -> El {
     let space = s.projects.get(&tab.project).and_then(|p| p.space.as_ref());
     let subagents = s.threads.get(&tab.id).and_then(|thread| subagents::counts(subagents::this_turn(thread)));
     let words = |w: String, color| text(w).font(crate::theme::text(12.0)).color(color);
@@ -86,7 +86,7 @@ pub fn space_chip(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El 
         .expanded(s.cards.chip_open)
         .on_press(|s: &mut Comet| s.cards.chip_open = !s.cards.chip_open);
     let chip = match space {
-        Some(space) => chip.child(icon(&ic::BRANCH, icons::SIZE).color(k.c.text_muted)).child(words(space.branch.clone(), k.c.text_base).truncate().max_w(160.0)).child(changes(space, k)),
+        Some(space) => chip.child(icon(&ic::BRANCH, icons::SIZE).color(k.c.text_muted)).child(words(space.branch.clone(), k.c.text_base).truncate().max_w(160.0)).children((!narrow).then(|| changes(space, k))),
         None => chip.child(words("Commands".into(), k.c.text_base)),
     };
     let chip = chip.children(subagents.map(|counts| row().gap(4.0).items_center().child(icon(&icons::LINEAGE, icons::SIZE).color(k.c.text_muted)).child(words(counts, k.c.text_base))));
@@ -207,7 +207,7 @@ fn space_card(s: &Comet, space: &Space, tab: &str, k: &Kit) -> El {
             } else {
                 Badge::new(format!("{} / {total}", pr.checks.passed)).variant(BadgeVariant::Success).build(k)
             };
-            line(k, &ic::CHECK, "Checks".into(), Some(badge))
+            line(k, &ic::CHECKLIST, "Checks".into(), Some(badge))
         });
         // The top border takes a point of room in CSS, which Rune's does not.
         col().w_full().padding(6.0).pt(7.0).border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted).child(head).children(checks)
@@ -277,7 +277,7 @@ fn background_card(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
             .help(task.label.clone())
             .child(icon(&ic::OUTLINE_CONSOLE, icons::SIZE).color(k.c.text_muted))
             .child(text(task.label.clone()).font(crate::theme::text(13.0)).color(k.c.text_base).truncate().grow(1.0).min_w(0.0))
-            .child(text(format::duration((s.now_ms - task.started_at).max(0.0))).font(crate::theme::text(12.0)).color(k.c.text_faint))
+            .child(text(format::duration((s.now_ms - task.started_at).max(0.0))).font(crate::theme::figures(12.0)).color(k.c.text_faint))
             .children(stop)
     });
     let waiting = (!thread.busy && s.tab_can(tab, "background-wake")).then(|| text(format!("{} picks up again when one finishes.", s.agent_name(s.tab_agent(tab)))).font(crate::theme::text(12.0)).color(k.c.text_faint).wrap().px(8.0).pt(4.0).pb(4.0));

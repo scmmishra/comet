@@ -29,7 +29,7 @@ pub fn lines(s: &Comet, tab: &str, k: &Kit) -> Vec<El> {
 fn stop_line(s: &Comet, tab: &str, stop: &Stopping, k: &Kit) -> El {
     let (mark, ink) = if stop.unresponsive { (&ic::WARNING, k.c.warning.fg) } else { (&ic::STOP, k.c.text_faint) };
     let (title, description) = if stop.unresponsive { ("Agent not responding to Stop", Some("It may be short on memory. Force stop kills its processes.")) } else { ("Stopping", None) };
-    let elapsed = text(format::duration((s.now_ms - stop.since).max(LEAST_ELAPSED_MS))).font(crate::theme::text(12.0)).color(k.c.text_faint);
+    let elapsed = text(format::duration((s.now_ms - stop.since).max(LEAST_ELAPSED_MS))).font(crate::theme::figures(12.0)).color(k.c.text_faint);
     let force = stop.unresponsive.then(|| {
         let tab = tab.to_owned();
         crate::theme::small_button(if stop.forcing { "Force stopping…" } else { "Force stop" })
