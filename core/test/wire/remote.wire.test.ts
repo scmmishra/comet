@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { encodePtyInput, type CoreMessage, type DevicesState, type TabInfo, type ThreadItem } from "@comet/protocol"
+import { DEFLATED_FRAMES, encodePtyInput, HISTORY_ON_REQUEST, PROTOCOL_FEATURES, type CoreMessage, type DevicesState, type TabInfo, type ThreadItem } from "@comet/protocol"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { ReferenceWireClient } from "./client"
@@ -291,4 +291,27 @@ describe("Phase 1 remote bridge black-box suite", () => {
     expect(saved()).toBeUndefined()
     remote.close()
   }, 15_000)
+
+  test("16. Deflates a thread for a paired device that asks for it, and never for an older one or on the Mac's own socket", async () => {
+    const { world: w, local } = await startRemoteWorld()
+    const { client: paired, deviceId, keypair, url } = await pairThroughMac(local)
+    paired.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: w.repoDir })], active: "t1" })
+    await paired.runTurn("t1", "A line of the prompt. ".repeat(200))
+    paired.close()
+
+    const before = [...PROTOCOL_FEATURES, HISTORY_ON_REQUEST], features = [...before, DEFLATED_FRAMES]
+    const phone = await connectRemote(url, { deviceId, keypair, hello: { features } }), mac = await w.connect({ features })
+    const older = await connectRemote(url, { deviceId, keypair, hello: { features: before } }), views = [phone, older, mac]
+    for (const client of views) {
+      client.send({ type: "thread.load", tabId: "t1", turns: 10 })
+      await client.waitFor(() => client.tab("t1").items.length > 0, 8_000, "the thread")
+      client.assertConsistent("t1")
+    }
+    for (const client of [older, mac]) {
+      expect(client.tab("t1").items).toEqual(phone.tab("t1").items); expect(client.tab("t1").rows).toEqual(phone.tab("t1").rows)
+      expect(client.deflated).toEqual([])
+    }
+    expect(phone.deflated).toContain("session.history")
+    for (const client of views) client.close()
+  }, 20_000)
 })

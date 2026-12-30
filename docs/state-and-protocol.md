@@ -87,6 +87,13 @@ Each device keeps this state. It never goes through the core.
 - If the first message is not a valid `hello`, or no `hello` comes in time, the core closes with code 4001. It handles nothing sent before the `hello`.
 - A second `hello` gets an error, and the connection stays open.
 
+## Deflated frames
+
+- A paired device that lists `deflated-frames` in its `hello` gets large messages compressed. The core never does this on the Unix socket. An older core ignores the feature, and an older app does not list it. Both then use plain JSON.
+- Such a message is one binary WebSocket frame: the byte 5, the size of the JSON in bytes as a big-endian `u32`, then the JSON as raw deflate (`protocol/src/deflated-frame.ts`). The first bytes 1 to 4 are PTY frames. Each frame stands alone, so no message shares a dictionary with another.
+- The core deflates only the types that carry a thread's content or a project's files, and only from 1 KB on (`core/src/platform/clients.ts`). The size of a deflated message can tell something of its text. So a type that can hold a pairing code, a sign-in link, a setting or an MCP server's address always goes as plain JSON.
+- A client takes deflated and plain messages in the order they come. It never inflates past the size the frame says. A frame that ends too soon was cut off with the connection. One that inflates to another size, or not at all, is damaged. The iPhone app then connects again, and does not list the feature until it starts anew.
+
 ## Terminal answers
 
 - A program can ask its terminal questions, such as where the cursor is or which colour the background has. The core answers each one from its own screen of the terminal, with or without a client.

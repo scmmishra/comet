@@ -23,6 +23,9 @@ export const TERMINAL_SNAPSHOT = "terminal-snapshot"
 // A client that lists this in its hello gets a thread's history only when it asks with `thread.load`, never because a
 // tab came to the front. It is not in PROTOCOL_FEATURES, since the Mac app, which says every feature, reads the front tab.
 export const HISTORY_ON_REQUEST = "history-on-request"
+// A paired device that lists this in its hello reads deflated frames (`deflated-frame.ts`). The core sends it large messages
+// as such. It is not in PROTOCOL_FEATURES, since the Mac app, which says every feature, has a local socket, where nothing is deflated.
+export const DEFLATED_FRAMES = "deflated-frames"
 // A client that lists this in its hello gets `done` for a request with a `reqId` that ended with no reply of its own. A
 // core that does not list it says nothing then.
 export const REQUEST_DONE = "request-done"
@@ -1140,4 +1143,5 @@ export type CoreMessage =
   | { readonly type: "devices.state"; readonly state: DevicesState; readonly reqId?: string }
 
 export { PTY_INPUT, PTY_OUTPUT, PTY_REPLAY, PTY_TAKEN, decodePtyFrame, encodePtyInput, encodePtyOutput, encodePtyReplay, encodePtyTaken, type PtyFrame } from "./pty-frame"
+export { DEFLATED_JSON, decodeDeflatedFrame, encodeDeflatedFrame, type DeflatedFrame } from "./deflated-frame"
 export * from "./remote"

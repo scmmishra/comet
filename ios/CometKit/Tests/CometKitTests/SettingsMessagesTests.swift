@@ -13,7 +13,7 @@ struct SettingsMessagesTests {
 
     @Test func `the hello asks for done, and done names its request`() throws {
         let features = try #require(object(try OutboundMessage.hello())["features"] as? [String])
-        #expect(Set(features) == ["history-on-request", "partial-layouts", "plan-mode", "request-done"])
+        #expect(Set(features) == ["history-on-request", "partial-layouts", "plan-mode", "request-done", "deflated-frames"])
         guard case .done(let reqId) = try decode(#"{"type": "done", "reqId": "skill-1"}"#) else { Issue.record("Expected done"); return }
         #expect(reqId == "skill-1")
     }

@@ -1,5 +1,7 @@
 import { expect } from "bun:test"
 import {
+  DEFLATED_JSON,
+  decodeDeflatedFrame,
   decodePtyFrame,
   MIN_PROTOCOL_VERSION,
   PROTOCOL_FEATURES,
@@ -53,6 +55,8 @@ export class ReferenceWireClient {
   coreStatus?: Extract<CoreMessage, { type: "core.status" }>
 
   readonly received: CoreMessage[] = []
+  /** The types of the messages that came as deflated frames, in order. */
+  readonly deflated: CoreMessage["type"][] = []
   settings?: CometSettings
   devicesState?: DevicesState
   tabs: TabInfo[] = []
@@ -77,6 +81,13 @@ export class ReferenceWireClient {
     this.ws.onmessage = ({ data }) => {
       if (typeof data !== "string") {
         const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data as ArrayBufferLike)
+        if (bytes[0] === DEFLATED_JSON) {
+          const { size, data } = decodeDeflatedFrame(bytes), json = Bun.inflateSync(new Uint8Array(data))
+          expect(json.byteLength).toBe(size)
+          const message = JSON.parse(new TextDecoder().decode(json)) as CoreMessage
+          this.deflated.push(message.type)
+          return this.take(message)
+        }
         const frame = decodePtyFrame(bytes)
         if (frame.type === "terminal.output") {
           const prev = this.ptyOutput.get(frame.id) ?? ""
@@ -92,18 +103,7 @@ export class ReferenceWireClient {
         this.notify()
         return
       }
-      const message = JSON.parse(data) as CoreMessage
-      this.received.push(message)
-      this.apply(message)
-      if ("reqId" in message && typeof message.reqId === "string") {
-        const pending = this.pendingRequests.get(message.reqId)
-        if (pending) {
-          this.pendingRequests.delete(message.reqId)
-          if (message.type === "error") this.defer(() => pending.reject(new Error(message.message)))
-          else this.defer(() => pending.resolve(message))
-        }
-      }
-      this.notify()
+      this.take(JSON.parse(data) as CoreMessage)
     }
     this.ws.onclose = ({ code }) => {
       this.closed = true
@@ -114,6 +114,20 @@ export class ReferenceWireClient {
       this.pendingRequests.clear()
       this.notify()
     }
+  }
+
+  private take(message: CoreMessage) {
+    this.received.push(message)
+    this.apply(message)
+    if ("reqId" in message && typeof message.reqId === "string") {
+      const pending = this.pendingRequests.get(message.reqId)
+      if (pending) {
+        this.pendingRequests.delete(message.reqId)
+        if (message.type === "error") this.defer(() => pending.reject(new Error(message.message)))
+        else this.defer(() => pending.resolve(message))
+      }
+    }
+    this.notify()
   }
 
   static async connect(socketPath: string, hello: Partial<Extract<ClientMessage, { type: "hello" }>> = {}): Promise<ReferenceWireClient> {
