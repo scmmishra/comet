@@ -27,7 +27,7 @@ mise run install   # build Comet.app and install it in /Applications
 | Task | What it does |
 |---|---|
 | `mise run dev` | Runs Comet from the repo, beside the installed one. |
-| `mise run test` | Runs the core, protocol and native tests. |
+| `mise run test` | Runs the core, protocol, relay and native tests. |
 | `mise run check` | Typechecks, lints and runs every test. |
 | `mise run mutants` | Lists the changes to the native code that no test notices, in the lines changed since the last commit. Needs `cargo-mutants`. |
 | `mise run package` | Builds `Comet.app` in `dist/mac-arm64`. |
@@ -37,6 +37,7 @@ mise run install   # build Comet.app and install it in /Applications
 - `core/` is a Bun process. It runs the agent, Git, terminals and plugins.
 - `native/` is the app, written in Rust with Rune. It draws what the core sends.
 - `protocol/` holds the messages the two exchange over a local WebSocket.
+- `relay/` is a Cloudflare Worker that passes push notifications to Apple.
 
 `AGENTS.md` describes the project in more detail. `docs/plugins.md` describes plugins, and `examples/plugins/support` is a sample plugin.
 

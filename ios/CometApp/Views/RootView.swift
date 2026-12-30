@@ -1,5 +1,6 @@
 import CometKit
 import SwiftUI
+import UserNotifications
 
 enum ActiveSheet: Hashable, Identifiable {
     case mac
@@ -90,11 +91,19 @@ struct RootView: View {
         .onChange(of: nav.tabId) { _, tabId in
             if let tabId { store.openTab(tabId) } else { store.leaveTab() }
         }
+        // The thread shows at once, also after a tap on a notification while a sheet or the scanner is up.
+        .onChange(of: store.lastOpened?.id) { _, opened in
+            guard opened != nil else { return }
+            next = nil
+            nav.sheet = nil
+            scanning = false
+        }
         // A removed worktree takes its tab with it, and another device can close one.
         .onChange(of: store.tabs.map(\.id)) { nav.leaveClosedTabs(on: store, sheetTab: \.tabId) }
-        // A `comet://pair` link starts pairing with nothing on screen to show it.
+        // A `comet://pair` link starts pairing with nothing on screen to show it. The pairing replaces any other sheet,
+        // since only its own sheet ends one that failed.
         .onChange(of: store.connectionState) { _, state in
-            guard nav.sheet == nil, !scanning, next == nil else { return }
+            guard !scanning, next == nil else { return }
             switch state {
             case .connecting, .pairingPending, .pairingFailed: nav.sheet = .pairing
             case .unpaired, .connectingToMac, .connected, .reconnecting, .disconnected, .revoked: break
@@ -201,6 +210,9 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 store.handleForeground()
+                UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+                // The user may come back from iOS Settings with another answer.
+                Task { store.setNotificationsBlocked(await NotificationsStatus.isBlocked()) }
             } else {
                 store.saveDrafts()
             }

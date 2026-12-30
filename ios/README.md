@@ -15,9 +15,20 @@ Pair it with Comet on the Mac as you would a phone, or turn on Settings → Demo
 ## Run on your iPhone
 
 1. Open [Comet.xcodeproj](Comet.xcodeproj) in Xcode.
-2. Select the **Comet** target → **Signing & Capabilities**, choose your Apple Team, and set a unique bundle identifier (e.g. `com.<your-name>.comet`).
-3. Select your iPhone and press **Run** (`⌘R`).
-4. On your Mac in Comet Settings → Devices, enable **Allow my other devices**, click **Add a device**, and scan the QR code from the iPhone app.
+2. Select the **Comet** target → **Signing & Capabilities**, choose your Apple Team. Choose it for the **CometNotificationService** target too.
+3. Select the **Comet** project → **Build Settings**, and set `COMET_BUNDLE_ID` to an id of your own (e.g. `com.<your-name>.comet`). Both targets and their App Group take their ids from it, so do not change the bundle identifier of one target.
+4. Select your iPhone and press **Run** (`⌘R`).
+5. On your Mac in Comet Settings → Devices, enable **Allow my other devices**, click **Add a device**, and scan the QR code from the iPhone app.
+
+## Push notifications
+
+Only the official app gets push notifications, since the relay's APNs key belongs to one team. An app you sign with your own team gets none.
+
+`CometNotificationService` is the extension that decrypts a notification. It reads the key from the Keychain group it shares with the app, which is the App Group `group.$(COMET_BUNDLE_ID)`. The app must have no `keychain-access-groups` entitlement, or the pairing key could move to another group and the phone would have to pair again.
+
+Only a Release build for iOS has the entitlements, and signing one needs a paid team. A Debug build has none, and never registers for push, since its token would belong to Apple's sandbox. The Mac Catalyst build has no extension.
+
+`xcrun simctl push` shows a notification on the Simulator, but does not run the extension. So the text stays as it came.
 
 ## Scenes (Debug builds)
 

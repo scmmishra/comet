@@ -19,6 +19,8 @@ Every connected client mirrors this state. A change from one client reaches the 
 | Skills | the global skill library, managed with `npx skills` |
 | MCP servers | `mcp.json` |
 | MCP sign-ins | `mcp-sign-ins.json`, sealed with a Keychain key |
+| Whether remote access is on, the paired devices, and the push registration of each | `devices.json`, one per core instance |
+| How each thread's last turn ended or the message its agent sent in it, for 5 minutes, and which push notifications each paired device got | core memory |
 | Live agent sessions, subagents, background tasks, terminals, Space commands | core memory |
 | The screen of each terminal, which answers what its program asks the terminal, and which a window that opens the terminal starts from | core memory |
 
@@ -33,6 +35,8 @@ Each device keeps this state. It never goes through the core.
 | Unsent composer drafts | `drafts.json` |
 | Last appearance, read at start-up before the core answers | `appearance.json` |
 | Single-instance lock | `app.lock` |
+| Whether an iPhone or iPad wants notifications, and those of finished turns | its `UserDefaults` |
+| The key that decrypts an iPhone's or iPad's notifications. The core has a copy in `devices.json` | its Keychain, in the App Group that the app shares with its notification service extension |
 | Scroll positions, focus, popovers, search text, toasts | memory only |
 
 ## Several clients on one core
@@ -109,6 +113,26 @@ Each device keeps this state. It never goes through the core.
 - `text` holds the last 500 rows of the screen in use and its history, one line for each row, without the blank rows at the end. A row that wrapped is more than one line.
 - The only codes in `text` are styles, `ESC [ 0 ; ... m`. Each starts with 0, so it replaces the style before it, and none goes on past the end of its line. The 256 palette colours keep their numbers, as `38;5;n`, `48;5;n` and `58;5;n`. A client draws 0 to 15 in its own colours. An underline that is not a plain one is `4:2` to `4:5`.
 - `rev` changes each time the screen may have changed. A client that sends the last one back gets `unchanged: true` and an empty `text` if it did not. `cols`, `rows` and `running` are right in every answer.
+
+## Push registration
+
+- A paired device sends `push.register`, only if the core's `welcome` lists `push`. The core takes the device from the connection, not from the message. It refuses the message from a client on the Mac.
+- `push` holds the device's token, the key that encrypts the text, `finished` and `phone`. The core refuses a token that is not 64 to 200 hex characters, and a key that is not 32 bytes in base64. A refused `push` changes nothing, and the error does not repeat it.
+- A message with no `push` removes the saved one. Removing the device removes it too.
+- `devices.state` never carries the registration.
+- The iOS app registers with APNs while the user has notifications on and a Mac is paired, and unregisters otherwise. A debug build never registers, since the relay sends to APNs production only.
+
+## Push notifications
+
+- The core decides what to send, and a client has no part in it. Every 5 seconds it compares what the user may need to hear of with what each registered device got. It sends only while remote access is on and the user is away. Away means that the Mac is locked, or that nobody has touched it for 3 minutes. If the core cannot read that, it sends.
+- An open permission prompt or question counts until it is answered. A delegated task's permission prompt counts as its thread's. Its question counts only while the thread itself does nothing, since the thread's agent may answer it first.
+- A turn that failed or finished counts for 5 minutes, while nothing of its thread runs. The next turn ends that. A turn the user stopped does not count, and neither does one that ended with no result and no error. A finished turn goes only to a device that registered with `finished`.
+- A thread's agent can call `notify_user` once for each message it gets, if the user asked to be notified. Its message counts for 5 minutes, also while the turn runs, and goes to every registered device. A turn that sent one sends no notice that it finished. A failure replaces the message, and a stop ends it. The next turn does not, and neither does its end, since it may start from the queue before a device has heard the message. The core also sends `thread.notice` with `tabId` and `message` for each tab that shows the thread. The Mac app then shows one macOS notification, unless Comet is in front. It still shows the one for the turn's end, as for any turn. A delegated task does not have the tool.
+- Each notice goes to a device once. A device makes a sound at most once in 2 minutes. A device with `phone: false` makes none while a device with `phone: true` is registered.
+- The core posts `{ token, tabId, box, silent? }` to the relay. `box` is the base64 of a nonce of 12 bytes, the ciphertext and a tag of 16 bytes. It is the JSON `{ title, body }`, encrypted with AES-256-GCM under the device's key, with the UTF-8 `tabId` as additional authenticated data. `core/src/desktop/push-box.fixture.json` holds one that every side must open.
+- The relay's `200` and `400` settle a notice. The relay answers `400` only for a request it refuses as it came, never for a fault of its own, such as a wrong key. After a `410` the core forgets the registration. After anything else it tries again in 30 seconds.
+- The end of a turn or an agent's message that a device has yet to hear of keeps the Mac awake, for 5 minutes at most. `core.status` does not count it, so it never delays a `core.stop` with `whenIdle`.
+- A core run from the repo sends nothing. `COMET_PUSH_URL` names another relay, and an empty one turns sending off.
 
 ## Core lifecycle
 

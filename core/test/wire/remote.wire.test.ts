@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { encodePtyInput, type CoreMessage, type DevicesState, type TabInfo, type ThreadItem } from "@comet/protocol"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import type { ReferenceWireClient } from "./client"
 import { startWireWorld, type WireTestWorld } from "./harness"
 import { connectRemote, formatRemoteWsUrl, generateRemoteKeypair, openRawRemote, pairRemote, parsePairingUri, RemoteRejectError } from "./remote-client"
@@ -264,4 +266,29 @@ describe("Phase 1 remote bridge black-box suite", () => {
     expect(restarted.state.stayAwakePluggedIn).toBe(true); expect(restarted.state.devices.some((d) => d.id === paired.deviceId)).toBe(true)
     local2.close()
   }, 20_000)
+
+  test("14. A paired device registers itself for notifications, the Mac cannot, and no client sees the registration", async () => {
+    const { world: w, local } = await startRemoteWorld()
+    const { client: remote, deviceId } = await pairThroughMac(local)
+    const push = { token: "0f".repeat(32), key: Buffer.alloc(32, 7).toString("base64"), finished: true, phone: true }
+    const saved = () => JSON.parse(readFileSync(join(w.cometHome, "devices.json"), "utf8")).devices.find((d: { id: string }) => d.id === deviceId).push
+
+    await expect(local.request({ type: "push.register", push })).rejects.toThrow("Only a paired device can register for notifications.")
+    expect(saved()).toBeUndefined()
+    await remote.request({ type: "push.register", push })
+    expect(saved()).toEqual(push)
+    await expect(remote.request({ type: "push.register", push: { ...push, key: "c2hvcnQ=" } })).rejects.toThrow(/^The notification registration is not valid\.$/)
+    expect(saved()).toEqual(push)
+
+    local.send({ type: "devices.rename", id: deviceId, name: "Renamed" })
+    await waitDevices(local, (s) => s.devices.find((d) => d.name === "Renamed"), "device renamed")
+    await local.request({ type: "devices.get" })
+    const states = local.received.filter((m) => m.type === "devices.state")
+    expect(states.length).toBeGreaterThan(1); expect(JSON.stringify(states)).not.toMatch(/"(token|key|push)"/)
+    expect(JSON.stringify([local.received, remote.received])).not.toContain(push.key)
+
+    await remote.request({ type: "push.register" })
+    expect(saved()).toBeUndefined()
+    remote.close()
+  }, 15_000)
 })

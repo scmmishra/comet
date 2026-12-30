@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test"
-import { writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { connectStdioMcp, McpAuthError } from "../../src/engine/mcp/client"
 import { isHttpServer, mcpConfigPath, targetOf } from "../../src/engine/mcp/config"
 import { McpGateway, RETRY_WAIT_MS, type McpUser } from "../../src/engine/mcp/gateway"
-import { fakeMcpServer, tempFolder, useTempHome } from "../../src/test-support"
+import { fakeMcpServer, rewriteFile, tempFolder, useTempHome } from "../../src/test-support"
 import { createRng } from "./prng"
 
 const NAMES = ["local", "remote"] as const
@@ -19,7 +18,7 @@ const placeOf = (target: string, dir: string) => (target.startsWith("https:") ? 
 function model(seed: number) {
   const rng = createRng(seed), server = fakeMcpServer(), places: string[] = [], versions = { local: 1, remote: 1 }
   const targetFor = (name: Name) => (name === "local" ? `local-mcp-${versions.local}` : `https://remote.test/${versions.remote}`)
-  const configure = () => writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { local: { command: targetFor("local") }, remote: { url: targetFor("remote") } } }))
+  const configure = () => rewriteFile(mcpConfigPath(), JSON.stringify({ mcpServers: { local: { command: targetFor("local") }, remote: { url: targetFor("remote") } } }))
   const state = { now: 0, mode: "up" as "up" | "down" | "sign-in", asked: false }
   const holders = new Map<string, Set<McpUser>>(), failures = new Map<string, number>()
   const wrong: string[] = []

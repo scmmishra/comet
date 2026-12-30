@@ -6,7 +6,7 @@ import Synchronization
 public enum ConnectionEvent: Sendable {
     case connecting(host: String)
     case pairingPending(confirmCode: String, hostname: String, expiresAt: Date)
-    case connected(mac: PairedMac, coreVersion: String, home: String?, features: Set<String> = [])
+    case connected(mac: PairedMac, coreVersion: String, home: String?, features: Set<String> = [], newlyPaired: Bool = false)
     case message(IncomingMessage)
     case unreadable(UnreadableFrame)
     case reconnecting(reason: String)
@@ -51,6 +51,8 @@ public final actor RemoteConnection {
     private var activeFallbackHost: String?
     private var activeFallbackIP: String?
     private var pendingPairedMac: PairedMac?
+    // The Mac approved a pairing that no `connected` event has told of yet. A socket that drops in between keeps it.
+    private var newlyPaired = false
 
     private enum SocketPhase {
         case idle
@@ -341,6 +343,7 @@ public final actor RemoteConnection {
                 serverId: activeServerId
             )
             credentials.savePairedMac(mac)
+            if phase == .awaitingPairReady { newlyPaired = true }
             pendingPairedMac = mac
             mode = .auth(mac)
             phase = .awaitingWelcome
@@ -364,7 +367,8 @@ public final actor RemoteConnection {
             }
             phase = .live
             backoffSeconds = 1
-            emit(.connected(mac: mac, coreVersion: coreVersion, home: home, features: Set(features)))
+            emit(.connected(mac: mac, coreVersion: coreVersion, home: home, features: Set(features), newlyPaired: newlyPaired))
+            newlyPaired = false
 
         case (.live, _):
             emit(.message(message))

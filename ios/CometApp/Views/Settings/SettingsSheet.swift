@@ -14,6 +14,7 @@ enum SettingsPage: Hashable {
     case appearance
     case workspaces
     case usage
+    case notifications
 }
 
 struct SettingsSheet: View {
@@ -73,6 +74,11 @@ struct SettingsSheet: View {
                         }
                     }
                     Section {
+                        #if !targetEnvironment(macCatalyst)
+                        NavigationLink(value: SettingsPage.notifications) {
+                            IconRowLabel(systemImage: "bell.fill", tint: Color(hex: 0xD93A32), title: "Notifications", value: notificationsStatus == .on ? "On" : "Off")
+                        }
+                        #endif
                         if !store.planUsageAgents.isEmpty {
                             NavigationLink(value: SettingsPage.usage) {
                                 IconRowLabel(
@@ -138,6 +144,8 @@ struct SettingsSheet: View {
                     if hasDock { CustomizeDockView(store: store) } else { WorkspaceIconsView(store: store) }
                 case .usage:
                     UsageView(agents: store.planUsageAgents)
+                case .notifications:
+                    NotificationsView(store: store, status: notificationsStatus)
                 }
             }
         }
@@ -158,6 +166,13 @@ struct SettingsSheet: View {
         .sheet(item: $store.mcpDraft) { _ in
             McpServerForm(store: store)
         }
+    }
+
+    private var notificationsStatus: NotificationsStatus {
+        #if DEBUG
+        if let status = DebugScene.current?.notificationsStatus { return status }
+        #endif
+        return NotificationsStatus(store: store)
     }
 
     private var demoData: Binding<Bool> {

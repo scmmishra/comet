@@ -1,4 +1,5 @@
 import type { CoreReady } from "@comet/protocol"
+import { PUSH_RELAY } from "./desktop/push"
 import { COMPILED } from "./platform/core-files"
 import { bundledCommand, linkCommand } from "./platform/command-line-tool"
 import { errorMessage } from "./platform/errors"
@@ -41,9 +42,10 @@ const remote = remoteBind?.length ? { bindAddresses: remoteBind } : undefined
 
 // A core run from the repo has the version of the checkout, so a release is no update for it.
 const releaseUrl = process.env.COMET_RELEASE_URL ?? (COMPILED ? LATEST_RELEASE : undefined)
+const pushUrl = process.env.COMET_PUSH_URL ?? (COMPILED ? PUSH_RELAY : undefined)
 
 const startedAt = Date.now()
-core = startCore({ unix: socket, onShutdown: shutdown, ...(remote ? { remote } : {}), ...(releaseUrl ? { releases: { url: releaseUrl } } : {}) })
+core = startCore({ unix: socket, onShutdown: shutdown, ...(remote ? { remote } : {}), ...(releaseUrl ? { releases: { url: releaseUrl } } : {}), ...(pushUrl ? { push: { url: pushUrl } } : {}) })
 writeCoreMeta(socket, { pid: process.pid, socket, version: CORE_VERSION, startedAt })
 process.on("SIGTERM", () => shutdown())
 process.on("SIGINT", () => shutdown())

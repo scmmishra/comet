@@ -1,6 +1,6 @@
-import { decodePublicKeyBytes } from "@comet/protocol"
+import { decodePublicKeyBytes, type PushRegistration } from "@comet/protocol"
 import { randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto"
-import { chmodSync, copyFileSync, existsSync, readFileSync } from "node:fs"
+import { copyFileSync, existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { z } from "zod"
 import { instanceHome, instanceName, writeFileAtomic } from "../data-files"
@@ -13,6 +13,15 @@ export {
 
 const PAIRING_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
+const PUSH_KEY_BYTES = 32
+
+const PushSchema = z.object({
+  token: z.string().regex(/^[0-9a-f]{64,200}$/i),
+  key: z.base64().refine((key) => Buffer.from(key, "base64").length === PUSH_KEY_BYTES),
+  finished: z.boolean(),
+  phone: z.boolean(),
+})
+
 const StoredDeviceSchema = z.object({
   id: z.string().min(1),
   name: z.string().trim().min(1),
@@ -21,6 +30,7 @@ const StoredDeviceSchema = z.object({
   tailscaleUser: z.string().min(1).optional(),
   addedAt: z.number().int().nonnegative(),
   lastSeenAt: z.number().int().nonnegative().optional(),
+  push: PushSchema.optional(),
 })
 
 const StoredConfigSchema = z.object({
@@ -111,6 +121,20 @@ export class DeviceStore {
     }))
   }
 
+  setPush(id: string, push: PushRegistration | undefined): void {
+    const parsed = PushSchema.optional().safeParse(push)
+    if (!parsed.success) throw new Error("The notification registration is not valid.")
+    const token = parsed.data?.token
+    if (!this.find(id)) throw new Error("Device not found.")
+    // A token names one install of the app. A phone that paired again has a new row, and its old row must not get the same notice with a key the phone has deleted.
+    const devices = this.config.devices.map((device) => {
+      const { push: old, ...rest } = device
+      if (device.id === id) return parsed.data ? { ...rest, push: parsed.data } : rest
+      return token !== undefined && old?.token === token ? rest : device
+    })
+    this.commit({ ...this.config, devices })
+  }
+
   private updateDevice(id: string, patch: (prev: StoredDevice) => Partial<StoredDevice>): StoredDevice | undefined {
     const idx = this.config.devices.findIndex((d) => d.id === id)
     if (idx < 0) return undefined
@@ -123,8 +147,7 @@ export class DeviceStore {
 
   private commit(next: StoredConfig): void {
     if (this.corruptError && existsSync(this.path)) try { copyFileSync(this.path, `${this.path}.corrupt.${Date.now()}.bak`) } catch {}
-    writeFileAtomic(this.path, JSON.stringify(next, null, 2))
-    chmodSync(this.path, 0o600)
+    writeFileAtomic(this.path, JSON.stringify(next, null, 2), 0o600)
     this.config = next
     this.corruptError = undefined
   }

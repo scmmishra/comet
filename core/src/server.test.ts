@@ -4,9 +4,10 @@ import { createConnection } from "node:net"
 import { homedir, tmpdir } from "node:os"
 import { basename, join, relative, resolve } from "node:path"
 import { decodePtyFrame, encodePtyInput, encodePtyTaken, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts, type PtyFrame, type RemoteServerMessage } from "@comet/protocol"
+import * as codexRuntime from "./drivers/codex/runtime"
 import * as checkpoints from "./engine/git/checkpoints"
 import { Layouts } from "./plugins/layouts"
-import { deriveConfirmCode, generateDeviceKeypair, signPairChallenge } from "./platform/remote/auth"
+import { deriveConfirmCode, DeviceStore, generateDeviceKeypair, signPairChallenge } from "./platform/remote/auth"
 import { startCore, type CoreOptions, type CoreServer } from "./server"
 import { gitRepo, tempFolder, until } from "./test-support"
 
@@ -517,14 +518,11 @@ async function withFakeCodex(work: () => Promise<void>) {
   const bin = tempFolder("bin"), shim = join(bin, "codex")
   writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CODEX}" "$@"\n`)
   chmodSync(shim, 0o755)
-  const previous = process.env.COMET_CODEX
-  process.env.COMET_CODEX = shim
+  // The core looks for Codex once in a process, so COMET_CODEX would come too late after another test and the turns would run on the real one.
+  const path = spyOn(codexRuntime, "codexPath").mockReturnValue(shim)
   try {
     await work()
-  } finally {
-    if (previous === undefined) delete process.env.COMET_CODEX
-    else process.env.COMET_CODEX = previous
-  }
+  } finally { path.mockRestore() }
 }
 
 test("on core.stop with whenIdle, waits for the running turn to end", () =>
@@ -818,6 +816,41 @@ test("enforces local-only privilege boundary on remote connections and drives po
   await until(() => remoteClose === 4003 && powerKills >= 1)
   local.close()
 })
+
+test("keeps the Mac awake after a turn until the end reached the device, or the device is removed", () =>
+  withFakeCodex(async () => {
+    const devices = new DeviceStore(), sent: { token: string }[] = [], { dir } = gitRepo({ "README.md": "# Comet\n" })
+    const { id } = devices.addDevice({ name: "Phone", publicKey: generateDeviceKeypair().publicKey })
+    devices.setPush(id, { token: "0f".repeat(32), key: Buffer.alloc(32, 7).toString("base64"), finished: true, phone: true }); devices.setEnabled(true)
+    let awake = false, locked = false
+    core = begin({
+      remote: { port: 0, bindAddresses: ["127.0.0.1"] }, power: { platform: "darwin", spawn: () => { awake = true; return { kill: () => { awake = false } } } },
+      push: { url: "http://relay.test/v1/push", presence: async () => ({ locked, idleMs: 0 }), fetcher: async (_, init) => { sent.push(JSON.parse(String(init.body))); return new Response() } },
+    })
+    const client = await connect(true)
+    client.send({ type: "tabs.save", tabs: [{ ...tab(dir), agent: "codex" }], active: "t1" })
+    // A fake turn can start and end in one batch of messages, so the two are read from one list, in order.
+    const runTurn = async (text: string) => {
+      const from = client.messages.length
+      client.send({ type: "session.send", tabId: "t1", text, newWorktree: false })
+      await until(() => {
+        const turns = client.messages.slice(from).flatMap((m) => (m.type === "core.status" ? [m.activeTurns] : [])), started = turns.indexOf(1)
+        return started >= 0 && turns.includes(0, started)
+      }, 8000)
+    }
+    await runTurn("Hi")
+    expect(awake).toBe(true)
+    locked = true
+    await until(() => sent.length > 0 && !awake, 8000)
+    expect(sent).toEqual([expect.objectContaining({ token: "0f".repeat(32), tabId: "t1" })])
+
+    locked = false
+    await runTurn("Again")
+    expect(awake).toBe(true)
+    client.send({ type: "devices.remove", id })
+    await until(() => !awake, 1000)
+    client.close()
+  }), 30_000)
 
 test("does not register focus on hello so blurring the Mac still updates layout focus while other clients connect", async () => {
   const focus = spyOn(Layouts.prototype, "setClientFocus")

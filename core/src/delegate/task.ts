@@ -25,7 +25,7 @@ export function withStopNote({ text, told }: Pick<Message, "text" | "told">, not
 export interface TasksUnder {
   answerPermission(requestId: string, answer: PermissionAnswer): boolean
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined): boolean
-  pending(): ThreadItem[]; running(): boolean; idle(): boolean; close(): void
+  pending(): RunRequest[]; running(): boolean; idle(): boolean; close(): void
   /** `refuse` says that the agent above them is stopped too. It can then start no task until `stopOver`. */
   stopAll(cause: StopCause | undefined, refuse: boolean): void
   stopOver(): void

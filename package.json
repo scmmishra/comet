@@ -5,10 +5,11 @@
   "workspaces": [
     "protocol",
     "plugin",
-    "core"
+    "core",
+    "relay"
   ],
   "scripts": {
-    "typecheck": "tsc -p core && tsc -p protocol && tsc -p plugin"
+    "typecheck": "tsc -p core && tsc -p protocol && tsc -p plugin && tsc -p relay"
   },
   "devDependencies": {
     "typescript": "7.0.2",

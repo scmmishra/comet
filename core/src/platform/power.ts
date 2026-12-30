@@ -1,6 +1,6 @@
 import { spawn } from "./environment"
 
-export interface PowerInput { readonly activeTurns: boolean; readonly stayAwakePluggedIn: boolean }
+export interface PowerInput { readonly keepAwake: boolean; readonly stayAwakePluggedIn: boolean }
 export interface PowerProcess { kill(): void }
 export type PowerSpawner = (args: readonly string[]) => PowerProcess
 export interface PowerAssertionOptions { readonly spawn?: PowerSpawner; readonly platform?: string; readonly pid?: number }
@@ -20,9 +20,9 @@ export class PowerAssertion {
     this.cfg = { spawn: spawnFn, platform, pid }
   }
 
-  update({ activeTurns, stayAwakePluggedIn }: PowerInput): void {
+  update({ keepAwake, stayAwakePluggedIn }: PowerInput): void {
     if (this.stopped || this.cfg.platform !== "darwin") return
-    const flags = [...(activeTurns ? ["-i"] : []), ...(stayAwakePluggedIn ? ["-s"] : [])]
+    const flags = [...(keepAwake ? ["-i"] : []), ...(stayAwakePluggedIn ? ["-s"] : [])]
     if (flags.length === 0) return this.release()
     const signature = flags.join(" ")
     if (this.current?.signature === signature) return

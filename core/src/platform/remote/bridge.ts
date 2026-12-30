@@ -95,7 +95,14 @@ export class RemoteBridge {
     return {
       enabled: this.active, stayAwakePluggedIn: this.cfg.store.stayAwakePluggedIn,
       listening: addresses.length > 0, port: this.boundPort ?? this.cfg.port, addresses, tailscale: this.tailscaleStatus,
-      devices: this.cfg.store.list().map((d) => ({ ...d, connected: [...this.sessions.values()].some((s) => s.phase === "attached" && s.deviceId === d.id) })),
+      // Name each field. A stored device also holds its push token and key, which no client may get.
+      devices: this.cfg.store.list().map((d) => ({
+        id: d.id, name: d.name, addedAt: d.addedAt,
+        ...(d.tailscaleNode ? { tailscaleNode: d.tailscaleNode } : {}),
+        ...(d.tailscaleUser ? { tailscaleUser: d.tailscaleUser } : {}),
+        ...(d.lastSeenAt !== undefined ? { lastSeenAt: d.lastSeenAt } : {}),
+        connected: [...this.sessions.values()].some((s) => s.phase === "attached" && s.deviceId === d.id),
+      })),
       ...(pairing ? { pairing } : {}),
       ...(error ? { error } : {}),
     }

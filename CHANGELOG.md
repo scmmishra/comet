@@ -14,6 +14,9 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - You can comment on the lines of an open file, as you can in Review. The comments go with your next message.
 - You can close the Review tab. The start page opens it again.
 - A right click on a tab of the view pane closes it, closes the others, or copies a file's path.
+- Your Mac can send notifications to a paired iPhone or iPad. Turn them on in the app, in Settings → Notifications. One comes when a thread needs your approval, asks you a question or stops on an error, and only while the Mac is locked or untouched for 3 minutes. The text is encrypted on the Mac, and only your device can read it. A finished turn sends one only if you turn that on. A tap opens the thread.
+- You can ask an agent to notify you, as in "tell me when the tests pass". Its message shows as a notification on the Mac, unless Comet is in front. If you are away, it goes to your paired iPhone and iPad.
+- If the end of a turn or an agent's message is to reach your device, the Mac stays awake until it was sent, for 5 minutes at most.
 
 ### Changed
 

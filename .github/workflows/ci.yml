@@ -140,7 +140,7 @@ jobs:
 
       - run: bun run typecheck
 
-      - run: bun test core protocol
+      - run: bun test core protocol relay
 
   native-test:
     needs: changes

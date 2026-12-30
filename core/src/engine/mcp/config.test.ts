@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { repoWithWorktree, tempFolder, useTempHome } from "../../test-support"
+import { repoWithWorktree, rewriteFile, tempFolder, useTempHome } from "../../test-support"
 import { enableUserMcpServer, importHarnessMcpConfigs, loadMcpConfig, loadMcpServers, McpConfigError, mcpConfigPath, mcpEntryFingerprint, removeUserMcpServer, saveUserMcpServer, toggleMcpServer } from "./config"
 
 useTempHome()
@@ -268,7 +268,7 @@ describe("a worktree", () => {
   })
 
   test("runs a server its project approved, and asks when its own file says something else", () => {
-    const { repo, worktree } = repoWithWorktree(), file = (dir: string, command: string) => writeFileSync(join(dir, ".mcp.json"), JSON.stringify({ mcpServers: { db: { command } } }))
+    const { repo, worktree } = repoWithWorktree(), file = (dir: string, command: string) => rewriteFile(join(dir, ".mcp.json"), JSON.stringify({ mcpServers: { db: { command } } }))
     save({})
     for (const dir of [repo.dir, worktree]) file(dir, "db-mcp")
     expect(server(worktree, "db")).toMatchObject({ enabled: false, needsApproval: true })

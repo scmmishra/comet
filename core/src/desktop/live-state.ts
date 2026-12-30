@@ -1,4 +1,5 @@
 import type { BackgroundTask, ThreadEvent, ThreadItem } from "@comet/protocol"
+import type { RequestItem } from "../engine/requests"
 import { upsert } from "../engine/turn-items"
 import { SubagentList } from "./subagent-list"
 
@@ -75,6 +76,10 @@ export class LiveState {
   /** Whether a turn, a subagent or a background command runs, which ends with the session. */
   get working(): boolean { return this.busy || this.subagents.running || this.background.length > 0 }
 
+  get isStopping(): boolean { return this.stopping !== undefined }
+  /** Every request that waits for an answer. Those of delegated tasks that came during the turn are among them. */
+  get openRequests(): RequestItem[] { return this.items.filter((i): i is RequestItem => (i.type === "permission" || i.type === "question") && !i.answered) }
+
   itemIds(): ReadonlySet<string> { return new Set(this.items.map((i) => i.id)) }
 
   mergeItems(persisted: readonly ThreadItem[]): ThreadItem[] {
@@ -103,11 +108,9 @@ export class LiveState {
     if (this.retry) events.push(this.retry)
     const emitted = new Set<string>()
     if (includeRequests) {
-      for (const item of this.items) {
-        if ((item.type === "permission" || item.type === "question") && !item.answered) {
-          emitted.add(item.id)
-          events.push({ kind: "item", item })
-        }
+      for (const item of this.openRequests) {
+        emitted.add(item.id)
+        events.push({ kind: "item", item })
       }
     }
     const shown = includeRequests ? emitted : new Set(this.items.map((i) => i.id))

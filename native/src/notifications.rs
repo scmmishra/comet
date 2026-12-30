@@ -4,6 +4,7 @@ use crate::shell::Comet;
 use crate::threads::Thread;
 
 const TAB: &str = "tab";
+const FROM_AGENT: &str = "From your agent";
 
 #[derive(Default)]
 pub struct Notifier {
@@ -24,10 +25,15 @@ impl Notifier {
             return;
         }
         let Some(kind) = kind(thread, event) else { return };
+        self.post(&tab.id, tab, kind.title(), &tab.title);
+    }
+
+    /// A notification replaces the one with the same `id`.
+    fn post(&mut self, id: &str, tab: &TabInfo, title: &'static str, body: &str) {
         #[cfg(test)]
-        self.posted.push((tab.id.clone(), kind.title(), tab.title.clone()));
+        self.posted.push((tab.id.clone(), title, body.to_owned()));
         if self.live {
-            rune_notify::post(&rune_notify::Notification::new(&tab.id, kind.title()).body(&tab.title).info(TAB, &tab.id));
+            rune_notify::post(&rune_notify::Notification::new(id, title).body(body).info(TAB, &tab.id));
         }
     }
 
@@ -53,6 +59,16 @@ impl Comet {
         let shows = |id: &&str| session(id) == Some(shared);
         let first = || self.workspace.tabs.iter().map(|t| t.id.as_str()).find(shows);
         self.workspace.active.as_deref().filter(shows).or_else(first) == Some(tab)
+    }
+
+    /// The agent of the tab's thread tells the user something.
+    pub fn take_notice(&mut self, tab_id: &str, message: String) {
+        if self.notifier.focused || !self.notifies_for(tab_id) {
+            return;
+        }
+        let Some(tab) = self.workspace.tab(tab_id) else { return };
+        // An id of its own, so the end of the turn does not take the message's place.
+        self.notifier.post(&format!("{tab_id}:notice"), tab, FROM_AGENT, &message);
     }
 
     fn notification_clicked(&mut self, tab: &str) {
@@ -243,8 +259,11 @@ mod tests {
                     send(&mut rt, tab, event());
                 }
             }
+            for tab in ["a", "b"] {
+                notice(&mut rt, tab);
+            }
             let posted: Vec<_> = rt.state.notifier.take_posted().into_iter().map(|(tab, title, _)| (tab, title)).collect();
-            assert_eq!(posted, [(expected.to_owned(), "Approval needed"), (expected.to_owned(), "Thread completed")], "with {active} active");
+            assert_eq!(posted, [(expected.to_owned(), "Approval needed"), (expected.to_owned(), "Thread completed"), (expected.to_owned(), "From your agent")], "with {active} active");
         }
     }
 
@@ -254,6 +273,39 @@ mod tests {
         focus(&mut rt, true);
         run_turns(&mut rt);
         assert_eq!(rt.state.notifier.take_posted(), []);
+    }
+
+    fn notice(rt: &mut rune::Runtime<Comet>, tab: &str) {
+        let message = crate::protocol::CoreMessage::ThreadNotice { tab_id: tab.into(), message: "The tests pass.".into() };
+        rt.update(move |s, tx| s.receive_in(crate::core::Event::Message(message), tx));
+    }
+
+    #[test]
+    fn an_agent_s_message_shows_beside_the_end_of_its_turn() {
+        let mut rt = window();
+        focus(&mut rt, true);
+        focus(&mut rt, false);
+        for (is_error, end) in [(false, "Thread completed"), (true, "Thread failed")] {
+            send(&mut rt, "a", ThreadEvent::Status { busy: true, can_stop: None });
+            send(&mut rt, "a", item(user("u1")));
+            notice(&mut rt, "a");
+            send(&mut rt, "a", item(result("r1", is_error, false)));
+            send(&mut rt, "a", idle());
+            let expected = [("a".to_owned(), "From your agent", "The tests pass.".to_owned()), ("a".to_owned(), end, "Fix the build".to_owned())];
+            assert_eq!(rt.state.notifier.take_posted(), expected);
+        }
+    }
+
+    #[test]
+    fn an_agent_s_message_shows_only_while_comet_is_not_in_front() {
+        let mut rt = window();
+        focus(&mut rt, true);
+        send(&mut rt, "a", ThreadEvent::Status { busy: true, can_stop: None });
+        notice(&mut rt, "a");
+        assert_eq!(rt.state.notifier.take_posted(), []);
+        focus(&mut rt, false);
+        send(&mut rt, "a", idle());
+        assert_eq!(rt.state.notifier.take_posted(), [("a".to_owned(), "Thread completed", "Fix the build".to_owned())], "the user has not seen the message");
     }
 
     #[test]
