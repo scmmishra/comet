@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { encodePtyInput, type CoreMessage, type DevicesState, type TabInfo, type ThreadItem } from "@comet/protocol"
+import { encodePtyInput, HISTORY_ON_REQUEST, type CoreMessage, type DevicesState, type TabInfo, type ThreadItem } from "@comet/protocol"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { ReferenceWireClient } from "./client"
@@ -291,4 +291,33 @@ describe("Phase 1 remote bridge black-box suite", () => {
     expect(saved()).toBeUndefined()
     remote.close()
   }, 15_000)
+
+  test("15. A paired device gets a streamed reply in fewer, larger pieces than the Mac, and each character once, also when it connects in the middle", async () => {
+    const { world: w, local } = await startRemoteWorld()
+    const { client: phone, deviceId, keypair, url } = await pairThroughMac(local)
+    local.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: w.repoDir })], active: "t1" })
+    await phone.waitFor(() => phone.tabs.some((t) => t.id === "t1"), 5_000, "the tab on the phone")
+    local.send({ type: "session.send", tabId: "t1", text: "[stream]" })
+    await phone.waitFor(() => phone.tab("t1").items.some((i) => i.type === "text" && i.text.length > 0), 8_000, "the first text")
+    const late = await connectRemote(url, { deviceId, keypair, hello: { features: [HISTORY_ON_REQUEST] } })
+    late.send({ type: "thread.load", tabId: "t1", turns: 1 })
+
+    const text = Array.from({ length: 100 }, (_, word) => `w${word} `).join("")
+    // What a client had drawn when the whole text came, which hides a piece that was lost or came twice.
+    const drawn = async (client: ReferenceWireClient) => {
+      await client.waitFor(() => client.tab("t1").items.some((i) => i.type === "text" && i.done), 8_000, "the whole text")
+      let shown = "", pieces = 0
+      for (const m of client.received) {
+        if (m.type === "session.history" && m.tabId === "t1") shown = m.items.flatMap((i) => (i.type === "text" ? [i.text] : [])).join("")
+        if (m.type !== "session.event") continue
+        if (m.event.kind === "text.delta") { shown += m.event.delta; pieces++ }
+        if (m.event.kind === "item" && m.event.item.type === "text" && m.event.item.done) break
+      }
+      return { shown, pieces }
+    }
+    const [mac, held, joined] = [await drawn(local), await drawn(phone), await drawn(late)]
+    expect([mac.shown, held.shown, joined.shown]).toEqual([text, text, text])
+    expect(held.pieces).toBeLessThan(mac.pieces)
+    phone.close(); late.close()
+  }, 20_000)
 })

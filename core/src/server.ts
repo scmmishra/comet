@@ -409,7 +409,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
       const { welcome, close, features = [], appVersion = "" } = answerHello(typeof raw === "string" ? raw : undefined, versions)
       ws.send(JSON.stringify(welcome))
       if (close) return ws.close(close.code, close.reason)
-      clients.add(ws, { planMode: features.includes(PLAN_MODE) })
+      clients.add(ws, { planMode: features.includes(PLAN_MODE), remote: pending.origin.kind === "remote" })
       const reply = clients.replyTo(ws)
       replyToSocket.set(reply, ws)
       binaryReplies.set(reply, clients.replyBinaryTo(ws))

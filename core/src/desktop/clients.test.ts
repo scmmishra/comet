@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test"
-import type { CoreMessage, ThreadItem, ThreadRow } from "@comet/protocol"
+import { afterEach, expect, jest, test } from "bun:test"
+import type { CoreMessage, ThreadEvent, ThreadItem, ThreadRow } from "@comet/protocol"
 import { CORE_MESSAGES } from "../../../protocol/src/fixtures"
 import { DesktopClients } from "./clients"
 
@@ -24,6 +24,8 @@ const socket = () => {
 
 const user = (id: string): ThreadItem => ({ type: "user", id, text: id })
 const text = (id: string): ThreadItem => ({ type: "text", id, text: id, done: true })
+
+afterEach(() => { jest.useRealTimers() })
 
 test("each desktop client gets rows embedded in session.history and incremental patches, isolated per socket", () => {
   const clients = new DesktopClients()
@@ -82,4 +84,63 @@ test("a client from before plan mode never hears of it, in any message, and one 
   expect(modes(now.got).filter((mode) => mode === "plan").length).toBeGreaterThan(5)
   const types = (got: readonly CoreMessage[]) => [...new Set(got.map((m) => m.type))]
   expect(types(old.got)).toEqual(types(now.got))
+})
+
+const event = (event: ThreadEvent, tabId = "t"): CoreMessage => ({ type: "session.event", tabId, event })
+const delta = (delta: string, tabId?: string) => event({ kind: "text.delta", id: "x", delta }, tabId)
+const pieces = (got: readonly CoreMessage[], tabId = "t") => got.flatMap((m) => (m.type === "session.event" && m.tabId === tabId && m.event.kind === "text.delta" ? [m.event.delta] : []))
+
+function macAndPhone() {
+  jest.useFakeTimers()
+  const clients = new DesktopClients(), [mac, phone] = [socket(), socket()]
+  clients.add(mac)
+  clients.add(phone, { remote: true })
+  return { clients, mac, phone }
+}
+
+test("a paired device gets a reply at most ten times a second, never later than 100 ms, and the Mac gets each piece at once", () => {
+  const { clients, mac, phone } = macAndPhone()
+  for (let i = 0; i < 100; i++) {
+    clients.broadcast(delta(`${i} `))
+    expect(pieces(mac.got).at(-1)).toBe(`${i} `)
+    jest.advanceTimersByTime(20)
+  }
+  jest.advanceTimersByTime(100)
+  expect(pieces(phone.got).length).toBeGreaterThan(18)
+  expect(pieces(phone.got).length).toBeLessThanOrEqual(21)
+  expect(pieces(phone.got).join("")).toBe(pieces(mac.got).join(""))
+
+  clients.broadcast(delta("now"))
+  expect(pieces(phone.got).at(-1)).toBe("now")
+  clients.broadcast(delta("later"))
+  jest.advanceTimersByTime(99)
+  expect(pieces(phone.got).at(-1)).toBe("now")
+  jest.advanceTimersByTime(1)
+  expect(pieces(phone.got).at(-1)).toBe("later")
+})
+
+test("any message of a tab first sends the text a paired device waits for, and one of another tab does not", () => {
+  const { clients, phone } = macAndPhone()
+  const others: readonly ((message: CoreMessage) => void)[] = [clients.broadcast, clients.replyTo(phone), (message) => clients.sendTo([phone], message)]
+  for (const [n, send] of others.entries()) {
+    clients.broadcast(delta(`${n}a`)); clients.broadcast(delta(`${n}b`))
+    send({ type: "tab.title", tabId: "other", title: "O" })
+    expect(phone.got.at(-1)).toEqual({ type: "tab.title", tabId: "other", title: "O" })
+    expect(pieces(phone.got).join("")).not.toContain(`${n}b`)
+    send({ type: "tab.title", tabId: "t", title: "T" })
+    expect(phone.got.slice(-2)).toEqual([delta(`${n}b`), { type: "tab.title", tabId: "t", title: "T" }])
+    jest.advanceTimersByTime(200)
+  }
+})
+
+test("a closed tab and a device that left take their held text with them", () => {
+  const { clients, phone } = macAndPhone()
+  for (const tabId of ["t", "u"]) { clients.broadcast(delta("a", tabId)); clients.broadcast(delta("b", tabId)) }
+  clients.forget("t")
+  jest.advanceTimersByTime(200)
+  expect([pieces(phone.got, "t"), pieces(phone.got, "u")]).toEqual([["a"], ["a", "b"]])
+  clients.broadcast(delta("c")); clients.broadcast(delta("d"))
+  clients.remove(phone)
+  jest.advanceTimersByTime(200)
+  expect(pieces(phone.got, "t")).toEqual(["a", "c"])
 })

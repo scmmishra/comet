@@ -310,6 +310,22 @@ async function runTurn(thread: FakeThreadRecord, params: Record<string, unknown>
       emitCompletedTurn(thread, turnId, items, startedAt, "completed")
       return
     }
+    if (directive.kind === "stream") {
+      const msgId = nextId("msg")
+      notify("item/started", { threadId: thread.id, turnId, item: { type: "agentMessage", id: msgId, text: "", phase: null } })
+      let text = ""
+      for (let word = 0; word < 100; word++) {
+        const delta = `w${word} `
+        text += delta
+        notify("item/agentMessage/delta", { threadId: thread.id, turnId, itemId: msgId, delta })
+        await Bun.sleep(5)
+      }
+      const doneMsg = { type: "agentMessage", id: msgId, text, phase: null, completedAtMs: Date.now() }
+      items.push(doneMsg)
+      notify("item/completed", { threadId: thread.id, turnId, item: doneMsg })
+      emitCompletedTurn(thread, turnId, items, startedAt, "completed")
+      return
+    }
     if (directive.kind === "hold-steer") {
       const msgId = nextId("msg")
       notify("item/started", { threadId: thread.id, turnId, item: { type: "agentMessage", id: msgId, text: "", phase: null } })

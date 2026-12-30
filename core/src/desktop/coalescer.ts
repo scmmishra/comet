@@ -1,6 +1,7 @@
 import type { ThreadEvent } from "@comet/protocol"
 
 type DeltaEvent = Extract<ThreadEvent, { kind: "text.delta" | "thought.delta" }>
+export const isDelta = (event: ThreadEvent): event is DeltaEvent => event.kind === "text.delta" || event.kind === "thought.delta"
 interface TabSlot { lastSentAt: number; pending?: DeltaEvent; timer?: ReturnType<typeof setTimeout> }
 
 export class DeltaCoalescer {
@@ -8,7 +9,7 @@ export class DeltaCoalescer {
   constructor(private readonly emit: (tabId: string, event: ThreadEvent) => void, private readonly windowMs = 12, private readonly isFocused?: (tabId: string) => boolean, private readonly backgroundWindowMs = 250) {}
 
   push(tabId: string, event: ThreadEvent) {
-    if (event.kind !== "text.delta" && event.kind !== "thought.delta") { this.flush(tabId); return this.emit(tabId, event) }
+    if (!isDelta(event)) { this.flush(tabId); return this.emit(tabId, event) }
     const slot = this.tabs.get(tabId) ?? (this.tabs.set(tabId, { lastSentAt: 0 }), this.tabs.get(tabId)!)
     const interval = !this.isFocused || this.isFocused(tabId) ? this.windowMs : this.backgroundWindowMs, now = Date.now()
     if (!slot.timer && !slot.pending && now - slot.lastSentAt >= interval) { slot.lastSentAt = now; return this.emit(tabId, event) }

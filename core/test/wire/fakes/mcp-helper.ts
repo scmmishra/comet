@@ -10,6 +10,7 @@ export type PromptDirective =
   | { readonly kind: "edit"; readonly relPath: string; readonly content: string }
   | { readonly kind: "ask-permission" }
   | { readonly kind: "slow" }
+  | { readonly kind: "stream" }
   | { readonly kind: "hold-steer" }
   | { readonly kind: "elicit-comet"; readonly tool?: string }
   | { readonly kind: "fail" }
@@ -47,6 +48,9 @@ export function parsePromptInput(raw: string): {
   }
   if (userText === "[slow]") {
     return { userText, hasContext, hasHandoff, directive: { kind: "slow" } }
+  }
+  if (userText === "[stream]") {
+    return { userText, hasContext, hasHandoff, directive: { kind: "stream" } }
   }
   if (userText === "[hold-steer]") {
     return { userText, hasContext, hasHandoff, directive: { kind: "hold-steer" } }

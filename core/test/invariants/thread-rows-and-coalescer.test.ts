@@ -1,5 +1,6 @@
-import { expect, test } from "bun:test"
+import { expect, jest, test } from "bun:test"
 import type { CoreMessage, StepKind, ThreadEvent, ThreadItem, ThreadRow } from "@comet/protocol"
+import { DesktopClients } from "../../src/desktop/clients"
 import { DeltaCoalescer } from "../../src/desktop/coalescer"
 import { ThreadRows, threadRows } from "../../src/desktop/thread-rows"
 import { createRng, type Rng } from "./prng"
@@ -263,4 +264,55 @@ test("DeltaCoalescer preserves final items, non-delta ordering, and tab isolatio
       expect(actual.busy).toBe(expected.busy)
     }
   }
+})
+
+test("a paired device that connects and loads at any moment ends up with the items and rows of the Mac, across 150 seeds", () => {
+  jest.useFakeTimers()
+  try {
+    for (let seed = 1; seed <= 150; seed++) {
+      const rng = createRng(seed), clients = new DesktopClients(), core: ReducedTab = { items: [], busy: false, nonDeltas: [] }
+      const client = () => {
+        const tab: ReducedTab = { items: [], busy: false, nonDeltas: [] }
+        let rows: ThreadRow[] = []
+        return {
+          tab, rows: () => rows, close() {},
+          send(data: string | Uint8Array) {
+            const message = JSON.parse(data as string) as CoreMessage
+            rows = applyRowMessage(rows, message)
+            if (message.type === "session.history") { tab.items = [...message.items]; tab.nonDeltas = [] }
+            if (message.type === "session.event") reduceEvent(tab, message.event)
+            return 1
+          },
+        }
+      }
+      const mac = client(), devices: ReturnType<typeof client>[] = []
+      const load = (device: ReturnType<typeof client>) => {
+        // As the core answers `thread.load`: it seeds the rows of the whole thread, then sends the items and the state.
+        const rows = clients.seedRows(device, "t", core.items)!, reply = clients.replyTo(device)
+        reply({ type: "session.history", tabId: "t", items: core.items, rows })
+        reply({ type: "session.event", tabId: "t", event: { kind: "status", busy: core.busy } })
+      }
+      clients.add(mac)
+      const push = (event: ThreadEvent) => { reduceEvent(core, event); clients.broadcast({ type: "session.event", tabId: "t", event }) }
+      let idSeq = 1
+      push({ kind: "status", busy: true })
+      for (let step = 0; step < 80; step++) {
+        const open = core.items.findLast((i) => (i.type === "text" && !i.done) || i.type === "thinking"), op = rng.int(0, 11)
+        if (op <= 6 && open) push({ kind: open.type === "text" ? "text.delta" : "thought.delta", id: open.id, delta: `d${step} ` })
+        else if (op === 7) push({ kind: "item", item: { type: "thinking", id: `h${idSeq++}`, text: "", kind: "thought", label: "Thinking" } })
+        else if (op === 8 && open?.type === "text") push({ kind: "item", item: { ...open, done: true } })
+        else if (op === 9) { const device = client(); clients.add(device, { remote: true }); devices.push(device); load(device) }
+        else if (op === 10 && devices.length) load(rng.pick(devices))
+        else push({ kind: "item", item: { type: "text", id: `x${idSeq++}`, text: "", done: false } })
+        jest.advanceTimersByTime(rng.pick([0, 5, 30, 120]))
+      }
+      jest.advanceTimersByTime(100)
+      for (const device of devices) {
+        expect(device.tab.items).toEqual(core.items)
+        expect(device.rows()).toEqual(threadRows(core.items, core.busy))
+      }
+      expect(mac.tab.items).toEqual(core.items)
+      clients.closeAll(1000, "done")
+    }
+  } finally { jest.useRealTimers() }
 })
