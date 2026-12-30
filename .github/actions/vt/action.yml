@@ -5,19 +5,23 @@ runs:
     - id: vt
       shell: bash
       run: |
+        # Keep the VT cache inside the workspace so actions/cache restores to the same path on MacRunner and GitHub macOS runners.
+        echo "COMET_VT_CACHE=${{ github.workspace }}/vt/.cache" >> "$GITHUB_ENV"
         echo "key=$(vt/build.sh key)" >> "$GITHUB_OUTPUT"
         echo "core_key=$(vt/build.sh core-key)" >> "$GITHUB_OUTPUT"
     - id: cache
       uses: actions/cache@v4
       with:
         path: |
-          ~/.cache/comet/ghostty-vt/${{ steps.vt.outputs.key }}
+          vt/.cache/${{ steps.vt.outputs.key }}
           vt/lib
-        key: ghostty-vt-${{ steps.vt.outputs.key }}-${{ steps.vt.outputs.core_key }}
-        restore-keys: ghostty-vt-${{ steps.vt.outputs.key }}-
+        key: ghostty-vt-v2-${{ steps.vt.outputs.key }}-${{ steps.vt.outputs.core_key }}
+        restore-keys: ghostty-vt-v2-${{ steps.vt.outputs.key }}-
     - if: steps.cache.outputs.cache-hit != 'true'
       uses: jdx/mise-action@v2
-      with: { install_args: zig }
+      with:
+        install_args: zig
+        cache: false
     - if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
       run: vt/build.sh core
