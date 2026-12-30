@@ -1,5 +1,5 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test"
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs"
 import * as files from "node:fs/promises"
 import { join } from "node:path"
 import * as environment from "../../platform/environment"
@@ -112,6 +112,49 @@ test("a start deletes only folders that Comet made, and follows no link", async 
   expect(existsSync(at(unknown, "files"))).toBe(true)
   expect(readFileSync(keep, "utf8")).toBe("keep\n")
   await files.rm(removedHome(), { recursive: true })
+})
+
+test("deletes nothing in a removed worktree that holds a volume, and the next start tries again", async () => {
+  const { worktree } = repoWithWorktree(), folder = (await moveAway(await requireRemovable(worktree)))!, file = join(folder, "files", "app", "a.ts")
+  const logged = spyOn(console, "error").mockImplementation(() => {})
+  const mount = spyOn(environment, "execOutput").mockResolvedValue({ code: 0, stdout: `/dev/disk9s1 on ${realpathSync(folder)}/files/app (apfs, local, nobrowse)\n`, stderr: "", timedOut: false })
+  await finishRemovals(unfinishedRemovals())
+  expect(existsSync(file)).toBe(true)
+  expect(logged).toHaveBeenCalledTimes(1)
+  mount.mockRestore()
+  await finishRemovals(unfinishedRemovals())
+  expect(readdirSync(removedHome())).toEqual([])
+})
+
+test("a start follows no link that took the place of a folder it had listed", async () => {
+  const outside = tempFolder("outside"), folder = join(removedHome(), crypto.randomUUID())
+  mkdirSync(join(outside, "files"))
+  writeFileSync(join(outside, "files", "keep.txt"), "keep\n")
+  writeFileSync(join(outside, "worktree.json"), "{}")
+  mkdirSync(folder, { recursive: true })
+  const listed = unfinishedRemovals()
+  rmdirSync(folder)
+  symlinkSync(outside, folder)
+  await finishRemovals(listed)
+  expect(readFileSync(join(outside, "files", "keep.txt"), "utf8")).toBe("keep\n")
+  await files.rm(removedHome(), { recursive: true })
+})
+
+test("a record that is broken or names another folder deletes nothing there", async () => {
+  const { repo, worktree } = repoWithWorktree(), home = tempFolder("person"), gone = join(home, "gone"), listing = repo.git("worktree", "list", "--porcelain")
+  writeFileSync(join(home, "keep.txt"), "keep\n")
+  const records = ["", "null", "5", "[]", "{", '"text"', "{}", ...[{ root: gone }, { main: repo.dir }, { root: 5, main: 5 }, { root: "side", main: "." }, { root: "--force", main: repo.dir },
+    { root: repo.dir, main: repo.dir }, { root: home, main: repo.dir }, { root: worktree, main: repo.dir }, { root: gone, main: repo.dir }, { root: "/", main: "/" }, { root: gone, main: gone }].map((r) => JSON.stringify(r))]
+  for (const record of records) {
+    const folder = join(removedHome(), crypto.randomUUID())
+    mkdirSync(join(folder, "files"), { recursive: true })
+    writeFileSync(join(folder, "worktree.json"), record)
+  }
+  await finishRemovals(unfinishedRemovals())
+  expect(readdirSync(removedHome())).toEqual([])
+  expect(readdirSync(home)).toEqual(["keep.txt"])
+  expect(repo.git("worktree", "list", "--porcelain")).toBe(listing)
+  expect([repo.git("status", "--porcelain"), repo.git("-C", worktree, "status", "--porcelain")]).toEqual(["", ""])
 })
 
 test("a worktree with a volume mounted inside does not move, since macOS could not unmount the volume after that", async () => {

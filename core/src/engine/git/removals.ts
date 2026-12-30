@@ -1,6 +1,6 @@
-import { existsSync, readdirSync, rmdirSync, rmSync } from "node:fs"
+import { existsSync, lstatSync, readdirSync, realpathSync, rmdirSync, rmSync } from "node:fs"
 import { rename, rm, rmdir } from "node:fs/promises"
-import { join } from "node:path"
+import { isAbsolute, join } from "node:path"
 import { instanceHome, readJsonFile, writeJsonFile } from "../../platform/data-files"
 import { execOutput } from "../../platform/environment"
 import { errorMessage } from "../../platform/errors"
@@ -38,6 +38,8 @@ export async function moveAway(worktree: Removable): Promise<string | undefined>
 export const forgetWorktree = ({ root, main }: Removable) => git(main, ["worktree", "remove", root]).then(() => undefined, () => undefined)
 
 export async function deleteMoved(folder: string) {
+  // A volume can be mounted in the worktree just before the rename, too late for the check there. Its files are not the worktree's.
+  if (existsSync(filesIn(folder)) && (await holdsVolume(filesIn(realpathSync(folder))))) throw new Error("Comet cannot rule out a volume that is mounted inside.")
   // The record goes last. Without it, the next start would not know the folder as one to delete.
   await rm(filesIn(folder), { recursive: true, force: true })
   await rm(folder, { recursive: true, force: true })
@@ -47,10 +49,16 @@ export async function deleteMoved(folder: string) {
 export function unfinishedRemovals(): string[] {
   try { return readdirSync(removedHome(), { withFileTypes: true }).filter((e) => e.isDirectory() && OWN_NAME.test(e.name)).map((e) => join(removedHome(), e.name)) } catch { return [] }
 }
+function readRecord(folder: string): Removable | undefined {
+  const record = readJsonFile<Partial<Removable>>(recordIn(folder)), { root, main } = record ?? {}
+  return typeof root === "string" && typeof main === "string" && isAbsolute(root) && isAbsolute(main) ? { root, main } : undefined
+}
 export async function finishRemovals(folders: readonly string[]) {
   for (const folder of folders) {
+    // Another core may have finished this one since, and a link must never lead the delete elsewhere.
+    if (!lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) continue
     if (!existsSync(recordIn(folder))) { await rmdir(folder).catch(() => undefined); continue }
-    const worktree = readJsonFile<Removable>(recordIn(folder))
+    const worktree = readRecord(folder)
     if (worktree && existsSync(filesIn(folder)) && !existsSync(worktree.root)) await forgetWorktree(worktree)
     await deleteMoved(folder).catch((error) => console.error(`Comet could not delete the removed worktree in ${folder}: ${errorMessage(error)}`))
   }
