@@ -1,6 +1,6 @@
 use crate::diff::{LineKind, line_diff};
 use crate::format;
-use crate::protocol::{HandoffEnd, StepKind, TextEdit, ThreadItem, ThreadRow, VisualPart};
+use crate::protocol::{ChangedFile, HandoffEnd, StepKind, TextEdit, ThreadItem, ThreadRow, VisualPart};
 use crate::shell::Comet;
 use crate::theme;
 use crate::cards::Lane;
@@ -31,12 +31,17 @@ const OUTPUT_MAX: f32 = 256.0;
 const EDIT_MAX: f32 = STEP_LIST_MAX;
 const MESSAGE_IMAGE: [f32; 2] = [crate::images::ATTACHED_POINTS, 192.0];
 const VISUAL_GAP: f32 = 10.0;
+/// The height of a changed file.
+const FILE_ROW: f32 = 26.0;
+/// A turn with more changed files builds only the rows near those in view.
+const FILES_BUILT: usize = 50;
 const BOX_RADIUS: f32 = 10.0;
 const BUBBLE_RADIUS: f32 = 12.0;
 /// The keys of the elements a match in the thread can sit in.
 pub const STEPS: &str = "steps";
 pub const DETAIL: &str = "detail";
 pub const AREA: &str = "area";
+pub const FILES: &str = "files";
 const STEERED: &str = "Steered";
 const STEER_WAITING: &str = "Waiting to steer";
 
@@ -662,7 +667,7 @@ fn visual_view(c: &Ctx, id: &str, title: Option<&str>, parts: &[VisualPart], mar
     }))
 }
 
-fn changes_view(c: &Ctx, id: &str, files: &[crate::protocol::ChangedFile], marks: &Marks) -> El {
+fn changes_view(c: &Ctx, id: &str, files: &[ChangedFile], marks: &Marks) -> El {
     let k = c.k;
     let (added, removed) = files.iter().fold((0, 0), |(a, d), f| (a + f.additions, d + f.deletions));
     let head = row()
@@ -677,33 +682,56 @@ fn changes_view(c: &Ctx, id: &str, files: &[crate::protocol::ChangedFile], marks
             let tab = c.tab.to_owned();
             row().grow(1.0).justify_end().child(crate::theme::small_button("Open diff").variant(ButtonVariant::GhostMuted).icon(&ic::REVIEW).on_press(move |s: &mut Comet| s.open_review(&tab, "turn")).build(k))
         }));
-    let list = col().key(AREA).w_full().max_h(240.0).scroll(ScrollSpec { stick_bottom: false }).px(6.0).pb(6.0).children(files.iter().enumerate().map(|(i, f)| {
-        let (dir, name) = f.path.rsplit_once('/').map_or(("", f.path.as_str()), |(d, n)| (d, n));
-        let piece = |words: &str, from: usize| marked_piece(text(words.to_owned()).font(crate::theme::text(12.0)), k, marks, Part::Row(i), from..from + words.len());
-        let (tab, path) = (c.tab.to_owned(), f.path.clone());
-        row()
-            .key(f.path.clone())
-            .w_full()
-            .gap(8.0)
-            .items_center()
-            .px(6.0)
-            .py(4.0)
-            .radius(7.0)
-            .hover(k.c.hover)
-            .role("button")
-            .on_press(move |s: &mut Comet| s.open_file(&tab, &path, None))
-            .child(icon(crate::icons::file_icon(&f.path), 13.0))
-            .child(
-                row()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(6.0)
-                    .child(piece(name, f.path.len() - name.len()).color(k.c.text_base))
-                    .children((!dir.is_empty()).then(|| piece(dir, 0).color(k.c.text_faint).truncate())),
-            )
-            .child(crate::ui::diff_changes(k, f.additions, f.deletions))
-    }));
+    let rows = col().key(FILES).w_full();
+    let rows = if files.len() <= FILES_BUILT {
+        rows.children(files.iter().enumerate().map(|(i, f)| changed_file_row(k, c.tab, i, f, marks).key(f.path.clone())))
+    } else {
+        let (tab, item, dark) = (c.tab.to_owned(), id.to_owned(), k.dark);
+        let (key_tab, key_item) = (tab.clone(), item.clone());
+        rows.virtual_rows(
+            files.len(),
+            FILE_ROW,
+            move |s: &Comet, i| Cow::Borrowed(changed_file(s, &key_tab, &key_item, i).map_or("", |f| f.path.as_str())),
+            move |s: &Comet, i| changed_file(s, &tab, &item, i).map_or_else(el, |f| changed_file_row(theme::kit(dark), &tab, i, f, &crate::thread_find::marks(s, &tab, &item))),
+        )
+        // Files that come in above keep the scroll where it is, as in a short list.
+        .no_scroll_anchor()
+    };
+    let list = col().key(AREA).w_full().max_h(240.0).scroll(ScrollSpec { stick_bottom: false }).px(6.0).pb(6.0).child(rows);
     col().w_full().radius(BOX_RADIUS).fill(theme::well(k.dark)).child(head).child(list)
+}
+
+fn changed_file<'a>(s: &'a Comet, tab: &str, id: &str, i: usize) -> Option<&'a ChangedFile> {
+    match s.threads.get(tab)?.item(id)? {
+        ThreadItem::Changes { files, .. } => files.get(i),
+        _ => None,
+    }
+}
+
+fn changed_file_row(k: &Kit, tab: &str, i: usize, f: &ChangedFile, marks: &Marks) -> El {
+    let (dir, name) = f.path.rsplit_once('/').map_or(("", f.path.as_str()), |(d, n)| (d, n));
+    let piece = |words: &str, from: usize| marked_piece(text(words.to_owned()).font(crate::theme::text(12.0)), k, marks, Part::Row(i), from..from + words.len());
+    let (tab, path) = (tab.to_owned(), f.path.clone());
+    row()
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .px(6.0)
+        .py(4.0)
+        .radius(7.0)
+        .hover(k.c.hover)
+        .role("button")
+        .on_press(move |s: &mut Comet| s.open_file(&tab, &path, None))
+        .child(icon(crate::icons::file_icon(&f.path), 13.0))
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(6.0)
+                .child(piece(name, f.path.len() - name.len()).color(k.c.text_base))
+                .children((!dir.is_empty()).then(|| piece(dir, 0).color(k.c.text_faint).truncate())),
+        )
+        .child(crate::ui::diff_changes(k, f.additions, f.deletions))
 }
 
 #[cfg(test)]
@@ -1023,6 +1051,55 @@ mod tests {
         send(&mut rt, json!({ "type": "session.rows", "tabId": "a", "rows": [{ "type": "item", "id": "s1" }] }));
         settle(&mut rt);
         rt
+    }
+
+    fn changed(rt: &mut Runtime<Comet>, count: usize) {
+        let files: Vec<Value> = (0..count).map(|i| json!({ "path": format!("src/{i}.rs"), "status": "modified", "additions": 1, "deletions": 0 })).collect();
+        send(rt, json!({ "type": "session.event", "tabId": "a", "event": { "kind": "item", "item": { "type": "changes", "id": "c", "files": files } } }));
+        send(rt, json!({ "type": "session.rows", "tabId": "a", "rows": [{ "type": "item", "id": "c" }] }));
+        settle(rt);
+    }
+
+    fn file_rows(rt: &Runtime<Comet>) -> Vec<rune::ElementInfo> {
+        rt.elements().into_iter().filter(|e| e.role == "button" && e.path.contains("/area/")).collect()
+    }
+
+    #[test]
+    fn a_turn_that_changed_many_files_builds_only_the_rows_near_those_in_view() {
+        for (count, most) in [(1, 1), (super::FILES_BUILT, super::FILES_BUILT), (4000, 60)] {
+            let mut rt = runtime(0);
+            changed(&mut rt, count);
+            let built = file_rows(&rt).len();
+            assert!(built <= most && built >= count.min(10), "{built} rows of {count} files");
+        }
+    }
+
+    #[test]
+    fn a_file_far_down_the_list_opens_from_its_row() {
+        let mut rt = runtime(0);
+        changed(&mut rt, 1000);
+        let [x, y, w, h] = file_rows(&rt)[0].rect;
+        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        rt.pointer_move(x, y);
+        rt.wheel(x, y, -26.0 * 700.0);
+        settle(&mut rt);
+        let _ = rt.state.sent();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        let sent = rt.state.sent();
+        assert!(sent.iter().any(|m| m["type"] == "file.read" && m["path"] == "/code/a/src/700.rs"), "{sent:?}");
+    }
+
+    #[test]
+    fn a_list_of_files_that_grows_or_shrinks_shows_its_files() {
+        let mut rt = runtime(0);
+        for count in [3, 400, 60, 4] {
+            changed(&mut rt, count);
+            let rows = file_rows(&rt);
+            assert_eq!(rows[0].key.as_deref(), Some("src/0.rs"));
+            assert!(rows.len() >= count.min(10), "{count} files");
+        }
     }
 
     #[test]

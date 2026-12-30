@@ -1,7 +1,7 @@
 use crate::find::{CURRENT, FindKey, step};
 use crate::protocol::{StepKind, ThreadItem, ThreadRow, VisualPart};
 use crate::shell::Comet;
-use crate::thread_view::{AREA, DETAIL, STEPS, command_line, edit_lines, row_key};
+use crate::thread_view::{AREA, DETAIL, FILES, STEPS, command_line, edit_lines, row_key};
 use rune::{El, KeyEvent, TextEdit, Tx};
 use rune_kit::Kit;
 use rune_kit::search::Fold;
@@ -265,7 +265,14 @@ impl Comet {
             tx.scroll_center(row_key(&tab, &path[..=steps].join("/")));
         }
         if let Some(area) = area {
-            tx.scroll_center(format!("{}/{area}", row_key(&tab, &path.join("/"))));
+            let area = format!("{}/{area}", row_key(&tab, &path.join("/")));
+            if let (ThreadItem::Changes { files, .. }, Part::Row(i)) = (item, found.part)
+                && let Some(file) = files.get(i)
+            {
+                // The row may not be built, and then the mark in it has no place yet.
+                tx.scroll_center(format!("{area}/{FILES}/{}", file.path));
+            }
+            tx.scroll_center(area);
         }
         let open = &mut self.threads.get_mut(&tab).open;
         opens.retain(|id| open.insert(id.clone()));
@@ -512,7 +519,7 @@ mod tests {
                 });
                 steps.push(format!("s{i}"));
             }
-            let files: Vec<_> = (0..60).map(|i| json!({ "path": if i == at / 5 { "src/needle.ts".to_owned() } else { format!("src/{i}.ts") }, "status": "modified", "additions": 1, "deletions": 0 })).collect();
+            let files: Vec<_> = (0..300).map(|i| json!({ "path": if i == at { "src/needle.ts".to_owned() } else { format!("src/{i}.ts") }, "status": "modified", "additions": 1, "deletions": 0 })).collect();
             items.push(json!({ "type": "changes", "id": "c", "files": files }));
             let mut rows = vec![
                 json!({ "type": "item", "id": "u" }),
