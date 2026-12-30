@@ -529,7 +529,7 @@ export class Sessions {
     let handing = !row.nativeSessionId ? handoff : undefined, wasReplaying = !!row.replayReason, advertisedId = publicSessionId(row), advertisedAgent = row.agent
     const session = agent.open(project, (event) => onceReady(() => {
       followEvent(event)
-      if ((event.kind === "subagent" || event.kind === "subagent.meta") && event.subagent.status !== "running") handoffs.subagentEnded(event.subagent.id)
+      if ((event.kind === "subagent" || event.kind === "subagent.meta") && event.subagent.status !== "running") handoffs.subagentEnded(event.subagent.id, event.subagent.status === "stopped")
     }), {
       threadId, resume: row.replayReason ? undefined : row.nativeSessionId, settings: tab, tools: tools.server,
       ...(rewind ? { resumeAt: rewind.at, onResumedAt: () => onceReady(() => current() && this.store.updateThreadFor(threadId, { rewind: undefined })) } : {}),

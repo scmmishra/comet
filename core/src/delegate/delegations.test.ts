@@ -308,9 +308,74 @@ test("the user's stop of a subagent stops the tasks it started, and it can start
   await expect(useAs("sub-1", "delegate", { agent: "codex", task: "More." })).rejects.toThrow(refused)
   await expect(useAs("sub-1", "task_send", { task: mine, message: "Go on." })).rejects.toThrow(refused)
   running.delete("sub-1")
-  handoffs.subagentEnded("sub-1")
+  handoffs.subagentEnded("sub-1", true)
   running.add("sub-1")
   expect(await useAs("sub-1", "delegate", { agent: "codex", task: "More." })).toMatchObject({ status: "running" })
+})
+
+async function askedBySubagent() {
+  const made = await delegations(), { useAs, running, codex, handoffs } = made
+  running.add("sub-1")
+  const { task, next } = await useAs("sub-1", "delegate", { agent: "codex", task: "Look." })
+  const end = (stopped = false) => { running.delete("sub-1"); handoffs.subagentEnded("sub-1", stopped) }
+  return { ...made, task: task as string, next, end, session: codex.sessions[0]! }
+}
+
+test("a result waits for the subagent that asked for it, and only it gets the result", async () => {
+  const { useAs, use, wakes, store, task, next, end, session } = await askedBySubagent()
+  expect(next).toBe("Comet cannot wake a subagent. Do your other work first, then call task_wait until the task ends. If you finish before that, the main agent gets the result.")
+  expect(await useAs("sub-1", "task_wait", { task, timeoutMs: 5 })).toMatchObject({ waitTimedOut: true, next })
+  expect(await use("task_status", { task })).toMatchObject({ next: NEXT })
+  // It ends between two waits.
+  answered(session, "Two bugs.")
+  expect(wakes).toEqual([])
+  expect(latestRun(store, task)?.delivered).toBeUndefined()
+  expect(await useAs("sub-1", "task_wait", { task })).toMatchObject({ status: "completed", summary: "Two bugs." })
+  end()
+  expect(wakes).toEqual([])
+})
+
+test("the main agent gets what a subagent left unread when it ends, once, and nothing when it was stopped", async () => {
+  for (const [stopped, told] of [[false, 1], [true, 0]] as const) {
+    const { wakes, store, handoffs, task, end, session } = await askedBySubagent()
+    answered(session, "Two bugs.")
+    end(stopped)
+    handoffs.subagentEnded("sub-1", stopped)
+    expect(wakes).toHaveLength(told)
+    expect(wakes.every((text) => text.includes("Two bugs."))).toBe(true)
+    expect(!!latestRun(store, task)?.delivered).toBe(!stopped)
+  }
+})
+
+test("a task that outlives the subagent that asked for it reports to the main agent", async () => {
+  const { wakes, end, session } = await askedBySubagent()
+  end()
+  expect(wakes).toEqual([])
+  answered(session, "Two bugs.")
+  expect(wakes).toHaveLength(1)
+})
+
+test("a result goes to the agent that wrote the task last", async () => {
+  const { use, useAs, wakes, task, end, session } = await askedBySubagent()
+  await use("task_send", { task, message: "Look at the tests too.", mode: "queue" })
+  answered(session, "Two bugs.")
+  await Bun.sleep(0)
+  answered(session, "The tests pass.")
+  await Bun.sleep(0)
+  expect(wakes).toHaveLength(1)
+  await useAs("sub-1", "task_send", { task, message: "Fix them." })
+  answered(session, "Fixed.")
+  expect(wakes).toHaveLength(1)
+  end()
+  expect(wakes).toHaveLength(2)
+  expect(wakes[1]).toContain("Fixed.")
+})
+
+test("a question of a subagent's task still reaches the main agent at once", async () => {
+  const { wakes, session } = await askedBySubagent()
+  session.emit({ kind: "item", item: { type: "question", id: "q", requestId: "q1", questions: [{ question: "Which one?", header: "Pick", options: [], multiSelect: false }] } } as ThreadEvent)
+  expect(wakes).toHaveLength(1)
+  expect(wakes[0]).toContain("blocked on a question")
 })
 
 test("a closed session ends its tasks", async () => {
@@ -2348,7 +2413,7 @@ test("a subagent stopped or gone while its worktree is made starts no task there
     const { handoffs, codex, use, useAs, running } = await inRepo()
     running.add("sub-1")
     const refused = useAs("sub-1", "delegate", apart).then(() => "ran", (error: Error) => error.message), own = use("delegate", { ...apart, title: "Other" })
-    if (how === "stop") handoffs.stopTask("sub-1"); else { running.delete("sub-1"); handoffs.subagentEnded("sub-1") }
+    if (how === "stop") handoffs.stopTask("sub-1"); else { running.delete("sub-1"); handoffs.subagentEnded("sub-1", false) }
     expect(await refused).toMatch(/^Nothing was started: this subagent was stopped\. The worktree made for it stays, at .+\/app\.$/)
     expect(await own).toMatchObject({ status: "running" })
     expect(codex.sessions).toHaveLength(1)

@@ -2,8 +2,12 @@ import type { AgentId, Question } from "@comet/protocol"
 import type { RunRequest } from "../engine/run"
 import type { LoopStore, MirroredThreadMeta, StoredTaskResult, TaskRunStatus } from "../engine/store"
 import type { RunningCommand } from "../engine/work"
+import { isRecord } from "../platform/text"
 
 const NEXT = "Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left."
+const SUBAGENT_NEXT = "Comet cannot wake a subagent. Do your other work first, then call task_wait until the task ends. If you finish before that, the main agent gets the result."
+/** An answer as a subagent of the thread's own agent reads it. */
+export const forSubagent = (answer: unknown) => (isRecord(answer) && answer.next === NEXT ? { ...answer, next: SUBAGENT_NEXT } : answer)
 
 export interface LiveTask { readonly running: boolean; readonly working: boolean; readonly stopping: boolean; readonly pending: readonly RunRequest[]; /** It asks a question the parent's agent was not told of. */ readonly unheard: boolean; readonly background: readonly RunningCommand[] }
 export interface TaskStatus {

@@ -1933,6 +1933,25 @@ test("a task of the agent's own subagent shows under it, and stops with it", asy
   expect(await useAs("sub-1", "delegate", { agent: "codex", task: "More" })).toMatchObject({ status: "running" })
 })
 
+test("the agent hears of its subagent's task only once the subagent has ended, and not after a stop", async () => {
+  for (const [status, sends] of [["completed", 2], ["stopped", 1]] as const) {
+    const delegating = await openDelegating(), { claude, codex } = delegating, { report, useAs, session } = await withSubagent(delegating)
+    await useAs("sub-1", "delegate", { agent: "codex", task: "Look", title: "Look" })
+    session.finish()
+    await settled(delegating.window, "a")
+    codex.sessions[0]!.emit({ kind: "item", item: { type: "text", id: "t1", text: "Two bugs.", done: true } })
+    codex.sessions[0]!.finish()
+    const sent = () => claude.calls.filter((call) => call.startsWith("send ")).length
+    await Bun.sleep(20)
+    expect(sent()).toBe(1)
+    report(status)
+    report(status)
+    if (sends > 1) await until(() => sent() > 1)
+    await Bun.sleep(20)
+    expect(sent()).toBe(sends)
+  }
+})
+
 test("answers a task's request at the task, and the session's own at the session", async () => {
   const delegating = await openDelegating()
   const { window, claude, codex } = delegating

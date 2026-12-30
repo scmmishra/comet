@@ -42,7 +42,7 @@ export const LIST_AGENTS: CometTool = {
 
 export const DELEGATE: CometTool = {
   name: "delegate", autoApproved: true,
-  description: "Hands a task to another coding agent, or to a new session of your own. The task runs in the background, and the call returns its status. Comet sends the result to this thread in a message when the task ends, so do not poll for it. The agent works in the same folder unless you set `isolation`, with tools no broader than yours, and sees only `task`, not this conversation. To follow up on a task you already delegated, use `task_send`, since that agent keeps its context.",
+  description: "Hands a task to another coding agent, or to a new session of your own. The task runs in the background, and the call returns its status. Comet sends the result to this thread in a message when the task ends, so do not poll for it unless `next` in the status says so. The agent works in the same folder unless you set `isolation`, with tools no broader than yours, and sees only `task`, not this conversation. To follow up on a task you already delegated, use `task_send`, since that agent keeps its context.",
   inputSchema: {
     type: "object", required: ["task"], additionalProperties: false,
     properties: {
@@ -73,7 +73,7 @@ export const TASK_STATUS: CometTool = {
 
 export const TASK_WAIT: CometTool = {
   name: "task_wait", autoApproved: true,
-  description: "Waits for the result of a task this thread delegated, and returns its status. If messages wait to start runs of their own, it waits for the last of them, and Comet sends the results of the runs before it in messages. Ends early when the task asks a question or for permission. If the time runs out, the task goes on, and Comet sends its result in a message. Use it only when you cannot go on without the result.",
+  description: "Waits for the result of a task this thread delegated, and returns its status. If messages wait to start runs of their own, it waits for the last of them, and Comet sends the results of the runs before it in messages. Ends early when the task asks a question or for permission. If the time runs out, the task goes on, and Comet sends its result in a message. Use it only when you cannot go on without the result, or when `next` in the task's status says so.",
   inputSchema: { type: "object", required: ["task"], additionalProperties: false, properties: { task: taskId, timeoutMs: timeoutMs("") } },
   summary: () => "a task",
   label: (summary, done) => `${done ? "Waited for" : "Waiting for"} ${summary}`,
@@ -81,7 +81,7 @@ export const TASK_WAIT: CometTool = {
 
 export const TASK_SEND: CometTool = {
   name: "task_send", autoApproved: true,
-  description: "Sends a message to a task this thread delegated, to correct it while it runs or to continue it after it ended or was stopped. The task keeps the full context of its earlier work. The call returns at once with `delivery`, which says what became of the message: `started`, `steered`, `queued` or `restarted`. `run` in it is the run the message belongs to. Comet sends the task's result to this thread in a message when it ends, so do not poll for it.",
+  description: "Sends a message to a task this thread delegated, to correct it while it runs or to continue it after it ended or was stopped. The task keeps the full context of its earlier work. The call returns at once with `delivery`, which says what became of the message: `started`, `steered`, `queued` or `restarted`. `run` in it is the run the message belongs to. Comet sends the task's result to this thread in a message when it ends, so do not poll for it unless `next` in the task's status says so.",
   inputSchema: {
     type: "object", required: ["task", "message"], additionalProperties: false,
     properties: {

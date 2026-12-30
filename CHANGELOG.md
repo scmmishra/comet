@@ -43,6 +43,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - The pill at the end of the thread sits in the middle of the thread when cards show beside it.
 - A running time no longer moves the words beside it.
 - A task that one of Claude Code's own subagents starts shows under that subagent, and stops with it. Before, it showed beside it and went on.
+- The result of such a task goes to the subagent that asked for it. Before, the main agent got it and had to pass it on.
 
 ## 0.9.0
 
