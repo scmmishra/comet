@@ -2,12 +2,19 @@
 use crate::format;
 use crate::protocol::{AgentInfo, ClientMessage, ContextCategory, ContextReading, ContextTokenBreakdown, PlanUsage, TabInfo, ThreadItem, UsageWindow};
 use crate::shell::Comet;
-use rune::{Color, El, col, el, icon, row, text};
-use rune_kit::{Kit, Placement, Progress, ProgressCircle, popover};
+use rune::{Color, El, LineCap, col, el, icon, row, text, tok};
+use rune_kit::{Kit, Placement, Progress, popover};
+use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
 
 const USAGE_REFRESH: Duration = Duration::from_secs(5 * 60);
 const RING: f32 = 15.0;
+const RING_STROKE: f32 = RING / 8.0;
+const RING_STEPS: f32 = 48.0;
+// The meter is grey up to the first, amber at the second and red from the third.
+const ROOMY: f32 = 0.6;
+const NEARLY_FULL: f32 = 0.8;
+const FULL: f32 = 0.95;
 
 #[derive(Default)]
 pub struct Meters {
@@ -120,6 +127,7 @@ pub fn context_ring(s: &Comet, tab: &TabInfo, reading: &ContextReading, k: &Kit,
     let hovered = s.meters.context_hovered.as_deref() == Some(tab.id.as_str());
     let pinned = s.meters.context_pinned.as_deref() == Some(tab.id.as_str());
     let show = hovered || pinned;
+    let filled = (reading.percent as f32 / 100.0).clamp(0.0, 1.0);
     let hover_tab = tab.id.clone();
     let press_tab = tab.id.clone();
     let trigger = row()
@@ -148,14 +156,47 @@ pub fn context_ring(s: &Comet, tab: &TabInfo, reading: &ContextReading, k: &Kit,
                 s.meters.context_pinned = Some(press_tab.clone());
             }
         })
-        .child(ProgressCircle::new(reading.percent as f32 / 100.0).size(RING).color(k.c.text_muted).track_color(k.c.layer_04).label("Context").build(k))
-        .child(text(format!("{}%", reading.percent.round())).font(crate::theme::text(13.0)).color(k.c.text_muted));
+        .child(ring(filled, k).label("Context"))
+        .child(text(format!("{}%", reading.percent.round())).font(crate::theme::text(13.0)).color(fullness(filled, k)));
     if show {
         let card = crate::ui::popover(k, context_popover(s, tab, reading, k));
         let card = if pinned { card.modal(true, |s: &mut Comet| s.meters.clear_context()) } else { card };
         layer.push(popover::anchored(k, card, "context-ring", Placement::BottomEnd, 8.0));
     }
     trigger
+}
+
+fn fullness(filled: f32, k: &Kit) -> Color {
+    let part = |from: f32, to: f32| ((filled - from) / (to - from)).clamp(0.0, 1.0);
+    if filled < NEARLY_FULL { k.c.text_muted.mix(k.c.warning.fg, part(ROOMY, NEARLY_FULL)) } else { k.c.warning.fg.mix(k.c.danger.fg, part(NEARLY_FULL, FULL)) }
+}
+
+// rune-kit's ProgressCircle jumps to a new value. This one moves to it, in a commit the core causes too.
+fn ring(filled: f32, k: &Kit) -> El {
+    let goal = (filled, fullness(filled, k));
+    let track = k.c.layer_04;
+    el().size(RING, RING).role("progressbar").range_value(f64::from(filled), 0.0, 1.0).a11y_value(format!("{}%", (filled * 100.0).round())).shape_between_morph(
+        [],
+        goal,
+        tok::motion::GLIDE,
+        |a, b, t| (a.0 + (b.0 - a.0) * t, a.1.mix(b.1, t)),
+        move |_, pose, shape| {
+            let (filled, ink) = pose.copied().unwrap_or(goal);
+            let shape = shape.stroke_with(arc(1.0), true, RING_STROKE, LineCap::Round, track);
+            if filled <= 0.0 { shape } else { shape.stroke_with(arc(filled.min(1.0)), filled >= 1.0, RING_STROKE, LineCap::Round, ink) }
+        },
+    )
+}
+
+fn arc(part: f32) -> Vec<[f32; 2]> {
+    let radius = RING * 7.0 / 16.0 - RING_STROKE / 2.0;
+    let steps = (RING_STEPS * part).ceil().max(1.0) as usize;
+    (0..=steps)
+        .map(|step| {
+            let (sin, cos) = (TAU * (part * step as f32 / steps as f32 - 0.25)).sin_cos();
+            [RING / 2.0 + radius * cos, RING / 2.0 + radius * sin]
+        })
+        .collect()
 }
 
 fn context_popover(s: &Comet, tab: &TabInfo, reading: &ContextReading, k: &Kit) -> El {
@@ -466,5 +507,15 @@ mod tests {
         assert!(shown.iter().any(|t| t == "150k free"));
         assert!(!shown.iter().any(|t| t == "Last turn"));
         assert!(!shown.iter().any(|t| t == "Session total"));
+    }
+
+    #[test]
+    fn the_context_ring_turns_amber_as_it_fills_and_red_when_it_is_nearly_full() {
+        let k = crate::theme::kit(true);
+        for (filled, ink) in [(0.0, k.c.text_muted), (0.6, k.c.text_muted), (0.8, k.c.warning.fg), (0.95, k.c.danger.fg), (1.0, k.c.danger.fg)] {
+            let is = fullness(filled, k);
+            assert!((is.r - ink.r).abs() + (is.g - ink.g).abs() + (is.b - ink.b).abs() < 0.001, "{filled}: {is:?}");
+        }
+        assert!(![k.c.text_muted, k.c.warning.fg].contains(&fullness(0.7, k)), "between two it is on the way");
     }
 }

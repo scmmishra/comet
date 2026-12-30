@@ -1,5 +1,5 @@
 use crate::shell::Comet;
-use rune::{Color, El, Tx, el};
+use rune::{Color, El, Tx, el, tok};
 use rune_kit::{Kit, SplitPane};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -62,6 +62,12 @@ impl Panes {
         self.changed = (self.ratios != self.saved).then(Instant::now);
     }
 
+    fn reset(&mut self, change: impl FnOnce(&mut Ratios), tx: &mut Tx) {
+        self.change(change);
+        tx.animated();
+        tx.motion(tok::motion::GLIDE);
+    }
+
     fn save(&mut self) {
         if self.changed.take().is_none() {
             return;
@@ -81,14 +87,16 @@ impl Panes {
             .key("session-split")
             .label("Resize view pane")
             .min_sizes(SESSION_MIN, if has_pane { VIEW_PANE_MIN } else { 0.0 })
-            .on_change(|s: &mut Comet, ratio| s.panes.change(|r| r.session_ratio = ratio));
+            .on_change(|s: &mut Comet, ratio| s.panes.change(|r| r.session_ratio = ratio))
+            .on_double_press_tx(|s: &mut Comet, tx| s.panes.reset(|r| r.session_ratio = SESSION_RATIO, tx));
         let ratio = if has_sidebar { self.ratios.sidebar_ratio } else { 0.0 };
         let rest_min = if has_pane { SESSION_MIN + GAP + VIEW_PANE_MIN } else { SESSION_MIN };
         let row = SplitPane::horizontal(ratio, sidebar.unwrap_or_else(el), divided(session, has_pane, k))
             .key("sidebar-split")
             .label("Resize sidebar")
             .min_sizes(if has_sidebar { SIDEBAR_MIN } else { 0.0 }, rest_min)
-            .on_change(|s: &mut Comet, ratio| s.panes.change(|r| r.sidebar_ratio = ratio));
+            .on_change(|s: &mut Comet, ratio| s.panes.change(|r| r.sidebar_ratio = ratio))
+            .on_double_press_tx(|s: &mut Comet, tx| s.panes.reset(|r| r.sidebar_ratio = SIDEBAR_RATIO, tx));
         divided(row, has_sidebar, k)
     }
 }
@@ -291,5 +299,14 @@ mod tests {
         }
         type_words(&mut rt, "!");
         assert_eq!(rt.state.drafts.text("t"), "half a thought!");
+    }
+
+    #[test]
+    fn a_double_click_on_a_divider_puts_its_split_back() {
+        let mut panes = Panes { ratios: Ratios { session_ratio: 0.7, sidebar_ratio: 0.4 }, ..Panes::default() };
+        let mut rt = window();
+        rt.update(|s, _| std::mem::swap(&mut s.panes, &mut panes));
+        rt.update(|s, tx| s.panes.reset(|r| r.session_ratio = SESSION_RATIO, tx));
+        assert_eq!((rt.state.panes.ratios.session_ratio, rt.state.panes.ratios.sidebar_ratio), (SESSION_RATIO, 0.4));
     }
 }

@@ -1,5 +1,6 @@
 use crate::format;
 use crate::icons;
+use crate::motion;
 use crate::protocol::SubagentMeta;
 use crate::threads::Thread;
 use rune::{Color, El, el, icon, text};
@@ -104,9 +105,16 @@ pub fn heading(title: &str, nodes: &[Node]) -> String {
 /// The agent's mark, with a dot in the status's colour in a hole at its corner.
 pub fn mark(subagent: &SubagentMeta, thread_agent: &str, size: f32, k: &Kit) -> El {
     let at = |sixteenths: f32| sixteenths * size / 16.0;
+    let status = Status::of(subagent);
+    let dot = el().key(format!("dot-{status:?}")).absolute(at(11.0), at(11.0)).size(at(7.0), at(7.0)).radius(at(3.5)).fill(status.look(k).1);
+    let dot = match status {
+        Status::NeedsYou => motion::breathe(dot),
+        Status::Running => motion::pulse(dot),
+        _ => dot,
+    };
     el().size(size, size)
         .child(crate::agents::mark(subagent.agent.as_deref().unwrap_or(thread_agent), size, k).cutout_circle([at(14.5); 2], at(5.0), at(6.0)))
-        .child(el().absolute(at(11.0), at(11.0)).size(at(7.0), at(7.0)).radius(at(3.5)).fill(Status::of(subagent).look(k).1))
+        .child(dot)
 }
 
 pub fn row(subagent: &SubagentMeta, thread_agent: &str, now: f64, k: &Kit) -> El {
