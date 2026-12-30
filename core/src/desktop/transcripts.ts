@@ -1,4 +1,4 @@
-import type { AgentId, CoreMessage, HandoffEnd, ThreadItem, ThreadRow } from "@comet/protocol"
+import type { AgentId, CoreMessage, HandoffEnd, TabInfo, ThreadItem, ThreadRow } from "@comet/protocol"
 import type { Agents } from "../engine/registry"
 import type { MirroredThreadMeta } from "../engine/store"
 import { errorMessage } from "../platform/errors"
@@ -18,6 +18,8 @@ export const FIRST_PAGE_BYTES = 4_000_000
 // An older page holds up all that follows it on the connection. When the iOS app comes to the front, it drops one that does not answer a ping in 3 seconds. This takes 2 at 1 Mbit/s.
 export const OLDER_PAGE_BYTES = 256_000
 const GONE = "Comet could not find that part of the thread. Open it again."
+// A cursor that says which part of a handed-over thread its item is in.
+const PART_CURSOR = /^(\d+)\/(.+)$/s
 const isBoundary = (i: ThreadItem) => i.type === "user" || i.type === "handoff"
 // A message waits for the check, so an agent that is slow to read its history must not hold it.
 const CATCH_UP_MS = 5_000
@@ -51,6 +53,12 @@ function turnsOutside(mirrored: readonly ThreadItem[], native: readonly ThreadIt
 }
 
 export interface FirstPage { readonly turns: number; readonly live: () => ReadonlySet<string>; readonly rows?: (items: readonly ThreadItem[]) => readonly ThreadRow[] | undefined }
+
+// The turns one agent had of a handed-over thread. `marker` makes the handoff item above them. The first part has none, and it is the only part of other threads.
+interface Part {
+  readonly id?: string; readonly agent: AgentId; readonly project: string; readonly nativeSessionId?: string; readonly rewind?: Handoff["rewind"]
+  readonly started: boolean; readonly marker?: () => ThreadItem | undefined
+}
 
 // The last state known of an agent's own record of a thread. `missed` says that a check could not finish, so the mirror may lack a turn, and only a check that finishes
 // clears it. Then `stamp` is the state that check found, if the agent said, and `waited` says that a message waited for it.
@@ -133,63 +141,97 @@ export class Transcripts {
     return ls.getThreadById(from) ?? (from.includes("\n") ? ls.resolveThread(refAgent(from), refSession(from)) : undefined)
   }
   handoffSourceAgent(handoff: Handoff): AgentId { return this.resolveHandoffSource(handoff.from)?.agent ?? refAgent(handoff.from) }
-  async handedOver(tabId: string) { const h = this.store.threadRow(tabId)?.handoff; return h ? this.before(this.store.projectOf(tabId), h) : [] }
+  handedOver(tabId: string) { return this.readParts(this.parts(tabId).slice(0, -1)) }
   message(tabId: string, items: readonly ThreadItem[]): Extract<CoreMessage, { type: "session.history" }> {
     const row = this.store.threadRow(tabId)
     return { type: "session.history", tabId, items, ...(row?.context ? { context: row.context } : {}), ...this.store.forkSource(row) }
   }
 
-  // A handed-over thread reads from several threads, so it goes whole.
   async show(tabId: string, send: Send, merge?: (items: readonly ThreadItem[]) => ThreadItem[], evenEmpty = false, page?: FirstPage) {
     const { sessionId, handoff } = this.store.thread(tabId)
     if (!sessionId && !handoff && !evenEmpty) return
     const still = this.store.watch(tabId), read = await this.read(tabId)
     if (!still()) return
     const items = merge ? merge(read) : read
-    send(page && sessionId && !handoff ? this.firstPage(tabId, items, page) : this.message(tabId, items)); this.fillContext(tabId)
+    send(page && (sessionId || handoff) ? this.firstPage(tabId, items, page) : this.message(tabId, items)); this.fillContext(tabId)
   }
 
   private firstPage(tabId: string, items: readonly ThreadItem[], { turns, live, rows }: FirstPage): CoreMessage {
-    const start = firstPageStart(items, turns, live()), shown = this.message(tabId, items.slice(start)), seeded = rows?.(items)
-    return { ...shown, ...(seeded ? { rows: seeded } : {}), ...(start > 0 ? { older: items[start]!.id } : {}) }
+    const parts = this.parts(tabId), seeded = rows?.(items)
+    let start = firstPageStart(items, turns, live())
+    const at = parts.length - 1 - items.slice(start + 1).filter((i) => i.type === "handoff").length
+    // The store holds a new session's items only once its agent has named it, and a cursor must name an item the store holds.
+    while (start > 0 && items[start]!.type !== "handoff" && !this.holds(parts[at]!, items[start]!.id)) start--
+    return { ...this.message(tabId, items.slice(start)), ...(seeded ? { rows: seeded } : {}), ...(start > 0 ? { older: this.cursor(parts, at, items[start]!.id) } : {}) }
   }
 
   // Older items are from finished turns, which the store holds as they are, so a page reads them from there alone.
   older(tabId: string, before: string): CoreMessage {
-    const row = this.store.threadRow(tabId), { sessionId, handoff } = rowToTabThread(row)
-    const found = row && sessionId && !handoff ? this.store.loopStore.itemsBefore(row.id, before) : undefined
-    if (!row || !found) throw new Error(GONE)
-    const page: ThreadItem[] = []
+    const parts = this.parts(tabId), from = this.place(parts, before)
+    if (!from) throw new Error(GONE)
+    const page: { readonly at: number; readonly item: ThreadItem }[] = []
     let bytes = 0, more = false
-    for (const item of found) {
-      const size = itemBytes(item)
+    for (const found of this.above(parts, from)) {
+      const size = itemBytes(found.item)
       if (page.length && bytes + size > OLDER_PAGE_BYTES) { more = true; break }
-      page.push(item); bytes += size
+      page.push(found); bytes += size
     }
     page.reverse()
-    const items = this.turns.withSummaries(row.id, page.map(unwrapUserItem))
-    return { type: "session.older", tabId, before, ...(more ? { older: page[0]!.id } : {}), items }
+    const first = page[0], byPart = Map.groupBy(page, ({ at }) => at)
+    const items = [...byPart].flatMap(([at, found]) => this.turns.withSummaries(parts[at]!.id, found.map(({ item }) => unwrapUserItem(item))))
+    return { type: "session.older", tabId, before, ...(more && first ? { older: this.cursor(parts, first.at, first.item.id) } : {}), items }
+  }
+
+  private holds({ id }: Part, itemId: string) { return !!id && this.store.loopStore.itemPosition(id, itemId) !== undefined }
+  // A client may look a cursor up among its items, so it is the item's id. Only an id that an earlier part holds too needs its part's number. That is counted from the first part,
+  // and only the last part gets new items, so a cursor keeps its place while the thread goes on.
+  private cursor(parts: readonly Part[], at: number, id: string) { return parts.slice(0, at).some((p) => this.holds(p, id)) ? `${at}/${id}` : id }
+  private place(parts: readonly Part[], cursor: string): { readonly at: number; readonly id: string } | undefined {
+    const plain = parts.findIndex((p) => this.holds(p, cursor) || p.marker?.()?.id === cursor)
+    if (plain >= 0) return { at: plain, id: cursor }
+    const [, at, id] = PART_CURSOR.exec(cursor) ?? [], part = parts[Number(at)]
+    return part && id && this.holds(part, id) ? { at: Number(at), id } : undefined
+  }
+  // The items above one, newest first, on through the earlier parts.
+  private *above(parts: readonly Part[], from: { readonly at: number; readonly id: string }): Generator<{ readonly at: number; readonly item: ThreadItem }> {
+    const ls = this.store.loopStore, position = (id: string, itemId: string | undefined) => (itemId === undefined ? undefined : ls.itemPosition(id, itemId)) ?? Infinity
+    for (let at = from.at; at >= 0; at--) {
+      const { id, rewind, marker } = parts[at]!, item = marker?.()
+      if (at === from.at && item?.id === from.id) continue
+      if (id) for (const older of ls.itemsNewestFirst(id, Math.min(position(id, rewind?.from), position(id, at === from.at ? from.id : undefined)))) yield { at, item: older.item }
+      if (item) yield { at, item }
+    }
   }
 
   async read(tabId: string): Promise<ThreadItem[]> {
     try { return await this.readOrThrow(tabId) } catch (error) { this.broadcast(this.unreadable(tabId, error)); return [] }
   }
   async readOrThrow(tabId: string): Promise<ThreadItem[]> {
-    const tab = this.store.tab(tabId), row = this.store.threadRow(tabId)
-    const { sessionId, rewind, handoff, agent = tab.agent } = rowToTabThread(row)
-    if (!sessionId && !handoff) return []
-    const own = sessionId && row ? this.turns.withSummaries(row.id, kept(await this.readThread(row.id, agent, tab.project, row.nativeSessionId), rewind)) : []
-    return handoff ? [...(await this.before(tab.project, handoff)), this.handoffItem(handoff, end(agent, sessionId ? handoff.toModel : tab.model)), ...own] : own
+    return this.readParts(this.parts(tabId))
   }
   unreadable(tabId: string, error: unknown): CoreMessage {
     return { type: "error", message: `Comet could not read the thread in “${this.store.findTab(tabId)?.title ?? "a closed tab"}”`, detail: errorMessage(error) }
   }
 
-  private async before(project: string, handoff: Handoff): Promise<ThreadItem[]> {
-    const source = this.resolveHandoffSource(handoff.from), agent = source?.agent ?? refAgent(handoff.from)
-    const raw = await this.readThread(source?.id, agent, source?.project || project, source ? source.nativeSessionId : refSession(handoff.from))
-    const items = this.turns.withSummaries(source?.id, kept(raw, handoff.rewind)), earlier = source?.handoff
-    return earlier ? [...(await this.before(source?.project || project, earlier)), this.handoffItem(earlier, end(agent, earlier.toModel)), ...items] : items
+  // Oldest first. The last part is the tab's own thread, whose agent may not have started yet.
+  private parts(tabId: string): Part[] {
+    const tab = this.store.tab(tabId), row = this.store.threadRow(tabId), { sessionId, rewind, handoff, agent = tab.agent } = rowToTabThread(row)
+    const own = { id: row?.id, agent, project: tab.project, nativeSessionId: row?.nativeSessionId, rewind, started: !!sessionId }
+    // The user may pick another agent while an earlier one reads its history.
+    return handoff ? [...this.earlier(tab.project, handoff), { ...own, marker: () => this.lastHandoff(this.store.findTab(tabId) ?? tab) }] : [own]
+  }
+  private earlier(tabProject: string, { from, rewind }: Handoff): Part[] {
+    const source = this.resolveHandoffSource(from), agent = source?.agent ?? refAgent(from), project = source?.project || tabProject, handoff = source?.handoff
+    const part = { id: source?.id, agent, project, nativeSessionId: source ? source.nativeSessionId : refSession(from), rewind, started: true }
+    return handoff ? [...this.earlier(project, handoff), { ...part, marker: () => this.handoffItem(handoff, end(agent, handoff.toModel)) }] : [part]
+  }
+  private async readParts(parts: readonly Part[]): Promise<ThreadItem[]> {
+    const read: ThreadItem[][] = []
+    for (const { id, agent, project, nativeSessionId, rewind, started, marker } of parts) {
+      const items = started ? this.turns.withSummaries(id, kept(await this.readThread(id, agent, project, nativeSessionId), rewind)) : []
+      read.push([marker?.() ?? [], items].flat())
+    }
+    return read.flat()
   }
 
   fillContext(tabId: string) {
@@ -203,6 +245,11 @@ export class Transcripts {
     })
   }
 
+  /** The handoff above the tab's own turns. Until its agent starts, it names the agent and the model the tab is set to. */
+  private lastHandoff(tab: TabInfo): ThreadItem | undefined {
+    const { sessionId, handoff, agent = tab.agent } = this.store.thread(tab.id)
+    return handoff && this.handoffItem(handoff, end(agent, sessionId ? handoff.toModel : tab.model))
+  }
   private handoffItem(handoff: Handoff, to: HandoffEnd): ThreadItem {
     const source = this.resolveHandoffSource(handoff.from), fromAgent = source?.agent ?? refAgent(handoff.from)
     return { type: "handoff", id: `handoff:${fromAgent}:${source ? (publicSessionId(source) ?? source.id) : refSession(handoff.from)}`, from: end(fromAgent, handoff.fromModel), to }

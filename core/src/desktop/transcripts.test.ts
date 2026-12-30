@@ -227,18 +227,40 @@ test("a forked thread pages through the items it copied, as its whole history do
   expect(items).toEqual([...full.items])
 })
 
-test("a handed-over thread comes whole, since it reads from more than one thread", async () => {
-  const project = tempFolder("handed")
-  const { codex, client } = open({ tabs: [tab("a", project, "codex")], active: "a", threads: { a: { sessionId: "x1", agent: "codex" } }, recent: [] })
+test("a thread that waits for its next agent comes in pages across the handoff, and each pick sends a client only what it holds", async () => {
+  const project = tempFolder("handed"), onCodex = { ...tab("a", project, "codex"), title: "Fix it" }
+  const { window, codex, claude, client } = open({ tabs: [onCodex, tab("b", project)], active: "a", threads: { a: { sessionId: "x1", agent: "codex" } }, recent: [] })
   codex.history = turns(30)
-  const mac = await client(false)
-  await whole(mac, "a")
-  await dispatch(windows[0]!.handlers, { type: "tabs.save", tabs: [{ ...tab("a", project), model: "opus" }], active: "a" }, () => {})
-  const phone = await client()
-  const { first, pages } = await paged(phone, "a")
-  expect(pages).toEqual([])
-  expect(first.items.at(-1)).toMatchObject({ type: "handoff" })
-  expect(first.items).toEqual((await whole(await client(false), "a")).items)
+  const mac = await client(false), phone = await client(), idle = await client()
+  await paged(phone, "a")
+  const pick = async (...picks: Partial<TabInfo>[]) => {
+    const before = [mac, phone].map(({ got }) => histories(got).length)
+    await Promise.all(picks.map((change) => dispatch(window.handlers, { type: "tabs.save", tabs: [{ ...onCodex, ...change }, tab("b", project)], active: "a" }, () => {})))
+    await until(() => [mac, phone].every(({ got }, n) => histories(got).length > before[n]!))
+    await Bun.sleep(5)
+    const full = histories(mac.got).at(-1)!, page = histories(phone.got).at(-1)!
+    expect(histories(phone.got)).toHaveLength(before[1]! + 1)
+    expect(page.items).toEqual(full.items.slice(-page.items.length))
+    expect(page.rows).toEqual(threadRows(full.items, false))
+    expect(full.older).toBeUndefined()
+    return { full, page }
+  }
+  const { full, page } = await pick({ agent: "claude", model: "opus" })
+  expect(full.items).toHaveLength(turns(30).length + 1)
+  expect(page.items.at(-1)).toMatchObject({ type: "handoff", from: { agent: "codex" }, to: { agent: "claude", model: "opus" } })
+  // The handoff counts as one of the ten turns. The app finds the cursor among the items it holds, so it keeps the older ones.
+  expect([page.items[0]!.id, page.older]).toEqual(["u21", "u21"])
+  expect((await pick({ agent: "claude", model: "sonnet" })).page.items.at(-1)).toMatchObject({ to: { agent: "claude", model: "sonnet" } })
+  expect((await pick({ agent: "antigravity" }, { agent: "claude", model: "opus" })).page.items.at(-1)).toMatchObject({ to: { agent: "claude", model: "opus" } })
+  expect((await pick({}, { agent: "claude" }, {})).page.items.map((i) => i.id)).toEqual(turns(30).slice(-40).map((i) => i.id))
+  await pick({ agent: "claude" })
+  expect(histories(idle.got)).toEqual([])
+
+  await sendText(window, "Go on")
+  claude.sessions[0]!.emit({ kind: "item", item: { type: "text", id: "reply", text: "On it.", done: false } })
+  const { items } = await paged(await client(), "a")
+  expect(items.slice(-3).map((i) => i.type)).toEqual(["handoff", "user", "text"])
+  expect(items).toEqual([...(await whole(await client(false), "a")).items])
 })
 
 test("a client that asks for each history gets none for the front tab, on connect or when the front tab changes", async () => {
