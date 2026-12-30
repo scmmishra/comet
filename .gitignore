@@ -1,5 +1,11 @@
 node_modules
 .wrangler
+
+# Keys and local secrets, such as the relay's APNs key
+*.p8
+.dev.vars
+.env
+.env.*
 out
 dist
 .DS_Store

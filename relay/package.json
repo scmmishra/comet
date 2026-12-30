@@ -3,6 +3,9 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@noble/curves": "^2.5.2"
+    "@noble/curves": "2.5.2"
+  },
+  "devDependencies": {
+    "wrangler": "4.177.0"
   }
 }

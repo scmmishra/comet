@@ -40,6 +40,8 @@ export async function handle(request: Request, env: Env, deps: Deps): Promise<Re
   // The limit comes before the body is read, so a request that is refused counts too.
   const { success } = await env.LIMIT.limit({ key: network(request.headers.get("cf-connecting-ip") ?? "") })
   if (!success) return failure(503, "RateLimited")
+  // A web page can send any visitor's browser here with a plain-text body and no preflight. JSON needs one, which gets a 404.
+  if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) return failure(400, "BadRequest")
   const push = parse(await start(request))
   if (!push) return failure(400, "BadRequest")
 
@@ -90,7 +92,7 @@ export function network(ip: string): string {
   if (!ip.includes(":")) return ip
   const [head = "", tail] = ip.split("::"), groups = (part: string) => (part ? part.split(":") : [])
   const start = groups(head), end = groups(tail ?? "")
-  const zeros = tail === undefined ? [] : Array<string>(8 - start.length - end.length).fill("0")
+  const zeros = tail === undefined ? [] : Array<string>(Math.max(0, 8 - start.length - end.length)).fill("0")
   return [...start, ...zeros, ...end].slice(0, 4).map((group) => group.replace(/^0+(?=.)/, "").toLowerCase()).join(":")
 }
 

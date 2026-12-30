@@ -4,7 +4,7 @@ A Cloudflare Worker that passes a push from Comet on the Mac to Apple's push ser
 
 The text of a notification comes encrypted, in `box`, and only the device can open it. The text the relay sends in the clear is always "Comet" and "Open Comet to see it".
 
-Request: `{ "token": "<device token, hex>", "tabId": "<id>", "box": "<base64>", "silent": true }`. `silent` is optional.
+Request: `{ "token": "<device token, hex>", "tabId": "<id>", "box": "<base64>", "silent": true }`. `silent` is optional. The body must be sent as `application/json`, so a web page cannot make a visitor's browser send one.
 
 | Answer | Meaning |
 |---|---|
@@ -17,15 +17,15 @@ An answer other than `200` has an `error`, which is APNs' reason if APNs gave on
 
 ## Deploy
 
-Cloudflare deploys the relay itself, on each push to `main` that changes `relay/` (Workers Builds). It reads `wrangler.jsonc`, which names the Worker, its address `push.cometcode.dev`, the rate limit and the two plain settings. The repo does not depend on Wrangler. Cloudflare runs it.
+Cloudflare deploys the relay itself, on each push to `main` that changes `relay/` (Workers Builds). It reads `wrangler.jsonc`, which names the Worker, its address `push.cometcode.dev`, the rate limit and the two plain settings. Wrangler is pinned to an exact version in `package.json`, so a deploy never runs a release nobody here has seen.
 
 Set it up once, in Cloudflare's dashboard. `cometcode.dev` must be a zone in the same account.
 
 1. Open Workers & Pages → Create → Import a repository, and pick this repo. Name the Worker `comet-relay`, as `wrangler.jsonc` does.
 2. Set these under Settings → Build:
    - Root directory: `relay`
-   - Build command: `bun install && bun test`, so a failing test stops the deploy.
-   - Deploy command: `npx wrangler deploy`, which is the default.
+   - Build command: `bun install --frozen-lockfile && bun test`, so a failing test stops the deploy, and nothing is installed that the lockfile does not name.
+   - Deploy command: `bunx wrangler deploy`, which runs the pinned Wrangler.
    - Build watch paths, include: `relay/*`
    - Branch control: `main` is the production branch. Turn off Enable Preview Builds, so no other branch deploys.
 3. After the first deploy, add two secrets under Settings → Variables and Secrets, each as type Secret. A deploy never removes them.
@@ -34,14 +34,14 @@ Set it up once, in Cloudflare's dashboard. `cometcode.dev` must be a zone in the
 
 The build runs the Bun that `packageManager` in the root `package.json` names. Keep it the same as the Bun in `mise.toml`.
 
-To try a change without deploying it, run `npx wrangler deploy --dry-run` in `relay/`. It builds the Worker and lists its bindings.
+To try a change without deploying it, run `bunx wrangler deploy --dry-run` in `relay/`. It builds the Worker and lists its bindings.
 
 ## Check
 
 Send a push to a made-up device token:
 
 ```sh
-curl -i https://push.cometcode.dev/v1/push \
+curl -i https://push.cometcode.dev/v1/push -H 'content-type: application/json' \
   -d "{\"token\":\"$(printf 'ab%.0s' {1..32})\",\"tabId\":\"check\",\"box\":\"AAAA\"}"
 ```
 

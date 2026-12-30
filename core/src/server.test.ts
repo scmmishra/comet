@@ -820,8 +820,12 @@ test("enforces local-only privilege boundary on remote connections and drives po
 test("keeps the Mac awake after a turn until the end reached the device, or the device is removed", () =>
   withFakeCodex(async () => {
     const devices = new DeviceStore(), sent: { token: string }[] = [], { dir } = gitRepo({ "README.md": "# Comet\n" })
-    const { id } = devices.addDevice({ name: "Phone", publicKey: generateDeviceKeypair().publicKey })
-    devices.setPush(id, { token: "0f".repeat(32), key: Buffer.alloc(32, 7).toString("base64"), finished: true, phone: true }); devices.setEnabled(true)
+    const { id } = devices.addDevice({ name: "Phone", publicKey: generateDeviceKeypair().publicKey }), file = join(process.env.COMET_HOME!, "devices.json")
+    devices.setEnabled(true)
+    // The core has a key of its own, so it reads a registration only in plain text, as an earlier Comet saved it.
+    const saved = JSON.parse(readFileSync(file, "utf8"))
+    saved.devices[0].push = { token: "0f".repeat(32), key: Buffer.alloc(32, 7).toString("base64"), finished: true, phone: true }
+    writeFileSync(file, JSON.stringify(saved))
     let awake = false, locked = false
     core = begin({
       remote: { port: 0, bindAddresses: ["127.0.0.1"] }, power: { platform: "darwin", spawn: () => { awake = true; return { kill: () => { awake = false } } } },

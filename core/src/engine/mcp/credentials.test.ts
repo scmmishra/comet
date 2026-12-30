@@ -2,7 +2,8 @@ import { expect, test } from "bun:test"
 import { readFileSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, useTempHome } from "../../test-support"
-import { keychainCredentials, memoryCredentials, type McpCredentials, type SecurityRunner } from "./credentials"
+import type { SecurityRunner } from "../../platform/keychain"
+import { keychainCredentials, memoryCredentials, type McpCredentials } from "./credentials"
 
 useTempHome()
 
@@ -117,4 +118,17 @@ test("a failed Keychain save does not wedge later sign-ins, and instances reload
   expect(await appA.get("https://a.test")).toEqual(rotated)
   expect(await appA.get("https://a.test")).toEqual(rotated)
   expect(keychain.calls.length).toBe(callsBeforeExternalWrite)
+})
+
+test("opens a file and a Keychain key that an earlier Comet wrote", async () => {
+  const path = join(tempFolder("sign-ins"), "mcp-sign-ins.json"), keychain = fakeKeychain()
+  keychain.items.set("comet", Buffer.alloc(32, 5).toString("base64"))
+  writeFileSync(path, JSON.stringify({
+    "https://a.test": {
+      iv: "yWFnAzUcahHp3hjx",
+      data: "poAmnw4jnMWmhjD2NfkAfFwb1AhkSToLbPaDy5h2/RVl2usLgsKPj67n7aUZHZ1TjV5PMZvg7njukmE5/jtIbIPZ+XRY8ksGmYHOHScm3Xy/cq3DSTx5dDsh2EYKpTB8NBDFM8j0kPdch21FcrWn3HbdrE6Va9GJp1NunIh8BFHxhlYqTzYkibuWzKgBChs=",
+      tag: "TgedBQMEBWIFirG/0OKCZA==",
+    },
+  }))
+  expect(await keychainCredentials(keychain.runner, path).get("https://a.test")).toEqual(credentials)
 })

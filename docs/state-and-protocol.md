@@ -19,7 +19,7 @@ Every connected client mirrors this state. A change from one client reaches the 
 | Skills | the global skill library, managed with `npx skills` |
 | MCP servers | `mcp.json` |
 | MCP sign-ins | `mcp-sign-ins.json`, sealed with a Keychain key |
-| Whether remote access is on, the paired devices, and the push registration of each | `devices.json`, one per core instance |
+| Whether remote access is on, the paired devices, and the push registration of each | `devices.json`, one per core instance. Each registration is sealed with a Keychain key |
 | How each thread's last turn ended or the message its agent sent in it, for 5 minutes, and which push notifications each paired device got | core memory |
 | Live agent sessions, subagents, background tasks, terminals, Space commands | core memory |
 | The screen of each terminal, which answers what its program asks the terminal, and which a window that opens the terminal starts from | core memory |
@@ -36,7 +36,7 @@ Each device keeps this state. It never goes through the core.
 | Last appearance, read at start-up before the core answers | `appearance.json` |
 | Single-instance lock | `app.lock` |
 | Whether an iPhone or iPad wants notifications, and those of finished turns | its `UserDefaults` |
-| The key that decrypts an iPhone's or iPad's notifications. The core has a copy in `devices.json` | its Keychain, in the App Group that the app shares with its notification service extension |
+| The key that decrypts an iPhone's or iPad's notifications. The core has a sealed copy in `devices.json` | its Keychain, in the App Group that the app shares with its notification service extension |
 | Scroll positions, focus, popovers, search text, toasts | memory only |
 
 ## Several clients on one core
@@ -119,6 +119,7 @@ Each device keeps this state. It never goes through the core.
 - A paired device sends `push.register`, only if the core's `welcome` lists `push`. The core takes the device from the connection, not from the message. It refuses the message from a client on the Mac.
 - `push` holds the device's token, the key that encrypts the text, `finished` and `phone`. The core refuses a token that is not 64 to 200 hex characters, and a key that is not 32 bytes in base64. A refused `push` changes nothing, and the error does not repeat it.
 - A message with no `push` removes the saved one. Removing the device removes it too.
+- The core saves a registration only sealed, with a key from the Keychain. If it cannot open one, the device counts as not registered until it sends `push.register` again. If it cannot read the key, it holds a new registration in memory only.
 - `devices.state` never carries the registration.
 - The iOS app registers with APNs while the user has notifications on and a Mac is paired, and unregisters otherwise. A debug build never registers, since the relay sends to APNs production only.
 

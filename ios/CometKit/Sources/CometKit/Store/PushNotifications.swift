@@ -74,7 +74,10 @@ extension CometStore {
         registerPush()
     }
 
-    public func openFromNotification(tabId: String) {
+    // Whoever has the device's token can send a notification that names any tab. Only the Mac can seal a box for it,
+    // so a tap opens a tab only if the notification's box opens for that tab.
+    public func openFromNotification(tabId: String, box: String) {
+        guard let key = pushKeys.load(), PushBox.open(box, key: key, tabId: tabId) != nil else { return }
         push.tabToOpen = tabId
         if tabs.contains(where: { $0.id == tabId }) { openTappedTab() }
     }

@@ -37,6 +37,7 @@ import { dispatch, type Handlers, type Send } from "./platform/handlers"
 import { rasterized } from "./platform/raster"
 import { PowerAssertion, type PowerAssertionOptions } from "./platform/power"
 import { updateFor, watchReleases, type ReleaseSource } from "./platform/releases"
+import { keychainKey, memoryKey } from "./platform/keychain"
 import { DeviceStore } from "./platform/remote/auth"
 import { RemoteBridge } from "./platform/remote/bridge"
 import type { TailscaleProvider } from "./platform/remote/tailscale"
@@ -161,7 +162,8 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     { answering: (id) => ![...answeredByClient.values()].some((ids) => ids.has(id)) },
   )
   const commands = new CommandsByFolder((dir, list) => broadcast(project(dir, "commands", list)), terminals)
-  const deviceStore = new DeviceStore()
+  // As with the MCP sign-ins, a Comet with its own COMET_HOME leaves the Keychain alone.
+  const deviceStore = new DeviceStore(undefined, process.env.COMET_HOME ? memoryKey() : keychainKey("Comet push registration key"))
   const power = new PowerAssertion(powerOptions)
   let ui: ReturnType<typeof startPlugins> | undefined
   const binaryReplies = new WeakMap<Send, (frame: Uint8Array) => void>()

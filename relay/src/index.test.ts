@@ -25,7 +25,7 @@ beforeAll(async () => {
 })
 
 const request = (body: unknown, init: RequestInit = {}, url = URL_) =>
-  new Request(url, { method: "POST", headers: { "cf-connecting-ip": "192.0.2.1" }, body: typeof body === "string" ? body : JSON.stringify(body), ...init })
+  new Request(url, { method: "POST", headers: { "cf-connecting-ip": "192.0.2.1", "content-type": "application/json" }, body: typeof body === "string" ? body : JSON.stringify(body), ...init })
 
 /** Sends one request through the relay, with `apns` in Apple's place. */
 async function relay(req: Request, { apns = async () => new Response(), now = START_S, limit }: { apns?: () => Promise<Response>; now?: number; limit?: Env["LIMIT"]["limit"] } = {}) {
@@ -179,7 +179,20 @@ test("a request that is refused counts against the limit", async () => {
 test("a body without end is refused once it passes 3 KB, and read no further", async () => {
   let pulled = 0, cancelled = false
   const body = new ReadableStream<Uint8Array>({ pull: (controller) => { pulled++; controller.enqueue(new Uint8Array(1024)) }, cancel: () => { cancelled = true } })
-  const { status, calls } = await relay(new Request(URL_, { method: "POST", body }))
+  const { status, calls } = await relay(new Request(URL_, { method: "POST", headers: { "content-type": "application/json" }, body }))
   expect([status, calls.length, cancelled]).toEqual([400, 0, true])
   expect(pulled).toBeLessThan(8)
+})
+
+test("a body that is not sent as JSON is refused, as a web page's cross-site request is", async () => {
+  for (const type of ["text/plain", "application/x-www-form-urlencoded", undefined]) {
+    const { status, calls } = await relay(request(PUSH, { headers: type ? { "content-type": type } : {} }))
+    expect([type, status, calls.length]).toEqual([type, 400, 0])
+  }
+  expect((await relay(request(PUSH, { headers: { "content-type": "Application/JSON; charset=utf-8" } }))).status).toBe(200)
+})
+
+test("an address that is not one still gets a limit, and breaks nothing", () => {
+  expect(network("1:2:3:4:5:6:7:8::9")).toBe("1:2:3:4")
+  expect(network("")).toBe("")
 })

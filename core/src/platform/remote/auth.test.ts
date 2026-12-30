@@ -1,7 +1,9 @@
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { until } from "../../test-support"
+import { keychainKey, memoryKey, type KeyStore } from "../keychain"
 import {
   buildPairingUri, codesEqual, decodePublicKeyBytes, defaultRemotePort, deriveConfirmCode, DeviceStore,
   generateChallengeNonce, generateDeviceKeypair, generatePairingCode, parsePairingUri, sanitizeDeviceName,
@@ -91,26 +93,133 @@ test("keeps memory in sync with disk when saving fails", () => {
   expect(store.removeDevice(dev.id)).toBe(true); expect(store.list()).toEqual([])
 })
 
-test("saves, clears and removes a device's push registration, and loads a file from before it", () => {
-  const path = join(tempDir, "devices.json"), store = new DeviceStore(path), { id } = store.addDevice({ name: "Phone", publicKey: generateDeviceKeypair().publicKey, now: 100 })
-  expect(readFileSync(path, "utf8")).not.toContain("push")
-  expect(new DeviceStore(path).loadError).toBeUndefined(); expect(new DeviceStore(path).find(id)?.name).toBe("Phone")
+const push = { token: "0f".repeat(32), key: Buffer.alloc(32, 7).toString("base64"), finished: true, phone: false }
 
-  const push = { token: "0f".repeat(32), key: Buffer.alloc(32, 7).toString("base64"), finished: true, phone: false }
+function pairedPhone(keys: KeyStore = memoryKey()) {
+  const path = join(tempDir, "devices.json"), store = new DeviceStore(path, keys)
+  const { id } = store.addDevice({ name: "Phone", publicKey: generateDeviceKeypair().publicKey, now: 100 })
+  const text = () => readFileSync(path, "utf8"), savedPush = () => JSON.parse(text()).devices[0].push
+  const write = (value: unknown) => { const file = JSON.parse(text()); file.devices[0].push = value; writeFileSync(path, JSON.stringify(file)) }
+  return { path, keys, store, id, text, savedPush, write }
+}
+
+test("saves a push registration sealed, opens it again, and clears and removes it", async () => {
+  const { path, keys, store, id, text, savedPush } = pairedPhone()
+  expect(text()).not.toContain("push")
+  expect(new DeviceStore(path, keys).loadError).toBeUndefined(); expect(new DeviceStore(path, keys).find(id)?.name).toBe("Phone")
+  expect(await keys.find()).toBeUndefined()
+
   store.setPush(id, push)
-  expect(new DeviceStore(path).find(id)?.push).toEqual(push)
-  store.setPush(id, undefined)
-  expect(store.find(id)?.push).toBeUndefined(); expect(readFileSync(path, "utf8")).not.toContain("push")
+  expect(store.find(id)?.push).toEqual(push); expect(text()).not.toContain("push")
+  await until(() => savedPush())
+  expect(Object.keys(savedPush()).sort()).toEqual(["data", "iv", "tag"])
+  expect(text()).not.toContain(push.token); expect(text()).not.toContain(push.key); expect(statSync(path).mode & 0o777).toBe(0o600)
 
-  store.setPush(id, push); store.removeDevice(id)
-  expect(readFileSync(path, "utf8")).not.toContain(push.key)
+  const reloaded = new DeviceStore(path, keys)
+  expect(reloaded.find(id)?.push).toBeUndefined()
+  reloaded.touchDevice(id); expect(savedPush()).toBeDefined()
+  expect(reloaded.renameDevice(id, "Phone")).not.toHaveProperty("push")
+  await until(() => !!reloaded.find(id)?.push)
+  expect(reloaded.list()[0]?.push).toEqual(push)
+
+  store.setPush(id, undefined)
+  expect(store.find(id)?.push).toBeUndefined(); expect(text()).not.toContain("push")
+  store.setPush(id, push); expect(savedPush()).toBeDefined()
+  store.removeDevice(id); expect(text()).not.toContain("data")
   expect(() => store.setPush(id, push)).toThrow("Device not found.")
+})
+
+test("a change made before the key is there wins over the sealed registration", async () => {
+  const { path, keys, store, id, savedPush } = pairedPhone()
+  store.setPush(id, push)
+  await until(() => savedPush())
+  const cleared = new DeviceStore(path, keys)
+  cleared.setPush(id, undefined)
+  await Bun.sleep(5)
+  expect(cleared.find(id)?.push).toBeUndefined(); expect(savedPush()).toBeUndefined()
+
+  store.setPush(id, push)
+  const again = new DeviceStore(path, keys), next = again.addDevice({ name: "Phone again", publicKey: generateDeviceKeypair().publicKey }).id
+  again.setPush(next, push)
+  await Bun.sleep(5)
+  expect([again.find(id)?.push, again.find(next)?.push]).toEqual([undefined, push])
+})
+
+test("seals a registration that an earlier Comet saved in plain text", async () => {
+  const { path, keys, id, text, savedPush, write } = pairedPhone()
+  write(push)
+  const store = new DeviceStore(path, keys)
+  expect(store.loadError).toBeUndefined(); expect(store.find(id)?.push).toEqual(push)
+  await until(() => !!savedPush().data)
+  expect(text()).not.toContain(push.token); expect(text()).not.toContain(push.key)
+  const reloaded = new DeviceStore(path, keys)
+  await until(() => !!reloaded.find(id)?.push)
+  expect(reloaded.find(id)?.push).toEqual(push)
+})
+
+test("a Keychain that cannot be read costs the registration, not the device, and the next one tries again", async () => {
+  const { path, keys, store, id, text, savedPush, write } = pairedPhone(), logged = spyOn(console, "error").mockImplementation(() => {})
+  try {
+    store.setPush(id, push)
+    await until(() => savedPush())
+    let locked = true
+    const flaky: KeyStore = { find: async () => { if (locked) throw new Error("locked"); return keys.find() }, make: keys.make }
+    const reloaded = new DeviceStore(path, flaky)
+    await until(() => logged.mock.calls.length === 1)
+    expect(reloaded.loadError).toBeUndefined(); expect(reloaded.find(id)).toMatchObject({ name: "Phone" }); expect(reloaded.find(id)?.push).toBeUndefined()
+    reloaded.setPush(id, push)
+    await until(() => logged.mock.calls.length === 2)
+    expect(reloaded.find(id)?.push).toEqual(push); expect(savedPush()).toBeUndefined()
+    locked = false
+    reloaded.setPush(id, push)
+    await until(() => savedPush())
+
+    locked = true; write(push)
+    new DeviceStore(path, flaky)
+    await until(() => !savedPush())
+    expect(text()).not.toContain(push.key)
+    expect(logged.mock.calls).toEqual([["locked"], ["locked"], ["locked"]])
+  } finally { logged.mockRestore() }
+})
+
+test("a damaged registration, or one sealed for another device or with another key, is dropped and the device stays", async () => {
+  const { path, keys, store, id, savedPush, write } = pairedPhone()
+  store.setPush(id, push)
+  await until(() => savedPush())
+  const sealed = savedPush(), cases: [unknown, KeyStore][] = [[{ ...sealed, data: "AAAA" }, keys], [{ ...sealed, tag: "" }, keys], ["junk", keys], [{ ...push, key: "short" }, keys], [sealed, memoryKey()]]
+  for (const [value, with_] of cases) {
+    write(value)
+    const reloaded = new DeviceStore(path, with_)
+    await Bun.sleep(5)
+    expect(reloaded.loadError).toBeUndefined(); expect(reloaded.find(id)?.name).toBe("Phone"); expect(reloaded.find(id)?.push).toBeUndefined()
+  }
+  write(sealed)
+  const file = JSON.parse(readFileSync(path, "utf8"))
+  file.devices[0].id = "other"; writeFileSync(path, JSON.stringify(file))
+  const moved = new DeviceStore(path, keys)
+  await until(() => !savedPush())
+  expect(moved.find("other")?.push).toBeUndefined()
+})
+
+test("keeps the key under its own name in the Keychain", async () => {
+  const items = new Map<string, string>(), calls: (readonly string[])[] = []
+  const keys = keychainKey("Test key", async (args, input) => {
+    calls.push(args)
+    const added = /-s "([^"]+)" -X "([0-9a-f]+)"/.exec(input ?? "")
+    if (added) items.set(added[1]!, Buffer.from(added[2]!, "hex").toString())
+    const found = added ? "" : items.get(args[args.indexOf("-s") + 1]!)
+    return { code: found === undefined ? 44 : 0, stdout: found ?? "", stderr: "" }
+  })
+  expect(await keys.find()).toBeUndefined()
+  const made = await keys.make()
+  expect(await keys.find()).toEqual(made); expect([...items.keys()]).toEqual(["Test key"])
+  expect(JSON.stringify(calls)).not.toContain(made.toString("base64"))
 })
 
 test("a token belongs to the device that registered it last", () => {
   const store = new DeviceStore(join(tempDir, "devices.json")), add = (name: string) => store.addDevice({ name, publicKey: generateDeviceKeypair().publicKey }).id
   const [old, again, other] = [add("Phone"), add("Phone again"), add("Pad")]
-  const push = { token: "0f".repeat(32), key: Buffer.alloc(32, 7).toString("base64"), finished: false, phone: true }, pad = { ...push, token: "1e".repeat(32), phone: false }
+  const pad = { ...push, token: "1e".repeat(32) }
   store.setPush(old, push); store.setPush(other, pad)
   store.setPush(again, { ...push, key: Buffer.alloc(32, 9).toString("base64") })
   expect([store.find(old)?.push, store.find(again)?.push?.token, store.find(other)?.push]).toEqual([undefined, push.token, pad])
@@ -118,7 +227,6 @@ test("a token belongs to the device that registered it last", () => {
 
 test("refuses a bad push registration without naming its values, and keeps the last one", () => {
   const store = new DeviceStore(join(tempDir, "devices.json")), { id } = store.addDevice({ name: "Phone", publicKey: generateDeviceKeypair().publicKey })
-  const push = { token: "0f".repeat(32), key: Buffer.alloc(32, 7).toString("base64"), finished: true, phone: true }
   store.setPush(id, { ...push, token: "ab".repeat(100) }); store.setPush(id, push)
   for (const bad of [
     { token: "0f".repeat(31) }, { token: "0f".repeat(101) }, { token: "zz".repeat(32) },

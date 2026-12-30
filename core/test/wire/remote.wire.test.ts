@@ -271,14 +271,18 @@ describe("Phase 1 remote bridge black-box suite", () => {
     const { world: w, local } = await startRemoteWorld()
     const { client: remote, deviceId } = await pairThroughMac(local)
     const push = { token: "0f".repeat(32), key: Buffer.alloc(32, 7).toString("base64"), finished: true, phone: true }
-    const saved = () => JSON.parse(readFileSync(join(w.cometHome, "devices.json"), "utf8")).devices.find((d: { id: string }) => d.id === deviceId).push
+    const file = () => readFileSync(join(w.cometHome, "devices.json"), "utf8")
+    const saved = () => JSON.parse(file()).devices.find((d: { id: string }) => d.id === deviceId).push
 
     await expect(local.request({ type: "push.register", push })).rejects.toThrow("Only a paired device can register for notifications.")
     expect(saved()).toBeUndefined()
     await remote.request({ type: "push.register", push })
-    expect(saved()).toEqual(push)
+    await local.waitFor(saved, 5_000, "sealed registration")
+    const sealed = saved()
+    expect(sealed).toEqual({ iv: expect.any(String), tag: expect.any(String), data: expect.any(String) })
+    expect(file()).not.toContain(push.token); expect(file()).not.toContain(push.key)
     await expect(remote.request({ type: "push.register", push: { ...push, key: "c2hvcnQ=" } })).rejects.toThrow(/^The notification registration is not valid\.$/)
-    expect(saved()).toEqual(push)
+    expect(saved()).toEqual(sealed)
 
     local.send({ type: "devices.rename", id: deviceId, name: "Renamed" })
     await waitDevices(local, (s) => s.devices.find((d) => d.name === "Renamed"), "device renamed")
