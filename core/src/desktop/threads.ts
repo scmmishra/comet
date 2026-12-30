@@ -232,17 +232,15 @@ export class Threads {
     const ours = (dir: string | undefined) => (dir ? folderByReal.get(realOf(dir)) : undefined), mirroredRows = ls.listInFolders([...queryFolders])
     const mirroredByRef = new Map(mirroredRows.flatMap((r) => { const pid = r.agent ? publicSessionId(r) : undefined; return pid ? [[threadRef(r.agent!, pid), r] as const] : [] }))
     const agents = this.hooks.agents.all(), found = new Map<string, ThreadSummary>()
-    const byAgent = await Promise.all(agents.map(async (agent) => ({
-      agent, lists: await Promise.all((agent.listsRepoThreads ? [folders[0]!] : folders).map(async (folder) => ({ folder, threads: await agent.threads.list(folder).catch(() => []) }))),
-    })))
+    const byAgent = await Promise.all(agents.map(async (agent) => ({ agent, threads: await agent.threads.list(folders).catch(() => []) })))
     const taskRefs = ls.taskNativeRefs()
-    const native = byAgent.flatMap(({ agent, lists }) => lists.flatMap(({ folder, threads }) => threads.map((thread) => ({ agent, folder, thread, ref: threadRef(agent.id, thread.id) })))).filter(({ ref }) => !taskRefs.has(ref) && !this.deleting.has(ref))
+    const native = byAgent.flatMap(({ agent, threads }) => threads.map((thread) => ({ agent, thread, ref: threadRef(agent.id, thread.id) }))).filter(({ ref }) => !taskRefs.has(ref) && !this.deleting.has(ref))
     const elsewhere = ls.findByNatives(native.flatMap(({ agent, thread, ref }) => (mirroredByRef.has(ref) ? [] : [{ agent: agent.id, nativeSessionId: thread.id }])))
-    for (const { agent, folder, thread: { dir, ...thread }, ref } of native) {
+    for (const { agent, thread: { dir, ...thread }, ref } of native) {
       if (found.has(ref)) continue
       const m = mirroredByRef.get(ref) ?? elsewhere.get(ref)
       const moved = m?.project && isFolder(m.project) ? m.project : undefined
-      found.set(ref, { ...thread, agent: agent.id, project: moved ?? ours(dir) ?? folder, ...this.store.forkSource(m) })
+      found.set(ref, { ...thread, agent: agent.id, project: moved ?? ours(dir) ?? folders[0]!, ...this.store.forkSource(m) })
     }
     const available = new Set(agents.map((a) => a.id))
     for (const row of mirroredRows) {

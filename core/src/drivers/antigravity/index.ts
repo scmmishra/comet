@@ -34,7 +34,7 @@ export function antigravityAgent(host: DriverHost, options: { readonly checkForU
     id: "antigravity", name: "Antigravity", drawsVisuals: true, escapesMidPromptSlashCommands: true,
     features: ["steer", "rewind", "restore-files", "fork", "rename", "delete", "install", "sign-in", "mcp", "slash-commands"],
     threads: {
-      list: async (dir) => host.mirror?.list("antigravity", dir) ?? [],
+      list: async (checkouts) => checkouts.flatMap((dir) => host.mirror?.list("antigravity", dir) ?? []),
       history: async (_dir, threadId) => host.mirror?.history("antigravity", threadId) ?? [],
       context: async () => undefined,
       delete: async (_dir, sessionId) => { await exits.get(sessionId); await removeSessionFiles(sessionId) },

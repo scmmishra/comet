@@ -334,7 +334,7 @@ function createInvariantAgent(id: AgentId, mirrorBacked: boolean, counter: { ses
       }
     },
     threads: {
-      list: async (dir) => (mirrorBacked ? (host.mirror?.list(id, dir) ?? []) : []),
+      list: async (checkouts) => (mirrorBacked ? checkouts.flatMap((dir) => host.mirror?.list(id, dir) ?? []) : []),
       history: async (_dir, threadId) => (mirrorBacked ? (host.mirror?.history(id, threadId) ?? []) : [...(nativeHistory.get(threadId) ?? [])]),
       context: async () => undefined,
       ...(!mirrorBacked

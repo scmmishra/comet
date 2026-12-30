@@ -458,11 +458,11 @@ async function handleRequest(id: number | string, method: string, params: Record
       return sendResult(id, { status: "unsubscribed" })
     }
     case "thread/list": {
-      const cwd = typeof params.cwd === "string" ? params.cwd : undefined
+      const folders = params.cwd === undefined ? undefined : [params.cwd].flat()
       const data = Object.values(state.threads)
-        .filter((t) => !cwd || t.cwd === cwd)
+        .filter((t) => !folders || folders.includes(t.cwd))
         .sort((a, b) => b.updatedAt - a.updatedAt)
-        .map((t) => ({ id: t.id, preview: t.preview, ...(t.name ? { name: t.name } : {}), updatedAt: t.updatedAt, turns: [] }))
+        .map((t) => ({ id: t.id, preview: t.preview, ...(t.name ? { name: t.name } : {}), updatedAt: t.updatedAt, cwd: t.cwd, turns: [] }))
       return sendResult(id, { data, nextCursor: null })
     }
     case "thread/read": {

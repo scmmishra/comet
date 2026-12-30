@@ -27,8 +27,12 @@ export async function revert(server: AppServer, threadId: string, message: strin
 }
 
 export const codexThreads = (server: AppServer, presenter: CometToolPresenter = NULL_PRESENTER): DriverThreads => ({
-  list: async (dir) => (await server.request<{ data: CodexThread[] }>("thread/list", { cwd: dir, limit: THREAD_LIMIT, sortKey: "updated_at" }).catch(() => ({ data: [] }))).data
-    .map((t) => ({ id: t.id, title: t.name ?? firstLine(t.preview), ...(t.gitInfo?.branch ? { branch: t.gitInfo.branch } : {}), updatedAt: t.updatedAt * 1000 })),
+  // Codex reads the start of its saved sessions for every request, so one request must name all the checkouts.
+  async list(checkouts) {
+    const found: CodexThread[] = []
+    await server.paginate<CodexThread>("thread/list", { cwd: checkouts, limit: THREAD_LIMIT, sortKey: "updated_at" }, (page) => found.push(...page.data) >= THREAD_LIMIT)
+    return found.slice(0, THREAD_LIMIT).map((t) => ({ id: t.id, title: t.name ?? firstLine(t.preview), ...(t.gitInfo?.branch ? { branch: t.gitInfo.branch } : {}), dir: t.cwd, updatedAt: t.updatedAt * 1000 }))
+  },
   history: async (dir, threadId, withinMs) => historyItems(dir, (await server.request<{ thread: CodexThread }>("thread/read", { threadId, includeTurns: true }, { withinMs })).thread.turns, presenter),
   async changedAt(_dir, threadId) {
     const { updatedAt } = (await server.request<{ thread: CodexThread }>("thread/read", { threadId, includeTurns: false }, { withinMs: CHANGED_AT_MS })).thread

@@ -1291,7 +1291,7 @@ function openInRepo(threads: { id: string; title: string; updatedAt: number }[] 
   const tools = new ToolSessions(() => "http://127.0.0.1:0/mcp")
   const window = trackWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools, tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   const moved = () => sent.find((message): message is Extract<CoreMessage, { type: "tab.moved" }> => message.type === "tab.moved")
-  return { repo, worktree, agent, window, sent, tools, moved, tabIn }
+  return { repo, worktree, agent, agents, window, sent, tools, moved, tabIn }
 }
 
 test("moves a thread into the worktree its agent entered once its turn ends, and resumes it there", async () => {
@@ -1489,6 +1489,14 @@ test("lists a thread in the checkout its agent says it started in, and in the fo
   expect(listed.map((thread) => thread.id)).toEqual(["there", "nowhere"])
   expect(samePath(listed[0]!.project, worktree)).toBe(true)
   expect(samePath(listed[1]!.project, repo.dir)).toBe(true)
+})
+
+test("asks each agent once for the threads of a repo with worktrees", async () => {
+  const { repo, worktree, agents, window } = openInRepo(), asked: (readonly string[])[] = []
+  agents.get("claude").threads.list = async (checkouts) => (asked.push(checkouts), [])
+  await window.threads.list(worktree)
+  expect(asked).toHaveLength(1)
+  expect(asked[0]!.map((dir, i) => samePath(dir, [repo.dir, worktree][i]!))).toEqual([true, true])
 })
 
 test("lists a moved thread where it was listed when its new folder is gone", async () => {
