@@ -420,8 +420,12 @@ pub fn thread_text(k: &Kit, size: f32) -> TextStyle {
     TextStyle { size, line_height: (size * THREAD_LINE_HEIGHT).round(), ..k.ty.body }
 }
 
+pub fn composer_line(size: f32) -> f32 {
+    size * 1.5
+}
+
 pub fn composer_text(k: &Kit, size: f32) -> TextStyle {
-    TextStyle { size, line_height: size * 1.5, ..k.ty.body }
+    TextStyle { size, line_height: composer_line(size), ..k.ty.body }
 }
 
 const THREAD_LINE_HEIGHT: f32 = 1.625;

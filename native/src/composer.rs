@@ -37,6 +37,9 @@ const NUMBERED_OPTIONS: usize = 9;
 const QUEUE_SHOWN: usize = 3;
 const QUEUED_LINES: usize = 4;
 const QUEUE_FADE: f32 = 16.0;
+/// The key of what holds the draft, and the space above its first line.
+pub const DRAFT: &str = "composer-draft";
+pub const DRAFT_TOP: f32 = 14.0;
 const OPTIONS_FADE: f32 = 16.0;
 const THUMB: f32 = 56.0;
 const REMOTE_DROP: &str = "Only images can be dropped when connected to a remote core.";
@@ -609,9 +612,7 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: 
     let attached = if answering { &[] } else { s.drafts.attached(tab) };
     let chips = if answering { None } else { crate::context_chips::chips(s, tab, k) };
     let empty = edit.text.trim().is_empty() && attached.is_empty() && chips.is_none();
-    let font = theme::composer_text(k, s.account.text_size());
-    let line = font.line_height;
-    let field = text_input(&edit, font)
+    let field = text_input(&edit, theme::composer_text(k, s.account.text_size()))
         .key(COMPOSER)
         .label(if answering { "Your answer" } else { "Message" })
         .w_full()
@@ -662,7 +663,7 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: 
             }
             true
         });
-    let input = col().w_full().px(16.0).pt(14.0).child(auto_grow(field, 2, s.draft_lines(line)));
+    let input = col().key(DRAFT).w_full().px(16.0).pt(DRAFT_TOP).child(auto_grow(field, 2, s.draft_lines(tab)));
     let answer = question.as_ref().filter(|(request, questions)| answering || s.answers_picked(request, questions)).map(|(request, questions)| answer_button(s, tab, request, questions, k));
     let send = (!answering).then(|| send_button(s, tab, empty, k));
     let attach = IconButton::new(&ic::PLUS)

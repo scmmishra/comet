@@ -145,6 +145,12 @@ impl Thread {
         })
     }
 
+    /// Whether an approval that still waits came before the question.
+    pub fn question_came_second(&self) -> bool {
+        let first = self.items.iter().find(|item| matches!(item, ThreadItem::Permission { answered: false, .. } | ThreadItem::Question { answered: false, .. }));
+        matches!(first, Some(ThreadItem::Permission { .. })) && self.pending_question().is_some()
+    }
+
     /// The delegated task that makes a request. None if the thread's own agent does.
     pub fn asker(&self, request: &str) -> Option<&SubagentMeta> {
         let id = self.items.iter().find_map(|item| match item {
