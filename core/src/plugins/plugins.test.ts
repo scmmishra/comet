@@ -525,13 +525,16 @@ test("a plugin that hangs as it starts holds up no command, panel or list of the
   installPlugin("hangs", HANGS)
   turnOn({ everywhere: ["hangs", "counter", "inbox"] })
   const { plugins, layouts, project, sent, errors } = harness()
+  plugins.offers(project)
+  await plugins.command("tab-1", project, "inbox.refresh", "now")
+  void layouts.openPanel("tab-1", "counter.main")
+  await until(() => sent.some((message) => message.type === "notice" && message.message === "refreshed now"))
+  await until(() => sent.some((message) => message.type === "panel.show"))
+  // Only now have both started for sure. A list asked for sooner may come in parts on a slow machine.
   const offered: PluginContributions[] = [], setups: string[][] = []
   void plugins.contributions(project, (value) => offered.push(value))
   void plugins.setups(project, (value) => setups.push(value.map((setup) => setup.id)))
-  await plugins.command("tab-1", project, "inbox.refresh", "now")
-  void layouts.openPanel("tab-1", "counter.main")
-  await until(() => sent.some((message) => message.type === "notice" && message.message === "refreshed now") && offered.length > 0 && setups.length > 0)
-  await until(() => sent.some((message) => message.type === "panel.show"))
+  await until(() => offered.length > 0 && setups.length > 0)
   expect(offered.map((value) => [value.panels.map((panel) => panel.id), value.commands.map((command) => command.id)])).toEqual([[["counter.main"], ["inbox.refresh"]]])
   expect(setups).toEqual([["inbox.triage"]])
   expect(errors()).toEqual([])
@@ -540,12 +543,22 @@ test("a plugin that hangs as it starts holds up no command, panel or list of the
 
 test("a list tells more once a late plugin has started, and nothing when one fails", async () => {
   installPlugin("counter", COUNTER)
-  installPlugin("late", `${blocks(300)}\n${INBOX}`)
-  installPlugin("fails", `${blocks(500)}\nexport default 42`)
+  const gates = tempFolder("gates")
+  const open = (gate: string) => writeFileSync(join(gates, gate), "")
+  const waitsFor = (gate: string) => `import { existsSync } from "node:fs"\nwhile (!existsSync(${JSON.stringify(join(gates, gate))})) await Bun.sleep(5)`
+  installPlugin("late", `${waitsFor("late")}\n${INBOX}`)
+  installPlugin("fails", `${waitsFor("fails")}\nexport default 42`)
   turnOn({ everywhere: ["counter", "late", "fails"] })
-  const { plugins, project } = harness()
+  const { plugins, project, errors } = harness()
+  await plugins.find(project, "panels", "counter.main")
   const offered: PluginContributions[] = []
-  await plugins.contributions(project, (value) => offered.push(value))
+  const done = plugins.contributions(project, (value) => offered.push(value))
+  await until(() => offered.length === 1)
+  open("late")
+  await until(() => offered.length === 2)
+  open("fails")
+  await done
+  expect(errors().some((error) => error.includes("fails plugin could not start"))).toBe(true)
   expect(offered.map((value) => [...value.panels, ...value.commands].map((entry) => entry.id))).toEqual([["counter.main"], ["counter.main", "late.refresh"]])
   plugins.stop()
 }, 20_000)
