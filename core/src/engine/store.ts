@@ -45,6 +45,9 @@ const CURRENT_SCHEMA_VERSION = 7
 const THREAD_COLS = "id, project, origin_project, driver, native_session_id, title, branch, plugin_key, forked_from, handoff_from, handoff_json, rewind_json, moved_at_msg_id, thread_start_sha, turn_from_sha, turn_to_sha, context_json, replay_reason, parent_thread_id, task_json, updated_at, deleted"
 const THREADS_DDL = `CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, project TEXT NOT NULL DEFAULT '', origin_project TEXT NOT NULL DEFAULT '', driver TEXT, native_session_id TEXT, title TEXT NOT NULL DEFAULT '', branch TEXT, plugin_key TEXT, forked_from TEXT, handoff_from TEXT, handoff_json TEXT, rewind_json TEXT, moved_at_msg_id TEXT, thread_start_sha TEXT, turn_from_sha TEXT, turn_to_sha TEXT, context_json TEXT, replay_reason TEXT, parent_thread_id TEXT, task_json TEXT, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);`
 const SUMMARY_START = 200
+const SWEEP_ROWS = 25
+// Without a pause between the slices, a tab takes several times as long to load during the sweep, since its many short steps each wait for a slice.
+const SWEEP_PAUSE_MS = 1
 const NOT_A_TASK = "parent_thread_id IS NULL"
 
 const STR_FIELDS: readonly [keyof MirroredThreadMeta, string][] = [
@@ -723,17 +726,32 @@ export class LoopStore implements ThreadMirror {
     return imported
   }
 
+  /** Deletes the images nothing refers to. It reads the items a few at a time, since one read of them all holds the core up for a second or more. */
   async sweepBlobs(minAgeMs = 60 * 60_000): Promise<number> {
     if (this.closed) return 0
-    const referenced = new Set<string>()
-    for (const r of this.q<{ payload_json: string }>("SELECT payload_json FROM items WHERE payload_json LIKE '%\"blobs\"%'").all()) {
-      const parsed = parseJson<StoredThreadItem>(r.payload_json)
-      if (parsed) for (const id of this.blobs.storedItemBlobIds(parsed)) referenced.add(id)
+    const referenced = new Set<string>(), cutoff = Date.now() - minAgeMs
+    const keepQueued = () => {
+      for (const r of this.q<{ blobs_json: string }>("SELECT blobs_json FROM queue WHERE blobs_json != '[]'").all()) {
+        for (const ref of parseJson<readonly BlobRef[]>(r.blobs_json) ?? []) referenced.add(ref.id)
+      }
     }
-    for (const r of this.q<{ blobs_json: string }>("SELECT blobs_json FROM queue WHERE blobs_json != '[]'").all()) {
-      for (const ref of parseJson<readonly BlobRef[]>(r.blobs_json) ?? []) referenced.add(ref.id)
+    // `BlobStore.put` renews a file's date, so an image saved while this runs is safe. An older Comet on this database does not renew it, and can move a message from the queue to the items or back in the meantime. So the queue is read before the items and after them.
+    keepQueued()
+    // New rows, such as the copies a fork makes, go to the end. So this goes on until a read finds no more rows.
+    for (let last = 0; ;) {
+      const rows = this.q<{ rowid: number; payload_json: string | null }>("SELECT rowid, CASE WHEN payload_json LIKE '%\"blobs\"%' THEN payload_json END AS payload_json FROM items WHERE rowid > ? ORDER BY rowid LIMIT ?").all(last, SWEEP_ROWS)
+      if (!rows.length) break
+      last = rows.at(-1)!.rowid
+      for (const r of rows) {
+        const parsed = parseJson<StoredThreadItem>(r.payload_json)
+        if (parsed) for (const id of this.blobs.storedItemBlobIds(parsed)) referenced.add(id)
+      }
+      await Bun.sleep(SWEEP_PAUSE_MS)
+      // A list of references that is not complete must delete nothing.
+      if (this.closed) return 0
     }
-    return this.blobs.sweep(referenced, minAgeMs)
+    keepQueued()
+    return this.blobs.sweep(referenced, cutoff)
   }
 
   close() { if (!this.closed) { this.closed = true; this.db.close() } }
