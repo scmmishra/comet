@@ -1,7 +1,7 @@
 name: CI
 
 # Path-gated checks: OS-independent Bun checks on Linux and conditional macOS checks (native, macOS-only core,
-# CometKit) in a single MacRunner job. Nightly runs the full Mac suite and macos-26 packaging only when main moved.
+# CometKit) in a single MacRunner job. Full macOS app packaging runs only on manual workflow_dispatch.
 # Draft pull requests run nothing.
 on:
   push:
@@ -9,18 +9,15 @@ on:
   pull_request:
     # `ready_for_review` is not a default type. Without it, a draft marked ready gets no run until its next push.
     types: [opened, synchronize, reopened, ready_for_review]
-  schedule:
-    - cron: "0 6 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
   pull-requests: read
-  actions: read
 
 concurrency:
   # A push to main is diffed against the prior push, so cancelling one would leave its paths untested.
-  group: ci-${{ github.event_name == 'push' && github.sha || github.event_name == 'schedule' && 'nightly' || github.ref }}
+  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -34,7 +31,6 @@ jobs:
       core_macos: ${{ steps.decide.outputs.core_macos }}
       native: ${{ steps.decide.outputs.native }}
       ios: ${{ steps.decide.outputs.ios }}
-      package: ${{ steps.decide.outputs.package }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -45,18 +41,6 @@ jobs:
         run: |
           echo "bun=$(sed -n 's/^bun = "\(.*\)"$/\1/p' mise.toml | head -1)" >> "$GITHUB_OUTPUT"
           echo "rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' native/rust-toolchain.toml | head -1)" >> "$GITHUB_OUTPUT"
-
-      - id: nightly
-        if: github.event_name == 'schedule'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          last="$(gh run list --workflow ci.yml --event schedule --branch main --status success --limit 1 --json headSha --jq '.[0].headSha // ""' || true)"
-          if [ -n "$last" ] && [ "$last" = "${{ github.sha }}" ]; then
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          fi
 
       - id: filter
         if: github.event_name == 'push' || github.event_name == 'pull_request'
@@ -116,27 +100,17 @@ jobs:
 
       - id: decide
         run: |
-          if [ "${{ github.event_name }}" = "schedule" ]; then
-            run="${{ steps.nightly.outputs.run }}"
-            echo "core=false" >> "$GITHUB_OUTPUT"
-            echo "core_macos=$run" >> "$GITHUB_OUTPUT"
-            echo "native=$run" >> "$GITHUB_OUTPUT"
-            echo "ios=$run" >> "$GITHUB_OUTPUT"
-            echo "package=$run" >> "$GITHUB_OUTPUT"
-            echo "changelog=false" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ steps.filter.outcome }}" != "success" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ steps.filter.outcome }}" != "success" ]; then
             echo "core=true" >> "$GITHUB_OUTPUT"
             echo "core_macos=true" >> "$GITHUB_OUTPUT"
             echo "native=true" >> "$GITHUB_OUTPUT"
             echo "ios=true" >> "$GITHUB_OUTPUT"
-            echo "package=$([ "${{ github.event_name }}" = "workflow_dispatch" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
             echo "changelog=true" >> "$GITHUB_OUTPUT"
           else
             echo "core=${{ steps.filter.outputs.core }}" >> "$GITHUB_OUTPUT"
             echo "core_macos=${{ steps.filter.outputs.core_macos }}" >> "$GITHUB_OUTPUT"
             echo "native=${{ steps.filter.outputs.native }}" >> "$GITHUB_OUTPUT"
             echo "ios=${{ steps.filter.outputs.ios }}" >> "$GITHUB_OUTPUT"
-            echo "package=false" >> "$GITHUB_OUTPUT"
             echo "changelog=${{ steps.filter.outputs.changelog }}" >> "$GITHUB_OUTPUT"
           fi
 
@@ -233,7 +207,7 @@ jobs:
 
   package:
     needs: changes
-    if: needs.changes.outputs.package == 'true'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v6
@@ -249,17 +223,12 @@ jobs:
         with:
           toolchain: ${{ needs.changes.outputs.rust }}
 
-      # Rune and its dependencies take minutes to build from nothing.
-      - id: rust-cache
-        uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native
+          shared-key: native-test
           cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Drop stale build artifacts before saving a new Rust cache
-        if: github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
-        run: rm -rf native/target
+          save-if: false
 
       - uses: ./.github/actions/vt
 
