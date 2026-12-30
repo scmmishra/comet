@@ -272,6 +272,11 @@ impl Drafts {
 }
 
 impl Comet {
+    /// Whether the tab holds something the next message takes: words, images, terminal output or comments.
+    pub fn has_draft(&self, tab: &str) -> bool {
+        self.drafts.has_content(tab) || self.comment_count(tab) > 0
+    }
+
     fn follow_up(&self, alternate: bool) -> FollowUp {
         let chosen = FollowUp::from_setting(self.account.settings.as_ref().map_or("steer", |s| s.threads.follow_up.as_str()));
         if alternate { chosen.other() } else { chosen }

@@ -330,6 +330,18 @@ mod tests {
     }
 
     #[test]
+    fn a_comment_alone_is_a_draft_that_brings_up_the_branch_notice() {
+        let mut rt = review();
+        get(&mut rt, message(serde_json::json!({ "type": "thread.branch", "tabId": "t", "branch": "login" })));
+        get(&mut rt, message(serde_json::json!({ "type": "project", "project": "/code/x", "part": "space", "value": { "root": "/code/x", "branch": "main" } })));
+        assert!(rt.find("branch-notice").is_none() && !rt.state.has_draft("t"));
+        comment_on(&mut rt, "added line 2: two");
+        type_words(&mut rt, "Name it better");
+        press(&mut rt, Key::Enter);
+        assert!(rt.find("branch-notice").is_some() && rt.state.has_draft("t"));
+    }
+
+    #[test]
     fn what_an_agent_opens_waits_behind_a_comment_while_the_user_writes_it() {
         let show = || message(serde_json::json!({ "type": "file.show", "tabId": "t", "path": "/code/x/a.rs" }));
         for input_method in [false, true] {

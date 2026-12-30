@@ -43,7 +43,7 @@ impl Comet {
         let found = mismatch(thread, current)?;
         let notices = &self.branch_notices;
         let dismissed = notices.dismissed.contains(&(tab.id.clone(), found.clone()));
-        should_show(dismissed, self.drafts.has_content(&tab.id), notices.shown.get(&tab.id) == Some(&found)).then_some(found)
+        should_show(dismissed, self.has_draft(&tab.id), notices.shown.get(&tab.id) == Some(&found)).then_some(found)
     }
 
     pub fn sync_branch_notice(&mut self) {
