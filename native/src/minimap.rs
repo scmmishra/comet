@@ -1,4 +1,5 @@
 
+use crate::motion::Moment;
 use crate::protocol::ThreadItem;
 use crate::shell::Comet;
 use crate::threads::Thread;
@@ -110,9 +111,10 @@ pub fn minimap(s: &Comet, tab: &str, thread: &Thread, gutter: f32, height: f32, 
             }
         })
         .on_press(move |s: &mut Comet, tx: &mut rune::Tx| {
-            let mark = s.minimap.active.zip(s.threads.get(&press_tab)).and_then(|(i, thread)| Some(thread.items[*thread.messages().get(i)?].id()));
+            let mark = s.minimap.active.zip(s.threads.get(&press_tab)).and_then(|(i, thread)| Some(thread.items[*thread.messages().get(i)?].id().to_owned()));
             if let Some(id) = mark {
-                tx.scroll_key_to(crate::thread_view::row_key(&press_tab, id), 0.0);
+                tx.scroll_key_to(crate::thread_view::row_key(&press_tab, &id), 0.0);
+                s.threads.get_mut(&press_tab).arrival = Some((id, Moment::now()));
             }
         })
         .child(el().absolute(12.0, 0.0).size(1.0, rail_height).fill(k.c.border_base.alpha(0.15)))

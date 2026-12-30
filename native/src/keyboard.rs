@@ -113,6 +113,9 @@ pub fn on_key(s: &mut Comet, event: &KeyEvent, tx: &mut Tx) -> bool {
     if s.workspace.settings_page.is_none() && (tx.focus_within("panel") && s.page_key(event, tx) || s.thread_find_key(event, tx) || s.pane_find_key(event, tx)) {
         return true;
     }
+    if event.key == Key::Escape && (tx.focused().is_none() || tx.focus_within("ground")) && s.cancel_rewind(tx) {
+        return true;
+    }
     // Some keyboards, such as the French one, type a number with Shift.
     if let Key::Text(number) = &event.key
         && s.answers_with(tx) == Some(Mods { shift: false, ..event.mods })

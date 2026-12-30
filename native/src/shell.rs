@@ -240,6 +240,7 @@ impl Comet {
         self.status = status;
         self.core_status = None;
         self.asks_lost = true;
+        self.rewind.refused();
         self.workspace.awaiting_core_tabs = true;
     }
 
@@ -415,9 +416,11 @@ impl Comet {
                 needs_folder = res;
             }
         }
+        let mut landed = false;
         if saw_settle_work {
             self.keep_threads();
             self.settle();
+            landed = self.threads.land(self.workspace.active.as_deref());
         }
         if let Some(tx) = tx {
             if needs_folder.is_err() {
@@ -428,6 +431,14 @@ impl Comet {
             }
             if saw_settle_work {
                 self.scroll_review(tx);
+            }
+            if landed {
+                tx.animated();
+                tx.motion(rune::tok::motion::GLIDE);
+                tx.unclipped_flights();
+            }
+            if self.rewind.done(&self.threads) {
+                tx.animated();
             }
             if saw_settings {
                 let (sans, mono) = self.account.font_families();
@@ -586,6 +597,7 @@ impl Comet {
                     self.fail_subagent_load(id);
                     self.fail_folder_listing(id, &message);
                 }
+                self.rewind.refused();
                 if !listed {
                     self.toasts.error(message, detail);
                 }
@@ -1007,7 +1019,6 @@ fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window:
         .children(crate::lineage::source_link(s, tab, k))
         .child(text(tab.title.clone()).font(crate::theme::medium(13.0)).color(k.c.text_base).truncate())
         .children(crate::session_menu::button(s, tab, k, layer));
-    crate::rewind::dialog(s, &tab.id, k, layer);
     crate::branch_notice::dialog(s, &tab.id, k, layer);
     crate::worktrees::remove_dialog(s, tab, k, layer);
     crate::extensions::approval_dialog(s, &tab.id, k, layer);

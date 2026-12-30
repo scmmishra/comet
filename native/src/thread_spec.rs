@@ -102,7 +102,7 @@ fn act(rt: &mut Runtime<Comet>, item: &Value, action: &str, with: &Value) {
             let (_, label) = MESSAGE.iter().find(|(name, _)| *name == action).unwrap();
             press_on(rt, labelled(rt, &within, label));
             if action == "rewind" {
-                press_on(rt, labelled(rt, "rewind-thread", "Rewind"));
+                press_on(rt, labelled(rt, crate::rewind::QUESTION, "Rewind"));
             }
         }
         "changes" => press_on(rt, labelled(rt, &within, REVIEW)),

@@ -117,6 +117,7 @@ pub struct Drafts {
     by_tab: HashMap<String, TextEdit>,
     kept: Vec<String>,
     armed: Option<Armed>,
+    returned: Option<(String, motion::Moment)>,
     send_clicked_at: Option<f64>,
     questions: HashMap<String, QuestionDraft>,
     asked: Option<Asked>,
@@ -148,6 +149,11 @@ impl Drafts {
             serde_json::from_str(&text).or_else(|_| serde_json::from_str::<HashMap<_, _>>(&text).map(Vec::from_iter)).unwrap_or_default();
         let kept = saved.iter().map(|(tab, _)| tab.clone()).collect();
         Drafts { by_tab: saved.into_iter().map(|(tab, text)| (tab, TextEdit::new(text))).collect(), kept, file: Some(file), ..Drafts::default() }
+    }
+
+    /// Lights the composer up, since a message came back to it.
+    pub fn returns(&mut self, tab: &str) {
+        self.returned = Some((tab.to_owned(), motion::Moment::now()));
     }
 
     fn armed_in(&self, tab: &str) -> Option<&Armed> {
@@ -656,6 +662,9 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, win
     let actions = row().w_full().items_center().gap(4.0).px(10.0).pb(10.0).pt(4.0).child(attach).child(row().grow(1.0)).children((!answering).then(|| send_hint(s, tab, empty, k)).flatten()).child(crate::model_picker::model_picker(s, info, k, layer)).children(answer).children(send);
     let thumbs = (!attached.is_empty()).then(|| row().w_full().gap(8.0).flex_wrap().px(14.0).pt(12.0).children(attached.iter().enumerate().map(|(i, image)| thumbnail(s, tab, i, image, k))));
     let border = if edit.focused { k.c.layer_03 } else { k.c.border_base };
+    let returned = s.drafts.returned.as_ref().filter(|(to, at)| to == tab && at.fresh()).map(|(_, at)| {
+        motion::glow(el().key(format!("returned-{}", at.id())).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(CARD_RADIUS).border(2.0, k.c.text_accent).inert())
+    });
     let card = col()
         .key("composer")
         .w_full()
@@ -665,11 +674,13 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, win
         // An outline that takes no room, as a border in Rune does.
         .border(1.0, border)
         .child(crate::approvals::dock(s, info, k, layer))
+        .child(crate::rewind::dock(s, tab, k))
         .child(question_dock(s, tab, k))
         .children(thumbs)
         .children(chips)
         .child(input)
         .child(actions)
+        .children(returned)
         .on_drop_files(|s: &mut Comet, paths: &[std::path::PathBuf], _| s.add_files(paths));
     // Only the queue gives up room in a short window, so the composer and a question stay whole.
     col().w_full().shrink().min_h(0.0).children(queue_view(s, tab, window, k)).children(crate::branch_notice::notice(s, info, k)).child(card)
@@ -1119,6 +1130,11 @@ fn queued_text(s: &Comet, message: &QueuedMessage, k: &Kit) -> El {
     crate::ui::folded(words, QUEUED_LINES, open, &format!("queued-more-{}", message.id), toggle, k).key(format!("queued-text-{}", message.id)).shrink()
 }
 
+/// Names the flight of a queued message to its place in the thread.
+pub fn queued_flight(id: &str) -> String {
+    format!("queued-{id}")
+}
+
 fn queued(s: &Comet, tab: &str, message: &QueuedMessage, k: &Kit) -> El {
     let ids = || (tab.to_owned(), message.id.clone());
     let bubble = el()
@@ -1127,6 +1143,7 @@ fn queued(s: &Comet, tab: &str, message: &QueuedMessage, k: &Kit) -> El {
         .radius(10.0)
         .border(1.0, k.c.text_faint.alpha(0.4))
         .border_dash(4.0, 3.0)
+        .matched(queued_flight(&message.id))
         // 12 by 8 inside the border, which takes room in CSS and none in Rune.
         .px(13.0)
         .py(9.0)
@@ -2361,5 +2378,32 @@ mod tests {
             }
             assert!(asked(&rt.state.drafts).is_none() && rt.find("question").is_none());
         }
+    }
+
+    #[test]
+    fn a_queued_message_that_is_sent_flies_from_the_queue_to_its_place_in_the_thread() {
+        use crate::keyboard::tests::{get, message, window};
+        use serde_json::json;
+        let mut rt = window();
+        let queue = |ids: &[&str]| json!({ "type": "queue", "tabId": "t", "held": false, "messages": ids.iter().map(|id| json!({ "id": id, "text": format!("Do {id}") })).collect::<Vec<_>>() });
+        get(&mut rt, message(queue(&["q1", "q2"])));
+        let place = |rt: &rune::Runtime<Comet>| rt.elements().into_iter().find(|e| e.text.as_deref() == Some("Do q1")).map(|e| (e.path.contains("/rows/u9/"), e.rect[1])).expect("the message shows");
+        let (_, queued) = place(&rt);
+        let batch = [
+            queue(&["q2"]),
+            json!({ "type": "session.event", "tabId": "t", "event": { "kind": "item", "item": { "type": "user", "id": "u9", "text": "Do q1" } } }),
+            json!({ "type": "session.rows", "tabId": "t", "rows": [{ "type": "item", "id": "u" }, { "type": "item", "id": "a" }, { "type": "item", "id": "u9" }] }),
+        ];
+        let batch = batch.map(|value| serde_json::from_value(value).unwrap()).into();
+        rt.update(|s, tx| s.receive_in(crate::core::Event::Batch(batch), tx));
+        let mut flight = Vec::new();
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+            let (in_thread, y) = place(&rt);
+            assert!(in_thread);
+            flight.push(y);
+        }
+        assert!(queued - flight[0] < 40.0, "it starts where it waited, at {queued}: {flight:?}");
+        assert!(flight.is_sorted_by(|a, b| a >= b) && flight[0] - flight[39] > 200.0, "{flight:?}");
     }
 }
