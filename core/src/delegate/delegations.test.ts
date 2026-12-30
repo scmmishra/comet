@@ -2285,7 +2285,7 @@ test("a task starts no new run in its worktree while that is removed", async () 
   const { id } = await detached(apart), dir = last().dir!
   answered(codex.sessions[0]!, "Fixed.")
   service.closeIn(dir)
-  const removal = holdRemoval(), removed = removeWorktree(await requireRemovable(dir))
+  const removal = holdRemoval(), removed = removeWorktree(await requireRemovable(dir), () => {})
   await removal.started
   expect(await refusal("task_send", { task: id, message: "More" })).toContain("The message was not sent")
   expect(codex.sessions).toHaveLength(1)

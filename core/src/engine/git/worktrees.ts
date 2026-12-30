@@ -7,6 +7,7 @@ import { cometHome } from "../../platform/data-files"
 import { errorMessage } from "../../platform/errors"
 import { uncommittedWork } from "./checkpoints"
 import { CHECKOUT_TIMEOUT_MS, git } from "./git"
+import { deleteMoved, forgetWorktree, moveAway, type Removable } from "./removals"
 
 /** New worktrees go under `~/.comet/worktrees/<repo>/`, outside the repo, so its watchers and searches never see them. */
 const worktreesHome = () => join(cometHome(), "worktrees")
@@ -64,7 +65,6 @@ export async function worktreeLosses(dir: string): Promise<WorktreeLosses> {
   return { ...(work ?? { ignored: false }), ...(branch !== undefined ? { branch } : {}), ...(commits !== undefined ? { commits } : {}) }
 }
 
-interface Removable { readonly root: string; readonly main: string }
 export async function requireRemovable(dir: string): Promise<Removable> {
   const root = checkoutRoot(dir), link = root ? linkedGitDir(root) : undefined
   if (!root || (link?.isFile && (!link.gitDir || !existsSync(link.gitDir)))) throw new Error(`Git no longer knows ${root ?? dir} as a worktree, so Comet cannot say what is in it. Look through the folder, then delete it yourself.`)
@@ -78,14 +78,19 @@ export async function requireRemovable(dir: string): Promise<Removable> {
 }
 
 const removing = new Set<string>()
-/** Whether a folder is in a worktree whose files go now, so no work may start there. */
+/** Whether a folder is in a worktree that goes now, so no work may start there. */
 export const isBeingRemoved = (dir: string) => [...removing].some((root) => isInside(root, dir))
-export async function removeWorktree({ root, main }: Removable) {
+/** Settles once the worktree is gone from its place and from Git. Its files may still be on the disk for a while. */
+export async function removeWorktree(worktree: Removable, leftOver: (detail: string) => void) {
+  const { root } = worktree
   if (removing.has(root)) throw new Error(`Comet is already removing the worktree at ${root}.`)
   removing.add(root)
   try {
-    await deleteCheckout(root)
-    await git(main, ["worktree", "remove", "--force", root]).catch(() => undefined)
+    const moved = await moveAway(worktree)
+    if (!moved) await deleteCheckout(root)
+    await forgetWorktree(worktree)
+    if (existsSync(root)) leftOver(`Another program made ${root} again, so Git may still list the worktree. Stop that program, delete the folder, then run git worktree prune.`)
+    if (moved) void deleteMoved(moved).catch((error) => leftOver(`Files that could not be deleted are in ${moved}. Comet tries again when its core next starts. ${errorMessage(error)}`))
   } finally { removing.delete(root) }
 }
 async function deleteCheckout(root: string) {

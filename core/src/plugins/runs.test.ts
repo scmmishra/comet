@@ -57,7 +57,7 @@ test("takes the tab's speed on the tab's agent, Standard as well as Fast", async
 })
 
 test("starts nothing in a worktree that is being removed", async () => {
-  const { agents: found, codex } = await agents(), { worktree: project } = repoWithWorktree(), removal = holdRemoval(), removed = removeWorktree(await requireRemovable(project))
+  const { agents: found, codex } = await agents(), { worktree: project } = repoWithWorktree(), removal = holdRemoval(), removed = removeWorktree(await requireRemovable(project), () => {})
   await removal.started
   expect(() => runForPlugin(found, { ...TAB, project }, "Write a guide.")).toThrow("its worktree is being removed")
   expect(codex.sessions).toEqual([])

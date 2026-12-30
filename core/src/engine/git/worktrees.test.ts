@@ -1,8 +1,10 @@
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, expect, mock, spyOn, test } from "bun:test"
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import * as files from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
-import { gitRepo, repoWithWorktree, tempFolder, useTempHome } from "../../test-support"
+import { gitRepo, repoWithWorktree, tempFolder, until, useTempHome } from "../../test-support"
 import { mainCheckout, samePath } from "../../platform/checkouts"
+import { unfinishedRemovals } from "./removals"
 import { createWorktree, listWorktrees, removeWorktree, requireRemovable, slug, worktreeLosses } from "./worktrees"
 
 useTempHome()
@@ -10,8 +12,11 @@ useTempHome()
 const home = process.env.HOME
 beforeAll(() => void (process.env.HOME = tempFolder("user")))
 afterAll(() => void (process.env.HOME = home))
+afterEach(() => void mock.restore())
 
-const remove = async (dir: string) => removeWorktree(await requireRemovable(dir))
+const cannotMove = () => spyOn(files, "rename").mockRejectedValue(Object.assign(new Error("cross-device link not permitted"), { code: "EXDEV" }))
+
+const remove = async (dir: string) => removeWorktree(await requireRemovable(dir), () => {})
 const noHook = (detail: string) => {
   throw new Error(detail)
 }
@@ -140,7 +145,8 @@ test("removes a worktree and keeps its branch, but never the main checkout", asy
   await expect(remove(repo.dir)).rejects.toThrow("main checkout")
 })
 
-test("a removal that stops partway leaves a worktree Git knows, and a retry removes it", async () => {
+test("a removal of a worktree that cannot move, and that stops partway, leaves a worktree Git knows, and a retry removes it", async () => {
+  cannotMove()
   const { repo, worktree } = repoWithWorktree()
   const stuck = join(worktree, "app", "stuck")
   mkdirSync(stuck)
@@ -181,6 +187,7 @@ test("a removal deletes links, never what they lead to", async () => {
   symlinkSync(worktree, alias)
   await remove(alias)
   expect(existsSync(worktree)).toBe(false)
+  await until(() => unfinishedRemovals().length === 0)
   expect(readFileSync(join(outside, "keep.txt"), "utf8")).toBe("keep\n")
 })
 

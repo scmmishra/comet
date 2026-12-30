@@ -1,6 +1,7 @@
 import type { AgentId, CoreMessage } from "@comet/protocol"
 import type { Driver, DriverHost } from "./driver"
 import { MOVE_TO_WORKTREE } from "./git/move-tool"
+import { finishRemovals, unfinishedRemovals } from "./git/removals"
 import { keychainCredentials, memoryCredentials } from "./mcp/credentials"
 import { McpGateway } from "./mcp/gateway"
 import { MCP_CALL, MCP_DESCRIBE, MCP_READ_RESOURCE, MCP_SEARCH } from "./mcp/meta-tools"
@@ -26,8 +27,9 @@ export class Engine {
   constructor(broadcast: (message: CoreMessage) => void, settings: AgentSettings, options: EngineOptions = {}) {
     this.store = new LoopStore(loopDbPath())
     if (options.legacyAntigravityDir) this.store.importLegacyAntigravityThreads(options.legacyAntigravityDir)
-    // Defer unreferenced blob GC past startup so it never competes with WS bind and active-tab hydration.
-    this.sweepTimer = setTimeout(() => { this.sweepTimer = undefined; if (!this.closed) void this.store.sweepBlobs().catch(() => undefined) }, 5_000)
+    const removals = unfinishedRemovals()
+    // Defer unreferenced blob GC and unfinished removals past startup so they never compete with WS bind and active-tab hydration.
+    this.sweepTimer = setTimeout(() => { this.sweepTimer = undefined; if (this.closed) return; void this.store.sweepBlobs().catch(() => undefined); void finishRemovals(removals) }, 5_000)
     this.sweepTimer.unref()
     this.toolRegistry = new ToolRegistry([...ENGINE_TOOLS, ...(options.tools ?? [])])
     this.agents = new Agents(broadcast, settings, options.makers, { store: this.store, presenter: this.toolRegistry, modelsChanged: options.modelsChanged })

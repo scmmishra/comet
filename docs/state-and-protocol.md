@@ -44,7 +44,7 @@ Each device keeps this state. It never goes through the core.
 - Every connected client mirrors the same tabs.
 - A client saves its tabs with `tabs.save`. If the tabs or the active tab changed, the core sends `recent` and `tabs` to every other client. The client that saved gets no `tabs` echo.
 - A save that changes nothing sends nothing to the other clients.
-- After `worktree.remove`, the core closes the tab itself and sends every client `recent` and `tabs`, also if the client that asked is gone. Then it answers that client with `worktree.removed`. An older core sends only that answer, and the client closes the tab.
+- After `worktree.remove`, the core closes the tab itself and sends every client `recent` and `tabs`, also if the client that asked is gone. Then it answers that client with `worktree.removed`. An older core sends only that answer, and the client closes the tab. The answer means that the worktree is gone from its place and from Git. The core may still delete its files after that. If something stays behind, it sends every client an `error`.
 - If the core refuses a tab, it sends `tabs` back to the client that saved, with an error. The other clients hear nothing unless the accepted tabs or the active tab changed.
 - A tab that is new to a client loads its transcript once it becomes the active tab, or when the client asks for every tab.
 - A welcome with the `thread-load` feature accepts `thread.load`. It sends one tab's transcript to the client that asked, once per connection, and once again after each `thread.resume` of the tab. It changes no tab and sends nothing to the other clients, so a phone can read a thread without moving the Mac's active tab. An unknown tab id is an error.
