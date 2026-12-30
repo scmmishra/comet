@@ -11,7 +11,7 @@ const SHOWN: f64 = 0.26;
 const SETTLES: f64 = 0.26;
 /// How long an answer waits for the core to take it. After that the request asks again.
 const TAKEN_WITHIN: f64 = 2.0;
-const TRAVEL: Spring = rune::tok::motion::GLIDE;
+pub const TRAVEL: Spring = rune::tok::motion::GLIDE;
 const LEAVES: f64 = 0.4;
 const CONFIRM: Spring = Spring::new(0.16, 0.0);
 const STRIKE: Spring = Spring::new(0.2, 0.0);

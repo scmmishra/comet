@@ -268,6 +268,16 @@ pub mod tests {
         settle(rt);
     }
 
+    /// What the round button of the composer does now.
+    pub fn round(rt: &Runtime<Comet>) -> String {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some("send")).and_then(|e| e.label).expect("the round button shows")
+    }
+
+    pub fn click_round(rt: &mut Runtime<Comet>, does: &str) {
+        assert_eq!(round(rt), does);
+        click(rt, "send");
+    }
+
     pub fn run(rt: &mut Runtime<Comet>, command: fn(&mut Comet, &mut rune::Tx)) {
         rt.update(command);
         settle(rt);
@@ -984,16 +994,16 @@ pub mod tests {
     fn tab_visits_the_controls_that_show_and_no_tab_s_close_button() {
         let mut rt = full_window();
         let stops = walk(&mut rt);
-        for key in ["follow-up", "pane-new", "panel-toggle", "new-tab", "decline", "allow", "edit-queued", "composer-input"] {
+        for key in ["send", "pane-new", "panel-toggle", "new-tab", "decline", "allow", "edit-queued", "composer-input"] {
             assert!(stops.contains(&key.to_owned()), "{key} in {stops:?}");
         }
         assert!(!stops.contains(&"close-t".to_owned()) && !stops.contains(&"close-u".to_owned()), "{stops:?}");
         let place = |key: &str| stops.iter().position(|stop| stop == key).unwrap();
-        assert!(place("follow-up") < place("pane-new") && place("pane-new") < place("new-tab"), "from the composer to the pane, and round by the tab bar");
+        assert!(place("send") < place("pane-new") && place("pane-new") < place("new-tab"), "from the composer to the pane, and round by the tab bar");
         assert!(place("new-tab") < place("edit-queued") && place("edit-queued") < place("decline"), "then down the session");
         run(&mut rt, crate::shell::commands::settings);
         let stops = walk(&mut rt);
-        assert!(!stops.contains(&"follow-up".to_owned()) && !stops.contains(&"settings".to_owned()), "Settings cover the session: {stops:?}");
+        assert!(!stops.contains(&"send".to_owned()) && !stops.contains(&"settings".to_owned()), "Settings cover the session: {stops:?}");
         press(&mut rt, Key::Tab);
         press(&mut rt, Key::Escape);
         assert_eq!(rt.state.workspace.settings_page, None, "Escape leaves from any of them");
@@ -1064,15 +1074,15 @@ pub mod tests {
     fn a_press_of_send_or_stop_leaves_the_keyboard_in_the_composer() {
         let mut rt = window();
         type_words(&mut rt, "go");
-        click(&mut rt, "send");
+        click_round(&mut rt, "Send");
         assert_eq!(sent(&rt, "session.send").len(), 1);
         busy(&mut rt);
         typed_into_the_composer(&mut rt, "Send");
-        click(&mut rt, "follow-up");
+        click_round(&mut rt, "Steer message");
         typed_into_the_composer(&mut rt, "Steer");
         rt.update(|s, _| s.drafts.edit("t").clear());
         settle(&mut rt);
-        click(&mut rt, "stop");
+        click_round(&mut rt, "Stop");
         assert_eq!(sent(&rt, "session.interrupt").len(), 1);
         typed_into_the_composer(&mut rt, "Stop");
     }

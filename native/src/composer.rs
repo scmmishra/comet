@@ -2,6 +2,7 @@ use crate::answers::Answers;
 use crate::file_search::FileSearch;
 use crate::images::Attached;
 use crate::keyboard::COMPOSER;
+use crate::motion;
 use crate::protocol::{ClientMessage, ImageAttachment, Question, QueuedMessage, Skill};
 use crate::questions::{self, Advance, QuestionDraft};
 use crate::triggers::{self, Trigger, TriggerKind};
@@ -19,6 +20,14 @@ use std::time::Instant;
 const CARD_RADIUS: f32 = 12.0;
 const MAX_LINES: usize = 12;
 const STOP_AGAIN: std::time::Duration = std::time::Duration::from_millis(1500);
+const STOP_AGAIN_WORDS: &str = "Esc again to stop";
+const ROUND: f32 = 32.0;
+const ROUND_ICON: f32 = 16.0;
+const DRAIN: f32 = 2.0;
+const DRAIN_LENGTH: f32 = std::f32::consts::PI * (ROUND - DRAIN);
+/// How long an answered question stays while its panel folds away.
+const QUESTION_LEAVES: f64 = 0.4;
+const QUESTION_SLIDE: f32 = 16.0;
 pub const NOT_CONNECTED: &str = "Not connected to the core yet.";
 const DRAFT_KEPT: &str = "Your draft is saved and will stay here until Comet reconnects.";
 const STOP_AFTER_SEND: f64 = 0.4;
@@ -87,14 +96,30 @@ impl FollowUp {
     }
 }
 
+/// The first Esc of the two that stop the agent.
+struct Armed {
+    tab: String,
+    at: Instant,
+    drain: rune::Tween<f32>,
+}
+
+/// The question the panel shows, kept until the panel has folded away.
+struct Asked {
+    tab: String,
+    request: String,
+    questions: Vec<Question>,
+    gone_at: Option<f64>,
+}
+
 #[derive(Default)]
 pub struct Drafts {
     file: Option<std::path::PathBuf>,
     by_tab: HashMap<String, TextEdit>,
     kept: Vec<String>,
-    escaped_at: Option<Instant>,
+    armed: Option<Armed>,
     send_clicked_at: Option<f64>,
     questions: HashMap<String, QuestionDraft>,
+    asked: Option<Asked>,
     pub answers: Answers,
     folded: HashSet<String>,
     all_queued: HashSet<String>,
@@ -123,6 +148,10 @@ impl Drafts {
             serde_json::from_str(&text).or_else(|_| serde_json::from_str::<HashMap<_, _>>(&text).map(Vec::from_iter)).unwrap_or_default();
         let kept = saved.iter().map(|(tab, _)| tab.clone()).collect();
         Drafts { by_tab: saved.into_iter().map(|(tab, text)| (tab, TextEdit::new(text))).collect(), kept, file: Some(file), ..Drafts::default() }
+    }
+
+    fn armed_in(&self, tab: &str) -> Option<&Armed> {
+        self.armed.as_ref().filter(|armed| armed.tab == tab && armed.at.elapsed() < STOP_AGAIN)
     }
 
     pub fn fail_file_search(&mut self, req_id: &str, reason: &str) -> bool {
@@ -529,12 +558,12 @@ impl Comet {
         if held {
             return true;
         }
-        match self.drafts.escaped_at.take() {
-            Some(at) if at.elapsed() < STOP_AGAIN => self.interrupt(tab),
-            _ => {
-                self.drafts.escaped_at = Some(Instant::now());
-                self.toasts.show(format!("Press Esc again to stop {}.", self.what_stops(tab)), false);
-            }
+        if self.drafts.armed_in(tab).is_some() {
+            self.drafts.armed = None;
+            self.interrupt(tab);
+        } else {
+            let drain = rune::Tween::linear(0.0, DRAIN_LENGTH, STOP_AGAIN);
+            self.drafts.armed = Some(Armed { tab: tab.to_owned(), at: Instant::now(), drain });
         }
         true
     }
@@ -624,7 +653,7 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, win
         })
         .build(k)
         .size(32.0, 32.0).radius(16.0);
-    let actions = row().w_full().items_center().gap(4.0).px(10.0).pb(10.0).pt(4.0).child(attach).child(row().grow(1.0)).child(crate::model_picker::model_picker(s, info, k, layer)).children(answer).children(send);
+    let actions = row().w_full().items_center().gap(4.0).px(10.0).pb(10.0).pt(4.0).child(attach).child(row().grow(1.0)).children((!answering).then(|| send_hint(s, tab, empty, k)).flatten()).child(crate::model_picker::model_picker(s, info, k, layer)).children(answer).children(send);
     let thumbs = (!attached.is_empty()).then(|| row().w_full().gap(8.0).flex_wrap().px(14.0).pt(12.0).children(attached.iter().enumerate().map(|(i, image)| thumbnail(s, tab, i, image, k))));
     let border = if edit.focused { k.c.layer_03 } else { k.c.border_base };
     let card = col()
@@ -636,7 +665,7 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, win
         // An outline that takes no room, as a border in Rune does.
         .border(1.0, border)
         .child(crate::approvals::dock(s, info, k, layer))
-        .children(question.as_ref().map(|(request, questions)| question_panel(s, tab, request, questions, k)))
+        .child(question_dock(s, tab, k))
         .children(thumbs)
         .children(chips)
         .child(input)
@@ -722,7 +751,42 @@ pub fn poll(s: &mut Comet, tx: &mut rune::Tx) -> bool {
         tx.wake_after(wait);
     }
     let waits = s.workspace.active.clone().is_some_and(|tab| s.files_in(&tab).is_some());
-    std::mem::replace(&mut s.drafts.waited, waits) && !waits
+    let files_came = std::mem::replace(&mut s.drafts.waited, waits) && !waits;
+    files_came | armed_poll(s, tx) | asked_poll(s, tx)
+}
+
+fn armed_poll(s: &mut Comet, tx: &mut rune::Tx) -> bool {
+    let Some(armed) = &s.drafts.armed else { return false };
+    let left = STOP_AGAIN.saturating_sub(armed.at.elapsed());
+    if !left.is_zero() && s.can_stop(&armed.tab) {
+        tx.wake_after(left);
+        return false;
+    }
+    s.drafts.armed = None;
+    tx.animated();
+    true
+}
+
+fn asked_poll(s: &mut Comet, tx: &mut rune::Tx) -> bool {
+    let Some(tab) = s.workspace.active.clone() else { return s.drafts.asked.take().is_some() };
+    if let Some((request, questions)) = s.threads.get(&tab).and_then(|t| t.pending_question()) {
+        if !s.drafts.asked.as_ref().is_some_and(|a| a.tab == tab && a.request == request) {
+            s.drafts.asked = Some(Asked { tab, request: request.to_owned(), questions: questions.to_vec(), gone_at: None });
+        }
+        return false;
+    }
+    let Some(asked) = s.drafts.asked.as_mut().filter(|a| a.tab == tab) else {
+        s.drafts.asked = None;
+        return false;
+    };
+    let gone_at = *asked.gone_at.get_or_insert(tx.clock() + QUESTION_LEAVES);
+    if tx.clock() < gone_at {
+        tx.follow_edge();
+        tx.wake_at(gone_at);
+        return false;
+    }
+    s.drafts.asked = None;
+    true
 }
 
 fn sync(s: &mut Comet) -> Option<std::time::Duration> {
@@ -856,13 +920,25 @@ fn answer_button(s: &Comet, tab: &str, request: &str, questions: &[Question], k:
         .key("answer")
 }
 
+fn question_dock(s: &Comet, tab: &str, k: &Kit) -> El {
+    let waits = s.threads.get(tab).and_then(|t| t.pending_question());
+    let leaving = s.drafts.asked.as_ref().filter(|a| a.tab == tab).map(|a| (a.request.as_str(), a.questions.as_slice()));
+    let panel = waits.or(leaving).map(|(request, questions)| {
+        let panel = question_panel(s, tab, request, questions, k);
+        if waits.is_some() { panel } else { panel.inert() }
+    });
+    col().key("question-dock").w_full().animated_height_auto(waits.is_some(), crate::approvals::TRAVEL).children(panel)
+}
+
 fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k: &Kit) -> El {
     let draft = s.drafts.question(request, questions);
     let Some(current) = questions.get(draft.index) else { return el() };
     let folded = s.drafts.folded.contains(request);
     let fold = {
         let request = request.to_owned();
-        move |s: &mut Comet, _: &mut rune::Tx| {
+        move |s: &mut Comet, tx: &mut rune::Tx| {
+            tx.motion(crate::approvals::TRAVEL);
+            tx.follow_edge();
             if !s.drafts.folded.remove(&request) {
                 s.drafts.folded.insert(request.clone());
             }
@@ -906,7 +982,7 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
         .children((questions.len() > 1).then(|| small(format!("{}/{}", draft.index + 1, questions.len()), k.c.text_faint)))
         .child(crate::icons::chevron(k, !folded))
         .child(IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label("Dismiss question without answering").on_press(dismiss).build(k));
-    let body = (!folded).then(|| {
+    let body = {
         let options = current.options.iter().enumerate().map(|(i, option)| {
             let picked = questions::is_picked(current, &draft, &option.label);
             let keys = s.option_number(request, i).and_then(|number| s.answer_keys(number));
@@ -960,25 +1036,29 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
         let question_md = memo(format!("question-md-{request}"), h.finish(), || {
             crate::reply::document(&current.question).style(theme::markdown(k, text_size)).build(k)
         });
-        col()
+        let from = if draft.turned_back { -QUESTION_SLIDE } else { QUESTION_SLIDE };
+        let slides = rune::Transition::offset(from, 0.0).combined(rune::Transition::opacity());
+        let body = col()
+            .key(format!("question-body-{}", draft.index))
+            .transition(rune::Transition::asymmetric(slides, rune::Transition::none()))
             .w_full()
             .mx(-6.0)
             .max_h(QUESTION_MAX)
             .scroll(rune::ScrollSpec { stick_bottom: false })
             .child(col().w_full().px(6.0).pt(6.0).child(question_md))
-            .child(col().w_full().mt(6.0).children(options).children(own))
-    });
+            .child(col().w_full().mt(6.0).children(options).children(own));
+        let fold = col().key("question-fold-body").w_full().animated_height_auto(!folded, crate::approvals::TRAVEL).child(body);
+        if folded { fold.inert() } else { fold }
+    };
     // The bottom border takes a point of room in CSS, which Rune's does not.
-    crate::keyboard::returning(col()).key("question").w_full().px(16.0).pt(10.0).pb(9.0).border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_base).child(head).children(body)
+    crate::keyboard::returning(col()).key("question").w_full().px(16.0).pt(10.0).pb(9.0).border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_base).child(head).child(body)
 }
 
 fn option_mark(checked: bool, multiple: bool, k: &Kit) -> El {
-    let mark = el().size(16.0, 16.0).radius(if multiple { 4.0 } else { 8.0 }).center().border(1.0, if checked { k.c.text_base } else { k.c.text_faint });
-    if !checked {
-        return mark;
-    }
-    let inside = if multiple { icon(&ic::CHECK, crate::icons::SIZE).color(k.c.layer_01) } else { el().size(6.0, 6.0).radius(3.0).fill(k.c.layer_01) };
-    mark.fill(k.c.text_base).child(inside)
+    let shape = || el().size(16.0, 16.0).radius(if multiple { 4.0 } else { 8.0 });
+    let inside = || if multiple { icon(&ic::CHECK, crate::icons::SIZE).color(k.c.layer_01) } else { el().size(6.0, 6.0).radius(3.0).fill(k.c.layer_01) };
+    let picked = checked.then(|| motion::appear(shape().key("picked").absolute(0.0, 0.0).center().fill(k.c.text_base).child(inside())));
+    shape().border(1.0, k.c.text_faint).children(picked)
 }
 
 fn queue_view(s: &Comet, tab: &str, window: Option<[f32; 2]>, k: &Kit) -> Option<El> {
@@ -1119,35 +1199,81 @@ impl Comet {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Round {
+    Stop,
+    Send,
+    FollowUp(FollowUp),
+}
+
+impl Round {
+    const ALL: [Round; 4] = [Round::Stop, Round::Send, Round::FollowUp(FollowUp::Steer), Round::FollowUp(FollowUp::Queue)];
+
+    fn icon(self) -> &'static rune::Icon {
+        match self {
+            Round::Stop => &ic::STOP,
+            Round::Send => &ic::ARROW_UP,
+            Round::FollowUp(follow) => follow.icon(),
+        }
+    }
+}
+
+/// ⌘ held for a moment shows what a press with it does.
+fn alternate_shown(s: &Comet) -> bool {
+    s.tab_numbers.shown()
+}
+
 fn send_button(s: &Comet, tab: &str, empty: bool, k: &Kit) -> El {
-    let round = |b: IconButton| b.control_size(ControlSize::Large).build(k).size(32.0, 32.0).radius(16.0).preserve_focus_on_press(true);
     let send = |s: &mut Comet, tx: &mut rune::Tx| {
         s.drafts.send_clicked_at = Some(tx.clock());
         let alternate = s.cmd_held();
         s.submit(alternate);
         tx.focus(COMPOSER, false);
     };
-    if empty && s.can_stop(tab) {
-        let tab = tab.to_owned();
-        return round(IconButton::new(&ic::STOP).variant(IconButtonVariant::Contrast).label("Stop").help("Stop. Pressing Esc twice does it too.").on_press(move |s: &mut Comet, tx: &mut rune::Tx| {
-            if !s.drafts.send_clicked_at.is_some_and(|at| tx.clock() - at < STOP_AFTER_SEND) {
-                s.interrupt(&tab);
-            }
-            tx.focus(COMPOSER, false);
-        })).key("stop");
+    let round = if empty && s.can_stop(tab) {
+        Round::Stop
+    } else if s.busy(tab) {
+        Round::FollowUp(s.follow_up(alternate_shown(s)))
+    } else {
+        Round::Send
+    };
+    let button = IconButton::from_el_with(move |ink| {
+        let faces = Round::ALL.map(|of| motion::face(icon(of.icon(), ROUND_ICON).color(ink).absolute(0.0, 0.0), of == round));
+        el().size(ROUND_ICON, ROUND_ICON).children(faces)
+    });
+    let button = match round {
+        Round::Stop => {
+            let tab = tab.to_owned();
+            button.variant(IconButtonVariant::Contrast).label("Stop").help("Stop. Pressing Esc twice does it too.").on_press(move |s: &mut Comet, tx: &mut rune::Tx| {
+                if !s.drafts.send_clicked_at.is_some_and(|at| tx.clock() - at < STOP_AFTER_SEND) {
+                    s.interrupt(&tab);
+                }
+                tx.focus(COMPOSER, false);
+            })
+        }
+        Round::Send => button.variant(IconButtonVariant::Submit).label("Send").help("Send ↵").disabled(empty).on_press(send),
+        Round::FollowUp(follow) => {
+            let usual = s.follow_up(false);
+            button.variant(IconButtonVariant::Submit).label(follow.label()).help(format!("Click to {}, ⌘-click or ⌘Enter to {}", usual.name(), usual.other().name())).on_press(send)
+        }
+    };
+    let button = button.control_size(ControlSize::Large).build(k).size(ROUND, ROUND).radius(ROUND / 2.0).preserve_focus_on_press(true).key("send");
+    let drain = s.drafts.armed_in(tab).map(|armed| {
+        el().key("stop-drain").absolute(0.0, 0.0).size(ROUND, ROUND).radius(ROUND / 2.0).inert().border(DRAIN, k.c.warning.fg).border_dash(DRAIN_LENGTH, DRAIN_LENGTH).live_dash_phase(&armed.drain)
+    });
+    el().size(ROUND, ROUND).child(button).children(drain)
+}
+
+/// What the next key or press does, beside the model.
+fn send_hint(s: &Comet, tab: &str, empty: bool, k: &Kit) -> Option<El> {
+    let words = |key: &str, words: &str, color| text(words.to_owned()).key(key.to_owned()).font(theme::text(12.0)).color(color).truncate().shrink().min_w(0.0).mr(6.0);
+    if s.drafts.armed_in(tab).is_some() {
+        return Some(words("stop-again", STOP_AGAIN_WORDS, k.c.warning.fg).live_region(rune::LiveRegion::Polite));
     }
-    if !s.busy(tab) {
-        return round(IconButton::new(&ic::ARROW_UP).variant(IconButtonVariant::Submit).label("Send").help("Send ↵").disabled(empty).on_press(send)).key("send");
-    }
-    let follow = s.follow_up(false);
-    round(
-        IconButton::new(follow.icon())
-            .variant(IconButtonVariant::Submit)
-            .label(follow.label())
-            .help(format!("Click to {}, ⌘-click or ⌘Enter to {}", follow.name(), follow.other().name()))
-            .on_press(send),
-    )
-    .key("follow-up")
+    (alternate_shown(s) && s.busy(tab) && !empty).then(|| {
+        let follow = s.follow_up(true);
+        words("alternate", if follow == FollowUp::Steer { "Steer" } else { "Queue" }, k.c.text_muted)
+    })
 }
 
 #[cfg(test)]
@@ -1765,9 +1891,9 @@ mod tests {
         assert!(says_failed(&rt));
         press(&mut rt, Key::Escape);
         assert!(!says_failed(&rt));
-        assert!(rt.state.toasts.messages().is_empty(), "the Escape that closes the list is not the first of two that stop the agent");
+        assert!(rt.state.drafts.armed.is_none(), "the Escape that closes the list is not the first of two that stop the agent");
         press(&mut rt, Key::Escape);
-        assert_eq!(rt.state.toasts.messages(), ["Press Esc again to stop Claude Code."]);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(STOP_AGAIN_WORDS)));
 
         for (key, sent) in [(Key::Tab, 0), (Key::Enter, 1)] {
             let mut rt = window();
@@ -2016,7 +2142,7 @@ mod tests {
         let mut s = comet();
         s.threads.apply("t", ThreadEvent::Status { busy: true, can_stop: None });
         s.escape("t", false);
-        s.drafts.escaped_at = Some(Instant::now() - STOP_AGAIN);
+        s.drafts.armed.as_mut().unwrap().at -= STOP_AGAIN;
         s.escape("t", false);
         assert!(s.sent().is_empty(), "the first press no longer counts");
         s.escape("t", false);
@@ -2024,7 +2150,7 @@ mod tests {
     }
 
     mod stop_tasks {
-        use crate::keyboard::tests::{click, get, message, press, sent, type_words, window};
+        use crate::keyboard::tests::{click_round, get, message, press, round, sent, type_words, window};
         use crate::shell::Comet;
         use rune::{Key, Runtime};
         use serde_json::json;
@@ -2038,21 +2164,19 @@ mod tests {
         #[test]
         fn an_idle_thread_with_a_running_task_offers_stop_until_the_user_types() {
             let mut rt = idle_with(Some("codex"), "running");
-            assert!(rt.find("send").is_none());
-            click(&mut rt, "stop");
+            click_round(&mut rt, "Stop");
             assert_eq!(sent(&rt, "session.interrupt").len(), 1);
             type_words(&mut rt, "hi");
-            assert!(rt.find("stop").is_none());
-            click(&mut rt, "send");
+            click_round(&mut rt, "Send");
             assert!(sent(&rt, "session.send")[0].get("followUp").is_none(), "an idle thread starts a turn");
         }
 
         #[test]
         fn the_core_s_word_offers_stop_in_an_idle_thread_with_no_subagent_and_takes_it_away() {
             let mut rt = window();
-            for (can_stop, shown) in [(true, "stop"), (false, "send")] {
+            for (can_stop, does) in [(true, "Stop"), (false, "Send")] {
                 get(&mut rt, message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "status", "busy": false, "canStop": can_stop } })));
-                assert_eq!(["stop", "send"].map(|key| rt.find(key).is_some()), ["stop", "send"].map(|key| key == shown), "canStop: {can_stop}");
+                assert_eq!(round(&rt), does, "canStop: {can_stop}");
             }
         }
 
@@ -2065,11 +2189,11 @@ mod tests {
                 get(rt, message(json!({ "type": "session.history", "tabId": "t", "items": [], "rows": [] })));
             };
             show(&mut rt, "other");
-            assert!(rt.find("send").is_some() && rt.find("stop").is_none());
+            assert_eq!(round(&rt), "Send");
             assert!(rt.find("subagents-card").is_none());
             show(&mut rt, "s");
             get(&mut rt, message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "subagent", "subagent": subagent } })));
-            assert!(rt.find("stop").is_some() && rt.find("send").is_none());
+            assert_eq!(round(&rt), "Stop");
             assert!(rt.find("subagents-card").is_some());
         }
 
@@ -2078,7 +2202,7 @@ mod tests {
             let mut rt = idle_with(Some("codex"), "running");
             press(&mut rt, Key::Escape);
             assert!(sent(&rt, "session.interrupt").is_empty());
-            assert_eq!(rt.state.toasts.messages(), ["Press Esc again to stop the subagents."]);
+            assert!(rt.find("stop-again").is_some() && rt.find("stop-drain").is_some());
             press(&mut rt, Key::Escape);
             assert_eq!(sent(&rt, "session.interrupt").len(), 1);
         }
@@ -2087,7 +2211,7 @@ mod tests {
         fn an_idle_thread_with_no_running_task_offers_no_stop() {
             for (agent, status) in [(None, "running"), (Some("codex"), "completed")] {
                 let mut rt = idle_with(agent, status);
-                assert!(rt.find("send").is_some() && rt.find("stop").is_none(), "{agent:?} {status}");
+                assert_eq!(round(&rt), "Send", "{agent:?} {status}");
                 press(&mut rt, Key::Escape);
                 press(&mut rt, Key::Escape);
                 assert!(sent(&rt, "session.interrupt").is_empty(), "{agent:?} {status}");
@@ -2097,15 +2221,16 @@ mod tests {
 
     mod stop_after_send {
         use super::super::STOP_AFTER_SEND;
-        use crate::keyboard::tests::{message, sent, type_words, window};
+        use crate::keyboard::tests::{message, round, sent, type_words, window};
         use rune::{Key, KeyEvent, Mods, Runtime};
         use serde_json::json;
         use crate::shell::Comet;
 
         const FRAME: f64 = 1.0 / 60.0;
 
-        fn quick_click(rt: &mut Runtime<Comet>, at: &str) {
-            let (x, y) = rt.find(at).unwrap_or_else(|| panic!("{at} shows"));
+        fn quick_click(rt: &mut Runtime<Comet>, does: &str) {
+            assert_eq!(round(rt), does);
+            let (x, y) = rt.find("send").unwrap();
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);
             rt.frame(FRAME);
@@ -2127,11 +2252,11 @@ mod tests {
             let mut rt = window();
             busy(&mut rt);
             type_words(&mut rt, "and the tests");
-            quick_click(&mut rt, "follow-up");
-            quick_click(&mut rt, "stop");
+            quick_click(&mut rt, "Steer message");
+            quick_click(&mut rt, "Stop");
             assert!(sent(&rt, "session.interrupt").is_empty(), "the second click of a double click lands on Stop");
             wait_out(&mut rt);
-            quick_click(&mut rt, "stop");
+            quick_click(&mut rt, "Stop");
             assert_eq!(sent(&rt, "session.interrupt").len(), 1, "a click on Stop after the window stops");
         }
 
@@ -2139,12 +2264,12 @@ mod tests {
         fn a_double_click_on_send_does_not_stop_the_turn_it_starts() {
             let mut rt = window();
             type_words(&mut rt, "Fix it");
-            quick_click(&mut rt, "send");
+            quick_click(&mut rt, "Send");
             busy(&mut rt);
-            quick_click(&mut rt, "stop");
+            quick_click(&mut rt, "Stop");
             assert!(sent(&rt, "session.interrupt").is_empty());
             wait_out(&mut rt);
-            quick_click(&mut rt, "stop");
+            quick_click(&mut rt, "Stop");
             assert_eq!(sent(&rt, "session.interrupt").len(), 1);
         }
 
@@ -2153,7 +2278,7 @@ mod tests {
             let mut rt = window();
             busy(&mut rt);
             type_words(&mut rt, "and the tests");
-            quick_click(&mut rt, "follow-up");
+            quick_click(&mut rt, "Steer message");
             for _ in 0..2 {
                 rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
                 rt.frame(FRAME);
@@ -2185,5 +2310,56 @@ mod tests {
         get(&mut rt, message(serde_json::json!({ "type": "session.event", "tabId": "t", "event": { "kind": "status", "busy": true } })));
         settle(&mut rt);
         assert_eq!(help(&rt, "Stop").as_deref(), Some("Stop. Pressing Esc twice does it too."));
+    }
+
+    mod round_button {
+        use super::super::{Drafts, QUESTION_LEAVES};
+        use crate::keyboard::tests::{get, message, press, round, run, type_words, window};
+        use rune::Key;
+        use serde_json::json;
+
+        fn status(busy: bool) -> crate::core::Event {
+            message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "status", "busy": busy } }))
+        }
+
+        #[test]
+        fn cmd_held_shows_the_other_follow_up() {
+            let mut rt = window();
+            get(&mut rt, status(true));
+            type_words(&mut rt, "and the tests");
+            assert_eq!(round(&rt), "Steer message");
+            assert!(rt.find("alternate").is_none());
+            run(&mut rt, |s, _| s.tab_numbers = crate::tab_numbers::TabNumbers::Shown);
+            assert_eq!(round(&rt), "Queue message");
+            assert!(rt.find("alternate").is_some());
+        }
+
+        #[test]
+        fn the_words_and_the_ring_of_the_first_escape_go_when_the_turn_ends() {
+            let mut rt = window();
+            get(&mut rt, status(true));
+            press(&mut rt, Key::Escape);
+            assert!(rt.find("stop-again").is_some() && rt.find("stop-drain").is_some());
+            get(&mut rt, status(false));
+            assert!(rt.state.drafts.armed.is_none());
+            assert_eq!(round(&rt), "Send");
+        }
+
+        #[test]
+        fn an_answered_question_stays_until_its_panel_has_folded_away() {
+            let mut rt = window();
+            let question = |answered: bool| message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "item", "item": { "type": "question", "id": "r", "requestId": "r", "answered": answered, "questions": [{ "question": "Which test?", "header": "Tests", "options": [{ "label": "Unit", "description": "" }], "multiSelect": false }] } } }));
+            let asked = |drafts: &Drafts| drafts.asked.as_ref().map(|asked| asked.gone_at.is_some());
+            get(&mut rt, question(false));
+            assert_eq!(asked(&rt.state.drafts), Some(false));
+            rt.update(|s, tx| s.receive_in(question(true), tx));
+            rt.frame(1.0 / 60.0);
+            assert_eq!(asked(&rt.state.drafts), Some(true));
+            assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("question") && e.inert), "it takes no input as it leaves");
+            for _ in 0..(QUESTION_LEAVES * 60.0) as usize + 30 {
+                rt.frame(1.0 / 60.0);
+            }
+            assert!(asked(&rt.state.drafts).is_none() && rt.find("question").is_none());
+        }
     }
 }

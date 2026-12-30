@@ -35,6 +35,7 @@ mod meters;
 mod minimap;
 mod model_picker;
 mod models;
+mod motion;
 mod notifications;
 mod oauth;
 mod opening;

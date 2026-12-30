@@ -1112,7 +1112,7 @@ mod tests {
     }
 
     fn heights(rt: &Runtime<Comet>, words: &str) -> Vec<f32> {
-        rt.elements().iter().filter(|e| e.text.as_deref().is_some_and(|text| text.trim_start_matches("· ").starts_with(words))).map(|e| e.rect[3]).collect()
+        rt.elements().iter().filter(|e| !e.path.contains("question-fold-body") && e.text.as_deref().is_some_and(|text| text.trim_start_matches("· ").starts_with(words))).map(|e| e.rect[3]).collect()
     }
 
     #[test]
