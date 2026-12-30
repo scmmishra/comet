@@ -42,6 +42,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Failing checks no longer show a tick.
 - The pill at the end of the thread sits in the middle of the thread when cards show beside it.
 - A running time no longer moves the words beside it.
+- A task that one of Claude Code's own subagents starts shows under that subagent, and stops with it. Before, it showed beside it and went on.
 
 ## 0.9.0
 

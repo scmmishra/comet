@@ -1197,6 +1197,31 @@ async function stopHook(running: FakeQuery, crons: SessionCronSummary[]) {
   for (const matcher of running.options.hooks?.Stop ?? []) for (const hook of matcher.hooks) await hook(input, undefined, { signal: new AbortController().signal })
 }
 
+async function beforeTool(running: FakeQuery, tool: string, callId: string, agentId?: string) {
+  const input = { hook_event_name: "PreToolUse", session_id: "s1", transcript_path: "/tmp/s1.jsonl", cwd: DIR, tool_name: tool, tool_input: {}, tool_use_id: callId, ...(agentId ? { agent_id: agentId } : {}) } as const
+  for (const { matcher, hooks } of running.options.hooks?.PreToolUse ?? []) if (new RegExp(matcher!).test(tool)) for (const hook of hooks) await hook(input, callId, { signal: new AbortController().signal })
+}
+const COMET = { name: "comet", url: "http://127.0.0.1:0/mcp", authorization: "Bearer t", timeoutMs: 1000, autoApprovedTools: [], instructions: "" }
+const callOf = (id: string) => ({ "claudecode/toolUseId": id, progressToken: 1 })
+
+test("says which subagent made a call of the delegate tools, also when two call at once", async () => {
+  const s = setup(undefined, undefined, { tools: COMET }), running = await started(s)
+  await Promise.all([beforeTool(running, "mcp__comet__delegate", "c1", "t1"), beforeTool(running, "mcp__comet__task_send", "c2", "t2"), beforeTool(running, "mcp__comet__delegate", "c3")])
+  expect(["c2", "c1", "c3"].map((id) => s.session.callerOf(callOf(id)))).toEqual(["t2", "t1", undefined])
+  expect(s.session.callerOf(callOf("c1"))).toBeUndefined()
+  expect(s.session.callerOf({})).toBeUndefined()
+})
+
+test("traces no call of another tool, and forgets the calls once Claude Code is gone", async () => {
+  const s = setup(undefined, undefined, { tools: COMET }), running = await started(s)
+  for (const tool of ["mcp__comet__show", "mcp__other__delegate", "Bash"]) await beforeTool(running, tool, "c1", "t1")
+  expect(s.session.callerOf(callOf("c1"))).toBeUndefined()
+  await beforeTool(running, "mcp__comet__delegate", "c2", "t1")
+  s.session.close()
+  expect(s.session.callerOf(callOf("c2"))).toBeUndefined()
+  expect((await started(setup())).options.hooks).not.toHaveProperty("PreToolUse")
+})
+
 test("a session keeps its process while Claude Code has jobs scheduled, and waits idle again once none is left", async () => {
   const s = setup(undefined, undefined, { idleMs: IDLE_MS })
   const running = await started(s)

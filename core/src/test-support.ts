@@ -242,6 +242,7 @@ export function fakeAgent(
           return busy
         },
         owedTurn: () => owed?.promise,
+        callerOf: ({ caller }) => caller as string | undefined,
         send: (text) => turn("send", text),
         ...(has("steer") ? { steer: (text: string) => turn("steer", text) } : {}),
         interrupt: async () => {

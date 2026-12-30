@@ -1,4 +1,5 @@
 import type { Opened, ThreadItem } from "@comet/protocol"
+import type { CallMeta } from "../driver"
 import type { Tool, ToolResult } from "./server"
 
 export interface CometTool extends Tool {
@@ -12,7 +13,7 @@ export interface CometTool extends Tool {
 export interface ToolGroup {
   readonly instructions: string
   readonly tools: readonly CometTool[]
-  call(name: string, input: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult>
+  call(name: string, input: Record<string, unknown>, signal: AbortSignal, meta?: CallMeta): Promise<ToolResult>
 }
 
 export const given = (input: unknown): Record<string, unknown> => (typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {})

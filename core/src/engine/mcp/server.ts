@@ -1,5 +1,6 @@
 import { errorMessage } from "../../platform/errors"
 import { isRecord } from "../../platform/text"
+import type { CallMeta } from "../driver"
 
 export interface Tool {
   readonly name: string; readonly description: string; readonly inputSchema: Record<string, unknown>
@@ -7,7 +8,7 @@ export interface Tool {
   readonly alwaysLoad?: boolean
 }
 export interface ToolResult { readonly text: string; readonly isError?: boolean }
-export interface ToolSet { readonly tools: readonly Tool[]; call(name: string, input: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> }
+export interface ToolSet { readonly tools: readonly Tool[]; call(name: string, input: Record<string, unknown>, signal: AbortSignal, meta?: CallMeta): Promise<ToolResult> }
 
 export const SERVER_NAME = "comet"
 export const TOOL_TIMEOUT_MS = 65 * 60_000
@@ -38,8 +39,8 @@ async function answer(message: RpcRequest, tools: ToolSet, signal: AbortSignal):
     case "ping": return {}
     case "tools/list": return { tools: tools.tools.map(({ name, description, inputSchema, alwaysLoad }) => ({ name, description, inputSchema, ...(alwaysLoad ? { _meta: ALWAYS_LOAD } : {}) })) }
     case "tools/call": {
-      const input = message.params?.arguments
-      const result = await tools.call(String(message.params?.name), isRecord(input) ? input : {}, signal).catch((error): ToolResult => ({ text: errorMessage(error), isError: true }))
+      const input = message.params?.arguments, meta = message.params?._meta
+      const result = await tools.call(String(message.params?.name), isRecord(input) ? input : {}, signal, isRecord(meta) ? meta : undefined).catch((error): ToolResult => ({ text: errorMessage(error), isError: true }))
       return { content: [{ type: "text", text: result.text }], isError: !!result.isError }
     }
     default: throw new Error(`Comet's MCP server has no method ${String(message.method)}.`)

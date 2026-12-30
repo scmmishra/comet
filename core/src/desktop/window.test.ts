@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test"
-import { decodePtyFrame, encodePtyOutput, type AgentFeature, type ClientMessage, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
+import { decodePtyFrame, encodePtyOutput, type AgentFeature, type ClientMessage, type CoreMessage, type Subagent, type TabInfo, type ThreadItem } from "@comet/protocol"
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { fakeAgent, gitRepo, holdRemoval, tempFolder, until } from "../test-support"
@@ -1904,6 +1904,34 @@ async function openDelegating(threads: object = {}, features: AgentFeature[] = [
   const window = trackWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools, tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   return { window, agents, claude, codex, tools, sent }
 }
+
+/** A subagent of the thread's own agent, and what it calls. */
+async function withSubagent(delegating: Awaited<ReturnType<typeof openDelegating>>) {
+  const { window, claude, tools } = delegating
+  await send(window, "a", "Hand this off")
+  const session = claude.sessions[0]!, offered = tools.toolsFor(session.options.tools!.authorization)!
+  const report = (status: Subagent["status"]) => session.emit({ kind: "subagent.meta", subagent: { id: "sub-1", description: "Mock it", status, background: true, startedAt: 1, toolUses: 0 } })
+  const useAs = async (caller: string | undefined, tool: string, input: Record<string, unknown> = {}) => JSON.parse((await offered.call(tool, input, new AbortController().signal, caller ? { caller } : undefined)).text)
+  report("running")
+  return { report, useAs, session }
+}
+
+test("a task of the agent's own subagent shows under it, and stops with it", async () => {
+  const delegating = await openDelegating(), { window, claude, codex, sent } = delegating, { report, useAs } = await withSubagent(delegating)
+  const { task } = await useAs("sub-1", "delegate", { agent: "codex", task: "Look", title: "Look" })
+  const { task: own } = await useAs(undefined, "delegate", { agent: "codex", task: "Run", title: "Run" })
+  window.sessions.flush("a")
+  const shown = (id: string) => subagentEvents(sent).flatMap((event) => (event.kind === "subagent" || event.kind === "subagent.meta" ? [event.subagent] : [])).findLast((subagent) => subagent.id === id)
+  expect(shown(task)).toMatchObject({ parentId: "sub-1", status: "running" })
+  expect(shown(own)).not.toHaveProperty("parentId")
+  await ask(window, { type: "tasks.stop", tabId: "a", ids: ["sub-1"] })
+  expect(claude.calls.at(-1)).toBe("tasks sub-1")
+  expect(codex.calls.filter((call) => call === "interrupt")).toHaveLength(1)
+  await expect(useAs("sub-1", "delegate", { agent: "codex", task: "More" })).rejects.toThrow("this subagent was stopped")
+  report("stopped")
+  report("running")
+  expect(await useAs("sub-1", "delegate", { agent: "codex", task: "More" })).toMatchObject({ status: "running" })
+})
 
 test("answers a task's request at the task, and the session's own at the session", async () => {
   const delegating = await openDelegating()
