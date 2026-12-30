@@ -1,7 +1,7 @@
 use crate::protocol::{ClientMessage, TabInfo, ThreadItem};
 use crate::shell::Comet;
 use crate::theme;
-use rune::{El, Spring, Tx, col, el, icon, memo, row, text};
+use rune::{El, Key, KeyEvent, Mods, Spring, Tx, col, el, icon, memo, row, text};
 use rune_kit::{ButtonVariant, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement};
 use rune_theme_opencode::icons as ic;
 
@@ -24,6 +24,9 @@ const BUTTON_RADIUS: f32 = 6.0;
 const FADED: f32 = 0.35;
 const DOCK: &str = "approval-dock";
 const MENU: &str = "approval-menu";
+const APPROVE_KEYS: &str = "⌃⏎";
+const DECLINE_KEYS: &str = "⌃⌫";
+const KEYS_ALPHA: f32 = 0.6;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Approval {
@@ -118,7 +121,7 @@ impl Approvals {
 }
 
 impl Comet {
-    fn answer_approval(&mut self, tab: &str, request: &str, answer: Answer, tx: &mut Tx) {
+    fn answer_approval(&mut self, tab: &str, request: &str, answer: Answer, by_key: bool, tx: &mut Tx) {
         self.approvals.menu = None;
         if self.approvals.answered.as_ref().is_some_and(|a| a.tab == tab && a.stage == Stage::Shown) {
             return;
@@ -130,10 +133,26 @@ impl Comet {
         let Some(approval) = waiting.iter().find(|a| a.request == request).cloned() else { return };
         self.tell(ClientMessage::PermissionAnswer { tab_id: tab.to_owned(), request_id: approval.request.clone(), answer: answer.wire().to_owned() });
         // From the keyboard the request goes as soon as the core has the answer.
-        let by_key = tx.focus_visible() && tx.focus_within(DOCK);
         let until = tx.clock() + if by_key { 0.0 } else { SHOWN };
         self.approvals.answered = Some(Answered { tab: tab.to_owned(), approval, waiting: waiting.len(), answer, stage: Stage::Shown, until });
         tx.wake_at(until);
+    }
+
+    /// Control with Return approves the request in front, and with Delete declines it.
+    pub fn approval_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        let answer = match event.key {
+            Key::Enter => Answer::Allow,
+            Key::Backspace => Answer::Decline,
+            _ => return false,
+        };
+        if event.mods != (Mods { ctrl: true, ..Mods::default() }) || !self.hears_approval(tx) {
+            return false;
+        }
+        let Some((tab, request)) = self.approvals.front.as_ref().map(|f| (f.tab.clone(), f.live.then(|| f.request.clone()))) else { return false };
+        if let Some(request) = request.filter(|_| !tx.key_repeat()) {
+            self.answer_approval(&tab, &request, answer, true, tx);
+        }
+        true
     }
 }
 
@@ -260,12 +279,19 @@ fn detail(approval: &Approval, answer: Option<Answer>, k: &Kit) -> El {
 fn answers(s: &Comet, tab: &str, approval: &Approval, answer: Option<Answer>, k: &Kit, layer: &mut Vec<El>) -> El {
     let press = |answer: Answer| {
         let (tab, request) = (tab.to_owned(), approval.request.clone());
-        move |s: &mut Comet, tx: &mut Tx| s.answer_approval(&tab, &request, answer, tx)
+        move |s: &mut Comet, tx: &mut Tx| {
+            let by_key = tx.focus_visible() && tx.focus_within(DOCK);
+            s.answer_approval(&tab, &request, answer, by_key, tx);
+        }
     };
     let allowed = answer.is_some_and(Answer::allows);
     let shown = |on: bool| if on { 1.0 } else { 0.0 };
-    let decline = theme::small_button("Decline").variant(ButtonVariant::GhostMuted).on_press(press(Answer::Decline)).build(k).key("decline").h(BUTTON).opacity(shown(!allowed)).opacity_motion(CONFIRM);
-    let allow = theme::small_button("Approve").variant(ButtonVariant::Submit).on_press(press(Answer::Allow)).build(k).key("allow").h(BUTTON).corners([BUTTON_RADIUS, 0.0, 0.0, BUTTON_RADIUS]);
+    let button = |label: &str, keys: &str| {
+        let (button, keys) = (theme::small_button(label), keys.to_owned());
+        if s.approves_by_key() { button.trailing_with(move |ink| text(keys.clone()).font(theme::text(12.0)).color(ink.alpha(KEYS_ALPHA))) } else { button }
+    };
+    let decline = button("Decline", DECLINE_KEYS).variant(ButtonVariant::GhostMuted).on_press(press(Answer::Decline)).build(k).key("decline").h(BUTTON).opacity(shown(!allowed)).opacity_motion(CONFIRM);
+    let allow = button("Approve", APPROVE_KEYS).variant(ButtonVariant::Submit).on_press(press(Answer::Allow)).build(k).key("allow").h(BUTTON).corners([BUTTON_RADIUS, 0.0, 0.0, BUTTON_RADIUS]);
     let open = s.approvals.menu.as_ref() == Some(&approval.request) && answer.is_none();
     let request = approval.request.clone();
     let more = IconButton::new(&ic::CHEVRON_DOWN)
@@ -295,7 +321,7 @@ mod tests {
     use super::*;
     use crate::core::Event;
     use crate::protocol::{CoreMessage, TabInfo};
-    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+    use rune::{Env, Runtime};
     use serde_json::{Value, json};
 
     const FRAME: f64 = 1.0 / 60.0;
@@ -489,6 +515,53 @@ mod tests {
             rt.frame(FRAME);
             assert_eq!(answers(&rt), [("a".to_owned(), answer.to_owned())]);
         }
+    }
+
+    fn chord(rt: &mut Runtime<Comet>, key: Key) {
+        rt.key(KeyEvent { key, mods: Mods { ctrl: true, ..Mods::default() } });
+        rt.frame(FRAME);
+    }
+
+    #[test]
+    fn control_with_return_or_delete_answers_from_the_composer_and_leaves_the_draft() {
+        for (key, answer) in [(Key::Enter, "allow"), (Key::Backspace, "decline")] {
+            for focused in [true, false] {
+                let mut rt = window(&["a", "b"]);
+                rt.update(move |s, tx| {
+                    s.drafts.edit("t").insert("Then ship");
+                    if focused { tx.focus(crate::keyboard::COMPOSER, false) } else { tx.blur() }
+                });
+                frames(&mut rt, 2);
+                chord(&mut rt, key.clone());
+                chord(&mut rt, key.clone());
+                assert_eq!(answers(&rt), [("a".to_owned(), answer.to_owned())], "focused: {focused}");
+                assert_eq!(rt.state.drafts.text("t"), "Then ship");
+                send(&mut rt, item("a", COMMAND, true));
+                rt.frame(FRAME);
+                chord(&mut rt, key.clone());
+                assert!(answers(&rt).is_empty(), "the next request settles first");
+                frames(&mut rt, 30);
+                chord(&mut rt, key.clone());
+                assert_eq!(answers(&rt), [("b".to_owned(), answer.to_owned())]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_plain_return_approves_nothing_and_with_no_request_the_chord_does_nothing() {
+        let mut rt = window(&["a"]);
+        rt.update(|_, tx| tx.focus(crate::keyboard::COMPOSER, false));
+        rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+        frames(&mut rt, 2);
+        assert!(answers(&rt).is_empty());
+        let mut rt = window(&[]);
+        rt.update(|s, tx| {
+            s.drafts.edit("t").insert("Then ship");
+            tx.focus(crate::keyboard::COMPOSER, false);
+        });
+        frames(&mut rt, 2);
+        chord(&mut rt, Key::Enter);
+        assert!(rt.state.sent().iter().all(|m| m["type"] != "permission.answer"));
     }
 
     #[test]

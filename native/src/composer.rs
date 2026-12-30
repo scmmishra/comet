@@ -617,6 +617,10 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, win
         .on_input_paste(|s: &mut Comet, content, _| s.paste(content))
         .on_input_key(|s: &mut Comet, key: &KeyEvent, tx| {
             let Some(tab) = s.workspace.active.clone() else { return false };
+            // The field would take these before the window hears them.
+            if s.approval_key(key, tx) {
+                return true;
+            }
             // Rune's field submits on Enter alone.
             if key.key == Key::Enter && key.mods.cmd && !key.mods.shift && !key.mods.alt {
                 // One press sends once, as Rune's own Enter does. The answer it sent may have given the field
