@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { HISTORY_ON_REQUEST, PLAN_MODE, PROJECT_MERGE, PROTOCOL_FEATURES, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
-import { existsSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { startWireWorld, type WireTestWorld } from "./harness"
 
@@ -56,6 +56,19 @@ describe("wire: several clients on one core", () => {
     await back.waitFor(() => back.tabs.length > 0, 5000, "the tabs")
     expect(back.tabs).toEqual([main])
     expect(mac.errors).toEqual([])
+  }, 30_000)
+
+  test("a core that starts after a crash finishes the removal of a worktree", async () => {
+    world = await startWireWorld()
+    const side = join(world.repoDir, "..", "side"), removed = join(world.cometHome, "removed-worktrees"), folder = join(removed, crypto.randomUUID())
+    world.git("worktree", "add", "-q", "-b", "side", side)
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, "worktree.json"), JSON.stringify({ root: side, main: world.repoDir }))
+    renameSync(side, join(folder, "files"))
+    await world.restart()
+    for (const end = Date.now() + 15_000; readdirSync(removed).length && Date.now() < end; ) await Bun.sleep(50)
+    expect(readdirSync(removed)).toEqual([])
+    expect(world.git("worktree", "list", "--porcelain")).not.toContain("side")
   }, 30_000)
 
   test("both clients get the agents, mirror the tabs, and share one permission prompt", async () => {

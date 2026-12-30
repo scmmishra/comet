@@ -14,6 +14,7 @@ const GONE = "The agent no longer has this thread."
 const sameTabs = (a: readonly TabInfo[], b: readonly TabInfo[]) => a.length === b.length && a.every((t, i) => JSON.stringify(t) === JSON.stringify(b[i]))
 
 export interface TabHooks {
+  readonly broadcast: Send
   readonly tabClosed: (tabId: string) => void; readonly projectClosed?: (project: string) => void; readonly worktreeGoing: (root: string) => void; readonly stale?: (project: string, part: ProjectPart) => void
   readonly knowsPlanMode?: (reply: Send) => boolean
   // Seeds the rows the client's live row patches count from with the whole thread, when the client gets only a page of it.
@@ -47,7 +48,8 @@ export class Tabs {
       // Checked once Git has answered, in the same step that closes the rest, so nothing can start in between. From then on nothing can start there.
       this.requireFree(tabId, root)
       this.sessions.closeWorktreeTab(tabId, root); this.sessions.closeIn(root); this.retainTerminals(tabId); this.hooks.worktreeGoing(root); this.hooks.projectClosed?.(project)
-      await removeWorktree(worktree); this.closeTab(tabId)
+      await removeWorktree(worktree, (detail) => this.hooks.broadcast({ type: "error", message: "The worktree was removed, but not all of it is gone", detail }))
+      this.closeTab(tabId)
       // A client from before the core closed the tab closes it on this.
       reply({ type: "worktree.removed", tabId })
     },

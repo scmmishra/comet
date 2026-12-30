@@ -820,7 +820,7 @@ test("a task goes on in a thread of its own, on its agent, in its folder and und
   await expect(fork("a", left)).rejects.toThrow(`its folder ${gone} is gone`)
   const repo = gitRepo({ "a.txt": "one\n" }), side = join(tempFolder("side"), "side")
   repo.git("worktree", "add", "-q", "-b", "side", side)
-  const worktree = await requireRemovable(side), removal = holdRemoval(), removed = removeWorktree(worktree)
+  const worktree = await requireRemovable(side), removal = holdRemoval(), removed = removeWorktree(worktree, () => {})
   await removal.started
   await expect(fork("a", made(parent, { nativeSessionId: "k4", project: side }))).rejects.toThrow(`its folder ${side} is gone`)
   expect(claude.calls).toEqual(["fork k1", "fork k2"])
