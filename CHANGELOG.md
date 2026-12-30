@@ -2,6 +2,29 @@
 
 All notable changes to Comet are listed here. Changes go under `## Unreleased` until they ship. The release workflow publishes the section for the version in `native/Cargo.toml` as that release's notes.
 
+## Unreleased
+
+### Added
+
+- Hovering Rewind shows what it takes away. The message and everything after it fade, and a line marks where the thread goes back to.
+- Hold ⌘ while the agent works, and the send button shows the other follow-up, Steer or Queue.
+- The palette has "Change theme…". Each theme shows while you are on it. Return keeps it, and Escape puts the old one back.
+- A click on the branch in the Space card copies its name.
+- A double click on the divider beside the view pane or a sidebar puts the split back.
+- The model picker says that another agent gets a transcript of the thread before you pick its model.
+
+### Changed
+
+- The question before a rewind sits above the message box. Before, it was a dialog over the thread.
+- After the first Escape, a ring on the Stop button shows how long a second one stops the agent. Before, a toast said so.
+- A queued message moves from the queue to its place in the thread when it is sent.
+- The pill at the end of the thread says when the agent works, or when a request waits for you below.
+- A tab shows a check for a moment when its thread finishes. The dot of a thread or a subagent that waits for you pulses four times.
+- The context meter turns amber as it fills, and red when it is nearly full.
+- A jump from the marks beside the thread lights up the message it lands on.
+- A toast stays while the pointer is on it.
+- Questions, steps and the handoff line open and close with a short motion.
+
 ## 0.9.0
 
 ### Added
