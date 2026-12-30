@@ -1,6 +1,6 @@
 import { REVIEW_SCOPES, type ChangedFile, type ReviewScope, type ThreadItem } from "@comet/protocol"
 import { resultMessage } from "../engine/turn-items"
-import { branchBase, capture, captureWithin, changesSinceWithRev, checkpointChanges, checkpointSummary, headTree, releaseCheckpoints, type ChangesWithRev } from "../engine/git/checkpoints"
+import { branchBase, capture, captureWithin, changesSinceWithRev, checkpointChanges, checkpointSummary, headTree, lateCheckpoint, releaseCheckpoints, type ChangesWithRev } from "../engine/git/checkpoints"
 import { checkoutRoot, realPath } from "../platform/checkouts"
 import { errorMessage } from "../platform/errors"
 import type { Handlers, Send } from "../platform/handlers"
@@ -13,10 +13,13 @@ const changesItem = (message: string, files: readonly ChangedFile[]): ThreadItem
 // Until a thread moves, its agent already works in the folder it moves to. The turns behind it ran in the folder it leaves.
 export const reviewFolderFor = (project: string, movingTo: string | undefined, scope: ReviewScope) => (scope === "git" || scope === "branch" ? (movingTo ?? project) : project)
 
+/** An ended turn whose checkpoint has yet to move `turnTo`. `late` is the checkpoint it waits for, in a thread with no start. */
+interface Move { readonly last?: Promise<void>; readonly done: Promise<void>; readonly moved: () => void; readonly late?: Promise<unknown>; overtaken: boolean }
+
 export class Turns {
   // Each by thread id. A turn is recorded in its session's folder, since a tab in another folder may show the thread.
   private readonly ends = new Map<string, Promise<void>>()
-  private readonly moves = new Map<string, Promise<void>>()
+  private readonly moves = new Map<string, Move>()
   private readonly failures = new Map<string, { readonly why: string; readonly current: () => boolean }>()
   private releaseTimer?: ReturnType<typeof setTimeout>
   readonly handlers: Handlers<"review.get"> = {
@@ -34,13 +37,14 @@ export class Turns {
   stop() { clearTimeout(this.releaseTimer); this.releaseTimer = undefined }
   checkpointBefore(tabId: string, messageId: string) { const id = this.store.threadIdOf(tabId); return id ? this.store.loopStore.getTurnCheckpointById(id, messageId) : undefined }
   end(threadId: string, project: string, message: string, current: () => boolean, resultId?: string) {
-    const moved = Promise.withResolvers<void>(), last = this.moves.get(threadId)
-    const p = this.finish(threadId, project, message, current, { last, moved: moved.resolve }, resultId)
-    this.ends.set(threadId, p); this.moves.set(threadId, moved.promise)
+    const { promise: done, resolve: moved } = Promise.withResolvers<void>(), late = this.store.loopStore.getThreadById(threadId)?.threadStart ? undefined : lateCheckpoint(project)
+    const move: Move = { last: this.moves.get(threadId)?.done, done, moved, late, overtaken: false }
+    const p = this.finish(threadId, project, message, current, move, resultId)
+    this.ends.set(threadId, p); this.moves.set(threadId, move)
     void p.finally(() => {
-      moved.resolve()
+      moved()
       if (this.ends.get(threadId) === p) this.ends.delete(threadId)
-      if (this.moves.get(threadId) === moved.promise) this.moves.delete(threadId)
+      if (this.moves.get(threadId) === move) this.moves.delete(threadId)
     }).catch(() => undefined)
     return p
   }
@@ -60,7 +64,9 @@ export class Turns {
     }
   }
   begin(tabId: string): Promise<void> | undefined {
-    if (this.store.threadRow(tabId)?.threadStart) return undefined
+    const threadId = this.store.threadIdOf(tabId)
+    // A thread that waited in vain does not wait again while its ended turn is recorded.
+    if (this.store.threadRow(tabId)?.threadStart || (threadId && this.moves.get(threadId)?.late)) return undefined
     const still = this.store.watch(tabId)
     return captureWithin(this.store.projectOf(tabId), 5_000).then((threadStart) => { if (threadStart && still()) this.store.updateThread(tabId, { threadStart }) })
   }
@@ -71,8 +77,7 @@ export class Turns {
       if (pre) this.store.loopStore.saveTurnCheckpointById(threadId, project, messageId, pre)
     }
     const moving = this.moves.get(threadId)
-    if (moving) void moving.then(save)
-    else save()
+    if (moving) { moving.overtaken = true; void moving.done.then(save) } else save()
   }
   async recordBranch(threadId: string, project: string, current: () => boolean) {
     const branch = await currentBranch(project)
@@ -84,8 +89,13 @@ export class Turns {
   }
 
   // Turn ends can overlap, so each moves `turnTo` only after the one before it has.
-  private async finish(threadId: string, project: string, message: string, current: () => boolean, move: { readonly last?: Promise<void>; readonly moved: () => void }, resultId?: string) {
+  private async finish(threadId: string, project: string, message: string, current: () => boolean, move: Move, resultId?: string) {
     const title = this.store.primaryTab(threadId)?.title, ls = this.store.loopStore, row = () => ls.getThreadById(threadId)
+    if (move.late) {
+      // Git reads the same files for both, so side by side both may run out of time.
+      await move.late
+      if (move.overtaken || !current()) return
+    }
     const to = await capture(project).catch((error) => {
       if (!current()) return undefined
       const detail = errorMessage(error), turnTo = row()?.turnTo
@@ -97,6 +107,8 @@ export class Turns {
     if (!to || !current()) return
     this.failures.delete(threadId)
     const from = row()?.turnTo ?? row()?.threadStart
+    // The next turn may have changed files by now, so they are no start for it.
+    if (!from && move.overtaken) return
     this.store.updateThreadFor(threadId, { turnTo: to, ...(from ? { turnFrom: from } : { threadStart: to }) })
     move.moved()
     await this.recordBranch(threadId, project, current)

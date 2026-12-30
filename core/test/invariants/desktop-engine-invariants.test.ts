@@ -14,6 +14,7 @@ import { LoopStore, loopDbPath } from "../../src/engine/store"
 import { Delegations } from "../../src/delegate/delegations"
 import { dispatch } from "../../src/platform/handlers"
 import { ToolSessions } from "../../src/engine/mcp/sessions"
+import { until } from "../../src/test-support"
 import { createRng } from "./prng"
 
 interface ClientShadowTab {
@@ -609,11 +610,12 @@ test("Desktop + Engine + LoopStore + DesktopClients uphold all state invariants 
         await assertAllInvariants(`step=${step}`)
       }
 
-      for (const tab of desktop.store.saved.tabs) {
-        const active = activeForTab(tab.id)
-        if (active?.busy) active.finishTurn()
-      }
-      await Bun.sleep(0)
+      // A turn that ends sends the next queued message, which is not busy yet while it goes out.
+      await until(() => {
+        const ids = desktop.store.saved.tabs.map((tab) => tab.id)
+        for (const id of ids) activeForTab(id)?.finishTurn()
+        return ids.every((id) => !desktop.sessions.working(id) && !desktop.store.nextQueued(id))
+      })
       for (const tab of desktop.store.saved.tabs) {
         const view = liveClient.tab(tab.id)
         expect(view.busy).toBe(false)

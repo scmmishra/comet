@@ -30,8 +30,15 @@ const comparable = (skipped: readonly string[]) => [".", ...skipped.map((p) => `
 const withoutPreviousPath = <T extends { readonly previousPath?: string }>({ previousPath: _p, ...file }: T): Omit<T, "previousPath"> => file
 const readable = (folder: string) => { try { accessSync(folder, constants.R_OK | constants.X_OK); return true } catch { return false } }
 const inflightSnapshots = new InFlight<Snapshot>()
-const takeSnapshot = (dir: string, index: string, options?: { readonly signal?: AbortSignal; readonly fresh?: boolean }): Promise<Snapshot> =>
-  inflightSnapshots.run(`${dir}\0${index}`, (ws) => withIndexCopy(dir, index, async (env) => ({ skipped: await addAll(dir, env, ws), tree: await gitTrim(dir, ["write-tree"], { env, signal: ws }) }), ws), { ...options, label: "snapshot" })
+// Folders where a checkpoint outlasted its wait, by that checkpoint. A snapshot that finishes shows that Git can keep up again.
+const outlasted = new Map<string, Promise<string | undefined>>()
+const keepsUp = (dir: string, late: Promise<string | undefined> | undefined) => { if (late && outlasted.get(dir) === late) outlasted.delete(dir) }
+async function takeSnapshot(dir: string, index: string, options?: { readonly signal?: AbortSignal; readonly fresh?: boolean }): Promise<Snapshot> {
+  const late = outlasted.get(dir)
+  const taken = await inflightSnapshots.run(`${dir}\0${index}`, (ws) => withIndexCopy(dir, index, async (env) => ({ skipped: await addAll(dir, env, ws), tree: await gitTrim(dir, ["write-tree"], { env, signal: ws }) }), ws), { ...options, label: "snapshot" })
+  keepsUp(dir, late)
+  return taken
+}
 
 async function userIndex(dir: string, signal?: AbortSignal): Promise<string | undefined> {
   const [inWorkTree, index] = await gitLines(dir, ["rev-parse", "--is-inside-work-tree", "--git-path", "index"], "\n", { signal }).catch(catchUnlessAborted(signal, [] as string[]))
@@ -106,7 +113,19 @@ async function createCheckpointCommit(dir: string, title: string): Promise<strin
 }
 
 export async function capture(dir: string): Promise<string | undefined> { const commit = await createCheckpointCommit(dir, "Comet checkpoint"); if (commit) await git(dir, ["update-ref", `${refPrefix()}${commit}`, commit]); return commit }
-export function captureWithin(dir: string, ms: number): Promise<string | undefined> { return Promise.race([capture(dir).catch(() => undefined), Bun.sleep(ms).then(() => undefined)]) }
+/** The checkpoint that outlasted the last wait in a folder, until a snapshot of the folder finishes. It never rejects. */
+export const lateCheckpoint = (dir: string): Promise<string | undefined> | undefined => outlasted.get(dir)
+/** Gives none at once in a folder where the last wait ran out, since another capture would only compete with that one. */
+export async function captureWithin(dir: string, ms: number): Promise<string | undefined> {
+  if (outlasted.has(dir)) return undefined
+  const checkpoint = capture(dir).catch(() => undefined)
+  const inTime = await Promise.race([checkpoint.then((commit) => ({ commit })), Bun.sleep(ms)])
+  if (inTime) return inTime.commit
+  // The agent starts now and may change files, so the checkpoint is no start any more. It runs on, since the next one is fast once Git has the files.
+  outlasted.set(dir, checkpoint)
+  void checkpoint.then((commit) => { if (commit) keepsUp(dir, checkpoint) })
+  return undefined
+}
 
 export async function captureRestoreBackup(dir: string, maxBackups = 20): Promise<string | undefined> {
   const commit = await createCheckpointCommit(dir, "Comet pre-restore backup")
