@@ -62,7 +62,7 @@ function start(options: Partial<DriverSessionConfig> = {}, handlers: Parameters<
   const recorder = store.recorder("antigravity", "/repo", config)
   const session = new SessionRunner((emit, cfg) => new AntigravitySession("/repo", emit, cfg, hooks), (event) => { events.push(event); emit?.(event) }, config, recorder)
   const threads = {
-    list: async (dir: string) => store.list("antigravity", dir),
+    list: async ([dir]: readonly string[]) => store.list("antigravity", dir!),
     history: async (_dir: string, id: string) => {
       recorder?.flush()
       return store.history("antigravity", id)
@@ -184,7 +184,7 @@ test("leaves no saved thread for an ephemeral session", async () => {
   run.agent().endTurn()
   await until(() => !run.session.busy)
   expect(run.ids).toEqual(["s1"])
-  expect(await run.threads.list("/repo")).toEqual([])
+  expect(await run.threads.list(["/repo"])).toEqual([])
 })
 
 test("changes the mode and model of a running session, and leaves the agent's default model alone", async () => {

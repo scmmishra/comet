@@ -13,7 +13,7 @@ const FEATURES = ["steer", "rewind", "restore-files", "native-restore-files", "f
 export function claudeAgent(host: DriverHost, options: { readonly probe?: typeof probe } = {}): Driver {
   const usage = new Usage((reading) => host.publish({ usage: reading }), options.probe)
   return {
-    id: "claude", name: "Claude Code", features: FEATURES, movesThreads: true, listsRepoThreads: true, drawsVisuals: true,
+    id: "claude", name: "Claude Code", features: FEATURES, movesThreads: true, drawsVisuals: true,
     threads: claudeThreads(host.presenter), commands: readSkills, refreshUsage: () => usage.refresh(), close() {},
     async inspect() {
       if (!(await claudeCodePath().catch(() => undefined))) return host.publish({ state: "missing", problem: NO_CLAUDE_CODE })

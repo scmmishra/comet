@@ -213,6 +213,6 @@ test("opens each session on the one app-server, and ends it when Comet closes", 
   expect(codex.launches).toBe(1)
   codexComet.close()
   codex.answer("thread/list", { data: [], nextCursor: null })
-  await codexComet.threads.list("/code/web")
+  await codexComet.threads.list(["/code/web"])
   expect(codex.launches).toBe(2)
 })

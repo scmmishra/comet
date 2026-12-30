@@ -33,14 +33,14 @@ const TWO_TURNS: readonly TranscriptEntry[] = [{ user: "Fix the login form" }, {
 test("renames a thread, and the thread list shows the new name", async () => {
   const { project, sessionId } = claudeTranscript([{ user: "Fix the login form" }])
   await claudeThreads.rename!(project, sessionId, "Login fix")
-  expect((await claudeThreads.list(project)).map((thread) => [thread.id, thread.title])).toEqual([[sessionId, "Login fix"]])
+  expect((await claudeThreads.list([project])).map((thread) => [thread.id, thread.title])).toEqual([[sessionId, "Login fix"]])
 })
 
 test("forks a thread into a new one, and keeps the original", async () => {
   const { project, sessionId } = claudeTranscript([{ user: "Fix the login form" }])
   const copy = await claudeThreads.fork!(project, sessionId, { title: "Fix the login form (fork)" })
   expect(copy).not.toBe(sessionId)
-  expect((await claudeThreads.list(project)).map((thread) => thread.id).sort()).toEqual([sessionId, copy].sort())
+  expect((await claudeThreads.list([project])).map((thread) => thread.id).sort()).toEqual([sessionId, copy].sort())
 })
 
 test("forks a thread from a message: the copy ends with that message's turn", async () => {
@@ -72,7 +72,7 @@ test("refuses to rewind to a message that is not one the user sent", async () =>
 
 test("lists a thread with the branch and the folder it started in", async () => {
   const { project, sessionId } = claudeTranscript([{ user: "Fix the login form" }], "login-fix")
-  expect(await claudeThreads.list(project)).toMatchObject([{ id: sessionId, branch: "login-fix", dir: project }])
+  expect(await claudeThreads.list([project])).toMatchObject([{ id: sessionId, branch: "login-fix", dir: project }])
 })
 
 test("reads a thread's history back, with a compaction at its boundary", async () => {

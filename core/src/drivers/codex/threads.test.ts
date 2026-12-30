@@ -92,20 +92,27 @@ test("lists a project's threads by name, else by first line, newest first", asyn
   const { codex, threads } = setup()
   codex.answer("thread/list", {
     data: [
-      { id: "a", name: "Fix login", preview: "Fix it", updatedAt: 1794213133, gitInfo: { sha: "36395a", branch: "main", originUrl: null } },
-      { id: "b", name: null, preview: "  Act as the reviewer\nfor this task", updatedAt: 1794207729, gitInfo: null },
+      { id: "a", name: "Fix login", preview: "Fix it", updatedAt: 1794213133, cwd: DIR, gitInfo: { sha: "36395a", branch: "main", originUrl: null } },
+      { id: "b", name: null, preview: "  Act as the reviewer\nfor this task", updatedAt: 1794207729, cwd: `${DIR}-tree`, gitInfo: null },
     ],
     nextCursor: null,
   })
-  expect(await threads.list(DIR)).toEqual([
-    { id: "a", title: "Fix login", branch: "main", updatedAt: 1794213133000 },
-    { id: "b", title: "Act as the reviewer", updatedAt: 1794207729000 },
+  expect(await threads.list([DIR, `${DIR}-tree`])).toEqual([
+    { id: "a", title: "Fix login", branch: "main", dir: DIR, updatedAt: 1794213133000 },
+    { id: "b", title: "Act as the reviewer", dir: `${DIR}-tree`, updatedAt: 1794207729000 },
   ])
-  expect(codex.sent("thread/list")).toEqual([{ cwd: DIR, limit: 200, sortKey: "updated_at" }])
+  expect(codex.sent("thread/list")).toEqual([{ cwd: [DIR, `${DIR}-tree`], limit: 200, sortKey: "updated_at" }])
+})
+
+test("reads the pages of the thread list only up to its limit", async () => {
+  const { codex, threads } = setup()
+  let page = 0
   codex.answer("thread/list", () => {
-    throw new Error("No state DB")
+    const from = page++ * 100
+    return { data: Array.from({ length: 100 }, (_, i) => ({ id: `t${from + i}`, name: "T", preview: "", updatedAt: 1, cwd: DIR, gitInfo: null })), nextCursor: `p${page}` }
   })
-  expect(await threads.list(DIR)).toEqual([])
+  expect((await threads.list([DIR])).map((t) => t.id)).toEqual(Array.from({ length: 200 }, (_, i) => `t${i}`))
+  expect(codex.sent("thread/list").map((params) => (params as { cursor?: string }).cursor)).toEqual([undefined, "p1"])
 })
 
 test("renames and deletes a thread", async () => {

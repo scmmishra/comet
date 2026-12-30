@@ -27,7 +27,8 @@ export class Transcript {
 }
 
 export const claudeThreads = (presenter: CometToolPresenter = NULL_PRESENTER): DriverThreads => ({
-  list: async (dir) => (await (await claudeSdk()).listSessions({ dir, limit: THREAD_LIMIT }).catch(() => [])).map((s) => ({
+  // Claude Code finds the threads of every checkout from any one of them.
+  list: async ([dir]) => (await (await claudeSdk()).listSessions({ dir: dir!, limit: THREAD_LIMIT }).catch(() => [])).map((s) => ({
     id: s.sessionId, title: s.summary, ...(s.gitBranch ? { branch: s.gitBranch } : {}), ...(s.cwd ? { dir: s.cwd } : {}), updatedAt: s.lastModified,
   })),
   history: async (dir, id) => new ThreadMapper(dir, presenter).history(await (await claudeSdk()).getSessionMessages(id, { dir, includeSystemMessages: true })),

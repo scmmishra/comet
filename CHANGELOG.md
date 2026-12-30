@@ -31,6 +31,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 ### Fixed
 
+- Comet no longer keeps the Mac busy with Codex in a repo with many worktrees. Each time it read the repo's threads, it asked Codex once for every worktree, and Codex read all its saved sessions each time. Now it asks once. The list shows the 200 newest Codex threads of the repo, as it does for Claude Code.
 - What an agent opens in the view pane no longer covers a comment while you write it. Before, the keys you typed next went to the message.
 - A search for a file no longer offers files you deleted.
 - A link in an error keeps a square or curly bracket at its end if the link opened it, as in `http://[::1]`.

@@ -1,6 +1,6 @@
 export interface TurnError { readonly message: string; readonly additionalDetails?: string | null; readonly codexErrorInfo?: string | Readonly<Record<string, unknown>> | null }
 export interface CodexTurn { readonly id: string; readonly items: readonly CodexItem[]; readonly status: "completed" | "interrupted" | "failed" | "inProgress"; readonly error: TurnError | null; readonly startedAt: number | null; readonly completedAt: number | null; readonly durationMs: number | null }
-export interface CodexThread { readonly id: string; readonly name: string | null; readonly preview: string; readonly updatedAt: number; readonly gitInfo: { readonly branch: string | null } | null; readonly turns: readonly CodexTurn[] }
+export interface CodexThread { readonly id: string; readonly name: string | null; readonly preview: string; readonly updatedAt: number; readonly cwd: string; readonly gitInfo: { readonly branch: string | null } | null; readonly turns: readonly CodexTurn[] }
 export type UserInput = { readonly type: "text"; readonly text: string } | { readonly type: "image"; readonly url: string } | { readonly type: "localImage"; readonly path: string }
 export type FileChangeKind = { readonly type: "add" } | { readonly type: "delete" } | { readonly type: "update"; readonly move_path: string | null }
 export interface FileUpdate { readonly path: string; readonly kind: FileChangeKind; readonly diff: string }

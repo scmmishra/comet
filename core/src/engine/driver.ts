@@ -138,7 +138,8 @@ export type Rewound = { readonly empty: true } | { readonly empty: false; readon
 export type ListedThread = Omit<ThreadSummary, "agent" | "project"> & { readonly dir?: string }
 
 export interface DriverThreads {
-  list(dir: string): Promise<ListedThread[]>
+  /** The threads of a repo, given every checkout of it, the main one first. */
+  list(checkouts: readonly string[]): Promise<ListedThread[]>
   /** With `withinMs`, fails once the agent has taken that long. */
   history(dir: string, threadId: string, withinMs?: number): Promise<ThreadItem[]>
   context(dir: string, threadId: string): Promise<ContextReading | undefined>
@@ -153,7 +154,7 @@ export interface DriverThreads {
 
 export interface Driver {
   readonly id: AgentId; readonly name: string; readonly features: readonly AgentFeature[]
-  readonly movesThreads?: boolean; readonly listsRepoThreads?: boolean; readonly drawsVisuals?: boolean
+  readonly movesThreads?: boolean; readonly drawsVisuals?: boolean
   readonly escapesMidPromptSlashCommands?: boolean
   inspect(): Promise<void>
   refreshUsage(): Promise<void>

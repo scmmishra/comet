@@ -270,7 +270,7 @@ export function fakeAgent(
       }
     },
     threads: {
-      list: async (dir) => (mirrorBacked ? (host.mirror?.list(id, dir) ?? []) : [...threads]),
+      list: async (checkouts) => (mirrorBacked ? checkouts.flatMap((dir) => host.mirror?.list(id, dir) ?? []) : [...threads]),
       history: async (_dir, threadId) => {
         fake.historyReads++
         await fake.holdHistory
