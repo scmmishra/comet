@@ -75,7 +75,8 @@ export function repoWithWorktree() {
 export function holdRemoval() {
   const held = Promise.withResolvers<void>(), started = Promise.withResolvers<void>(), { rename, rm } = files
   // A worktree that cannot be renamed is deleted in place, so a removal that fails has to fail at both.
-  spyOn(files, "rename").mockImplementation(async (...args) => { started.resolve(); await held.promise; return rename(...args) })
+  // Saving a JSON file ends with a rename of its `.tmp` file, which is no part of a removal.
+  spyOn(files, "rename").mockImplementation(async (from, to) => { if (!String(from).endsWith(".tmp")) { started.resolve(); await held.promise } return rename(from, to) })
   spyOn(files, "rm").mockImplementation(async (...args) => { started.resolve(); await held.promise; return rm(...args) })
   return { started: started.promise, finish: held.resolve, fail: () => held.reject(new Error("no permission")) }
 }
