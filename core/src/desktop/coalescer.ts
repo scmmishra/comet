@@ -17,19 +17,27 @@ export class DeltaCoalescer {
     const slot = this.tabs.get(tabId) ?? (this.tabs.set(tabId, { lastSentAt: 0, writing: new Map() }), this.tabs.get(tabId)!)
     if (event.kind !== "text.delta" && event.kind !== "thought.delta") {
       if (this.holdsCopy(tabId, slot, event)) return
-      this.flush(tabId); return this.emit(tabId, event)
+      this.flushDelta(tabId); return this.emit(tabId, event)
     }
     const interval = !this.isFocused || this.isFocused(tabId) ? this.windowMs : this.backgroundWindowMs, now = Date.now()
     if (!slot.timer && !slot.pending && now - slot.lastSentAt >= interval) { slot.lastSentAt = now; return this.emit(tabId, event) }
-    if (slot.pending && (slot.pending.kind !== event.kind || slot.pending.id !== event.id)) this.flush(tabId)
+    if (slot.pending && (slot.pending.kind !== event.kind || slot.pending.id !== event.id)) this.flushDelta(tabId)
     slot.pending = slot.pending ? mergeDelta(slot.pending, event) : event
     if (!slot.timer) {
-      slot.timer = setTimeout(() => { slot.timer = undefined; this.flush(tabId) }, Math.max(0, interval - (now - slot.lastSentAt)))
+      slot.timer = setTimeout(() => { slot.timer = undefined; this.flushDelta(tabId) }, Math.max(0, interval - (now - slot.lastSentAt)))
       slot.timer.unref?.()
     }
   }
 
+  /** Sends all that waits. A tab does so before it leaves its thread, so nothing of that thread comes later. */
   flush(tabId: string) {
+    this.flushDelta(tabId)
+    const writing = this.tabs.get(tabId)?.writing
+    for (const { held, timer } of writing?.values() ?? []) { clearTimeout(timer); if (held) this.emit(tabId, held) }
+    writing?.clear()
+  }
+
+  private flushDelta(tabId: string) {
     const slot = this.tabs.get(tabId)
     if (!slot) return
     clearTimeout(slot.timer); slot.timer = undefined

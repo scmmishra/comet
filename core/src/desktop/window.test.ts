@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test"
+import { afterEach, beforeEach, expect, jest, mock, spyOn, test } from "bun:test"
 import { decodePtyFrame, encodePtyOutput, type AgentFeature, type ClientMessage, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
@@ -2000,10 +2000,13 @@ const replyShown = (sent: readonly CoreMessage[]) => {
   return reply?.type === "text" ? reply.text : undefined
 }
 const REPLY = "word ".repeat(400)
-async function writingTask() {
-  const delegating = await openDelegating(), { answer, task } = await delegate(delegating), id = JSON.parse((await answer).text).task as string
+function writeReply(task: Awaited<ReturnType<typeof delegate>>["task"]) {
   task.emit({ kind: "item", item: { type: "text", id: "m1", text: "", done: false } })
   for (const word of REPLY.match(/\S+ /g)!) task.emit({ kind: "text.delta", id: "m1", delta: word })
+}
+async function writingTask() {
+  const delegating = await openDelegating(), { answer, task } = await delegate(delegating), id = JSON.parse((await answer).text).task as string
+  writeReply(task)
   return { ...delegating, task, id }
 }
 
@@ -2035,6 +2038,26 @@ test.each<[string, (w: Writing) => unknown, string | undefined]>([
   const writing = await writingTask()
   await end(writing)
   expect(replyShown(writing.sent)).toBe(shown)
+})
+
+test.each([
+  ["another tab still shows", "b", () => sharedThread()],
+  ["a plugin keeps open", "a", async () => { const delegating = await openDelegating({ a: { key: "x.one" } }); return { ...delegating, ...(await delegate(delegating)) } }],
+] as const)("a tab that leaves a thread %s gets nothing more of a task that writes there", async (_, tabId, open) => {
+  const { window, sent, task } = await open(), ofTab = () => subagentEvents(sent.filter((m) => "tabId" in m && m.tabId === tabId))
+  jest.useFakeTimers()
+  try {
+    writeReply(task)
+    expect(replyShown(sent)!.length).toBeLessThan(REPLY.length)
+    const left = window.store.threadIdOf(tabId)
+    const switching = window.sessions.openKey(tabId, { key: "x.two" })
+    expect(window.store.threadIdOf(tabId)).not.toBe(left)
+    const before = ofTab().length
+    jest.advanceTimersByTime(10_000)
+    expect(ofTab()).toHaveLength(before)
+    jest.useRealTimers()
+    await switching
+  } finally { jest.useRealTimers() }
 })
 
 test("a subagent that works is not read for turns from outside, and one that has ended is", async () => {
