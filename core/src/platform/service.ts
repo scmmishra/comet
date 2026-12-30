@@ -1,7 +1,9 @@
 import { MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, type CoreMessage, type Welcome } from "@comet/protocol"
-import { closeSync, existsSync, mkdirSync, openSync, statSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, mkdirSync, openSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
+import { CORE_ARGS, CORE_ROOT } from "./core-files"
+import { writeFileAtomic } from "./data-files"
 import { spawn, spawnSync } from "./environment"
 import { errorMessage } from "./errors"
 import { defaultSocketPath, probeUnixSocket, serviceSocketPath } from "./socket"
@@ -10,6 +12,26 @@ export const LAUNCH_AGENT_LABEL = "app.comet.core"
 const POLL_MS = 50
 const CLI_VERSION = "cli"
 const EXIT_RESTART = 75
+const LAUNCHCTL = "/bin/launchctl"
+const RELOAD_WAIT_MS = 5_000
+const RELOAD_TRIES = 50
+// The job passes this to the core. A core launchd started without it runs under a job loaded from an older plist.
+const APP_PRIORITY = "--app-priority"
+// Runs apart from the core that starts it, since the bootout ends that core. 36 means that the job is still ending.
+// launchd refuses the job until the old one is gone, so bootstrap runs again. kickstart cannot tell, since it succeeds for a job that is ending.
+// If launchd never takes the job, the core starts without it. That core exits if another one has the socket.
+const RELOAD_JOB = `
+launchctl=$1 target=$2 domain=$3 plist=$4 tries=$5
+shift 5
+"$launchctl" bootout "$target"
+case $? in 0 | 36) ;; *) exit 1 ;; esac
+while [ $tries -gt 0 ]; do
+  "$launchctl" bootstrap "$domain" "$plist" 2> /dev/null && exit
+  tries=$((tries - 1))
+  /bin/sleep 0.2
+done
+exec "$@"
+`
 
 export type CoreStatus = Extract<CoreMessage, { type: "core.status" }>
 type OkWelcome = Extract<Welcome, { ok: true }>
@@ -17,9 +39,17 @@ type OkWelcome = Extract<Welcome, { ok: true }>
 export const launchAgentPath = (home = homedir()) => join(home, "Library", "LaunchAgents", `${LAUNCH_AGENT_LABEL}.plist`)
 export const coreLogPath = (socketPath = defaultSocketPath()) => join(dirname(socketPath), "core.log")
 
+interface ServiceCore {
+  readonly bun: string
+  readonly coreDir: string
+  readonly coreArgs: readonly string[]
+}
+
+const thisCore: ServiceCore = { bun: process.execPath, coreDir: CORE_ROOT, coreArgs: CORE_ARGS }
+
 const escapeXml = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;")
 
-export function renderLaunchAgentPlist({ bun, coreDir, coreArgs, logPath }: { bun: string; coreDir: string; coreArgs: readonly string[]; logPath: string }): string {
+export function renderLaunchAgentPlist({ bun, coreDir, coreArgs, logPath }: ServiceCore & { logPath: string }): string {
   const string = (value: string) => `<string>${escapeXml(value)}</string>`
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -29,10 +59,13 @@ export function renderLaunchAgentPlist({ bun, coreDir, coreArgs, logPath }: { bu
   ${string(LAUNCH_AGENT_LABEL)}
   <key>ProgramArguments</key>
   <array>
-    ${[bun, ...coreArgs].map(string).join("\n    ")}
+    ${[bun, ...coreArgs, APP_PRIORITY].map(string).join("\n    ")}
   </array>
   <key>WorkingDirectory</key>
   ${string(coreDir)}
+  <!-- Without this, launchd throttles the core and every agent, terminal and build it starts. -->
+  <key>ProcessType</key>
+  <string>Interactive</string>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
@@ -50,11 +83,10 @@ export function renderLaunchAgentPlist({ bun, coreDir, coreArgs, logPath }: { bu
 `
 }
 
-export function writeLaunchAgent({ plistPath, ...plist }: { plistPath: string; bun: string; coreDir: string; coreArgs: readonly string[]; logPath: string }): void {
-  mkdirSync(dirname(plistPath), { recursive: true })
+export function writeLaunchAgent({ plistPath, logPath, core = thisCore }: { plistPath: string; logPath: string; core?: ServiceCore }): void {
   // launchd opens the log before the core makes its run folder, and fails the job when the folder is missing.
-  mkdirSync(dirname(plist.logPath), { recursive: true, mode: 0o700 })
-  writeFileSync(plistPath, renderLaunchAgentPlist(plist))
+  mkdirSync(dirname(logPath), { recursive: true, mode: 0o700 })
+  writeFileAtomic(plistPath, renderLaunchAgentPlist({ ...core, logPath }))
 }
 
 interface CoreLink {
@@ -179,7 +211,7 @@ export async function startDetachedCore(options: { bun?: string; coreArgs: reado
 }
 
 function launchctl(...args: string[]) {
-  const run = spawnSync(["/bin/launchctl", ...args], { stdout: "pipe", stderr: "pipe" })
+  const run = spawnSync([LAUNCHCTL, ...args], { stdout: "pipe", stderr: "pipe" })
   return { ok: run.exitCode === 0, out: `${run.stdout}${run.stderr}`.trim() }
 }
 
@@ -214,6 +246,30 @@ export function handOver(socketPath: string, home = homedir(), start: (plistPath
     try { start(launchAgentPath(home)) } catch (error) { console.error(errorMessage(error)) }
   }
   return EXIT_RESTART
+}
+
+/** Whether launchd started this core from a job it loaded before the plist asked for app priority. */
+export const startedByOldJob = (socketPath: string, { home = homedir(), argv = process.argv, ppid = process.ppid, service = process.env.XPC_SERVICE_NAME } = {}) =>
+  isServiceCore(socketPath, home) && ppid === 1 && service === LAUNCH_AGENT_LABEL && !argv.includes(APP_PRIORITY)
+
+/**
+ * Has launchd load the job again from a new plist. launchd reads the plist only then, so a restart alone keeps the old priority.
+ * It ends this core and starts the next one, so call it before the core serves. It returns only if that did not happen, and this core goes on.
+ */
+export async function reloadOldJob(socketPath: string, { home = homedir(), core = thisCore, launchctl = LAUNCHCTL, tries = RELOAD_TRIES } = {}): Promise<void> {
+  const plistPath = launchAgentPath(home)
+  try {
+    writeLaunchAgent({ plistPath, logPath: coreLogPath(socketPath), core })
+    const job = [launchctl, `${domain()}/${LAUNCH_AGENT_LABEL}`, domain(), plistPath, String(tries)]
+    const helper = spawn(["/bin/sh", "-c", RELOAD_JOB, "sh", ...job, core.bun, ...core.coreArgs, "--socket", socketPath], {
+      // The core the helper may start is not launchd's. With the job's name it would reload the job again.
+      stdin: "ignore", stdout: "inherit", stderr: "inherit", detached: true, env: { XPC_SERVICE_NAME: undefined },
+    })
+    await waitWithTimeout(helper.exited, RELOAD_WAIT_MS)
+    helper.unref()
+  } catch (error) {
+    console.error(`Comet core could not load its launchd job again: ${errorMessage(error)}`)
+  }
 }
 
 export function unloadLaunchAgent(): void {

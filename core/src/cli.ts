@@ -172,7 +172,7 @@ async function core({ command, options }: GroupCommand<"core">): Promise<string>
     }
     case "install-service": {
       const plist = launchAgentPath(), serviceSocket = serviceSocketPath()
-      writeLaunchAgent({ plistPath: plist, bun: process.execPath, coreDir: CORE_ROOT, coreArgs: CORE_ARGS, logPath: coreLogPath(serviceSocket) })
+      writeLaunchAgent({ plistPath: plist, logPath: coreLogPath(serviceSocket) })
       // Loading the job starts a core. With one running already, the second would exit, so the job loads at the next start.
       if (await queryCoreStatus(serviceSocket)) return `Wrote ${plist}. launchd takes it over the next time the core starts.`
       loadLaunchAgent(plist)
