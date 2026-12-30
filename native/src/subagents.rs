@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 /// The level the deepest rows show at.
 const DEEPEST: usize = 3;
 const INDENT: f32 = 16.0;
+const JUST_STARTED_MS: f64 = 1000.0;
 pub const ROW_HEIGHT: f32 = 33.5;
 
 /// A subagent at its place in a tree. A root is at level 0.
@@ -121,8 +122,8 @@ pub fn row(subagent: &SubagentMeta, thread_agent: &str, now: f64, k: &Kit) -> El
     let status = Status::of(subagent);
     let (word, ink) = status.look(k);
     let (words, ink) = if status == Status::NeedsYou { (Some(word.to_owned()), ink) } else { (elapsed(subagent, now), k.c.text_faint) };
-    rune::row()
-        .w_full()
+    let row = if now - subagent.started_at < JUST_STARTED_MS { motion::drop_in(rune::row()) } else { rune::row() };
+    row.w_full()
         .h(ROW_HEIGHT)
         .gap(10.0)
         .items_center()

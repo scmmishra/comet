@@ -1,5 +1,6 @@
 use crate::agents::{self, mark, state_label};
 use crate::icons;
+use crate::motion;
 use crate::models::{self, effort_label, option_label, permission, permission_for, permission_modes, runs_fast};
 use crate::protocol::{AgentInfo, AgentState, ClientMessage, ModelOption, PROJECT_MODELS, TabInfo};
 use crate::shell::Comet;
@@ -143,7 +144,7 @@ pub fn model_picker(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> E
 
 fn agent_mark(agent: &str, fast: bool, k: &Kit) -> El {
     let bolt = fast.then(|| icon(&icons::BOLT_FILLED, 13.0).color(theme::fast(k.dark)).absolute(10.0, 5.0));
-    el().size(16.0, 16.0).child(mark(agent, 16.0, k)).children(bolt)
+    el().size(16.0, 16.0).child(el().key(format!("mark-{agent}")).absolute(0.0, 0.0).transition_motion(motion::SWAP, motion::SWAP).child(mark(agent, 16.0, k))).children(bolt)
 }
 
 fn popover_body(s: &Comet, tab: &TabInfo, selected: Option<&ModelOption>, k: &Kit, layer: &mut Vec<El>) -> El {
@@ -160,6 +161,7 @@ fn popover_body(s: &Comet, tab: &TabInfo, selected: Option<&ModelOption>, k: &Ki
             .on_pick(move |s: &mut Comet, i, _| s.edit(|w| w.change_tab(&id, |t| t.fast = Some(i == 1))))
             .build(k)
     });
+    let hands_off = !own && s.threads.shown(&tab.id) && s.account.agent(viewed).is_some_and(|a| a.state == AgentState::Ready) && !s.can_stop(&tab.id);
     let footer = row()
         .w_full()
         .items_center()
@@ -169,7 +171,25 @@ fn popover_body(s: &Comet, tab: &TabInfo, selected: Option<&ModelOption>, k: &Ki
         .child(speed.unwrap_or_else(el))
         .child(row().grow(1.0))
         .child(permission_menu(s, tab, selected, k, layer));
-    col().w(WIDTH).h(HEIGHT).child(columns).child(footer)
+    col().w(WIDTH).h(HEIGHT).child(columns).child(handoff_strip(s, tab, viewed, hands_off, k)).child(footer)
+}
+
+/// Says before the pick what a pick on another agent does to a started thread.
+fn handoff_strip(s: &Comet, tab: &TabInfo, viewed: &str, shown: bool, k: &Kit) -> El {
+    let words = format!("{} gets a transcript of this thread.", s.agent_name(viewed));
+    let strip = row()
+        .key("handoff-strip")
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .px(14.0)
+        .py(8.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted)
+        .child(mark(&tab.agent, icons::SIZE, k))
+        .child(icon(&ic::ARROW_RIGHT, icons::SIZE).color(k.c.text_faint))
+        .child(mark(viewed, icons::SIZE, k))
+        .child(text(words).font(crate::theme::text(12.0)).color(k.c.text_muted).truncate());
+    col().key("handoff-strip-place").w_full().animated_height_auto(shown, crate::approvals::TRAVEL).children(shown.then_some(strip))
 }
 
 fn rail(s: &Comet, tab: &TabInfo, viewed: &str, k: &Kit) -> El {

@@ -1,4 +1,6 @@
 use rune::{Anim, Beat, Curve, Easing, El, Sequence};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::time::{Duration, Instant};
 
 pub const SWAP: Anim = Anim::new(Curve::tween(0.16, Easing::EASE_OUT));
 const FACE_SCALE: f32 = 0.7;
@@ -18,6 +20,10 @@ const BREATHS: &[Beat] = &[
     Beat::new(9.6),
 ];
 const PULSE: &[Beat] = &[Beat::new(0.0), Beat::new(0.9).opacity(DIM), Beat::new(1.8)];
+const GLOW: &[Beat] = &[Beat::new(0.0), Beat::new(0.18), Beat::new(0.9).opacity(0.0).easing(Easing::EASE_OUT)];
+const GROW: &[Beat] = &[Beat::new(0.0).opacity(0.0).scale(0.0), Beat::new(0.32).easing(Easing::EASE_OUT)];
+const DROP_IN: &[Beat] = &[Beat::new(0.0).opacity(0.0).translate(0.0, -6.0), Beat::new(0.2).easing(Easing::EASE_OUT)];
+const FRESH: Duration = Duration::from_millis(1200);
 const APPEAR: &[Beat] = &[Beat::new(0.0).opacity(0.0).scale(0.6), Beat::new(0.16).easing(Easing::EASE_OUT)];
 
 // The core causes most of these changes, and Rune animates a mount or a layout only in a commit the user
@@ -25,6 +31,42 @@ const APPEAR: &[Beat] = &[Beat::new(0.0).opacity(0.0).scale(0.6), Beat::new(0.16
 
 pub fn appear(el: El) -> El {
     el.sequence(Sequence::new(APPEAR).release())
+}
+
+/// Lights up at once and fades away.
+pub fn glow(el: El) -> El {
+    el.sequence(Sequence::new(GLOW))
+}
+
+/// Grows from the element's `origin`.
+pub fn grow(el: El) -> El {
+    el.sequence(Sequence::new(GROW).release())
+}
+
+pub fn drop_in(el: El) -> El {
+    el.sequence(Sequence::new(DROP_IN).release())
+}
+
+/// When something happened. What it sets off plays only while it is fresh, so a view that mounts later, as after a
+/// tab switch, does not play it again.
+#[derive(Clone, Copy, Debug)]
+pub struct Moment(Instant);
+
+impl Moment {
+    pub fn now() -> Moment {
+        Moment(Instant::now())
+    }
+
+    pub fn fresh(self) -> bool {
+        self.0.elapsed() < FRESH
+    }
+
+    /// Tells this moment from another, so a second one plays again.
+    pub fn id(self) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.0.hash(&mut h);
+        h.finish()
+    }
 }
 
 /// For what waits for the user: it asks four times, then holds, so an old request costs no frames.
