@@ -263,6 +263,25 @@ test("a thread that waits for its next agent comes in pages across the handoff, 
   expect(items).toEqual([...(await whole(await client(false), "a")).items])
 })
 
+test("a second pick, made while the first one waits for an agent's history, still reaches a phone that shows the thread", async () => {
+  const project = tempFolder("slow"), onCodex = tab("a", project, "codex")
+  const { window, codex, client } = open({ tabs: [onCodex], active: "a", threads: { a: { sessionId: "x1", agent: "codex" } }, recent: [] })
+  // Comet keeps no copy of an empty history, so it asks the agent each time.
+  codex.history = []
+  const phone = await client(), pick = (change: Partial<TabInfo>) => dispatch(window.handlers, { type: "tabs.save", tabs: [{ ...onCodex, ...change }], active: "a" }, () => {})
+  await phone.ask({ type: "thread.load", tabId: "a", turns: 10 })
+  const read = Promise.withResolvers<void>()
+  codex.holdHistory = read.promise
+  await pick({ agent: "claude" })
+  await Bun.sleep(5)
+  await pick({})
+  await pick({ agent: "claude", model: "opus" })
+  await Bun.sleep(5)
+  read.resolve()
+  await until(() => histories(phone.got).at(-1)!.items.length > 0)
+  expect(histories(phone.got).at(-1)!.items).toMatchObject([{ type: "handoff", to: { agent: "claude", model: "opus" } }])
+})
+
 test("a client that asks for each history gets none for the front tab, on connect or when the front tab changes", async () => {
   const project = tempFolder("asks")
   const { window, claude, client } = open({ tabs: [tab("a", project), tab("b", project)], active: "a", threads: { a: { sessionId: "s1" }, b: { sessionId: "s2" } }, recent: [] })
