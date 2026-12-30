@@ -13,8 +13,8 @@ const changesItem = (message: string, files: readonly ChangedFile[]): ThreadItem
 // Until a thread moves, its agent already works in the folder it moves to. The turns behind it ran in the folder it leaves.
 export const reviewFolderFor = (project: string, movingTo: string | undefined, scope: ReviewScope) => (scope === "git" || scope === "branch" ? (movingTo ?? project) : project)
 
-/** An ended turn whose checkpoint has yet to move `turnTo`. */
-interface Move { readonly last?: Promise<void>; readonly done: Promise<void>; readonly moved: () => void; overtaken: boolean }
+/** An ended turn whose checkpoint has yet to move `turnTo`. `late` is the checkpoint it waits for, in a thread with no start. */
+interface Move { readonly last?: Promise<void>; readonly done: Promise<void>; readonly moved: () => void; readonly late?: Promise<unknown>; overtaken: boolean }
 
 export class Turns {
   // Each by thread id. A turn is recorded in its session's folder, since a tab in another folder may show the thread.
@@ -37,7 +37,8 @@ export class Turns {
   stop() { clearTimeout(this.releaseTimer); this.releaseTimer = undefined }
   checkpointBefore(tabId: string, messageId: string) { const id = this.store.threadIdOf(tabId); return id ? this.store.loopStore.getTurnCheckpointById(id, messageId) : undefined }
   end(threadId: string, project: string, message: string, current: () => boolean, resultId?: string) {
-    const { promise: done, resolve: moved } = Promise.withResolvers<void>(), move: Move = { last: this.moves.get(threadId)?.done, done, moved, overtaken: false }
+    const { promise: done, resolve: moved } = Promise.withResolvers<void>(), late = this.store.loopStore.getThreadById(threadId)?.threadStart ? undefined : lateCheckpoint(project)
+    const move: Move = { last: this.moves.get(threadId)?.done, done, moved, late, overtaken: false }
     const p = this.finish(threadId, project, message, current, move, resultId)
     this.ends.set(threadId, p); this.moves.set(threadId, move)
     void p.finally(() => {
@@ -64,8 +65,8 @@ export class Turns {
   }
   begin(tabId: string): Promise<void> | undefined {
     const threadId = this.store.threadIdOf(tabId)
-    // The checkpoint of a turn that just ended becomes the start of a thread that has none.
-    if (this.store.threadRow(tabId)?.threadStart || (threadId && this.moves.has(threadId))) return undefined
+    // A thread that waited in vain does not wait again while its ended turn is recorded.
+    if (this.store.threadRow(tabId)?.threadStart || (threadId && this.moves.get(threadId)?.late)) return undefined
     const still = this.store.watch(tabId)
     return captureWithin(this.store.projectOf(tabId), 5_000).then((threadStart) => { if (threadStart && still()) this.store.updateThread(tabId, { threadStart }) })
   }
@@ -90,11 +91,9 @@ export class Turns {
   // Turn ends can overlap, so each moves `turnTo` only after the one before it has.
   private async finish(threadId: string, project: string, message: string, current: () => boolean, move: Move, resultId?: string) {
     const title = this.store.primaryTab(threadId)?.title, ls = this.store.loopStore, row = () => ls.getThreadById(threadId)
-    const late = row()?.threadStart ? undefined : lateCheckpoint(project)
-    if (late) {
+    if (move.late) {
       // Git reads the same files for both, so side by side both may run out of time.
-      await late
-      // The next turn may have changed files by now, so they are no start for it.
+      await move.late
       if (move.overtaken || !current()) return
     }
     const to = await capture(project).catch((error) => {
@@ -108,6 +107,8 @@ export class Turns {
     if (!to || !current()) return
     this.failures.delete(threadId)
     const from = row()?.turnTo ?? row()?.threadStart
+    // The next turn may have changed files by now, so they are no start for it.
+    if (!from && move.overtaken) return
     this.store.updateThreadFor(threadId, { turnTo: to, ...(from ? { turnFrom: from } : { threadStart: to }) })
     move.moved()
     await this.recordBranch(threadId, project, current)

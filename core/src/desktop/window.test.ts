@@ -3018,21 +3018,27 @@ test("a message that waits for its checkpoint does not go out in a thread that t
   expect(window.store.thread("a").threadStart).toBe("its own")
 })
 
-test("a message in a thread with no start does not wait while its last turn is recorded, which gives the thread one", async () => {
+test("a thread that waited in vain does not wait again while its turn is recorded, and gets its start from the next one", async () => {
   const repo = gitRepo({ "a.txt": "one\n" })
   const { window, codex } = openWithAgents({ tabs: [codexTab("a", repo.dir)], threads: {}, recent: [] })
   const waits = spyOn(checkpoints, "captureWithin").mockImplementation(async () => undefined)
   const { capture } = checkpoints, held = Promise.withResolvers<void>()
-  spyOn(checkpoints, "capture").mockImplementation(async (dir) => (await held.promise, capture(dir)))
+  const captures = spyOn(checkpoints, "capture").mockImplementation(async (dir) => (await held.promise, capture(dir)))
+  spyOn(checkpoints, "lateCheckpoint").mockImplementation(() => Promise.resolve(undefined))
   await send(window, "a", "one")
   codex.sessions[0]!.finish()
+  await until(() => captures.mock.calls.length === 1)
   await send(window, "a", "two")
   expect(codex.calls).toEqual(["send one", "send two"])
   expect(waits).toHaveBeenCalledTimes(1)
-  expect(window.store.thread("a").threadStart).toBeUndefined()
   held.resolve()
-  await until(() => window.store.thread("a").threadStart !== undefined)
+  await window.turns.whenSettled()
+  expect(window.store.thread("a").threadStart).toBeUndefined()
+  expect(window.turns.checkpointBefore("a", "u2")).toBeUndefined()
+
   codex.sessions[0]!.finish()
+  await window.turns.whenSettled()
+  expect(window.store.thread("a").threadStart).toBeDefined()
   await send(window, "a", "three")
   expect(waits).toHaveBeenCalledTimes(1)
 })
@@ -3085,6 +3091,19 @@ test("a thread that has its start records a turn at once, whatever another threa
   codex.sessions[0]!.finish()
   await window.turns.whenSettled()
   expect(threadChanges(window, "a").u1).toMatchObject([{ path: "a.txt" }])
+})
+
+test("where no checkpoint outlasted its wait, a message still waits for one of its own while the last turn is recorded", async () => {
+  const { window, codex } = openWithAgents({ tabs: [codexTab("a", tempFolder("plain"))], threads: {}, recent: [] })
+  const waits = spyOn(checkpoints, "captureWithin").mockImplementation(async () => undefined), held = Promise.withResolvers<undefined>()
+  spyOn(checkpoints, "capture").mockImplementation(() => held.promise)
+  await send(window, "a", "one")
+  codex.sessions[0]!.finish()
+  waits.mockImplementation(async () => "checkpoint")
+  await send(window, "a", "two")
+  expect(waits).toHaveBeenCalledTimes(2)
+  expect(window.store.thread("a").threadStart).toBe("checkpoint")
+  held.resolve(undefined)
 })
 
 test("a thread with no start waits for a checkpoint again after its last turn could not be recorded", async () => {
