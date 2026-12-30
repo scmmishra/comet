@@ -48,6 +48,15 @@ pub enum ThreadState {
     Waiting,
     Working,
     Finished,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TurnEnd {
+    Completed,
+    Failed,
+    /// The user stopped it.
+    Stopped,
 }
 
 fn fresh(moment: &Option<(String, Moment)>, id: &str) -> Option<Moment> {
@@ -77,7 +86,8 @@ pub struct Thread {
     pub busy: bool,
     can_stop: Option<bool>,
     requests: HashSet<String>,
-    unseen: bool,
+    /// How the last turn ended, until the user sees the thread.
+    unseen: Option<TurnEnd>,
     pub model: Option<String>,
     pub context: Option<ContextReading>,
     pub queue: Vec<QueuedMessage>,
@@ -211,7 +221,24 @@ impl Thread {
         if self.busy {
             return Some(ThreadState::Working);
         }
-        self.unseen.then_some(ThreadState::Finished)
+        match self.unseen? {
+            TurnEnd::Completed => Some(ThreadState::Finished),
+            TurnEnd::Failed => Some(ThreadState::Failed),
+            TurnEnd::Stopped => None,
+        }
+    }
+
+    pub fn turn_end(&self) -> TurnEnd {
+        let mut end = TurnEnd::Completed;
+        for item in self.items.iter().rev() {
+            match item {
+                ThreadItem::User { .. } => break,
+                ThreadItem::Result { stopped: true, .. } => return TurnEnd::Stopped,
+                ThreadItem::Result { is_error: true, .. } | ThreadItem::Error { .. } => end = TurnEnd::Failed,
+                _ => {}
+            }
+        }
+        end
     }
 
     // Stop ends the turn and the delegated tasks. An agent's own background subagent outlives a Stop between turns.
@@ -364,6 +391,7 @@ impl Thread {
     }
 
     fn append_thought(&mut self, id: &str, delta: &str, label: Option<String>, revision: u64) {
+        self.retry = None;
         if let Some(&i) = self.index.get(id)
             && let ThreadItem::Thinking { text, label: current_label, .. } = &mut self.items[i]
         {
@@ -457,7 +485,9 @@ impl Threads {
             ThreadEvent::TextDelta { id, delta } => thread.append_text(&id, &delta, revision),
             ThreadEvent::ThoughtDelta { id, delta, label } => thread.append_thought(&id, &delta, label, revision),
             ThreadEvent::Status { busy, can_stop } => {
-                thread.unseen |= thread.busy && !busy;
+                if thread.busy && !busy {
+                    thread.unseen = Some(thread.turn_end());
+                }
                 thread.busy = busy;
                 thread.can_stop = can_stop;
                 thread.retry = None;
@@ -521,7 +551,7 @@ impl Threads {
 
     pub fn seen(&mut self, tab: &str) {
         if let Some(thread) = self.by_tab.get_mut(tab) {
-            thread.unseen = false;
+            thread.unseen = None;
         }
     }
 

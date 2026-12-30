@@ -44,6 +44,7 @@ fn mark(state: ThreadState, k: &Kit) -> El {
         ThreadState::Finished => place("mark-finished")
             .child(dot(k.c.icon_muted).sequence(Sequence::new(DOT_AFTER_CHECK)))
             .child(place("check").absolute(0.0, 0.0).child(icon(&ic::CHECK, MARK).color(k.c.success.fg)).sequence(Sequence::new(CHECK)).a11y_hidden()),
+        ThreadState::Failed => motion::appear(place("mark-failed")).child(dot(k.c.danger.fg)),
     }
 }
 
@@ -52,6 +53,7 @@ fn words(state: ThreadState) -> &'static str {
         ThreadState::Waiting => "waiting for you",
         ThreadState::Working => "working",
         ThreadState::Finished => "finished",
+        ThreadState::Failed => "failed",
     }
 }
 
@@ -283,6 +285,25 @@ mod tests {
         tell(&mut rt, json!({ "kind": "status", "busy": true }));
         tell(&mut rt, json!({ "kind": "status", "busy": false }));
         assert_eq!(says(&rt), format!("{title}, finished"));
+    }
+
+    #[test]
+    fn a_tab_whose_turn_failed_says_so_and_one_the_user_stopped_says_nothing() {
+        use serde_json::json;
+        for (end, says) in [
+            (json!({ "type": "result", "id": "r", "durationMs": 1, "isError": true }), ", failed"),
+            (json!({ "type": "error", "id": "e", "message": "529 Overloaded" }), ", failed"),
+            (json!({ "type": "result", "id": "r", "durationMs": 1, "isError": true, "stopped": true }), ""),
+            (json!({ "type": "result", "id": "r", "durationMs": 1, "isError": false }), ", finished"),
+        ] {
+            let mut rt = window();
+            for event in [json!({ "kind": "status", "busy": true }), json!({ "kind": "item", "item": end }), json!({ "kind": "status", "busy": false })] {
+                crate::keyboard::tests::get(&mut rt, crate::keyboard::tests::message(json!({ "type": "session.event", "tabId": "u", "event": event })));
+            }
+            let tab = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tab-u")).unwrap();
+            assert_eq!(tab.label.unwrap(), format!("u{says}"));
+            assert_eq!(rt.find("mark-finished").is_some(), says == ", finished", "only a turn that went well gets the check");
+        }
     }
 
     #[test]
