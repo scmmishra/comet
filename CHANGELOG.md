@@ -12,6 +12,8 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - A click on the branch in the Space card copies its name.
 - A double click on the divider beside the view pane or a sidebar puts the split back.
 - The model picker says that another agent gets a transcript of the thread before you pick its model.
+- ⌃Return approves a request, and ⌃Delete declines it. Both work while you type a message.
+- A request or a question from a subagent names its agent, its task and its branch.
 
 ### Changed
 
@@ -24,6 +26,22 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - A jump from the marks beside the thread lights up the message it lands on.
 - A toast stays while the pointer is on it.
 - Questions, steps and the handoff line open and close with a short motion.
+- In a short window, the thread stays in view. A long command, a question and the queue take less room, and a question beside a request starts folded.
+- Faint text is easier to read in every theme.
+
+### Fixed
+
+- Opening a saved thread no longer moves a draft that has only images or review comments to another thread.
+- A tab whose turn failed shows a red dot. Before, it looked like one that finished.
+- The first Escape shows its ring also while the round button sends a message.
+- A message with only review comments also warns that the branch changed.
+- The notice of a retry goes away once the agent thinks again.
+- A click on the arrow of a question folds it.
+- "Show all" no longer shows over a queued message that fits.
+- In a narrow window, the header, Review's controls and the message box keep their buttons in view.
+- Failing checks no longer show a tick.
+- The pill at the end of the thread sits in the middle of the thread when cards show beside it.
+- A running time no longer moves the words beside it.
 
 ## 0.9.0
 

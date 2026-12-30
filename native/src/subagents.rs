@@ -78,6 +78,12 @@ impl Status {
     }
 }
 
+/// What a delegated task does, and its branch if it has one of its own.
+pub fn place(subagent: &SubagentMeta) -> String {
+    let task = format::one_line(&subagent.description);
+    subagent.branch.as_ref().map_or_else(|| task.clone(), |branch| format!("{task} · {branch}"))
+}
+
 /// How long it has run or ran. None for one that ended at a time the core does not know, as when Comet quit during its run.
 pub fn elapsed(subagent: &SubagentMeta, now: f64) -> Option<String> {
     let end = subagent.ended_at.or((subagent.status == "running").then_some(now))?;

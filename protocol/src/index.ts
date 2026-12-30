@@ -182,8 +182,10 @@ export type ThreadItem =
       readonly reason?: string
       readonly allowSession: boolean
       readonly answered?: boolean
+      /** The delegated task that asks. The thread's own agent asks if there is none. */
+      readonly subagentId?: string
     }
-  | { readonly type: "question"; readonly id: string; readonly requestId: string; readonly questions: readonly Question[]; readonly answered?: boolean }
+  | { readonly type: "question"; readonly id: string; readonly requestId: string; readonly questions: readonly Question[]; readonly answered?: boolean; /** As on a permission. */ readonly subagentId?: string }
   | {
       readonly type: "compaction"
       readonly id: string

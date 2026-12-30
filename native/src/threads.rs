@@ -145,6 +145,15 @@ impl Thread {
         })
     }
 
+    /// The delegated task that makes a request. None if the thread's own agent does.
+    pub fn asker(&self, request: &str) -> Option<&SubagentMeta> {
+        let id = self.items.iter().find_map(|item| match item {
+            ThreadItem::Permission { request_id, subagent_id, .. } | ThreadItem::Question { request_id, subagent_id, .. } if request_id == request => subagent_id.as_deref(),
+            _ => None,
+        })?;
+        self.subagents.iter().map(|subagent| &subagent.meta).find(|meta| meta.id == id)
+    }
+
     /// The approvals that wait, the oldest first.
     pub fn approvals(&self) -> impl Iterator<Item = Approval> + '_ {
         self.items.iter().filter(|_| !self.requests.is_empty()).filter_map(Approval::waiting)

@@ -134,11 +134,11 @@ mod tests {
     }
 
     fn permission(id: &str, answered: bool) -> ThreadItem {
-        ThreadItem::Permission { id: id.into(), request_id: id.into(), tool: "Bash".into(), kind: "exec".into(), detail: "ls".into(), reason: None, allow_session: false, answered }
+        ThreadItem::Permission { id: id.into(), request_id: id.into(), tool: "Bash".into(), kind: "exec".into(), detail: "ls".into(), reason: None, allow_session: false, answered, subagent_id: None }
     }
 
     fn question(id: &str, answered: bool) -> ThreadItem {
-        ThreadItem::Question { id: id.into(), request_id: id.into(), questions: vec![], answered }
+        ThreadItem::Question { id: id.into(), request_id: id.into(), questions: vec![], answered, subagent_id: None }
     }
 
     fn running(items: Vec<ThreadItem>) -> Threads {

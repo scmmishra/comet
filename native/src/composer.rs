@@ -981,6 +981,7 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
         move |s: &mut Comet| s.tell(ClientMessage::QuestionAnswer { tab_id: tab.clone(), request_id: request.clone(), answers: None })
     };
     let small = |words: String, color| text(words).font(crate::theme::text(12.0)).color(color);
+    let asker = s.threads.get(tab).and_then(|t| t.asker(request)).and_then(|task| Some((task.agent.as_deref()?, crate::subagents::place(task))));
     let back = (draft.index > 0 && !s.drafts.answers.sent(request)).then(|| {
         let (request, questions) = (request.to_owned(), questions.to_vec());
         let button = IconButton::new(&ic::CHEVRON_LEFT)
@@ -1007,6 +1008,7 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
                 .focusable(true)
                 .expanded(!folded)
                 .on_press(fold.clone())
+                .children(asker.as_ref().map(|(agent, _)| crate::agents::mark(agent, crate::icons::SIZE, k).label(s.agent_name(agent).to_owned())))
                 .child(small(current.header.clone(), k.c.text_faint))
                 .children(folded.then(|| small(crate::format::one_line(&current.question), k.c.text_muted).truncate())),
         )
@@ -1079,6 +1081,7 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
             .max_h(s.options_room(tab))
             .scroll(rune::ScrollSpec { stick_bottom: false })
             .scroll_edge_fade(OPTIONS_FADE)
+            .children(asker.map(|(agent, task)| small(format!("{} · {task}", s.agent_name(agent)), k.c.text_muted).key("question-task").truncate().px(6.0).pt(4.0)))
             .child(col().w_full().px(6.0).pt(6.0).child(question_md))
             .child(col().w_full().mt(6.0).children(options).children(own));
         let fold = col().key("question-fold-body").w_full().animated_height_auto(!folded, crate::approvals::TRAVEL).child(body);

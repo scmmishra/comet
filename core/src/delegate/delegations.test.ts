@@ -215,12 +215,13 @@ test("names a model by its value or the name it runs under", async () => {
 })
 
 test("shows a task's permission request in the thread and sends the answer back to the task", async () => {
-  const { handoffs, codex, call, events } = await delegations()
+  const { handoffs, codex, call, events, saved } = await delegations()
   void call({ agent: "codex", task: "Fix it." })
   const request = { type: "permission" as const, id: "permission:r1", requestId: "r1", tool: "Bash", kind: "command" as const, detail: "rm -rf dist", allowSession: true }
   codex.sessions[0]!.emit({ kind: "item", item: request })
-  expect(events).toContainEqual({ kind: "item", item: request })
-  expect(handoffs.pending()).toEqual([request])
+  const shown = { ...request, subagentId: saved().id }
+  expect(events).toContainEqual({ kind: "item", item: shown })
+  expect(handoffs.pending()).toEqual([shown])
   expect(handoffs.answerPermission("other", "allow")).toBe(false)
   expect(handoffs.answerPermission("r1", "allow")).toBe(true)
   expect(codex.calls).toContain("permission r1 allow")
@@ -230,11 +231,11 @@ test("shows a task's permission request in the thread and sends the answer back 
 })
 
 test("shows a task's question in the thread and sends the answer back to the task", async () => {
-  const { handoffs, codex, call } = await delegations()
+  const { handoffs, codex, call, saved } = await delegations()
   void call({ agent: "codex", task: "Fix it." })
   const question = { type: "question" as const, id: "question:q1", requestId: "q1", questions: [{ question: "Which file?", header: "File", options: [], multiSelect: false }] }
   codex.sessions[0]!.emit({ kind: "item", item: question })
-  expect(handoffs.pending()).toEqual([question])
+  expect(handoffs.pending()).toEqual([{ ...question, subagentId: saved().id }])
   expect(handoffs.answerQuestion("other", { "Which file?": "a.ts" })).toBe(false)
   expect(handoffs.answerQuestion("q1", { "Which file?": "a.ts" })).toBe(true)
   expect(codex.calls).toContain("question q1")
@@ -1442,7 +1443,7 @@ test("task_answer answers a task's question, shows it as answered, and the task 
   codex.sessions[0]!.emit({ kind: "item", item: TWO })
   expect(await use("task_answer", { task: id, requestId: "q1", answers })).toEqual({ task: id, title: "Fix it.", agent: "codex", model: "default", run: 1, status: "running", workState: "working", summary: null, dir: APP, next: NEXT })
   expect(given).toEqual([["q1", answers]])
-  expect(events).toContainEqual({ kind: "item", item: { ...TWO, answered: true } })
+  expect(events).toContainEqual({ kind: "item", item: { ...TWO, answered: true, subagentId: id } })
   expect(handoffs.pending()).toEqual([])
   answered(codex.sessions[0]!, "Fixed.")
   expect(wakes.at(-1)).toContain("ended [completed].\n\nFixed.")
@@ -1493,7 +1494,7 @@ test("a task's question is sent to the thread once, and a permission prompt is n
   expect(wakes).toEqual([])
   for (const item of [question, question, { ...question, answered: true }]) session.emit({ kind: "item", item })
   expect(wakes).toEqual([asked(id, "Fix")])
-  expect(events).toContainEqual({ kind: "item", item: question })
+  expect(events).toContainEqual({ kind: "item", item: { ...question, subagentId: id } })
   session.emit({ kind: "item", item: { ...question, requestId: "q2" } })
   expect(wakes).toHaveLength(2)
 })
@@ -1855,12 +1856,11 @@ test("a nested result starts the next run of a task that has none open, which re
 })
 
 test("a prompt and a question from any depth reach the thread at the top, and its answers reach the task that asked", async () => {
-  const { session, handoffs, events, codex } = await nested(3)
-  for (const item of [request, question]) {
-    session(2).emit({ kind: "item", item })
-    expect(events).toContainEqual({ kind: "item", item })
-  }
-  expect(handoffs.pending()).toEqual([request, question])
+  const { session, handoffs, events, codex, ids } = await nested(3)
+  const shown = [request, question].map((item) => ({ ...item, subagentId: ids[2] }))
+  for (const item of [request, question]) session(2).emit({ kind: "item", item })
+  for (const item of shown) expect(events).toContainEqual({ kind: "item", item })
+  expect(handoffs.pending()).toEqual(shown)
   expect(handoffs.answerPermission("r1", "allow")).toBe(true)
   expect(handoffs.answerQuestion("q1", { "Which file?": "a.ts" })).toBe(true)
   expect(codex.calls.slice(-2)).toEqual(["permission r1 allow", "question q1"])

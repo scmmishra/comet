@@ -230,13 +230,19 @@ pub fn dock(s: &Comet, info: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
 }
 
 fn request(s: &Comet, info: &TabInfo, approval: &Approval, waiting: usize, answer: Option<Answer>, k: &Kit, layer: &mut Vec<El>) -> El {
-    let title = format!("{} {}", s.agent_name(&info.agent), approval.asks());
+    let asker = s.threads.get(&info.id).and_then(|t| t.asker(&approval.request));
+    let agent = asker.and_then(|task| task.agent.as_deref()).unwrap_or(&info.agent);
+    let title = format!("{} {}", s.agent_name(agent), approval.asks());
+    let task = asker.map(crate::subagents::place);
+    let label = task.as_ref().map_or_else(|| title.clone(), |task| format!("{title}, {task}"));
     let head = row()
         .w_full()
         .gap(8.0)
         .items_center()
-        .child(crate::agents::mark(&info.agent, crate::icons::SIZE, k))
-        .child(text(title.clone()).font(theme::medium(13.0)).color(k.c.text_base).truncate().grow(1.0).min_w(0.0))
+        .child(crate::agents::mark(agent, crate::icons::SIZE, k))
+        .child(text(title).font(theme::medium(13.0)).color(k.c.text_base).truncate().min_w(0.0))
+        .children(task.map(|task| text(task.clone()).key("approval-task").font(theme::text(12.0)).color(k.c.text_muted).truncate().min_w(0.0).shrink().help_when_truncated(task)))
+        .child(row().grow(1.0))
         .children((waiting > 1).then(|| text(format!("1 of {waiting}")).font(theme::text(12.0)).color(k.c.text_muted)));
     let foot = row()
         .w_full()
@@ -253,7 +259,7 @@ fn request(s: &Comet, info: &TabInfo, approval: &Approval, waiting: usize, answe
         .gap(8.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_base)
         .role("group")
-        .label(title)
+        .label(label)
         .child(head)
         .child(detail(approval, answer, s.detail_room(&info.id), k))
         .child(foot);
@@ -589,5 +595,26 @@ mod tests {
         frames(&mut rt, 60);
         assert!(answers(&rt).is_empty() && waits(&rt));
         assert_eq!(rt.state.toasts.messages(), [crate::composer::NOT_CONNECTED]);
+    }
+
+    #[test]
+    fn a_request_names_the_agent_that_asks_and_its_task() {
+        let task = json!({ "id": "s", "description": "Test the retry fix", "agent": "codex", "branch": "comet/retry", "status": "running", "startedAt": 0.0, "items": [] });
+        for (subagent, agent, place) in [(None, "Claude Code", None), (Some("s"), "Codex", Some("Test the retry fix · comet/retry")), (Some("gone"), "Claude Code", None)] {
+            let mut rt = window(&[]);
+            send(&mut rt, json!({ "type": "session.event", "tabId": "t", "event": { "kind": "subagent", "subagent": task } }));
+            let mut request = item("r", COMMAND, false);
+            request["event"]["item"]["subagentId"] = json!(subagent);
+            send(&mut rt, request);
+            send(&mut rt, json!({ "type": "session.event", "tabId": "t", "event": { "kind": "item", "item": { "type": "question", "id": "q", "requestId": "q", "questions": [{ "header": "File", "question": "Which file?", "options": [], "multiSelect": false }], "subagentId": subagent } } }));
+            frames(&mut rt, 60);
+            let shows = |words: &str| rt.elements().iter().any(|e| e.text.as_deref() == Some(words));
+            assert!(shows(&format!("{agent} wants to run a command")), "{subagent:?}");
+            assert_eq!(rt.find("approval-task").is_some(), place.is_some(), "{subagent:?}");
+            assert_eq!(rt.find("question-task").is_some(), place.is_some(), "{subagent:?}");
+            if let Some(place) = place {
+                assert!(shows(place) && shows(&format!("{agent} · {place}")));
+            }
+        }
     }
 }

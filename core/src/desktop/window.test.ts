@@ -2135,9 +2135,9 @@ test("a task's events show in its thread's tab, and not while the thread is away
   const delegating = await openDelegating({ a: { key: "x.one" } })
   const { window, sent } = delegating
   const { task } = await delegate(delegating)
-  const events = () => sent.filter((message) => message.type === "session.event" && message.event.kind === "item" && message.event.item.type === "permission")
+  const events = (): unknown[] => sent.filter((message) => message.type === "session.event" && message.event.kind === "item" && message.event.item.type === "permission")
   task.emit({ kind: "item", item: permission })
-  expect(events()).toEqual([{ type: "session.event", tabId: "a", event: { kind: "item", item: permission } }])
+  expect(events()).toEqual([{ type: "session.event", tabId: "a", event: { kind: "item", item: { ...(permission as object), subagentId: expect.any(String) } } }])
   await window.sessions.openKey("a", { key: "x.two" })
   task.emit({ kind: "item", item: { ...(permission as object), id: "p2", requestId: "r2" } as never })
   expect(events()).toHaveLength(1)
