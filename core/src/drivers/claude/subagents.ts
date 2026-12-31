@@ -1,6 +1,6 @@
 import type { SDKBackgroundTasksChangedMessage, SDKMessage } from "@anthropic-ai/claude-agent-sdk"
 import type { BackgroundTask, ThreadEvent, ThreadItem } from "@comet/protocol"
-import { NULL_PRESENTER, type CometToolPresenter } from "../../engine/driver"
+import { NULL_PRESENTER, type CallMeta, type CometToolPresenter } from "../../engine/driver"
 import { SubagentTracker } from "../../engine/subagents"
 import { firstLine } from "../../platform/text"
 import { ownedBySubagent, ThreadMapper } from "./thread"
@@ -8,12 +8,16 @@ import { ownedBySubagent, ThreadMapper } from "./thread"
 export const WAKE_LIMIT_MS = 10_000, REPORT_STATE = { CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1" }
 export const isSubagentTask = (taskType: string | undefined) => taskType === "local_agent"
 const commandsIn = (message: SDKBackgroundTasksChangedMessage) => message.tasks.filter((t) => !t.ambient && !isSubagentTask(t.task_type))
+/** Claude Code sends the id of the call with each call of an MCP tool. Its documentation does not name this key. */
+const CALL_ID = "claudecode/toolUseId"
 type TaskMeta = { runId?: string; call?: string; nested: boolean; mapper: ThreadMapper }
 
 export class Subagents {
   private readonly tracker: SubagentTracker
   private readonly meta = new Map<string, TaskMeta>()
   private readonly taskByTool = new Map<string, string>()
+  // Each entry waits for the call that the hook ran before, and `callerOf` takes it out.
+  private readonly callers = new Map<string, string>()
   constructor(private readonly dir: string, emit: (event: ThreadEvent) => void, private readonly presenter: CometToolPresenter = NULL_PRESENTER) { this.tracker = new SubagentTracker(emit) }
 
   handle(message: SDKMessage, now = Date.now()) {
@@ -50,10 +54,16 @@ export class Subagents {
     }
     if (message.subtype === "task_notification") return this.tracker.end(message.task_id, message.status, now, { ...(message.summary ? { summary: message.summary } : {}), ...(message.usage ? { toolUses: message.usage.tool_uses } : {}) })
   }
+  calls(callId: string, subagentId: string) { this.callers.set(callId, subagentId) }
+  callerOf(meta: CallMeta): string | undefined {
+    const id = String(meta[CALL_ID]), caller = this.callers.get(id)
+    this.callers.delete(id)
+    return caller
+  }
   get running() { return this.tracker.running }
   get foregroundCalls() { return [...this.meta.entries()].flatMap(([id, { call, nested }]) => { const s = this.tracker.get(id); return s?.status === "running" && !s.background && !nested && call ? [call] : [] }) }
   // Subagents end with Claude Code's process and never report it.
-  stopRunning(now = Date.now()) { this.tracker.stopRunning(now); this.meta.clear(); this.taskByTool.clear() }
+  stopRunning(now = Date.now()) { this.tracker.stopRunning(now); this.meta.clear(); this.taskByTool.clear(); this.callers.clear() }
 }
 
 export class BackgroundTasks {

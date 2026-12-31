@@ -58,6 +58,7 @@ export class SessionRunner implements DriverSession {
 
   steer?: (text: string, images?: readonly ImageAttachment[], clientId?: string) => void
   stopTasks?: (ids: readonly string[]) => Promise<void>
+  callerOf?: NonNullable<DriverSession["callerOf"]>
   rewind?: (messageId: string) => Promise<Rewound>
   restoreFiles?: (messageId: string) => Promise<void>
   owedTurn?: () => Promise<void> | undefined
@@ -106,6 +107,7 @@ export class SessionRunner implements DriverSession {
 
     if (this.inner.steer) this.steer = (text, images, clientId) => { if (active()) this.withClientId(clientId, () => this.inner.steer!(text, images, clientId)) }
     if (this.inner.stopTasks) this.stopTasks = (ids) => this.inner.stopTasks!(ids)
+    if (this.inner.callerOf) this.callerOf = (meta) => this.inner.callerOf!(meta)
     if (this.inner.rewind) this.rewind = (id) => this.inner.rewind!(id)
     if (this.inner.restoreFiles) this.restoreFiles = (id) => this.inner.restoreFiles!(id)
     if (this.inner.owedTurn) this.owedTurn = () => this.inner.owedTurn!()

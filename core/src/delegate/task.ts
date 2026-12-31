@@ -304,7 +304,7 @@ const askedBy = ([asked]: readonly RunRequest[]) => (asked?.type === "question" 
 const NO_OUTPUT = "The task did not submit the output it was asked for."
 function stopLine(cause: StopCause) {
   if (cause.by === "agent") return `Stopped by the agent that delegated it: ${cause.reason}`
-  return cause.alone ? "Stopped by the user." : "Stopped when the user stopped the thread that delegated it."
+  return cause.alone ? "Stopped by the user." : "Stopped when the user stopped the agent that delegated it."
 }
 
 function taskText(outcome: RunOutcome): string {

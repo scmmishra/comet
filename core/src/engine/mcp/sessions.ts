@@ -18,10 +18,10 @@ export class ToolSessions {
     const autoApprovedTools = [...new Set([...this.registry.autoApprovedNames(), ...tools.filter((t) => t.autoApproved === true).map((t) => t.name)])]
     this.sessions.set(token, {
       tools,
-      call: async (name, input, signal) => {
+      call: async (name, input, signal, meta) => {
         const group = groups.find((found) => found.tools.some((tool) => tool.name === name))
         if (!group) throw new Error(`Comet has no tool called ${name}.`)
-        return group.call(name, input, signal)
+        return group.call(name, input, signal, meta)
       },
     })
     return {

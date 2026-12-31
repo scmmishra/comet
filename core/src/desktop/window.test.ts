@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test"
-import { decodePtyFrame, encodePtyOutput, type AgentFeature, type ClientMessage, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
+import { decodePtyFrame, encodePtyOutput, type AgentFeature, type ClientMessage, type CoreMessage, type Subagent, type TabInfo, type ThreadItem } from "@comet/protocol"
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { fakeAgent, gitRepo, holdRemoval, tempFolder, until } from "../test-support"
@@ -1905,6 +1905,53 @@ async function openDelegating(threads: object = {}, features: AgentFeature[] = [
   return { window, agents, claude, codex, tools, sent }
 }
 
+/** A subagent of the thread's own agent, and what it calls. */
+async function withSubagent(delegating: Awaited<ReturnType<typeof openDelegating>>) {
+  const { window, claude, tools } = delegating
+  await send(window, "a", "Hand this off")
+  const session = claude.sessions[0]!, offered = tools.toolsFor(session.options.tools!.authorization)!
+  const report = (status: Subagent["status"]) => session.emit({ kind: "subagent.meta", subagent: { id: "sub-1", description: "Mock it", status, background: true, startedAt: 1, toolUses: 0 } })
+  const useAs = async (caller: string | undefined, tool: string, input: Record<string, unknown> = {}) => JSON.parse((await offered.call(tool, input, new AbortController().signal, caller ? { caller } : undefined)).text)
+  report("running")
+  return { report, useAs, session }
+}
+
+test("a task of the agent's own subagent shows under it, and stops with it", async () => {
+  const delegating = await openDelegating(), { window, claude, codex, sent } = delegating, { report, useAs } = await withSubagent(delegating)
+  const { task } = await useAs("sub-1", "delegate", { agent: "codex", task: "Look", title: "Look" })
+  const { task: own } = await useAs(undefined, "delegate", { agent: "codex", task: "Run", title: "Run" })
+  window.sessions.flush("a")
+  const shown = (id: string) => subagentEvents(sent).flatMap((event) => (event.kind === "subagent" || event.kind === "subagent.meta" ? [event.subagent] : [])).findLast((subagent) => subagent.id === id)
+  expect(shown(task)).toMatchObject({ parentId: "sub-1", status: "running" })
+  expect(shown(own)).not.toHaveProperty("parentId")
+  await ask(window, { type: "tasks.stop", tabId: "a", ids: ["sub-1"] })
+  expect(claude.calls.at(-1)).toBe("tasks sub-1")
+  expect(codex.calls.filter((call) => call === "interrupt")).toHaveLength(1)
+  await expect(useAs("sub-1", "delegate", { agent: "codex", task: "More" })).rejects.toThrow("this subagent was stopped")
+  report("stopped")
+  report("running")
+  expect(await useAs("sub-1", "delegate", { agent: "codex", task: "More" })).toMatchObject({ status: "running" })
+})
+
+test("the agent hears of its subagent's task only once the subagent has ended, and not after a stop", async () => {
+  for (const [status, sends] of [["completed", 2], ["stopped", 1]] as const) {
+    const delegating = await openDelegating(), { claude, codex } = delegating, { report, useAs, session } = await withSubagent(delegating)
+    await useAs("sub-1", "delegate", { agent: "codex", task: "Look", title: "Look" })
+    session.finish()
+    await settled(delegating.window, "a")
+    codex.sessions[0]!.emit({ kind: "item", item: { type: "text", id: "t1", text: "Two bugs.", done: true } })
+    codex.sessions[0]!.finish()
+    const sent = () => claude.calls.filter((call) => call.startsWith("send ")).length
+    await Bun.sleep(20)
+    expect(sent()).toBe(1)
+    report(status)
+    report(status)
+    if (sends > 1) await until(() => sent() > 1)
+    await Bun.sleep(20)
+    expect(sent()).toBe(sends)
+  }
+})
+
 test("answers a task's request at the task, and the session's own at the session", async () => {
   const delegating = await openDelegating()
   const { window, claude, codex } = delegating
@@ -1929,7 +1976,7 @@ test("a stop ends the work the agent handed off too", async () => {
   expect(JSON.parse((await answer).text)).toMatchObject({ status: "cancelled", workState: "result_available" })
 })
 
-const stopNote = (id: string, title = "Look") => `<comet-context>\nNote: Stop on this thread also stopped these delegated tasks before they finished. They will not report back on their own, so check them with task_status and start again what you still need:\n- ${id} (${title})\n</comet-context>\n\n`
+const stopNote = (id: string, title = "Look") => `<comet-context>\nNote: The user stopped these delegated tasks before they finished. They will not report back on their own. Check them with task_status, and start one again only if the user still wants it:\n- ${id} (${title})\n</comet-context>\n\n`
 
 test("a stop while only tasks run stops them, and the next message that is no slash command tells the agent once, unseen in the thread", async () => {
   const delegating = await openDelegating()

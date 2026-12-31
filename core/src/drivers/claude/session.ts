@@ -1,7 +1,7 @@
 import type { query, CanUseTool, PermissionResult, PermissionUpdate, Query, SDKMessage, SDKRateLimitInfo, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import type { UUID } from "node:crypto"
 import { PERMISSION_MODES, type ContextTokenBreakdown, type ImageAttachment, type PermissionAnswer, type RunSettings, type ThreadEvent } from "@comet/protocol"
-import { IDLE_CLOSE_MS, NULL_PRESENTER, type CometToolPresenter, type DriverHost, type DriverSession, type DriverSessionConfig, type Emit } from "../../engine/driver"
+import { IDLE_CLOSE_MS, NULL_PRESENTER, type CallMeta, type CometToolPresenter, type DriverHost, type DriverSession, type DriverSessionConfig, type Emit } from "../../engine/driver"
 import { RequestBroker, type OpenRequest } from "../../engine/requests"
 import { Silence } from "../../engine/silence"
 import { SteerBuffer } from "../../engine/steers"
@@ -31,6 +31,8 @@ const AUTO_REFUSED = "Claude Code did not start in Auto, so it asks before more 
 const WORKTREE_TOOLS = new Set(["EnterWorktree", "ExitWorktree"])
 // Comet cannot see the push notifications of Claude Code's own tool, and has `notify_user` instead.
 const DISALLOWED_TOOLS = ["PushNotification"]
+// The tools whose calls Comet must trace to a subagent. The hook costs a round trip, so no other tool has it.
+const DELEGATE_TOOLS = "(delegate|task_[a-z]+)"
 const TASK_FRAMES = new Set(["task_started", "task_progress", "task_updated", "task_notification", "background_tasks_changed"])
 const REQUEST_LIMIT_MS = 10 * 60_000, BACKGROUND_MOVE_MS = 5_000
 
@@ -64,6 +66,7 @@ export class ClaudeSession implements DriverSession {
   get busy() { return this.state.running }
   owedTurn = () => this.rt.owed.wait()
   stopTasks = async (ids: readonly string[]) => { await Promise.all(ids.map((id) => this.query?.stopTask(id))) }
+  callerOf = (meta: CallMeta) => this.rt.subagents.callerOf(meta)
   async interrupt() { if (this.state.running && this.rt.stop.begin()) await this.query?.interrupt() }
   async configure(settings: RunSettings) {
     const newModel = settings.model !== this.meta.settings.model
@@ -151,7 +154,11 @@ export class ClaudeSession implements DriverSession {
         ...(id ? { resume: id } : {}), ...(id && resumeAt ? { resumeSessionAt: resumeAt } : {}), enableFileCheckpointing: true, supportedDialogKinds: ["resume_return"],
         onUserDialog: async (req) => req.dialogKind === "resume_return" ? { behavior: "completed", result: this.options.compactIdle() ? "compact" : "continue" } : { behavior: "cancelled" },
         onElicitation: async () => ({ action: "cancel" }),
-        hooks: { Stop: [{ hooks: [async (input) => { if (this.inbox === inbox && input.hook_event_name === "Stop" && input.session_crons) this.state.scheduled = input.session_crons.length > 0; return {} }] }] },
+        hooks: {
+          Stop: [{ hooks: [async (input) => { if (this.inbox === inbox && input.hook_event_name === "Stop" && input.session_crons) this.state.scheduled = input.session_crons.length > 0; return {} }] }],
+          // Claude Code waits for this hook, so Comet knows the caller before the call comes.
+          ...(tools ? { PreToolUse: [{ matcher: `^${cometToolPrefix(tools.name)}${DELEGATE_TOOLS}$`, hooks: [async (input) => { if (this.inbox === inbox && input.hook_event_name === "PreToolUse" && input.agent_id) this.rt.subagents.calls(input.tool_use_id, input.agent_id); return {} }] }] } : {}),
+        },
       },
     })
     // Register Comet MCP tools after start so the auth token never lands on Claude Code's command line.

@@ -9,9 +9,9 @@ export const SHOWN: Record<TaskRunStatus, Exclude<Subagent["status"], "running">
 function betweenRuns(store: LoopStore, rows: readonly MirroredThreadMeta[], top?: string): EarlierSubagent[] {
   const work = store.taskWork(rows.map(({ id }) => id))
   return rows.map((row) => {
-    const { id, title, agent, project, branch, parentThreadId: parentId } = row, { model, modelName = model, effort, role, startedAt } = row.task!, { toolUses, ...end } = work.get(id)!
+    const { id, title, agent, project, branch, parentThreadId } = row, { model, modelName = model, effort, role, startedAt, startedBy } = row.task!, parentId = parentThreadId === top ? startedBy : parentThreadId, { toolUses, ...end } = work.get(id)!
     return {
-      id, ...(parentId && parentId !== top ? { parentId } : {}), description: title, agent: agent!, model: modelName,
+      id, ...(parentId ? { parentId } : {}), description: title, agent: agent!, model: modelName,
       ...(effort ? { effort } : {}), ...(role ? { role } : {}),
       // Only a task with a worktree of its own has a branch.
       ...(branch ? { dir: project, branch } : {}),

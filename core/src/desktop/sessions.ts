@@ -1,7 +1,7 @@
 import { basename } from "node:path"
 import type { TurnOutcome } from "@comet/plugin"
 import { followUpFor, isSlashCommand, type AgentId, type CoreMessage, type FollowUp, type ImageAttachment, type ProjectPart, type RunSettings, type TabInfo, type ThreadEvent, type ThreadItem } from "@comet/protocol"
-import { canSteer, type Driver, type DriverSession, type Rewound } from "../engine/driver"
+import { canSteer, type CallMeta, type Driver, type DriverSession, type Rewound } from "../engine/driver"
 import { Receipts, type Receipted } from "../engine/receipts"
 import type { Agents } from "../engine/registry"
 import type { RequestItem } from "../engine/requests"
@@ -519,14 +519,18 @@ export class Sessions {
       this.store.setQueueFor(threadId, [...ls.getQueue(threadId).messages, news]); this.sendNextFor(threadId)
     }
     const taskEnded = () => onceReady((live) => { this.syncCanStop(live); this.closeIfUnshown(live) })
-    const handoffs = this.hooks.delegations.open({ threadId, wake, taskEnded, escapesMidPromptSlashCommands: agent.escapesMidPromptSlashCommands, project, settings: () => created?.settings ?? tab, emit: (e) => onceReady((live) => {
+    const subagents = { callerOf: (meta: CallMeta) => created?.session.callerOf?.(meta), runs: (id: string) => { const found = created?.liveState.subagents.get(id); return found?.status === "running" && !found.agent } }
+    const handoffs = this.hooks.delegations.open({ threadId, wake, taskEnded, subagents, escapesMidPromptSlashCommands: agent.escapesMidPromptSlashCommands, project, settings: () => created?.settings ?? tab, emit: (e) => onceReady((live) => {
       this.take(live, e)
       if (e.kind === "subagent" || e.kind === "subagent.meta") { this.notifyActiveTurns(); this.syncCanStop(live) }
     }) })
     const tools = this.hooks.tools.open([handoffs.tools, ...this.tools(agent, () => created!, { key, project })])
     const followEvent = this.follow(() => created!)
     let handing = !row.nativeSessionId ? handoff : undefined, wasReplaying = !!row.replayReason, advertisedId = publicSessionId(row), advertisedAgent = row.agent
-    const session = agent.open(project, (event) => onceReady(() => followEvent(event)), {
+    const session = agent.open(project, (event) => onceReady(() => {
+      followEvent(event)
+      if ((event.kind === "subagent" || event.kind === "subagent.meta") && event.subagent.status !== "running") handoffs.subagentEnded(event.subagent.id, event.subagent.status === "stopped")
+    }), {
       threadId, resume: row.replayReason ? undefined : row.nativeSessionId, settings: tab, tools: tools.server,
       ...(rewind ? { resumeAt: rewind.at, onResumedAt: () => onceReady(() => current() && this.store.updateThreadFor(threadId, { rewind: undefined })) } : {}),
       onSessionId: (id) => onceReady((live) => {

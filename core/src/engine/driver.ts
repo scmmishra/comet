@@ -10,6 +10,8 @@ export const IDLE_CLOSE_MS = 20 * 60_000
 /** Every mode but plan, which only Claude Code has. */
 export const MODES_WITHOUT_PLAN = PERMISSION_MODES.filter((mode) => mode !== "plan")
 export type Emit = (event: ThreadEvent) => void
+/** What the agent says of a call of a Comet tool, beside its input. Only its driver knows the keys. */
+export type CallMeta = Readonly<Record<string, unknown>>
 
 export interface CometToolPresenter {
   readonly serverName: string
@@ -129,6 +131,8 @@ export interface DriverSession {
   answerPermission(requestId: string, answer: PermissionAnswer): void
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined): void
   stopTasks?(ids: readonly string[]): Promise<void>
+  /** The agent's own subagent that made a call of Comet's tools. Undefined for a call of the agent itself. */
+  callerOf?(meta: CallMeta): string | undefined
   rewind?(messageId: string): Promise<Rewound>
   restoreFiles?(messageId: string): Promise<void>
   close(): void

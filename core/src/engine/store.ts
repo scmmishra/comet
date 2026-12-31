@@ -23,7 +23,7 @@ export interface StoredTaskResult { readonly run: number; readonly status: TaskR
 /** How the latest run of a task ended, if it has, with only the start of its summary, and how often the task used a tool. */
 export type TaskWork = (Pick<StoredTaskResult, "status" | "summary" | "at"> | { readonly status: null; readonly summary: null; readonly at: null }) & { readonly toolUses: number }
 /** `prompt` is what it shows it was asked. `startedAt` is when its latest run began, and `modelName` the name its model had then. A task from before Comet kept them has no `prompt` or `modelName`. */
-export interface StoredTask { readonly model: string; readonly modelName?: string; readonly prompt?: string; readonly effort?: string; readonly role?: string; readonly run: number; readonly startedAt: number; readonly requestId?: string }
+export interface StoredTask { readonly model: string; readonly modelName?: string; readonly prompt?: string; readonly effort?: string; readonly role?: string; readonly run: number; readonly startedAt: number; readonly requestId?: string; /** The subagent of the thread's own agent that delegated it. The thread owns the task all the same. */ readonly startedBy?: string }
 
 export interface MirroredThreadMeta {
   readonly id: string; readonly agent?: AgentId; readonly nativeSessionId?: string; readonly project: string; readonly originProject: string; readonly title: string

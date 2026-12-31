@@ -1,5 +1,5 @@
 import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionMode, type Question, type RunSettings, type ThreadEvent } from "@comet/protocol"
-import { IDLE_CLOSE_MS } from "../engine/driver"
+import { IDLE_CLOSE_MS, type CallMeta } from "../engine/driver"
 import { currentBranch } from "../engine/git/space"
 import { createWorktree } from "../engine/git/worktrees"
 import type { McpGateway, McpLease } from "../engine/mcp/gateway"
@@ -18,7 +18,7 @@ import { readAnswer, readBackgroundWait, readCancel, readDelegate, readRead, rea
 import { newsAbout, pointerNews, questionNews, reportNews, stopNews, type TaskNews } from "./news"
 import { withOutputAsk, type OutputAsk } from "./output"
 import { resultText, threadPage } from "./page"
-import { reports, taskEntry, taskResults, taskStatus, type LiveTask, type TaskStatus } from "./status"
+import { forSubagent, reports, taskEntry, taskResults, taskStatus, type LiveTask, type TaskStatus } from "./status"
 import { savedSubagent } from "./subagent"
 import { DelegatedTask, runKey, type RunReport, type StopCause, type StopNote, type TasksUnder, type WaitEnd } from "./task"
 import { BACKGROUND_WAIT, CHILD_INSTRUCTION, DELEGATE, DELEGATE_TOOLS, INSTRUCTIONS, LIST_AGENTS, NO_COMMAND_MATCHED, SUBMIT_INSTRUCTIONS, SUBMIT_OUTPUT, TASK_ANSWER, TASK_CANCEL, TASK_READ, TASK_SEND, TASK_STATUS, TASK_WAIT, WAIT_INSTRUCTIONS } from "./tools"
@@ -32,6 +32,8 @@ export interface DelegationHost {
   readonly isTask?: true
   /** Set on a task that hosts tasks: the project of the thread at the top, whose MCP settings apply to every task under it. */
   readonly mcpProject?: string
+  /** The subagents of the thread's own agent. Without it, every call counts as the agent's. */
+  readonly subagents?: { callerOf(meta: CallMeta): string | undefined; runs(id: string): boolean }
   settings(): RunSettings; emit(event: ThreadEvent): void
   /** A task at any depth under the thread ended a run. */
   taskEnded(): void
@@ -42,6 +44,8 @@ export interface Handoffs extends TasksUnder {
   readonly tools: ToolGroup
   /** The user's Stop on the thread. `turnRuns` says whether the thread's own turn runs, whose end `stopOver` then tells. */
   stop(turnRuns: boolean): void
+  /** A subagent of the thread's own agent ended. The agent then gets the results the subagent left unread, unless something stopped it. */
+  subagentEnded(id: string, stopped: boolean): void
 }
 export interface DelegationOptions {
   /** Without it, a task's session opens with no Comet tools. */
@@ -58,6 +62,12 @@ interface ThreadTasks {
   readonly making: Map<string, Promise<void>>
   /** How often the thread's tasks were stopped or closed. */
   halts: number
+  /** The subagents of the thread's own agent that the user stopped, until they end. */
+  readonly stopped: Set<string>
+  /** The subagent of the thread's own agent that wrote a task its last message, by the task's id. */
+  readonly askedBy: Map<string, string>
+  /** The results that wait for such a subagent to read them. */
+  held: readonly { readonly caller: string; readonly task: string; readonly run: number; tell(): void }[]
   /** Why the thread can start no task now. */
   refusal?: string | undefined
 }
@@ -69,7 +79,7 @@ export class Delegations {
   constructor(private readonly agents: Pick<Agents, "get" | "all" | "info" | "store">, private readonly options: DelegationOptions = {}) {}
 
   open(host: DelegationHost): Handoffs {
-    const thread: ThreadTasks = { host, tracker: new SubagentTracker(host.emit), launched: new Set(), making: new Map(), halts: 0 }
+    const thread: ThreadTasks = { host, tracker: new SubagentTracker(host.emit), launched: new Set(), making: new Map(), halts: 0, stopped: new Set(), askedBy: new Map(), held: [] }
     const all = () => [...thread.launched].map((id) => this.live.get(id)!)
     const stopAll = (cause: StopCause | undefined, refuse: boolean) => {
       thread.halts++
@@ -79,7 +89,10 @@ export class Delegations {
     return {
       tools: {
         instructions: INSTRUCTIONS, tools: DELEGATE_TOOLS,
-        call: async (name, input, signal) => ({ text: resultText(await this.answer(thread, name, input, signal)) }),
+        call: async (name, input, signal, meta) => {
+          const caller = callerOf(host, meta), answer = await this.answer(thread, name, input, signal, caller)
+          return { text: resultText(caller ? forSubagent(answer) : answer) }
+        },
       },
       answerPermission: (id, reply) => all().some((t) => t.answerPermission(id, reply) || t.tasks.answerPermission(id, reply)),
       answerQuestion: (id, answers) => all().some((t) => t.answerQuestion(id, answers) || t.tasks.answerQuestion(id, answers)),
@@ -92,7 +105,19 @@ export class Delegations {
       stopNote: (named) => this.stopNote(thread, named),
       told: (id, reached) => this.told(id, reached),
       followMode: async () => { await Promise.all(all().map((t) => t.followParent().finally(() => t.tasks.followMode()))) },
-      stopTask: (id) => (thread.launched.has(id) && this.stopLive(id, { by: "user", alone: true })) || all().some((t) => t.tasks.stopTask(id)),
+      stopTask: (id) => {
+        if (!host.subagents?.runs(id)) return (thread.launched.has(id) && this.stopLive(id, { by: "user", alone: true })) || all().some((t) => t.tasks.stopTask(id))
+        // The subagent is the agent's own, so its driver stops it. The tasks it started stop here.
+        thread.stopped.add(id)
+        for (const { id: task, task: saved } of this.tasks(thread)) if (saved?.startedBy === id) this.stopLive(task, { by: "user" })
+        return false
+      },
+      subagentEnded: (id, stopped) => {
+        const left = thread.held.filter(({ caller }) => caller === id)
+        thread.stopped.delete(id)
+        thread.held = thread.held.filter(({ caller }) => caller !== id)
+        if (!stopped) for (const { task, run, tell } of left) if (!this.agents.store.getTaskRun(task, run)?.delivered) tell()
+      },
       close: () => { thread.halts++; for (const t of all()) t.close() },
     }
   }
@@ -110,13 +135,13 @@ export class Delegations {
   closeIn(folder: string) { for (const t of this.liveIn(folder)) t.close() }
   private liveIn(folder: string) { return [...this.live.values()].filter((t) => isInside(folder, t.project)) }
 
-  private answer(thread: ThreadTasks, name: string, input: Record<string, unknown>, signal: AbortSignal): unknown {
+  private answer(thread: ThreadTasks, name: string, input: Record<string, unknown>, signal: AbortSignal, caller: string | undefined): unknown {
     switch (name) {
       case LIST_AGENTS.name: return { agents: this.agents.all().flatMap((a) => listed(this.agents.info(a.id))) }
-      case DELEGATE.name: return this.delegate(thread, readDelegate(input), signal)
+      case DELEGATE.name: return this.delegate(thread, readDelegate(input), signal, caller)
       case TASK_STATUS.name: return this.status(thread, readStatus(input))
       case TASK_WAIT.name: return this.wait(thread, readWait(input), signal)
-      case TASK_SEND.name: return this.send(thread, readSend(input))
+      case TASK_SEND.name: return this.send(thread, readSend(input), caller)
       case TASK_READ.name: return this.page(thread, readRead(input))
       case TASK_ANSWER.name: return this.answerTask(thread, readAnswer(input))
       case TASK_CANCEL.name: return this.cancel(thread, readCancel(input))
@@ -139,17 +164,17 @@ export class Delegations {
     if (question !== undefined) this.live.get(task)?.hear(question, reached)
   }
 
-  private delegate(thread: ThreadTasks, asked: DelegateInput, signal: AbortSignal): TaskStatus | Promise<TaskStatus> {
-    refuseIfStopping(thread)
+  private delegate(thread: ThreadTasks, asked: DelegateInput, signal: AbortSignal, caller: string | undefined): TaskStatus | Promise<TaskStatus> {
+    refuseIfStopping(thread, caller)
     const { clientRequestId: requestId } = asked
     const repeated = requestId ? this.tasks(thread).find((row) => row.task?.requestId === requestId) : undefined
     if (repeated) return this.read(thread, repeated.id)
     const making = requestId ? thread.making.get(requestId) : undefined
-    if (making) return making.then(() => this.delegate(thread, asked, signal))
-    return asked.isolation === "worktree" ? this.startApart(thread, asked, signal) : this.start(thread, asked, { project: thread.host.project }, signal)
+    if (making) return making.then(() => this.delegate(thread, asked, signal, caller))
+    return asked.isolation === "worktree" ? this.startApart(thread, asked, signal, caller) : this.start(thread, asked, { project: thread.host.project }, signal, caller)
   }
 
-  private async startApart(thread: ThreadTasks, asked: DelegateInput, signal: AbortSignal): Promise<TaskStatus & { readonly warning?: string }> {
+  private async startApart(thread: ThreadTasks, asked: DelegateInput, signal: AbortSignal, caller: string | undefined): Promise<TaskStatus & { readonly warning?: string }> {
     const { host, making, halts } = thread, { clientRequestId: requestId } = asked, { promise, resolve } = Promise.withResolvers<void>()
     // `delegate` runs without asking the user, and Comet makes the worktree itself, outside the agent's own prompts.
     if (["plan", "default"].includes(host.settings().permissionMode)) throw new Error('Comet did not make a worktree: this thread asks the user before every change, and making one creates a branch and runs the repo\'s checkout hook. Delegate with isolation "shared", or ask the user to change the permission mode.')
@@ -161,7 +186,8 @@ export class Delegations {
       made = await createWorktree(host.project, asked.title, (detail) => { warning = `The worktree was made, but the repo’s post-checkout hook failed in it: ${detail}` })
       const branch = await currentBranch(made)
       if (thread.halts !== halts) throw new Error("The task was not started, since the thread that delegates it was stopped first.")
-      const started = Promise.resolve(this.start(thread, asked, { project: made, ...(branch ? { branch } : {}) }, signal))
+      refuseIfStopping(thread, caller)
+      const started = Promise.resolve(this.start(thread, asked, { project: made, ...(branch ? { branch } : {}) }, signal, caller))
       return warning ? started.then((status) => ({ ...status, warning })) : started
     } catch (error) {
       throw made ? new Error(`${errorMessage(error)} The worktree made for it stays, at ${made}.`) : error
@@ -171,24 +197,25 @@ export class Delegations {
     }
   }
 
-  private start(thread: ThreadTasks, asked: DelegateInput, place: Pick<MirroredThreadMeta, "project" | "branch">, signal: AbortSignal): TaskStatus | Promise<TaskStatus> {
+  private start(thread: ThreadTasks, asked: DelegateInput, place: Pick<MirroredThreadMeta, "project" | "branch">, signal: AbortSignal, caller: string | undefined): TaskStatus | Promise<TaskStatus> {
     const { host } = thread, { store } = this.agents, { title, clientRequestId: requestId } = asked, target = this.target(host, asked), { driver, info, settings } = target
     const prompt = asked.role && asked.role !== "general" ? `Act as the ${asked.role} sub-agent for this task.\n\n${asked.task}` : asked.task
     const { model, effort } = settings
-    const id = store.createThread({ ...place, agent: info.id, title, parentThreadId: host.threadId, task: { model, ...(effort ? { effort } : {}), ...(asked.role ? { role: asked.role } : {}), prompt, run: 0, startedAt: Date.now(), ...(requestId ? { requestId } : {}) } })
+    const id = store.createThread({ ...place, agent: info.id, title, parentThreadId: host.threadId, task: { model, ...(effort ? { effort } : {}), ...(asked.role ? { role: asked.role } : {}), prompt, run: 0, startedAt: Date.now(), ...(requestId ? { requestId } : {}), ...(caller ? { startedBy: caller } : {}) } })
     // A repeat with the same `clientRequestId` must start the task a failed call did not, so no row is left.
     try {
       const task = this.launch(thread, target, store.getThreadById(id)!)
+      if (caller) thread.askedBy.set(id, caller)
       const result = asked.mode === "wait" && !signal.aborted ? this.nextResult(thread, task, id, asked.timeoutMs, signal) : undefined
       task.send(messageFor(driver, prompt, asked.outputSchema), "auto", asked.outputSchema)
       return result ?? this.read(thread, id)
     } catch (error) { store.deleteById(id); throw error }
   }
 
-  private async send(thread: ThreadTasks, { task: id, message, mode, clientRequestId: requestId, outputSchema }: ReturnType<typeof readSend>) {
-    refuseIfStopping(thread)
+  private async send(thread: ThreadTasks, { task: id, message, mode, clientRequestId: requestId, outputSchema }: ReturnType<typeof readSend>, caller: string | undefined) {
+    refuseIfStopping(thread, caller)
     const { live } = this, { halts } = thread, row = this.find(thread, id), found = live.get(id)
-    const state = () => { const { run, status } = this.statusOf(this.find(thread, id), live.get(id)); return { run, status } }
+    const state = () => { const { run, status, next } = this.statusOf(this.find(thread, id), live.get(id)); return { run, status, ...(caller && next ? { next } : {}) } }
     if (requestId && found?.taken.has(requestId)) return { task: id, ...state() }
     const task = found ?? this.reopen(thread, row)
     if (requestId) task.taken.add(requestId)
@@ -196,7 +223,9 @@ export class Delegations {
       await task.followParent({ message: true })
       if (live.get(id) !== task) throw new Error(`Nothing was sent: the session of task ${id} closed first.`)
       if (thread.halts !== halts) throw new Error(`Nothing was sent: the thread that delegated task ${id} was stopped first.`)
+      refuseIfStopping(thread, caller)
       const sent = task.send(messageFor(this.agents.get(row.agent!), message, outputSchema), mode, outputSchema)
+      if (caller) thread.askedBy.set(id, caller); else thread.askedBy.delete(id)
       return { task: id, ...state(), ...sent }
     } catch (error) {
       if (requestId) task.taken.delete(requestId)
@@ -210,10 +239,10 @@ export class Delegations {
     return this.launch(thread, this.target(thread.host, { agent, model, effort }), row)
   }
 
-  private launch({ host, tracker, launched }: ThreadTasks, { driver, info, settings, modelName, permissionMode }: ReturnType<Delegations["target"]>, row: MirroredThreadMeta): DelegatedTask {
+  private launch(thread: ThreadTasks, { driver, info, settings, modelName, permissionMode }: ReturnType<Delegations["target"]>, row: MirroredThreadMeta): DelegatedTask {
     const { id, title, project, nativeSessionId: resume, task: saved } = row
     if (!isProjectFolder(project)) throw new Error(`The message was not sent, since the task’s folder ${project} is gone.`)
-    const { store } = this.agents, { live } = this, { gateway, idleMs = IDLE_CLOSE_MS } = this.options, mcpProject = host.mcpProject ?? host.project, lease: McpLease = { settings: mcpProject, dir: project }, tell = ({ id, text }: TaskNews) => host.wake({ id, text: writtenFor(host, text) })
+    const { host, tracker, launched } = thread, { store } = this.agents, { live } = this, { gateway, idleMs = IDLE_CLOSE_MS } = this.options, mcpProject = host.mcpProject ?? host.project, lease: McpLease = { settings: mcpProject, dir: project }, tell = ({ id, text }: TaskNews) => host.wake({ id, text: writtenFor(host, text) })
     const shownLine = (what: string) => `Comet: The ${info.name} subagent “${title}” ${what}.`
     const tasks = this.open({
       threadId: id, project, isTask: true, mcpProject, escapesMidPromptSlashCommands: driver.escapesMidPromptSlashCommands, emit: host.emit,
@@ -235,7 +264,10 @@ export class Delegations {
       asked: (requestId) => tell(questionNews(id, requestId, questionNotice(id, title), shownLine("asked a question"))),
       ended: (report) => {
         const news = report.returned ? undefined : endNews(report)
-        if (news) tell(news)
+        const caller = thread.askedBy.get(id)
+        // The subagent reads the result with a tool. The main agent would only have to pass it on.
+        if (news && caller && host.subagents?.runs(caller)) thread.held = [...thread.held, { caller, task: id, run: report.run, tell: () => tell(news) }]
+        else if (news) tell(news)
         host.taskEnded()
       },
     })
@@ -322,7 +354,16 @@ export class Delegations {
   private nextResult(thread: ThreadTasks, task: DelegatedTask, id: string, ms: number, signal: AbortSignal) { return task.wait(ms, signal, (end) => this.read(thread, id, end)) }
 }
 
-function refuseIfStopping({ refusal }: ThreadTasks) { if (refusal) throw new Error(refusal) }
+/** One the thread does not show, such as a subagent that Claude Code hides, counts as the agent itself. */
+function callerOf({ subagents }: DelegationHost, meta: CallMeta | undefined): string | undefined {
+  const id = meta && subagents?.callerOf(meta)
+  return id && subagents?.runs(id) ? id : undefined
+}
+
+function refuseIfStopping({ refusal, host, stopped }: ThreadTasks, caller: string | undefined) {
+  if (refusal) throw new Error(refusal)
+  if (caller && (stopped.has(caller) || !host.subagents?.runs(caller))) throw new Error("Nothing was started: this subagent was stopped.")
+}
 
 function waitTools(task: () => DelegatedTask): ToolGroup {
   return {
@@ -343,7 +384,7 @@ const namedTasks = (tasks: readonly MirroredThreadMeta[]) => tasks.slice(0, TASK
 
 function stoppedNote(stopped: readonly MirroredThreadMeta[]): string {
   const more = stopped.length - TASKS_NAMED
-  return `Note: Stop on this thread also stopped these delegated tasks before they finished. They will not report back on their own, so check them with task_status and start again what you still need:${namedTasks(stopped)}${more > 0 ? `\nAnd ${more} more.` : ""}`
+  return `Note: The user stopped these delegated tasks before they finished. They will not report back on their own. Check them with task_status, and start one again only if the user still wants it:${namedTasks(stopped)}${more > 0 ? `\nAnd ${more} more.` : ""}`
 }
 
 const tooLong = (text: string) => Buffer.byteLength(text) > WAKE_BYTES

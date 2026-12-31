@@ -44,6 +44,13 @@ test("runs a tool with no input when the call's arguments are no object", async 
   expect(given).toEqual([{}, {}])
 })
 
+test("gives a tool what the call says beside its input, and nothing when that is no object", async () => {
+  const given: unknown[] = []
+  const recording: ToolSet = { tools: tools.tools, call: async (_name, _input, _signal, meta) => (given.push(meta), { text: "ok" }) }
+  for (const params of [{ _meta: { "agent/callId": "c1" } }, { _meta: "c1" }, {}]) await serveMcp(new Request("http://127.0.0.1/mcp", { method: "POST", headers: { authorization: "Bearer good" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "echo", ...params } }) }), () => recording)
+  expect(given).toEqual([{ "agent/callId": "c1" }, undefined, undefined])
+})
+
 test("a tool that fails tells the model why, and an unknown method is a protocol error", async () => {
   expect((await result({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "missing" } })).result).toEqual({ content: [{ type: "text", text: "No tool called missing." }], isError: true })
   expect((await result({ jsonrpc: "2.0", id: 4, method: "tools/call" })).result).toEqual({ content: [{ type: "text", text: "No tool called undefined." }], isError: true })
