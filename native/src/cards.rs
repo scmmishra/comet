@@ -50,6 +50,10 @@ impl Cards {
     pub fn close_chip(&mut self) {
         self.chip_open = false;
     }
+
+    pub fn is_chip_open(&self) -> bool {
+        self.chip_open
+    }
 }
 
 fn cards(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {

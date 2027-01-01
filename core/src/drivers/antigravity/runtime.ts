@@ -228,23 +228,30 @@ async function tar(args: string[]) {
 }
 
 interface UsageBucket { readonly id: string; readonly name?: string; readonly window?: string; readonly remaining_fraction?: number; readonly reset_time?: string }
-interface Reading { readonly usage: PlanUsage | undefined; readonly problem?: string }
+interface Reading { readonly usage: PlanUsage | undefined; readonly problem?: string; readonly stop?: true }
 export class Usage {
   private readonly poller: UsagePoller<Reading>
+  private stopped = false
   constructor(private readonly publish: (reading: DriverReading) => void) {
-    this.poller = new UsagePoller(async () => (await readUsage()) ?? (this.poller.current?.usage ? this.poller.current : { usage: undefined, problem: "agy could not read your plan usage." }), (r) => publish({ usage: r.usage, usageProblem: r.problem }), 60_000)
+    this.poller = new UsagePoller(async () => {
+      const read = await readUsage()
+      if (read?.stop) this.stopped = true
+      return read ?? (this.poller.current?.usage ? this.poller.current : { usage: undefined, problem: "agy could not read your plan usage." })
+    }, (r) => publish({ usage: r.usage, usageProblem: r.problem }), 60_000)
   }
-  refresh = () => this.poller.refresh()
+  refresh = () => (this.stopped ? Promise.resolve() : this.poller.refresh())
+  reset() { this.stopped = false }
+  stop() { this.stopped = true; this.clear() }
   clear() { if (this.poller.current !== undefined) { this.poller.clear(); this.publish({ usage: undefined, usageProblem: undefined }) } }
 }
 async function readUsage(): Promise<Reading | undefined> {
   const runtime = resolveRuntime()
   if (!runtime) return { usage: undefined }
-  if (runtime.version && isNewer(USAGE_VERSION, runtime.version)) return { usage: undefined, problem: tooOldUsage(runtime.version) }
+  if (runtime.version && isNewer(USAGE_VERSION, runtime.version)) return { usage: undefined, problem: tooOldUsage(runtime.version), stop: true }
   try {
     const { code, stdout, stderr } = await execOutput([runtime.command, "usage", "--json"], { cwd: homedir(), timeout: 30_000, env: environment() })
     if (code === 0) return usageFromOutput(stdout)
-    return /please sign in/i.test(stderr) ? { usage: undefined, problem: "Sign in to Antigravity to see your plan usage." } : /unexpected argument "usage"/.test(stderr) ? { usage: undefined, problem: tooOldUsage() } : undefined
+    return /please sign in/i.test(stderr) ? { usage: undefined, problem: "Sign in to Antigravity to see your plan usage.", stop: true } : /unexpected argument "usage"/.test(stderr) ? { usage: undefined, problem: tooOldUsage(), stop: true } : undefined
   } catch { return undefined }
 }
 const rank = (b: UsageBucket) => { const i = ORDER.indexOf(b.window ?? ""); return i < 0 ? ORDER.length : i }

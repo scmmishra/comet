@@ -161,3 +161,24 @@ test("reports no usageProblem when no Antigravity runtime is installed", async (
   await new Usage((reading) => void published.push(reading)).refresh()
   expect(published).toEqual([{ usage: undefined, usageProblem: undefined }])
 })
+
+test("stops polling after sign-out or unsupported usage error until reset", async () => {
+  for (const stderr of [
+    "Error: Please sign in to view account usage.",
+    'error: unexpected argument "usage"',
+  ]) {
+    writeFileSync(runs, "")
+    fakeAgy({ stderr, code: 1 })
+    const usage = new Usage(() => {})
+    await usage.refresh()
+    expect(ranTimes()).toBe(1)
+    laterMinute()
+    await usage.refresh()
+    expect(ranTimes()).toBe(1)
+
+    usage.reset()
+    laterMinute()
+    await usage.refresh()
+    expect(ranTimes()).toBe(2)
+  }
+})

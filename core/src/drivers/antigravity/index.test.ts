@@ -229,3 +229,33 @@ test("says the user's agy on the PATH is too old when Comet has no install of it
   }
   expect(readings).toEqual([{ state: "missing", problem: "The agy on your PATH is version 1.4.0, and Comet runs 1.5.1 or newer. Update it, or install Comet's own." }])
 })
+
+test("skips refreshUsage when runtime is missing or transitions from ready to signed-out", async () => {
+  const folder = tempFolder("antigravity-skip-usage")
+  const marker = join(folder, "ran")
+  const program = join(folder, "agy")
+  writeFileSync(program, `#!/bin/sh\necho ran > "${marker}"\n`, { mode: 0o755 })
+
+  const missing = antigravityAgent(makeHost(), { hasSignIn: async () => true })
+  process.env.COMET_ANTIGRAVITY = join(folder, "missing-agy")
+  try {
+    await missing.inspect()
+    await missing.refreshUsage()
+  } finally {
+    delete process.env.COMET_ANTIGRAVITY
+  }
+  expect(existsSync(marker)).toBe(false)
+
+  let signedIn = true
+  const agent = antigravityAgent(makeHost(), { hasSignIn: async () => signedIn })
+  process.env.COMET_ANTIGRAVITY = program
+  try {
+    await agent.inspect()
+    signedIn = false
+    await agent.inspect()
+    await agent.refreshUsage()
+  } finally {
+    delete process.env.COMET_ANTIGRAVITY
+  }
+  expect(existsSync(marker)).toBe(false)
+})
