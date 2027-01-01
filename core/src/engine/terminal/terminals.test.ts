@@ -413,4 +413,59 @@ test("a shell gets the region System Settings has", () => {
   const region = Bun.spawnSync(["/usr/bin/defaults", "read", "-g", "AppleLocale"]).stdout.toString()
   expect(locale({})).toEqual(locale({}, () => region))
 })
+
+test("stop escalates a run that ignores SIGTERM to SIGKILL", async () => {
+  const seen: string[] = []
+  let ended: Ended | undefined
+  const terminals = new Terminals({ output: (_, data) => seen.push(new TextDecoder().decode(data)), exit: () => {} })
+  terminals.attach("r1", 80, 24)
+  terminals.start("r1", {
+    command: ["/bin/sh", "-c", "trap '' TERM; echo ready; exec sleep 60"],
+    cwd: tmpdir(),
+    ended: (e) => (ended = e),
+  })
+  await until(() => seen.join("").includes("ready"))
+  terminals.stop("r1")
+  await until(() => ended !== undefined, 5_000)
+  expect(ended).toMatchObject({ stopped: true })
+  terminals.closeAll()
+}, 10_000)
+
+test("starting a new run while the previous one is stopping kills the old process", async () => {
+  const seen: string[] = []
+  const terminals = new Terminals({ output: (_, data) => seen.push(new TextDecoder().decode(data)), exit: () => {} })
+  terminals.attach("r1", 80, 24)
+  terminals.start("r1", {
+    command: ["/bin/sh", "-c", "trap '' TERM; echo old-pid=$$; exec sleep 60"],
+    cwd: tmpdir(),
+    ended: () => {},
+  })
+  await until(() => /old-pid=\d+/.test(seen.join("")))
+  const oldPid = Number(/old-pid=(\d+)/.exec(seen.join(""))![1])
+  terminals.stop("r1")
+  terminals.start("r1", {
+    command: ["/bin/sh", "-c", "echo new-run"],
+    cwd: tmpdir(),
+    ended: () => {},
+  })
+  await until(() => seen.join("").includes("new-run"))
+  await until(() => {
+    try { process.kill(oldPid, 0); return false } catch { return true }
+  }, 5_000)
+  terminals.closeAll()
+}, 10_000)
+
+test("retain kills a shell that ignores SIGHUP and SIGTERM", async () => {
+  let output = ""
+  const dec = new TextDecoder()
+  const terminals = new Terminals({ output: (_, data) => (output += dec.decode(data, { stream: true })), exit: () => {} })
+  terminals.open("t1", tmpdir(), 80, 24)
+  terminals.input("t1", "trap '' HUP TERM; echo pid=$$\r")
+  await until(() => /pid=\d+/.test(output))
+  const pid = Number(/pid=(\d+)/.exec(output)![1])
+  terminals.retain(new Set())
+  await until(() => {
+    try { process.kill(pid, 0); return false } catch { return true }
+  }, 5_000)
+}, 10_000)
 })

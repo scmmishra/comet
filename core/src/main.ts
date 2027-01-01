@@ -4,6 +4,7 @@ import { COMPILED } from "./platform/core-files"
 import { bundledCommand, linkCommand } from "./platform/command-line-tool"
 import { errorMessage } from "./platform/errors"
 import { takeLoginEnvironment } from "./platform/login-environment"
+import { drainClosedProcesses } from "./platform/process"
 import { LATEST_RELEASE } from "./platform/releases"
 import { handOver } from "./platform/service"
 import { CoreAlreadyRunningError, defaultSocketPath, prepareSocketPath, socketPathFromArgs, writeCoreMeta } from "./platform/socket"
@@ -30,10 +31,11 @@ await environment.ready
 
 let core: CoreServer | undefined
 let shuttingDown = false
-function shutdown(restart = false) {
+async function shutdown(restart = false) {
   if (shuttingDown) return
   shuttingDown = true
   core?.stop()
+  await drainClosedProcesses(2_500)
   process.exit(restart ? handOver(socket) : 0)
 }
 
@@ -47,8 +49,8 @@ const pushUrl = process.env.COMET_PUSH_URL ?? (COMPILED ? PUSH_RELAY : undefined
 const startedAt = Date.now()
 core = startCore({ unix: socket, onShutdown: shutdown, ...(remote ? { remote } : {}), ...(releaseUrl ? { releases: { url: releaseUrl } } : {}), ...(pushUrl ? { push: { url: pushUrl } } : {}) })
 writeCoreMeta(socket, { pid: process.pid, socket, version: CORE_VERSION, startedAt })
-process.on("SIGTERM", () => shutdown())
-process.on("SIGINT", () => shutdown())
+process.on("SIGTERM", () => void shutdown())
+process.on("SIGINT", () => void shutdown())
 console.log(JSON.stringify({ socket, pid: process.pid } satisfies CoreReady))
 
 setTimeout(() => {
@@ -59,6 +61,6 @@ setTimeout(() => {
 
 // A core the app spawns as its child passes --stdin-exit, so it ends with the app. A standalone core outlives its stdin.
 if (process.argv.includes("--stdin-exit")) {
-  process.stdin.on("end", () => shutdown())
+  process.stdin.on("end", () => void shutdown())
   process.stdin.resume()
 }

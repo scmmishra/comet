@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
 import { chmodSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
-import { spawn, spawnSync, which } from "./environment"
-import { tempFolder } from "../test-support"
+import { execOutput, spawn, spawnSync, which } from "./environment"
+import { tempFolder, until } from "../test-support"
 
 const CORE_SRC = resolve(import.meta.dir, "..")
 const ALLOWED = new Set(["platform/environment.ts", "test-support.ts"])
@@ -42,4 +42,27 @@ test("spawn and spawnSync leave out a variable set to undefined, though the core
   } finally {
     delete process.env.COMET_PROBE_VAR
   }
+})
+
+test("execOutput returns promptly on timeout even when a grandchild holds pipes and ignores SIGTERM", async () => {
+  const started = Date.now()
+  const result = await execOutput(
+    ["/bin/sh", "-c", "sh -c \"trap '' TERM; echo \\$\\$; sleep 60\" & child=$!; trap 'exit 0' TERM; wait $child"],
+    { timeout: 150 },
+  )
+  const elapsed = Date.now() - started
+  expect(result.timedOut).toBe(true)
+  expect(elapsed).toBeLessThan(1_500)
+  const grandchildPid = Number(result.stdout.trim())
+  expect(grandchildPid).toBeGreaterThan(0)
+  await until(() => {
+    try { process.kill(grandchildPid, 0); return false } catch { return true }
+  }, 2_000)
+}, 10_000)
+
+test("execOutput returns immediately when passed an already-aborted signal", async () => {
+  const controller = new AbortController()
+  controller.abort()
+  const result = await execOutput(["/bin/sh", "-c", "echo should-not-run"], { signal: controller.signal })
+  expect(result).toEqual({ code: -1, stdout: "", stderr: "", timedOut: false })
 })

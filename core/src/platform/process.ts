@@ -1,3 +1,4 @@
+import type { Subprocess } from "bun"
 import { spawn } from "./environment"
 import { textEnd } from "./text"
 import type { Transport } from "./json-rpc"
@@ -13,8 +14,101 @@ export interface Spawned extends Process {
   signal(): string | null
 }
 
+const closingProcesses = new Set<{ done: Promise<void>; forceKill: () => void }>()
+
+function groupAlive(pid: number): boolean {
+  if (process.platform === "win32") return false
+  try {
+    process.kill(-pid, 0)
+    return true
+  } catch (error) {
+    return (error as { code?: string }).code === "EPERM"
+  }
+}
+
+function signalGroup(child: Subprocess, signal: NodeJS.Signals) {
+  if (process.platform !== "win32") {
+    try {
+      process.kill(-child.pid, signal)
+      return
+    } catch {
+      // On macOS, signalling a process group that is tearing down or exiting can throw ESRCH or EPERM.
+    }
+  }
+  // Skip an exited program so its reused pid is never signalled.
+  if (child.exitCode === null && child.signalCode === null) child.kill(signal)
+}
+
+export function terminateProcess(
+  child: Subprocess,
+  options: { readonly graceMs?: number; readonly closePty?: boolean } = {},
+): Promise<void> {
+  const graceMs = options.graceMs ?? 2_000
+  const closePty = options.closePty ?? true
+  if (closePty) child.terminal?.close()
+
+  if ((child.exitCode !== null || child.signalCode !== null) && !groupAlive(child.pid)) {
+    return Promise.resolve()
+  }
+
+  let finished = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const { promise: done, resolve } = Promise.withResolvers<void>()
+  const finish = () => {
+    if (finished) return
+    finished = true
+    if (timer !== undefined) clearTimeout(timer)
+    timer = undefined
+    closingProcesses.delete(entry)
+    resolve()
+  }
+  const forceKill = () => {
+    if (finished) return
+    signalGroup(child, "SIGKILL")
+    if (closePty) child.terminal?.close()
+    finish()
+  }
+  const entry = { done, forceKill }
+
+  closingProcesses.add(entry)
+  signalGroup(child, "SIGTERM")
+
+  timer = setTimeout(forceKill, graceMs)
+  timer.unref?.()
+
+  void child.exited.then(() => {
+    // Keep the grace timer armed if grandchildren outlived the group leader.
+    if (!groupAlive(child.pid)) finish()
+  })
+  return done
+}
+
+export async function drainClosedProcesses(timeoutMs = 2_500): Promise<void> {
+  if (closingProcesses.size === 0) return
+  const entries = [...closingProcesses]
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timedOut = await Promise.race([
+    Promise.allSettled(entries.map((entry) => entry.done)).then(() => false),
+    new Promise<true>((resolve) => {
+      timer = setTimeout(() => resolve(true), timeoutMs)
+      timer.unref?.()
+    }),
+  ])
+  if (timer !== undefined) clearTimeout(timer)
+  if (!timedOut) return
+  for (const entry of closingProcesses) entry.forceKill()
+  await Bun.sleep(100)
+}
+
 export function run(command: string[], options: { readonly cwd?: string; readonly env?: Record<string, string | undefined> } = {}): Spawned {
-  const child = spawn(command, { stdin: "pipe", stdout: "pipe", stderr: "pipe", ...(options.cwd ? { cwd: options.cwd } : {}), env: options.env as Record<string, string> })
+  const child = spawn(command, {
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+    ...(options.cwd ? { cwd: options.cwd } : {}),
+    env: options.env as Record<string, string>,
+    ...(process.platform !== "win32" ? { detached: true } : {}),
+  })
   let tail = "", closing = false
   const listeners: ((line: string) => void)[] = []
   const drained = (async () => {
@@ -29,11 +123,11 @@ export function run(command: string[], options: { readonly cwd?: string; readonl
     close: () => {
       if (closing) return
       closing = true
-      child.kill()
-      // The check skips an exited program so its reused pid is never signalled.
-      const timer = setTimeout(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL") }, 2000)
-      timer.unref()
-      void child.exited.then(() => clearTimeout(timer))
+      try {
+        const ended = child.stdin.end()
+        if (ended instanceof Promise) ended.catch(() => {})
+      } catch {}
+      void terminateProcess(child)
     },
     stderr: () => tail.trim(),
     onStderrLine: (listener) => void listeners.push(listener),

@@ -1,5 +1,6 @@
 import type { Subprocess } from "bun"
 import { errorMessage } from "../../platform/errors"
+import { terminateProcess } from "../../platform/process"
 import { loginShell } from "../../platform/shell"
 import { type Exit, spawnPty } from "./pty"
 import { shellTty, TerminalFlow } from "./terminal-flow"
@@ -74,6 +75,12 @@ export class Terminals {
     } catch {
       return false
     }
+    if (session.process) {
+      const previous = session.process
+      session.process = undefined
+      release(session)
+      void terminateProcess(previous, { closePty: true })
+    }
     session.ended = undefined; session.stopping = false
     session.screen.write(encoder.encode(RESET))
     this.send(session, encoder.encode(RESET))
@@ -109,7 +116,7 @@ export class Terminals {
     session.stopping = true
     // A run that stops may print as it ends, and must not wait on a paused terminal to do it.
     release(session)
-    end(session.process)
+    void terminateProcess(session.process, { closePty: false })
   }
 
   // A view that opens a run sees what it printed so far, then the rest as it comes.
@@ -142,7 +149,7 @@ export class Terminals {
     const session = this.sessions.get(id)
     if (!session) return
     this.sessions.delete(id); session.output.drop(); release(session); session.screen.dispose()
-    if (session.process) end(session.process)
+    if (session.process) void terminateProcess(session.process, { closePty: true })
     session.process = undefined
   }
 
@@ -177,10 +184,10 @@ export class Terminals {
     for (const [id, session] of [...this.sessions]) {
       if (ids.has(id)) continue
       if (!session.keeps) {
-        this.sessions.delete(id); session.output.drop(); session.screen.dispose()
+        this.sessions.delete(id); session.output.drop(); release(session); session.screen.dispose()
         const shell = session.process
         session.process = undefined
-        shell?.terminal?.close(); shell?.kill()
+        if (shell) void terminateProcess(shell, { closePty: true })
       } else unwatch(session)
     }
   }
@@ -234,7 +241,3 @@ const ended = (end: Ended, next: string) =>
 const release = (session: Session) => { session.flow?.release(); session.flow = undefined }
 const unwatch = (session: Session) => { session.watched = false; session.output.drop(); release(session) }
 const flowOf = (child: Subprocess) => new TerminalFlow(shellTty(child.pid, () => child.terminal?.closed === false))
-
-function end(child: Subprocess) {
-  try { process.kill(-child.pid, "SIGTERM") } catch { child.kill() }
-}
