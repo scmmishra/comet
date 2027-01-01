@@ -197,12 +197,49 @@ export class SessionRuns {
   }
 }
 
+export const STOP_FORCE_MS = 10_000
+
 /** One run in a session that is never saved, and closes when the run ends. */
-export function startRun(agent: Pick<Driver, "open">, dir: string, run: Pick<DriverSessionConfig, "settings" | "outputSchema">, prompt: string, watch: RunWatch): Run {
+export function startRun(agent: Pick<Driver, "open">, dir: string, run: Pick<DriverSessionConfig, "settings" | "outputSchema">, prompt: string, watch: RunWatch, stopGraceMs = STOP_FORCE_MS): Run {
   const { promise: done, resolve } = Promise.withResolvers<RunOutcome>()
-  const runs: SessionRuns = new SessionRuns(agent, dir, { ...run, onSessionId: () => {}, ephemeral: true, reportsIdle: true }, { ...watch, ended: (outcome) => { runs.close(); resolve(outcome) } })
-  runs.send({ text: prompt })
-  return { session: runs.session, done, stop: () => runs.stop(), close: () => runs.close() }
+  let forceTimer: ReturnType<typeof setTimeout> | undefined
+  const clearForce = () => {
+    if (forceTimer !== undefined) clearTimeout(forceTimer)
+    forceTimer = undefined
+  }
+  const runs: SessionRuns = new SessionRuns(agent, dir, { ...run, onSessionId: () => {}, ephemeral: true, reportsIdle: true }, {
+    ...watch,
+    ended: (outcome) => {
+      clearForce()
+      runs.close()
+      resolve(outcome)
+    },
+  })
+  try {
+    runs.send({ text: prompt })
+  } catch (error) {
+    clearForce()
+    runs.close()
+    throw error
+  }
+  return {
+    session: runs.session,
+    done,
+    stop: () => {
+      runs.stop()
+      if (runs.running && forceTimer === undefined) {
+        forceTimer = setTimeout(() => {
+          forceTimer = undefined
+          if (runs.running) runs.close()
+        }, stopGraceMs)
+        forceTimer.unref?.()
+      }
+    },
+    close: () => {
+      clearForce()
+      runs.close()
+    },
+  }
 }
 
 export const notReady = (info: AgentInfo) => (info.state === "ready" ? undefined : `${info.name} is not ready: ${(info.problem ?? info.state).replace(/\.$/, "")}.`)

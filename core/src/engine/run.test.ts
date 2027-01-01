@@ -474,3 +474,34 @@ test("a one-shot run whose agent exits with a subagent still at work fails, and 
   expect(await run.done).toEqual({ status: "failed", error: "It exited. This work was lost when its process exited, and will not report back: the subagent “Look”.", lastAnswer: "I wait." })
   expect(fake.calls).toEqual(["send Go", "close"])
 })
+
+test("startRun closes its session if send throws synchronously", () => {
+  const calls: string[] = []
+  const brokenDriver = {
+    open() {
+      return {
+        get busy() { return false },
+        send() { calls.push("send"); throw new Error("send boom") },
+        interrupt: async () => {},
+        forceStop: () => false,
+        configure: async () => {},
+        answerPermission: () => {},
+        answerQuestion: () => {},
+        close() { calls.push("close") },
+      }
+    },
+  }
+  expect(() => startRun(brokenDriver, "/repo", { settings: { agent: "codex", model: "default", permissionMode: "default" } }, "Go", { request: () => {} })).toThrow("send boom")
+  expect(calls).toEqual(["send", "close"])
+})
+
+test("startRun.stop escalates to close after stopGraceMs if the session does not settle", async () => {
+  const fake = fakeAgent("codex")
+  fake.slowInterrupt = true
+  const driver = fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, opened: () => undefined, summary: () => undefined, label: (t, s) => s } })
+  const run = startRun(driver, "/repo", { settings: { agent: "codex", model: "default", permissionMode: "default" } }, "Go", { request: () => {} }, 40)
+  run.stop()
+  expect(fake.calls).toEqual(["send Go", "interrupt"])
+  expect(await run.done).toEqual({ status: "stopped" })
+  expect(fake.calls).toEqual(["send Go", "interrupt", "close"])
+})
