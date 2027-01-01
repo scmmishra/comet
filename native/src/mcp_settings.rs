@@ -90,7 +90,7 @@ impl Comet {
                     server.signing_in
                         || (!pending.seen
                             && matches!(server.form, McpServerForm::Url { .. })
-                            && !server.signed_in
+                            && server.status != "connected"
                             && server.status != "failed"
                             && server.status != "disabled")
                 })
@@ -674,5 +674,23 @@ mod tests {
         let failed = McpServerListing { status: "failed".into(), ..listing("linear") };
         s.take_mcp_servers(vec![failed], None, None);
         assert!(s.settings.mcp.oauth.is_empty());
+    }
+
+    #[test]
+    fn stale_listing_for_needs_auth_server_with_stored_credentials_keeps_oauth_listener() {
+        let mut s = Comet::default();
+        s.start_mcp_sign_in("linear");
+        let stale = McpServerListing { signed_in: true, status: "needs-auth".into(), ..listing("linear") };
+        s.take_mcp_servers(vec![stale], None, None);
+        assert!(s.settings.mcp.oauth.contains_key("linear"));
+        assert!(!s.settings.mcp.oauth["linear"].seen);
+
+        let started = McpServerListing { signed_in: true, status: "needs-auth".into(), ..signing_in("linear") };
+        s.take_mcp_servers(vec![started], None, None);
+        assert!(s.settings.mcp.oauth["linear"].seen && s.settings.mcp.oauth["linear"].opened);
+
+        let connected = McpServerListing { signed_in: true, status: "connected".into(), ..listing("linear") };
+        s.take_mcp_servers(vec![connected], None, None);
+        assert!(!s.settings.mcp.oauth.contains_key("linear"));
     }
 }

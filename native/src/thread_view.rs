@@ -285,7 +285,7 @@ fn hash_row(c: &Ctx, r: &ThreadRow, h: &mut DefaultHasher) {
                 }
             }
         }
-        ThreadRow::Working { since, .. } => since.map(|since| working_seconds(c.s.now_ms, since)).hash(h),
+        ThreadRow::Working { since, .. } => (since.map(|since| working_seconds(c.s.now_ms, since)), c.s.status == crate::shell::CoreState::Ready).hash(h),
     }
 }
 
@@ -1489,5 +1489,31 @@ mod tests {
         send(&mut rt, json!({ "type": "session.event", "tabId": "a", "event": { "kind": "stopping", "since": 1.0, "unresponsive": false } }));
         assert!(stays_clear(&mut rt, "x39", "stop-notice"), "a stop that waits");
         assert_eq!(rt.scroll_at_bottom(THREAD), Some(true));
+    }
+
+    #[test]
+    fn reconnecting_core_rebuilds_memoized_working_row_and_stops_spinner_frames() {
+        let mut rt = runtime(1);
+        let has_static_dot = |rt: &Runtime<Comet>| {
+            let elements = rt.elements();
+            let row = elements.iter().find(|e| e.key.as_deref() == Some("w1")).expect("working row");
+            let inside = format!("{}/", row.path);
+            elements.iter().any(|e| e.path.starts_with(&inside) && e.rect[2] == 7.0 && e.rect[3] == 7.0)
+        };
+        send(&mut rt, json!({ "type": "session.event", "tabId": "a", "event": { "kind": "status", "busy": true } }));
+        send(&mut rt, json!({ "type": "session.rows", "tabId": "a", "rows": [{ "type": "working", "id": "w1", "since": 0.0 }] }));
+        rt.frame(1.0 / 60.0);
+        assert!(!has_static_dot(&rt));
+        let ready_version = version_at(&rt.state, 0, 0.0);
+
+        rt.update(|s, tx| s.receive_in(crate::core::Event::Reconnecting { reason: "lost".into(), attempt: 1 }, tx));
+        assert!(rt.state.threads.get("a").unwrap().has_working_row());
+        assert_ne!(version_at(&rt.state, 0, 0.0), ready_version);
+
+        rt.frame(1.0 / 60.0);
+        assert!(has_static_dot(&rt), "reconnecting working row must replace the animating Spinner with a static dot");
+        rt.frame(2.0);
+        rt.schedule_pending_wakes();
+        assert!(rt.wake_deadline().is_none(), "reconnecting working row must schedule no wake");
     }
 }
