@@ -207,7 +207,9 @@ fn push_hidden(events: &mut Vec<WebEvent>, event: WebEvent) {
             });
         }
         WebEvent::State(state) => {
-            let cut = events.iter().rposition(|e| matches!(e, WebEvent::Failed(_)));
+            let cut = events
+                .iter()
+                .rposition(|e| matches!(e, WebEvent::Failed(_)) || matches!(e, WebEvent::State(prev) if prev.loading != state.loading));
             let loading = state.loading;
             let mut idx = 0;
             events.retain(|e| {
@@ -333,5 +335,44 @@ mod tests {
         assert_eq!(events.iter().rfind(|e| matches!(e, WebEvent::Address(_))), Some(&WebEvent::Address("https://fail-79.example".into())));
         assert_eq!(events.iter().rfind(|e| matches!(e, WebEvent::Failed(_))), Some(&WebEvent::Failed("err-79".into())));
         assert_eq!(events.iter().rfind(|e| matches!(e, WebEvent::State(_))), Some(&WebEvent::State(WebState { loading: true, back: false, forward: false })));
+    }
+
+    #[test]
+    fn hidden_event_queue_preserves_idle_state_before_a_later_load_after_failure() {
+        let mut events = Vec::new();
+        let state = |loading| WebEvent::State(WebState { loading, back: false, forward: false });
+        for event in [
+            state(true),
+            WebEvent::Address("https://bad.example".into()),
+            WebEvent::Failed("boom".into()),
+            WebEvent::Address("https://prev.example".into()),
+            state(false),
+            state(true),
+            WebEvent::Address("https://good.example".into()),
+            state(false),
+        ] {
+            push_hidden(&mut events, event);
+        }
+
+        let mut loading = false;
+        let mut error: Option<String> = None;
+        let mut address: Option<String> = None;
+        for event in events {
+            match event {
+                WebEvent::State(s) => {
+                    let starts = s.loading && !loading;
+                    loading = s.loading;
+                    if starts {
+                        error = None;
+                    }
+                }
+                WebEvent::Failed(e) => error = Some(e),
+                WebEvent::Address(a) if error.is_none() => address = Some(a),
+                _ => {}
+            }
+        }
+        assert_eq!(error, None);
+        assert_eq!(address.as_deref(), Some("https://good.example"));
+        assert!(!loading);
     }
 }
