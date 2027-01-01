@@ -290,7 +290,8 @@ export class RemoteBridge {
         this.nextRetryAt = 0; this.retryBackoffMs = this.cfg.watchIntervalMs
         this.scheduleWatch(this.cfg.steadyWatchMs)
       } else if (this.needsRetry()) {
-        this.scheduleWatch(this.cfg.watchIntervalMs)
+        const wait = this.nextRetryAt > 0 ? Math.min(this.cfg.steadyWatchMs, Math.max(1, this.nextRetryAt - this.cfg.now())) : this.cfg.watchIntervalMs
+        this.scheduleWatch(wait)
       }
     }
     if (changed || JSON.stringify(this.tailscaleStatus) !== prevKey) this.emitState()
