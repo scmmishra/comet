@@ -330,3 +330,36 @@ test("schedules retry backoff after a relay failure without intermediate ticks",
     setTimer.mockRestore()
   }
 })
+
+test("wake across transient empty notices keeps delivered marks and does not duplicate-push", async () => {
+  const world = {
+    notices: [notice("finished", "t1")],
+    sent: [] as Sent[],
+  }
+  const pusher = new Pusher({
+    url: "http://relay.test/v1/push",
+    notices: () => world.notices,
+    presence: async () => LOCKED,
+    changed: () => {},
+    devices: () => [{ id: "phone", push: { ...phone, finished: true } }],
+    dropPush: () => {},
+    fetcher: async (_, init) => { world.sent.push(JSON.parse(String(init.body))); return new Response() },
+    tickMs: 15,
+    atMacPollMs: 50,
+  })
+  try {
+    pusher.start()
+    await pusher.tick()
+    expect(world.sent).toHaveLength(1)
+
+    world.notices = []
+    pusher.wake()
+    world.notices = [notice("finished", "t1")]
+    pusher.wake()
+    await Bun.sleep(25)
+    await pusher.tick()
+    expect(world.sent).toHaveLength(1)
+  } finally {
+    pusher.stop()
+  }
+})

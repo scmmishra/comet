@@ -113,12 +113,10 @@ export class Pusher {
     this.timer = undefined
     if (!this.running || this.sending) return
     if (this.targets().length === 0) {
-      if (this.told.size > 0) this.prune(this.hooks.notices())
       this.lastPresent = undefined; this.seenDue.clear()
       return
     }
     const notices = this.hooks.notices()
-    this.prune(notices)
     const pending = this.pairs(notices).filter(({ device, notice }) => wants(device, notice) && this.told.get(pairKey(device, notice)) !== true)
     if (!pending.length) { this.lastPresent = undefined; this.seenDue.clear(); return }
     const now = this.hooks.now()
