@@ -188,7 +188,7 @@ export class CodexSession implements DriverSession, ThreadOwner {
   private terminate = (threadId: string, processId: string) => this.server.request("thread/backgroundTerminals/terminate", { threadId, processId })
   private readConfig = () => this.server.request<{ config: CodexConfig }>("config/read", { cwd: this.dir, includeLayers: false }, { owner: this }).then((r) => r.config, () => undefined)
   private liveTerminals = async (threadId: string) => new Set((await this.server.paginate<{ processId: string }>("thread/backgroundTerminals/list", { threadId })).map((t) => t.processId))
-  private get idle() { return !this.closed && this.loaded && !this.turn && !this.loading && this.commands.size === 0 && this.background.size === 0 && !this.requests.waiting && [...this.children.values()].every((c) => !c.turn) }
+  private get idle() { return !this.closed && this.loaded && !this.turn && !this.loading && this.commands.size === 0 && this.background.size === 0 && !this.requests.waiting && !this.subagents.running && [...this.children.values()].every((c) => !c.turn) }
   private clearIdle() { if (this.idleTimer !== undefined) clearTimeout(this.idleTimer); this.idleTimer = undefined }
   private clearChildRelease() { if (this.childReleaseTimer !== undefined) clearTimeout(this.childReleaseTimer); this.childReleaseTimer = undefined }
   private waitIdle() {
@@ -285,10 +285,14 @@ export class CodexSession implements DriverSession, ThreadOwner {
     this.clearIdle()
     turn?.end(); if (turn) this.stopTurn(turn)
     for (const p of this.stopAgents()) void p
-    if (this.threadId && turn?.terminals.size) {
-      for (const p of turn.terminals) void this.terminate(this.threadId, p).catch(() => undefined)
-      turn.terminals.clear()
+    if (this.threadId) {
+      const ownTerminals = new Set(turn?.terminals)
+      for (const cmd of this.commands.values()) if (cmd.processId) ownTerminals.add(cmd.processId)
+      for (const p of ownTerminals) void this.terminate(this.threadId, p).catch(() => undefined)
     }
+    turn?.terminals.clear()
+    this.commands.clear()
+    this.background.clear()
     for (const [id, c] of this.children) {
       if (c.turn?.terminals.size) {
         for (const p of c.turn.terminals) void this.terminate(id, p).catch(() => undefined)
@@ -436,8 +440,10 @@ export class CodexSession implements DriverSession, ThreadOwner {
   }
 
   private item(item: CodexItem, done: boolean, turnId?: string) {
+    const wasRunning = this.subagents.running
     if (this.threadId) this.claimAgents(item, this.threadId)
     this.subagents.item(item)
+    if (wasRunning && !this.subagents.running) this.waitIdle()
     const turn = this.turn
     if (item.type === "contextCompaction" && turnId && turn?.compacts && turn.phase === "starting" && turn.id === undefined && !this.abandonedTurns.has(turnId)) {
       turn.id = turnId
@@ -470,12 +476,13 @@ export class CodexSession implements DriverSession, ThreadOwner {
   private notifyChild(method: string, params: ThreadParams) {
     const { threadId } = params
     if (threadId === undefined) return
-    const child = this.children.get(threadId), found = params.item as CodexItem | undefined
+    const child = this.children.get(threadId), found = params.item as CodexItem | undefined, wasRunning = this.subagents.running
     if (child && method === "turn/started") child.turn = { id: (params.turn as CodexTurn).id, terminals: new Set() }
-    if (child && method === "turn/completed" && child.turn?.id === (params.turn as CodexTurn).id) { child.turn = undefined; if (!this.closed) this.waitIdle() }
+    if (child && method === "turn/completed" && child.turn?.id === (params.turn as CodexTurn).id) child.turn = undefined
     if (child?.turn && found?.type === "commandExecution" && found.processId) { if (method === "item/started") child.turn.terminals.add(found.processId); else if (method === "item/completed") child.turn.terminals.delete(found.processId) }
     if (method === "item/started" || method === "item/completed") { this.claimAgents(found!, threadId); this.subagents.item(found!) }
     this.subagents.notify(threadId, method, params)
+    if (!this.closed && ((wasRunning && !this.subagents.running) || (child && method === "turn/completed"))) this.waitIdle()
     if (method === "serverRequest/resolved") this.settled(params.requestId as RequestId)
     if ((this.closed || !this.loaded) && (method === "turn/completed" || (method === "item/completed" && found?.type === "commandExecution"))) void this.letGo(threadId)
   }
@@ -487,7 +494,8 @@ export class CodexSession implements DriverSession, ThreadOwner {
     const hasKids = () => [...this.children.values()].some((c) => c.parent === id)
     if (hasKids()) return
     const idle = await this.server.request<{ thread: { status: { type: string } } }>("thread/read", { threadId: id, includeTurns: false })
-      .then(async ({ thread }) => thread.status.type !== "active" && (await this.liveTerminals(id)).size === 0, () => true)
+      .then(async ({ thread }) => thread.status.type !== "active" && (await this.liveTerminals(id)).size === 0)
+      .catch(() => true)
     const child = this.children.get(id)
     if (!idle || !child || hasKids()) return
     this.children.delete(id); if (this.children.size === 0) this.clearChildRelease(); child.release(); void this.server.unsubscribe(id)

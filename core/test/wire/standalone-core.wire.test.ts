@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import type { TabInfo, ThreadItem } from "@comet/protocol"
-import { existsSync, statSync } from "node:fs"
-import { dirname } from "node:path"
+import { chmodSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
 import { startWireWorld, type WireTestWorld } from "./harness"
 
 let world: WireTestWorld | undefined
@@ -90,4 +90,47 @@ describe("wire: standalone core", () => {
       await world.stop()
     }
   }, 40_000)
+
+  test("core.stop tears down in-flight detached execOutput commands and their grandchildren", async () => {
+    world = await startWireWorld()
+    const parentPidFile = join(world.home, "npx.pid")
+    const grandchildPidFile = join(world.home, "grandchild.pid")
+    const fakeNpx = `#!/bin/sh
+echo $$ > "${parentPidFile}"
+sh -c 'trap "" TERM; echo $$ > "${grandchildPidFile}"; sleep 60' &
+child=$!
+trap 'exit 0' TERM
+wait $child
+`
+    writeFileSync(join(world.home, "npx"), fakeNpx)
+    chmodSync(join(world.home, "npx"), 0o755)
+    writeFileSync(join(world.home, ".profile"), `export PATH="${world.home}:$PATH"\n`)
+    rmSync(join(world.cometHome, "shell-environment.json"), { force: true })
+    await world.restart()
+
+    const client = await world.connect()
+    await client.waitFor(() => client.coreStatus, 8000, "core.status")
+    client.send({ type: "skill.add", source: "owner/repo", reqId: "add-1" })
+    const alive = (pid: number) => {
+      try { process.kill(pid, 0); return true } catch { return false }
+    }
+    const deadline = Date.now() + 8000
+    while ((!existsSync(parentPidFile) || !existsSync(grandchildPidFile)) && Date.now() < deadline) await Bun.sleep(20)
+    expect(existsSync(parentPidFile) && existsSync(grandchildPidFile)).toBe(true)
+    const parentPid = Number(readFileSync(parentPidFile, "utf8").trim())
+    const grandchildPid = Number(readFileSync(grandchildPidFile, "utf8").trim())
+    expect(parentPid).toBeGreaterThan(0)
+    expect(grandchildPid).toBeGreaterThan(0)
+    expect(alive(parentPid)).toBe(true)
+    expect(alive(grandchildPid)).toBe(true)
+
+    client.send({ type: "core.stop" })
+    expect(await exitsWithin(world, 3000)).toBe(true)
+    expect(await world.exited).toBe(0)
+    expect(existsSync(world.socket)).toBe(false)
+    const goneBy = Date.now() + 3000
+    while ((alive(parentPid) || alive(grandchildPid)) && Date.now() < goneBy) await Bun.sleep(20)
+    expect(alive(parentPid)).toBe(false)
+    expect(alive(grandchildPid)).toBe(false)
+  }, 20_000)
 })

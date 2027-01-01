@@ -3,6 +3,7 @@ import type { SpawnOptions, Subprocess, SyncSubprocess } from "bun"
 // Bun copies the environment at start. Bun.spawn/spawnSync without `env` and Bun.which without `PATH` miss the login environment, so use these helpers.
 
 const closingProcesses = new Set<{ done: Promise<void>; forceKill: () => void }>()
+const activeManagedProcesses = new Set<() => void>()
 
 function groupAlive(pid: number): boolean {
   if (process.platform === "win32") return false
@@ -72,6 +73,7 @@ export function terminateProcess(
 }
 
 export async function drainClosedProcesses(timeoutMs = 2_500): Promise<void> {
+  for (const stop of [...activeManagedProcesses]) stop()
   if (closingProcesses.size === 0) return
   const entries = [...closingProcesses]
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -125,11 +127,14 @@ export async function execOutput(
     if (stopped) return
     stopped = true
     timedOut = becauseTimeout
+    activeManagedProcesses.delete(stopForShutdown)
     void terminateProcess(child, { graceMs: 500 })
     stoppedGate.resolve()
   }
+  const stopForShutdown = () => stop(false)
   const onAbort = () => stop(false)
   if (managed) {
+    activeManagedProcesses.add(stopForShutdown)
     if (options.timeout !== undefined) {
       timeoutTimer = setTimeout(() => stop(true), options.timeout)
       timeoutTimer.unref?.()
@@ -186,6 +191,7 @@ export async function execOutput(
     }
     return { code, stdout, stderr, timedOut }
   } finally {
+    activeManagedProcesses.delete(stopForShutdown)
     if (timeoutTimer !== undefined) clearTimeout(timeoutTimer)
     options.signal?.removeEventListener("abort", onAbort)
   }
