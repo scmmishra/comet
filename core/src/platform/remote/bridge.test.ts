@@ -412,6 +412,7 @@ test("backs off exponentially on persistent bind failure and recovers once the p
   let clock = 10_000
   const { bridge } = setup({
     store, port: conflict.port!, watchIntervalMs: 25, now: () => clock,
+    interfaces: () => ({ tailscale0: [{ address: "100.88.1.10", netmask: "255.192.0.0", family: "IPv4", mac: "00:00:00:00:00:00", internal: false, cidr: "100.88.1.10/10" }] }),
     tailscale: { status: async () => ({ available: true, dnsName: "mac.tailnet.ts.net", ips: ["127.0.0.1"] }), whois: async () => undefined },
   })
   try {

@@ -5,6 +5,7 @@ import {
 } from "@comet/protocol"
 import type { Server, ServerWebSocket } from "bun"
 import { randomUUID } from "node:crypto"
+import { networkInterfaces } from "node:os"
 import { computerName } from "../computer-name"
 import { parseJson } from "../data-files"
 import { isRecord, trimString } from "../text"
@@ -27,7 +28,7 @@ export interface RemoteBridgeOptions {
   readonly store: DeviceStore; readonly port?: number; readonly bindAddresses?: readonly string[]; readonly tailscale?: TailscaleProvider
   readonly hostname?: string; readonly backpressureLimit?: number; readonly stallThresholdBytes?: number; readonly stallTimeoutMs?: number
   readonly stallCheckMs?: number; readonly authTimeoutMs?: number; readonly pairWindowMs?: number; readonly pairApprovalTimeoutMs?: number
-  readonly watchIntervalMs?: number; readonly now?: () => number
+  readonly watchIntervalMs?: number; readonly now?: () => number; readonly interfaces?: typeof networkInterfaces
   readonly onAuthenticated: (socket: ServerWebSocket<RemoteSocketData>, deviceId: string) => void
   readonly onMessage: (socket: ServerWebSocket<RemoteSocketData>, raw: string | Uint8Array) => void
   readonly onClose: (socket: ServerWebSocket<RemoteSocketData>) => void
@@ -66,7 +67,7 @@ export class RemoteBridge {
       backpressureLimit: options.backpressureLimit ?? 32 * 1024 * 1024, stallThresholdBytes: options.stallThresholdBytes ?? 2 * 1024 * 1024,
       stallTimeoutMs: options.stallTimeoutMs ?? 15_000, stallCheckMs: options.stallCheckMs ?? 2_000, authTimeoutMs: options.authTimeoutMs ?? 10_000,
       pairWindowMs: options.pairWindowMs ?? 120_000, pairApprovalMs: options.pairApprovalTimeoutMs ?? 60_000,
-      watchIntervalMs: options.watchIntervalMs ?? 5_000, steadyWatchMs: options.watchIntervalMs ?? 30_000, now: options.now ?? Date.now,
+      watchIntervalMs: options.watchIntervalMs ?? 5_000, steadyWatchMs: options.watchIntervalMs ?? 30_000, now: options.now ?? Date.now, interfaces: options.interfaces ?? networkInterfaces,
       onAuthenticated: options.onAuthenticated, onMessage: options.onMessage, onClose: options.onClose, onStateChanged: options.onStateChanged,
     }
     this.active = options.store.enabled
@@ -218,13 +219,14 @@ export class RemoteBridge {
       this.tailscaleStatus = { available: this.cfg.fixedAddresses.length > 0, ips: [...this.cfg.fixedAddresses] }
       return this.reconcileAddresses(this.cfg.fixedAddresses)
     }
-    this.lastInterfaceKey ??= discoverTailscaleIps().all.join(",")
+    this.lastInterfaceKey ??= this.interfaceKey()
     const changed = this.reconcileAddresses(this.tailscaleStatus.available ? this.tailscaleStatus.ips : [])
     if (this.fullyBound()) this.resetBackoff()
     if (!this.watchTimer) this.scheduleWatch(this.needsRetry() ? this.nextWatchDelay() : this.cfg.steadyWatchMs)
     return changed
   }
 
+  private interfaceKey(): string { return discoverTailscaleIps(this.cfg.interfaces()).all.join(",") }
   private fullyBound(): boolean { return this.listeners.size > 0 && this.listeners.size >= this.desiredAddresses.length }
   private resetBackoff(): void { this.nextRetryAt = 0; this.retryBackoffMs = this.cfg.watchIntervalMs }
   private nextWatchDelay(): number { return this.nextRetryAt > 0 ? Math.min(this.cfg.steadyWatchMs, Math.max(1, this.nextRetryAt - this.cfg.now())) : this.cfg.watchIntervalMs }
@@ -247,7 +249,7 @@ export class RemoteBridge {
   private watchTick(): void {
     this.watchTimer = undefined
     if (!this.active || this.stopped) return
-    const key = discoverTailscaleIps().all.join(",")
+    const key = this.interfaceKey()
     if (key !== this.lastInterfaceKey) {
       this.lastInterfaceKey = key; this.resetBackoff()
       void this.refresh()
