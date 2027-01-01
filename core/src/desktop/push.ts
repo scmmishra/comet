@@ -124,7 +124,7 @@ export class Pusher {
     const now = this.hooks.now()
     const ready = pending.filter(({ device, notice }) => {
       const told = this.told.get(pairKey(device, notice))
-      return notice.due && (told === undefined || told <= now)
+      return notice.due && (told === undefined || (typeof told === "number" && told <= now))
     })
     if (ready.some(({ device, notice }) => !this.seenDue.has(pairKey(device, notice)))) this.lastPresent = undefined
     let delay: number | undefined
