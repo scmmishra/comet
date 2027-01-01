@@ -25,9 +25,9 @@ export class Usage {
   clear() { this.snapshot = undefined; if (this.poller.current !== undefined) this.poller.set(undefined) }
 
   private async read(): Promise<PlanUsage | undefined> {
-    const { account, requiresOpenaiAuth } = await this.server.request<AccountRead>("account/read", { refreshToken: false })
+    const { account, requiresOpenaiAuth } = await this.server.request<AccountRead>("account/read", { refreshToken: false }, { keepAlive: false })
     if (!requiresOpenaiAuth || account?.type !== "chatgpt") return (this.snapshot = undefined)
-    const read = await this.server.request<{ rateLimits: RateLimitSnapshot; rateLimitsByLimitId?: Readonly<Record<string, RateLimitSnapshot>> | null }>("account/rateLimits/read")
+    const read = await this.server.request<{ rateLimits: RateLimitSnapshot; rateLimitsByLimitId?: Readonly<Record<string, RateLimitSnapshot>> | null }>("account/rateLimits/read", undefined, { keepAlive: false })
     this.snapshot = read.rateLimitsByLimitId?.[PLAN_LIMIT] ?? read.rateLimits
     return planUsage(this.snapshot)
   }

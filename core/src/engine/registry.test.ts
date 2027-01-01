@@ -175,3 +175,32 @@ test("runs what an agent can do to itself, reads it again, and refuses what it c
   expect(() => requireFeature(agents.get("codex"), "fork", "fork a thread")).toThrow("Fake codex cannot fork a thread.")
   expect(row(agents.info("codex") ? [agents.info("codex")!] : [], "codex").state).toBe("ready")
 })
+
+test("close aborts active actions and prevents post-close inspect, run, send, and refreshUsage", async () => {
+  const codex = fakeAgent("codex", ["sign-in"])
+  let aborted = false
+  let inspectCalls = 0
+  let usageCalls = 0
+  const { agents, sent } = openRegistry({
+    codex: (host) => ({
+      ...codex.make(host),
+      inspect: async () => { inspectCalls++; host.publish({ state: "ready" }) },
+      refreshUsage: async () => { usageCalls++ },
+      signIn: (signal) => new Promise((_, reject) => signal.addEventListener("abort", () => { aborted = true; reject(new Error("aborted")) })),
+    }),
+  }, { inspect: false })
+  const running = agents.run("codex", "signIn")
+  await Bun.sleep(0)
+  agents.close()
+  await running
+  expect(aborted).toBe(true)
+  expect(inspectCalls).toBe(0)
+  const sentCount = sent.length
+  agents.send(() => {})
+  agents.refreshUsage()
+  await agents.run("codex", "signIn")
+  await Bun.sleep(0)
+  expect(inspectCalls).toBe(0)
+  expect(usageCalls).toBe(0)
+  expect(sent).toHaveLength(sentCount)
+})

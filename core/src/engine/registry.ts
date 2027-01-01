@@ -44,6 +44,7 @@ export class Agents {
   private readonly known: Map<AgentId, AgentInfo>
   private readonly running = new Map<AgentId, { readonly action: AgentAction; readonly abort: AbortController }>()
   private inspected = false
+  private closed = false
   private readonly commandLists = new CommandLists()
 
   constructor(private readonly broadcast: Send, settings: AgentSettings, makers: Partial<Record<AgentId, (host: DriverHost) => Driver>> = {}, private readonly options: AgentsOptions) {
@@ -67,12 +68,17 @@ export class Agents {
   all = (): readonly Driver[] => [...this.agents.values()]
   info = (id: AgentId) => this.known.get(id)
   forgetCommands = () => this.commandLists.forget()
-  refreshUsage = () => { for (const a of this.agents.values()) void a.refreshUsage().catch(() => undefined) }
-  close = () => { for (const a of this.agents.values()) a.close() }
+  refreshUsage = () => { if (this.closed) return; for (const a of this.agents.values()) void a.refreshUsage().catch(() => undefined) }
+  close = () => {
+    this.closed = true
+    for (const { abort } of this.running.values()) abort.abort()
+    this.running.clear()
+    for (const a of this.agents.values()) a.close()
+  }
 
   send(reply: Send) {
     reply({ type: "agents", agents: [...this.known.values()] })
-    if (this.inspected) return
+    if (this.closed || this.inspected) return
     this.inspected = true
     for (const agent of this.agents.values()) void this.inspect(agent)
   }
@@ -86,6 +92,7 @@ export class Agents {
   }
 
   async run(id: AgentId, action: AgentAction) {
+    if (this.closed) return
     const agent = this.get(id), { name, state, run } = ACTIONS[action]
     if (!agent[action]) throw new Error(`${agent.name} has no ${name} Comet can run.`)
     if (this.running.has(id)) return
@@ -94,8 +101,10 @@ export class Agents {
     this.learn(id, { state, problem: undefined })
     try { await run(agent, abort.signal) } catch (error) { if (!abort.signal.aborted) throw error } finally {
       this.running.delete(id)
-      if (this.known.get(id)?.signInLink) this.learn(id, { signInLink: undefined })
-      await this.inspect(agent)
+      if (!this.closed) {
+        if (this.known.get(id)?.signInLink) this.learn(id, { signInLink: undefined })
+        await this.inspect(agent)
+      }
     }
   }
 
@@ -105,10 +114,12 @@ export class Agents {
   }
 
   private inspect(agent: Driver) {
-    return agent.inspect().catch((error) => this.learn(agent.id, { state: "signed-out", problem: errorMessage(error) }))
+    if (this.closed) return Promise.resolve()
+    return agent.inspect().catch((error) => { if (!this.closed) this.learn(agent.id, { state: "signed-out", problem: errorMessage(error) }) })
   }
 
   private learn(id: AgentId, reading: DriverReading) {
+    if (this.closed) return
     this.known.set(id, { ...this.known.get(id)!, ...reading })
     const patch: Record<string, unknown> = { id }
     for (const [k, v] of Object.entries(reading)) {

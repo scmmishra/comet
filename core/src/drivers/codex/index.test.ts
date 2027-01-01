@@ -216,3 +216,26 @@ test("opens each session on the one app-server, and ends it when Comet closes", 
   await codexComet.threads.list(["/code/web"])
   expect(codex.launches).toBe(2)
 })
+
+test("does not respawn an idle-closed app-server on refreshUsage and suppresses post-close callbacks", async () => {
+  const { codex, readings, agent: codexComet } = agent(undefined, { usageIntervalMs: 0, catalogRefreshMs: 20 })
+  codex.answer("account/read", { account: { type: "chatgpt", email: null, planType: "plus", workspaceName: null }, requiresOpenaiAuth: true })
+  codex.answer("model/list", { data: MODELS, nextCursor: null })
+  codex.answer("account/rateLimits/read", { rateLimits: LIMITS })
+  await codexComet.inspect()
+  await codexComet.refreshUsage()
+  expect(codex.launches).toBe(1)
+
+  codex.hangUp()
+  await Bun.sleep(10)
+  await codexComet.refreshUsage()
+  expect(codex.launches).toBe(1)
+
+  codexComet.close()
+  const countAfterClose = readings.length
+  await Bun.sleep(40)
+  await codexComet.inspect()
+  await codexComet.refreshUsage()
+  expect(readings).toHaveLength(countAfterClose)
+  expect(codex.launches).toBe(1)
+})
