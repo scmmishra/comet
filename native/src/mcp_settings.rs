@@ -51,6 +51,7 @@ struct Form {
 impl McpPage {
     pub fn forget_asked(&mut self) {
         self.job = None;
+        self.oauth.clear();
         if let Some(form) = &mut self.form {
             form.saving = false;
         }
@@ -58,6 +59,22 @@ impl McpPage {
 }
 
 impl Comet {
+    pub fn mcp_error(&mut self, message: &str) {
+        let page = &mut self.settings.mcp;
+        let matched_job = matches!(&page.job, Some(ClientMessage::McpServerSignIn { name, .. }) if message == format!("Comet could not sign in to {name}"));
+        let mut dropped = false;
+        page.oauth.retain(|name, pending| {
+            let matches = !pending.seen && message == format!("Comet could not sign in to {name}");
+            if matches {
+                dropped = true;
+            }
+            !matches
+        });
+        if matched_job || dropped {
+            page.job = None;
+        }
+    }
+
     pub fn take_mcp_servers(&mut self, servers: Vec<McpServerListing>, problem: Option<String>, tx: Option<&mut Tx>) {
         let page = &mut self.settings.mcp;
         page.open.retain(|name| servers.iter().any(|server| server.name == *name));
@@ -66,9 +83,19 @@ impl Comet {
                 pending.seen = true;
             }
         }
+        let pending_job = page.job.clone();
         page.oauth.retain(|name, pending| {
             let server = servers.iter().find(|server| server.name == *name);
-            !pending.listener.is_done() && server.is_some_and(|server| server.signing_in || !pending.seen)
+            !pending.listener.is_done()
+                && server.is_some_and(|server| {
+                    server.signing_in
+                        || (!pending.seen
+                            && matches!(&pending_job, Some(ClientMessage::McpServerSignIn { name: job_name, .. }) if job_name == name)
+                            && matches!(server.form, McpServerForm::Url { .. })
+                            && !server.signed_in
+                            && server.status != "failed"
+                            && server.status != "disabled")
+                })
         });
         let mut unopened = Vec::new();
         for server in servers.iter().filter(|server| server.signing_in) {
@@ -615,5 +642,24 @@ mod tests {
 
     fn signing_in(name: &str) -> McpServerListing {
         McpServerListing { signing_in: true, sign_in_link: Some("https://example.com/authorize".into()), ..listing(name) }
+    }
+
+    #[test]
+    fn disconnect_early_error_and_failed_listing_drop_the_oauth_listener() {
+        let mut s = Comet::default();
+        s.start_mcp_sign_in("linear");
+        assert!(s.settings.mcp.oauth.contains_key("linear"));
+        s.settings.mcp.forget_asked();
+        assert!(s.settings.mcp.oauth.is_empty());
+
+        s.start_mcp_sign_in("linear");
+        s.mcp_error("Comet could not sign in to linear");
+        assert!(s.settings.mcp.oauth.is_empty());
+        assert!(s.settings.mcp.job.is_none());
+
+        s.start_mcp_sign_in("linear");
+        let failed = McpServerListing { status: "failed".into(), ..listing("linear") };
+        s.take_mcp_servers(vec![failed], None, None);
+        assert!(s.settings.mcp.oauth.is_empty());
     }
 }

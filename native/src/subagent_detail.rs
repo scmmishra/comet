@@ -160,7 +160,7 @@ fn title(s: &Comet, tab: &TabInfo, meta: &SubagentMeta, k: &Kit) -> El {
         theme::small_button("Continue in a new tab").variant(ButtonVariant::Outline).on_press(fork).build(k).key("detail-continue")
     });
     let words = text(format::one_line(&meta.description)).font(theme::medium(13.0)).color(k.c.text_base).wrap_anywhere().max_lines(3).grow(1.0).shrink().min_w(0.0);
-    row().w_full().gap(8.0).items_start().child(subagents::mark(meta, &tab.agent, 16.0, k).mt(1.75)).child(words).children(stop).children(go_on)
+    row().w_full().gap(8.0).items_start().child(subagents::mark(meta, &tab.agent, 16.0, s.status == crate::shell::CoreState::Ready, k).mt(1.75)).child(words).children(stop).children(go_on)
 }
 
 fn facts(s: &Comet, tab: &TabInfo, detail: &Detail, meta: &SubagentMeta, parent: Option<&SubagentMeta>, k: &Kit) -> El {
@@ -211,7 +211,7 @@ fn inside(s: &Comet, tab: &TabInfo, detail: &Detail, list: &[&SubagentMeta], k: 
     let nodes = subagents::tree(list.iter().copied(), Some(&detail.id));
     let rows = nodes.iter().map(|node| {
         let (tab_id, id, from) = (detail.tab.clone(), node.subagent.id.clone(), detail.from);
-        let row = subagents::row(node.subagent, &tab.agent, s.now_ms, k).key(format!("detail-subagent-{id}")).hover(k.c.hover).on_press(move |s: &mut Comet| s.open_subagent(&tab_id, &id, from));
+        let row = subagents::row(node.subagent, &tab.agent, s.now_ms, s.status == crate::shell::CoreState::Ready, k).key(format!("detail-subagent-{id}")).hover(k.c.hover).on_press(move |s: &mut Comet| s.open_subagent(&tab_id, &id, from));
         subagents::indented(row, node.level, k)
     });
     (!nodes.is_empty()).then(|| col().w_full().child(section(subagents::heading("Subagents", &nodes), k)).child(col().ml(-8.0).mr(-8.0).children(rows.collect::<Vec<_>>())))

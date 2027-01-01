@@ -88,7 +88,8 @@ impl Comet {
         let Some(waker) = self.panel.pages.waker.clone() else { return false };
         self.sync_web_visibility(tx);
         let mut changed = self.take_page_events(tx);
-        if tx.window_visible() {
+        let visible = tx.window_visible() && !(self.status == crate::shell::CoreState::Ready && self.workspace.settings_page.is_some());
+        if visible {
             if let Some(page) = self.page_in_front() {
                 let created = self.panel.pages.file.is_none();
                 changed |= created;

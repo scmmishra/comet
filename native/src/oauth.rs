@@ -6,12 +6,14 @@ use crate::opening::percent_decoded;
 use crate::protocol::ClientMessage;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const PATH: &str = "/callback";
 const REQUEST_MAX: usize = 8 * 1024;
+#[cfg(test)]
 const POLL: Duration = Duration::from_millis(50);
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const NOT_FOUND: &[u8] = b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot found";
@@ -21,12 +23,14 @@ pub struct Listener {
     pub redirect_uri: String,
     cancelled: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
+    wake: Mutex<Option<OwnedFd>>,
 }
 
 impl Listener {
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
         self.done.store(true, Ordering::Relaxed);
+        drop(self.wake.lock().unwrap().take());
     }
 
     pub fn is_done(&self) -> bool {
@@ -47,30 +51,74 @@ pub struct CallbackParams {
     pub error: Option<String>,
 }
 
+fn wake_pipe() -> Result<(OwnedFd, OwnedFd), String> {
+    let mut fds = [0 as libc::c_int; 2];
+    // SAFETY: `fds` has space for 2 file descriptors.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    // SAFETY: `pipe` succeeded and returned 2 newly owned fds.
+    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    for fd in [read.as_raw_fd(), write.as_raw_fd()] {
+        // SAFETY: `fd` is a valid open pipe fd.
+        unsafe {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            if flags >= 0 {
+                libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+            }
+        }
+    }
+    Ok((read, write))
+}
+
 pub fn listen(name: String, core: Core, timeout: Duration) -> Result<Listener, String> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let (wake_read, wake_write) = wake_pipe()?;
     let cancelled = Arc::new(AtomicBool::new(false));
     let done = Arc::new(AtomicBool::new(false));
     let (stop, finished) = (cancelled.clone(), done.clone());
     std::thread::Builder::new()
         .name("comet-oauth".into())
         .spawn(move || {
-            serve(&listener, &name, &core, &stop, timeout);
+            serve(&listener, &wake_read, &name, &core, &stop, timeout);
             finished.store(true, Ordering::Relaxed);
         })
         .map_err(|e| e.to_string())?;
-    Ok(Listener { redirect_uri: format!("http://127.0.0.1:{port}{PATH}"), cancelled, done })
+    Ok(Listener { redirect_uri: format!("http://127.0.0.1:{port}{PATH}"), cancelled, done, wake: Mutex::new(Some(wake_write)) })
 }
 
-fn serve(listener: &TcpListener, name: &str, core: &Core, stop: &AtomicBool, timeout: Duration) {
-    let started = Instant::now();
-    while !stop.load(Ordering::Relaxed) && started.elapsed() < timeout {
-        match listener.accept() {
-            Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(POLL),
-            Err(_) => return,
-            Ok((stream, _)) => answer(stream, name, core, stop),
+fn serve(listener: &TcpListener, wake_read: &OwnedFd, name: &str, core: &Core, stop: &AtomicBool, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while !stop.load(Ordering::Relaxed) {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else { return };
+        let ms = remaining.as_millis().min(i32::MAX as u128) as libc::c_int;
+        let mut fds = [
+            libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: wake_read.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+        ];
+        // SAFETY: `fds` points to 2 valid entries with live open fds.
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
+        if ready < 0 {
+            if std::io::Error::last_os_error().kind() == ErrorKind::Interrupted {
+                continue;
+            }
+            return;
+        }
+        if stop.load(Ordering::Relaxed) || fds[1].revents != 0 || ready == 0 {
+            return;
+        }
+        if fds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+            return;
+        }
+        loop {
+            match listener.accept() {
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(_) => return,
+                Ok((stream, _)) => answer(stream, name, core, stop),
+            }
         }
     }
 }
@@ -220,5 +268,23 @@ mod tests {
         });
         assert!(closed, "the listener stops once dropped");
         assert!(core.sent().is_empty());
+    }
+
+    #[test]
+    fn cancelling_wakes_the_poll_loop_right_away() {
+        let core = Core::default();
+        let listener = listen("linear".into(), core, Duration::from_secs(60)).unwrap();
+        let at = address(&listener);
+        let started = Instant::now();
+        listener.cancel();
+        let mut closed = false;
+        while started.elapsed() < Duration::from_millis(200) {
+            if TcpStream::connect(&at).is_err() {
+                closed = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(closed, "cancel must wake poll(2) promptly");
     }
 }

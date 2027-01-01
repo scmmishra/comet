@@ -35,12 +35,12 @@ pub fn follow_active(s: &mut Comet, tx: &mut Tx) {
     }
 }
 
-fn mark(state: ThreadState, k: &Kit) -> El {
+fn mark(state: ThreadState, live: bool, k: &Kit) -> El {
     let place = |key: &str| el().key(key.to_owned()).size(MARK, MARK).center();
     let dot = |color| el().size(DOT, DOT).radius(DOT / 2.0).fill(color);
     match state {
-        ThreadState::Waiting => motion::appear(place("mark-waiting")).child(motion::breathe(dot(k.c.warning.fg))),
-        ThreadState::Working => motion::appear(place("mark-working")).child(Spinner::new().size(MARK).color(k.c.text_accent).build(k)),
+        ThreadState::Waiting => motion::appear(place("mark-waiting")).child(if live { motion::breathe(dot(k.c.warning.fg)) } else { dot(k.c.warning.fg) }),
+        ThreadState::Working => motion::appear(place("mark-working")).child(if live { Spinner::new().size(MARK).color(k.c.text_accent).build(k) } else { dot(k.c.text_accent) }),
         ThreadState::Finished => place("mark-finished")
             .child(dot(k.c.icon_muted).sequence(Sequence::new(DOT_AFTER_CHECK)))
             .child(place("check").absolute(0.0, 0.0).child(icon(&ic::CHECK, MARK).color(k.c.success.fg)).sequence(Sequence::new(CHECK)).a11y_hidden()),
@@ -94,7 +94,7 @@ pub fn tab_bar(s: &Comet, k: &Kit) -> El {
             .pr(28.0)
             .child(tab_mark(s, &tab.project, crate::workspace::tab_number(index), numbered, k))
             .child(title)
-            .children(state.map(|state| mark(state, k)));
+            .children(state.map(|state| mark(state, s.status == crate::shell::CoreState::Ready, k)));
         let id = tab.id.clone();
         let slot = row()
             .key(format!("tab-{}", tab.id))

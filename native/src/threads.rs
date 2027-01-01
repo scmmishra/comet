@@ -344,7 +344,7 @@ impl Thread {
         self.last_handoff = None;
         self.latest_changes_idx = None;
         self.version = revision;
-        self.reset_live();
+        self.reset_live(Some(revision));
         for item in items {
             self.put(item, revision);
         }
@@ -357,7 +357,7 @@ impl Thread {
     }
 
     // The core sends back what is still live, after it reconnects and after every history.
-    fn reset_live(&mut self) {
+    fn reset_live(&mut self, revision: Option<u64>) {
         self.busy = false;
         self.can_stop = None;
         self.stopping = None;
@@ -366,6 +366,16 @@ impl Thread {
         self.subagents.clear();
         self.earlier_subagents.clear();
         self.requests.clear();
+        let before = self.rows.len();
+        self.rows.retain(|r| !matches!(r, ThreadRow::Working { .. }));
+        self.has_working_row = false;
+        if self.rows.len() != before {
+            self.place.keep(&self.rows);
+            if let Some(revision) = revision {
+                self.version = revision;
+                self.rows_version = revision;
+            }
+        }
     }
 
     fn set_rows(&mut self, rows: Vec<ThreadRow>, revision: u64) {
@@ -457,7 +467,8 @@ impl Threads {
     }
 
     pub fn reset_live(&mut self) {
-        self.by_tab.values_mut().for_each(Thread::reset_live);
+        let revision = self.next();
+        self.by_tab.values_mut().for_each(|thread| thread.reset_live(Some(revision)));
     }
 
     pub fn session(&mut self, tab: &str, id: Option<String>) {
