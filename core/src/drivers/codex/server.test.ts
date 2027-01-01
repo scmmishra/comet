@@ -95,17 +95,18 @@ test("tells each owner once the app-server ends, and starts a new one on the nex
   expect(codex.launches).toBe(2)
 })
 
-test("tells each owner when Comet closes the app-server, and starts a new one on the next request", async () => {
+test("tells each owner when Comet closes the app-server, and refuses to start another after close", async () => {
   const codex = fakeAppServer()
+  new AppServer(codex.launch).close()
   const server = new AppServer(codex.launch)
-  server.close()
   await server.version()
   const lost: string[] = []
   server.own("t1", { notify: () => {}, request: () => undefined, lost: (error: Error) => void lost.push(error.message) })
   server.close()
   expect(lost).toEqual(["The connection was closed."])
-  await server.version()
-  expect(codex.launches).toBe(2)
+  expect(codex.running).toBe(0)
+  await expect(server.version()).rejects.toThrow("The connection was closed.")
+  expect(codex.launches).toBe(1)
 })
 
 test("runs a Codex whose user agent names no version", async () => {
@@ -480,4 +481,82 @@ test("restarts an app-server that runs an old Codex once nothing uses it, and le
   await server.request("account/read")
   expect(codex.sent("thread/loaded/list")).toHaveLength(2)
   expect(codex.launches).toBe(2)
+})
+
+test("closes an idle unowned app-server after idleMs once no thread is loaded, and ignores keepAlive: false for resetting the clock", async () => {
+  const codex = fakeAppServer()
+  let loaded: string[] = ["t1"]
+  codex.answer("account/read", { account: null, requiresOpenaiAuth: false })
+  codex.answer("thread/loaded/list", () => ({ data: loaded, nextCursor: null }))
+  const server = new AppServer(codex.launch, "0.0.0", 60)
+  await server.request("account/read")
+  await Bun.sleep(90)
+  expect(codex.running).toBe(1)
+  expect(codex.sent("thread/loaded/list").length).toBeGreaterThanOrEqual(1)
+
+  loaded = []
+  await Bun.sleep(30)
+  await server.request("account/read", undefined, { keepAlive: false })
+  await until(() => codex.running === 0, 1_000)
+  expect(codex.running).toBe(0)
+})
+
+test("clears a stuck closing entry after CLOSE_TIMEOUT_MS even without thread/closed and then closes idle", async () => {
+  const codex = fakeAppServer()
+  codex.answer("thread/unsubscribe", { status: "unsubscribed" })
+  codex.answer("thread/loaded/list", { data: [], nextCursor: null })
+  const server = new AppServer(codex.launch, "0.0.0", 1_000)
+  jest.useFakeTimers()
+  try {
+    await server.unsubscribe("t1")
+    jest.advanceTimersByTime(10_000)
+    await Promise.resolve()
+    jest.advanceTimersByTime(1_000)
+    await Promise.resolve()
+  } finally {
+    jest.useRealTimers()
+  }
+  await until(() => codex.running === 0, 1_000)
+  expect(codex.sent("thread/loaded/list").length).toBeGreaterThanOrEqual(1)
+})
+
+test("does not respawn an app-server when reopen is waiting in closed() during AppServer.close()", async () => {
+  const codex = fakeAppServer()
+  codex.answer("thread/unsubscribe", { status: "unsubscribed" })
+  codex.answer("thread/resume", { thread: { id: "t1" } })
+  const server = new AppServer(codex.launch)
+  await server.unsubscribe("t1")
+  const resumed = server.reopen("thread/resume", { threadId: "t1" })
+  server.close()
+  await expect(resumed).rejects.toThrow("The connection was closed.")
+  expect(codex.launches).toBe(1)
+  expect(codex.running).toBe(0)
+})
+
+test("closeIfUnused closes immediately when no keepAlive activity ran and skips closing when activity ran or a thread is loaded", async () => {
+  const unused = fakeAppServer()
+  unused.answer("account/read", { account: null, requiresOpenaiAuth: true })
+  unused.answer("thread/loaded/list", { data: [], nextCursor: null })
+  const unusedServer = new AppServer(unused.launch)
+  await unusedServer.version()
+  await unusedServer.request("account/read", undefined, { keepAlive: false })
+  unusedServer.closeIfUnused()
+  expect(unused.running).toBe(0)
+  expect(unused.sent("thread/loaded/list")).toEqual([])
+
+  const used = fakeAppServer()
+  let loaded: string[] = ["t1"]
+  used.answer("account/read", { account: null, requiresOpenaiAuth: false })
+  used.answer("thread/loaded/list", () => ({ data: loaded, nextCursor: null }))
+  const usedServer = new AppServer(used.launch)
+  await usedServer.request("account/read")
+  usedServer.closeIfUnused()
+  await until(() => used.sent("thread/loaded/list").length === 1)
+  await Bun.sleep(20)
+  expect(used.running).toBe(1)
+
+  loaded = []
+  usedServer.closeIfUnused()
+  await until(() => used.running === 0, 1_000)
+  expect(used.running).toBe(0)
 })

@@ -227,24 +227,56 @@ async function tar(args: string[]) {
   return stdout
 }
 
+const STOP_BACKOFF_MS = 15 * 60_000
+const runtimeKey = (r: Runtime | undefined) => (r ? `${r.command}\0${r.version ?? ""}` : "")
+
 interface UsageBucket { readonly id: string; readonly name?: string; readonly window?: string; readonly remaining_fraction?: number; readonly reset_time?: string }
-interface Reading { readonly usage: PlanUsage | undefined; readonly problem?: string }
+interface Reading { readonly usage: PlanUsage | undefined; readonly problem?: string; readonly stop?: true }
 export class Usage {
   private readonly poller: UsagePoller<Reading>
+  private stoppedUntil = 0
+  private stoppedRuntime?: string
+  private gen = 0
   constructor(private readonly publish: (reading: DriverReading) => void) {
-    this.poller = new UsagePoller(async () => (await readUsage()) ?? (this.poller.current?.usage ? this.poller.current : { usage: undefined, problem: "agy could not read your plan usage." }), (r) => publish({ usage: r.usage, usageProblem: r.problem }), 60_000)
+    this.poller = new UsagePoller(async () => {
+      const gen = this.gen
+      const read = await readUsage()
+      if (gen === this.gen && read?.stop) {
+        this.stoppedUntil = Date.now() + STOP_BACKOFF_MS
+        this.stoppedRuntime = runtimeKey(resolveRuntime())
+      }
+      return read ?? (this.poller.current?.usage ? this.poller.current : { usage: undefined, problem: "agy could not read your plan usage." })
+    }, (r) => publish({ usage: r.usage, usageProblem: r.problem }), 60_000)
   }
-  refresh = () => this.poller.refresh()
-  clear() { if (this.poller.current !== undefined) { this.poller.clear(); this.publish({ usage: undefined, usageProblem: undefined }) } }
+  refresh = () => {
+    if (this.stoppedUntil > 0) {
+      if (this.stoppedUntil === Number.POSITIVE_INFINITY) return Promise.resolve()
+      const current = runtimeKey(resolveRuntime())
+      if (Date.now() < this.stoppedUntil && current === this.stoppedRuntime) return Promise.resolve()
+      const changed = current !== this.stoppedRuntime
+      this.stoppedUntil = 0
+      this.stoppedRuntime = undefined
+      if (changed) this.poller.clear()
+    }
+    return this.poller.refresh()
+  }
+  reset() { this.gen++; this.stoppedUntil = 0; this.stoppedRuntime = undefined }
+  stop() { this.stoppedUntil = Number.POSITIVE_INFINITY; this.stoppedRuntime = undefined; this.clear() }
+  clear() {
+    this.gen++
+    const hadValue = this.poller.current !== undefined
+    this.poller.clear()
+    if (hadValue) this.publish({ usage: undefined, usageProblem: undefined })
+  }
 }
 async function readUsage(): Promise<Reading | undefined> {
   const runtime = resolveRuntime()
   if (!runtime) return { usage: undefined }
-  if (runtime.version && isNewer(USAGE_VERSION, runtime.version)) return { usage: undefined, problem: tooOldUsage(runtime.version) }
+  if (runtime.version && isNewer(USAGE_VERSION, runtime.version)) return { usage: undefined, problem: tooOldUsage(runtime.version), stop: true }
   try {
     const { code, stdout, stderr } = await execOutput([runtime.command, "usage", "--json"], { cwd: homedir(), timeout: 30_000, env: environment() })
     if (code === 0) return usageFromOutput(stdout)
-    return /please sign in/i.test(stderr) ? { usage: undefined, problem: "Sign in to Antigravity to see your plan usage." } : /unexpected argument "usage"/.test(stderr) ? { usage: undefined, problem: tooOldUsage() } : undefined
+    return /please sign in/i.test(stderr) ? { usage: undefined, problem: "Sign in to Antigravity to see your plan usage.", stop: true } : /unexpected argument "usage"/.test(stderr) ? { usage: undefined, problem: tooOldUsage(), stop: true } : undefined
   } catch { return undefined }
 }
 const rank = (b: UsageBucket) => { const i = ORDER.indexOf(b.window ?? ""); return i < 0 ? ORDER.length : i }

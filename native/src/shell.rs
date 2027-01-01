@@ -114,6 +114,7 @@ pub struct Comet {
     pub settings: crate::settings::SettingsUi,
     pub notifier: crate::notifications::Notifier,
     pub session_height: f32,
+    pub session_width: Option<f32>,
     cmd_held: bool,
     pub tab_bar: crate::tab_bar::TabBar,
     pub tab_numbers: crate::tab_numbers::TabNumbers,
@@ -184,6 +185,7 @@ impl Comet {
             keyboard: Default::default(),
             window_frame: Default::default(),
             session_height: crate::room::SESSION_HEIGHT,
+            session_width: None,
             core_info: Default::default(),
             core_status: Default::default(),
             asks_lost: Default::default(),
@@ -625,13 +627,23 @@ impl Comet {
     }
 
     fn ticking(&self) -> bool {
-        let thread = self.workspace.active.as_deref().and_then(|tab| self.threads.get(tab));
-        thread.is_some_and(|t| {
-            !t.background.is_empty()
-                || t.stopping.is_some()
-                || t.has_working_row()
-                || t.subagents.iter().any(|x| x.meta.status == "running")
-        })
+        if self.status == CoreState::Ready && self.workspace.settings_page.is_some() {
+            return false;
+        }
+        let Some(tab_id) = self.workspace.active.as_deref() else {
+            return false;
+        };
+        let Some(t) = self.threads.get(tab_id) else {
+            return false;
+        };
+        let started = self.threads.shown(tab_id);
+        let sidebar = self.plugins.layouts.get(tab_id).is_some_and(|l| l.sidebar.is_some());
+        let cards_visible = self.session_width.is_none_or(crate::cards::Lane::rail) || self.cards.is_chip_open();
+        let has_running_subagent = t.subagents.iter().any(|x| x.meta.status == "running");
+        (started || sidebar) && t.stopping.is_some()
+            || started && t.has_working_row()
+            || cards_visible && !t.background.is_empty()
+            || (cards_visible || self.detail.is_some() || self.lineage.is_open()) && has_running_subagent
     }
 
     fn dark(&self, cx: &Cx<Comet>) -> bool {
@@ -745,6 +757,9 @@ pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     crate::appearance::poll(s, tx);
     crate::panes::poll(s, tx);
     let composed = composer::poll(s, tx) | crate::keyboard::answers_poll(s, tx) | s.copied.poll(clock, tx) | s.toasts.poll(tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | s.poll_pages(tx) | s.pane_find_on() | crate::approvals::poll(s, clock, tx) | s.images.landed() | s.viewer.zoom.poll(clock, tx) | tab_numbers_poll(s, clock, tx) | previewed;
+    if !tx.window_visible() {
+        return composed;
+    }
     if s.status == CoreState::Ready {
         let next = s.refresh_usage();
         tx.wake_after(next);
@@ -1076,7 +1091,17 @@ fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window:
         (true, Some(lane), Some([_, height]), Some(thread)) => crate::minimap::minimap(s, &tab.id, thread, lane.left, height, k),
         _ => None,
     };
-    let body = col().w_full().grow(1.0).min_h(0.0).on_layout(|s: &mut Comet, [_, _, _, height]| s.session_height = height).child(body).children(rail).children(minimap);
+    let body = col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .on_layout(|s: &mut Comet, [_, _, width, height]| {
+            s.session_width = Some(width);
+            s.session_height = height;
+        })
+        .child(body)
+        .children(rail)
+        .children(minimap);
     col().key(format!("session-{}", tab.id)).transition(rune::Transition::none()).w_full().grow(1.0).min_h(0.0).child(header).child(body)
 }
 
@@ -1686,5 +1711,55 @@ mod tests {
         let _ = rt.state.sent();
         rt.update(|s, _| s.open_tab(Place::End, "/code/after".into()));
         assert!(rt.state.sent().iter().any(|m| m["type"] == "tabs.save"));
+    }
+
+    #[test]
+    fn hidden_window_skips_usage_and_ticking_and_resumes_when_visible() {
+        let mut rt = runtime(vec![tab("a", "First")], "a");
+        get(&mut rt, serde_json::json!({ "type": "session.event", "tabId": "a", "event": { "kind": "background", "tasks": [{ "id": "b1", "label": "npm run dev", "startedAt": 0.0 }] } }));
+        let _ = rt.state.sent();
+        rt.set_live_visible(false);
+        // First poll settles initial one-shot flags (measure_cell, answers_poll) while still hidden.
+        polled(&mut rt, 0.0);
+        rt.state.now_ms = format::now_ms() - 1000.0;
+        assert!(!polled(&mut rt, 0.0));
+        assert!(rt.state.sent().iter().all(|m| m["type"] != "usage.get"));
+        rt.schedule_pending_wakes();
+        assert!(rt.wake_deadline().is_none(), "hidden window schedules no wake from poll");
+
+        rt.set_live_visible(true);
+        assert!(polled(&mut rt, 0.0));
+        assert_eq!(rt.state.sent().iter().filter(|m| m["type"] == "usage.get").count(), 1);
+        rt.schedule_pending_wakes();
+        assert!(rt.wake_deadline().is_some());
+    }
+
+    #[test]
+    fn narrow_window_and_settings_only_tick_when_a_timer_is_visible() {
+        let mut rt = Runtime::new(Comet { status: CoreState::Ready, ..Comet::default() }, view, (800.0, 480.0), Env { system_dark: true, scale: 2.0 });
+        let message = CoreMessage::Tabs { tabs: vec![tab("a", "First")], active: Some("a".into()) };
+        rt.update(move |s, tx| s.receive_in(Event::Message(message), tx));
+        rt.frame(0.0);
+        get(&mut rt, serde_json::json!({ "type": "session.event", "tabId": "a", "event": { "kind": "background", "tasks": [{ "id": "b1", "label": "npm run dev", "startedAt": 0.0 }] } }));
+        assert!(!rt.state.ticking(), "rail is hidden in narrow window and chip is closed");
+
+        rt.click("space-chip");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.ticking(), "open space chip shows the background card");
+        rt.update(|s, _| s.cards.close_chip());
+        assert!(!rt.state.ticking());
+
+        let subagent = serde_json::json!({ "type": "session.event", "tabId": "a", "event": { "kind": "subagent", "subagent": { "id": "s1", "description": "Scan", "type": "Explore", "status": "running", "background": true, "startedAt": 0.0, "toolUses": 0, "items": [] } } });
+        get(&mut rt, subagent);
+        assert!(!rt.state.ticking(), "running subagent is hidden when rail, chip, detail, and lineage are closed");
+        rt.update(|s, _| s.lineage.show());
+        assert!(rt.state.ticking(), "open lineage menu shows running subagents");
+
+        rt.update(|s, _| s.open_settings("providers"));
+        assert!(!rt.state.ticking(), "settings covers the session");
+        rt.state.status = CoreState::Reconnecting { reason: "lost".into(), attempt: 1 };
+        assert!(rt.state.ticking(), "reconnecting uncovers the session even with settings_page set");
+        rt.state.status = CoreState::Stopped;
+        assert!(rt.state.ticking(), "stopped uncovers the session even with settings_page set");
     }
 }

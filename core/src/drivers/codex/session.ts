@@ -1,5 +1,5 @@
 import { isCompactCommand, type BackgroundTask, type ContextTokenBreakdown, type ImageAttachment, type PermissionAnswer, type RunSettings, type ThreadItem } from "@comet/protocol"
-import { NULL_PRESENTER, type CometToolPresenter, type DriverSession, type DriverSessionConfig, type Emit, type McpEndpoint } from "../../engine/driver"
+import { IDLE_CLOSE_MS, NULL_PRESENTER, type CometToolPresenter, type DriverSession, type DriverSessionConfig, type Emit, type McpEndpoint } from "../../engine/driver"
 import { RequestBroker } from "../../engine/requests"
 import { SteerBuffer } from "../../engine/steers"
 import { Stop } from "../../engine/stopping"
@@ -63,8 +63,9 @@ export class CodexSession implements DriverSession, ThreadOwner {
   private readonly seenCompleted = new Map<string, CodexTurn>()
   private readonly children = new Map<string, Child>(); private readonly files = new Map<string, readonly string[]>()
   private readonly failedServers = new Set<string>(); private readonly commands = new Map<string, Command>(); private readonly background = new Map<string, BackgroundTask>()
+  private idleTimer?: ReturnType<typeof setTimeout>; private childReleaseTimer?: ReturnType<typeof setTimeout>
 
-  constructor(private readonly dir: string, emit: Emit, private readonly options: DriverSessionConfig, private readonly server: AppServer, private readonly catalog: ModelCatalog, private readonly presenter: CometToolPresenter = NULL_PRESENTER) {
+  constructor(private readonly dir: string, emit: Emit, private readonly options: DriverSessionConfig, private readonly server: AppServer, private readonly catalog: ModelCatalog, private readonly presenter: CometToolPresenter = NULL_PRESENTER, private readonly idleMs = IDLE_CLOSE_MS) {
     this.emit = (event) => void (this.closed || emit(event))
     this.threadId = options.resume; this.settings = options.settings
     this.stop = new Stop(this.emit); this.requests = new RequestBroker(this.emit)
@@ -118,15 +119,24 @@ export class CodexSession implements DriverSession, ThreadOwner {
   }
   async rewind(message: string) {
     if (!this.threadId) throw new Error("The thread has not started yet.")
-    return revert(this.server, this.threadId, message, async () => this.loading ?? this.load((this.models = await this.catalog.get()), await this.readConfig()))
+    this.clearIdle()
+    try {
+      return await revert(this.server, this.threadId, message, async () => this.load((this.models = await this.catalog.get()), await this.readConfig()))
+    } finally {
+      if (this.closed && this.loaded) this.leave(undefined)
+      else this.waitIdle()
+    }
   }
   answerPermission(requestId: string, answer: PermissionAnswer) {
     this.requests.answerPermission(requestId, answer, (r, a) => (asksApproval(r) ? r.reply(a) : undefined), (r) => { if (answer === "cancel" && asksApproval(r) && r.interruptsOnCancel) void this.interrupt().catch(() => undefined) })
+    this.waitIdle()
   }
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined) {
     this.requests.answerQuestion(requestId, answers, (r, a) => (!asksApproval(r) ? r.reply(a) : undefined))
+    this.waitIdle()
   }
   close() {
+    this.clearIdle()
     this.untaken.returnToQueue(); this.dismissRequests(); this.stop.clear(); this.closed = true
     if (this.inFlightStarts.size === 0 && (!this.turn || this.turn.phase === "running" || this.turn.phase === "backoff")) this.leave(this.turn)
   }
@@ -160,6 +170,7 @@ export class CodexSession implements DriverSession, ThreadOwner {
     return this.closed ? Promise.resolve(asked.dismissed) : this.requests.hold(() => ({ ...asked, rpcId }))
   }
   lost(error: Error) {
+    this.clearIdle(); this.clearChildRelease()
     this.loading = this.release = undefined; this.loaded = false; this.children.clear()
     this.abandonedTurns.clear(); this.abandonedStarts.clear(); this.seenStarted.clear(); this.seenCompleted.clear(); this.inFlightStarts.clear()
     this.options.onExit?.(error.message)
@@ -177,16 +188,51 @@ export class CodexSession implements DriverSession, ThreadOwner {
   private terminate = (threadId: string, processId: string) => this.server.request("thread/backgroundTerminals/terminate", { threadId, processId })
   private readConfig = () => this.server.request<{ config: CodexConfig }>("config/read", { cwd: this.dir, includeLayers: false }, { owner: this }).then((r) => r.config, () => undefined)
   private liveTerminals = async (threadId: string) => new Set((await this.server.paginate<{ processId: string }>("thread/backgroundTerminals/list", { threadId })).map((t) => t.processId))
+  private get idle() { return !this.closed && this.loaded && !this.turn && !this.loading && this.commands.size === 0 && this.background.size === 0 && !this.requests.waiting && !this.subagents.running && [...this.children.values()].every((c) => !c.turn) }
+  private clearIdle() { if (this.idleTimer !== undefined) clearTimeout(this.idleTimer); this.idleTimer = undefined }
+  private clearChildRelease() { if (this.childReleaseTimer !== undefined) clearTimeout(this.childReleaseTimer); this.childReleaseTimer = undefined }
+  private waitIdle() {
+    this.clearIdle()
+    if (!this.idle) return
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = undefined
+      if (this.idle) this.closeIdle()
+    }, this.idleMs)
+    this.idleTimer.unref?.()
+  }
+  private closeIdle() {
+    this.clearIdle()
+    if (!this.loaded) return
+    if (this.threadId) void this.server.unsubscribe(this.threadId, { keepAlive: false })
+    this.loaded = false; this.release?.(); this.release = undefined
+    for (const id of this.children.keys()) void this.letGo(id, false)
+  }
+  private scheduleChildRelease() {
+    if (this.childReleaseTimer !== undefined || !this.closed || this.children.size === 0) return
+    this.childReleaseTimer = setTimeout(() => {
+      this.childReleaseTimer = undefined
+      if (!this.closed) return
+      for (const [id, child] of [...this.children]) {
+        this.children.delete(id)
+        child.release()
+        void this.server.unsubscribe(id, { keepAlive: false })
+      }
+    }, this.idleMs)
+    this.childReleaseTimer.unref?.()
+  }
   private clearTurn() { this.stop.clear(); this.turn?.end(); this.turn = undefined }
-  private endTurn() { this.clearTurn(); this.emit({ kind: "status", busy: false }) }
+  private endTurn() { this.clearTurn(); this.emit({ kind: "status", busy: false }); this.waitIdle() }
   private dismissRequests() { this.requests.settleAll((r) => r.dismissed) }
   private stopTurn(turn: Turn) { if (turn.id && this.threadId) void this.interruptTurn(this.threadId, turn.id) }
   private stopAgents = (ids?: readonly string[]) => [...this.children].flatMap(([id, c]) => (c.turn && (!ids || ids.includes(id)) ? [this.interruptTurn(id, c.turn.id)] : []))
   private keepWaiting(item: UserItem) { if (this.untaken.has(item.id)) this.untaken.setWaiting(item.id); else this.untaken.add({ ...item, waiting: true }) }
-  private settled(rpcId: RequestId) { const req = this.requests.find((r) => r.rpcId === rpcId); if (req) this.requests.settle(req, req.dismissed) }
+  private settled(rpcId: RequestId) { const req = this.requests.find((r) => r.rpcId === rpcId); if (req) { this.requests.settle(req, req.dismissed); this.waitIdle() } }
   private announce(model: string) { const name = modelName(this.models, model); if (name && name !== this.announced) { this.announced = name; this.emit({ kind: "init", model: name }) } }
-  private load = (models: readonly CodexModel[], config: CodexConfig | undefined) => (this.loading ??= this.open(models, config).catch((e) => { this.loading = undefined; throw e }))
-  private leaveBackground(ids: readonly string[]) { if (ids.filter((id) => this.background.delete(id)).length) this.emitBg() }
+  private load = (models: readonly CodexModel[], config: CodexConfig | undefined) => {
+    if (this.loaded && this.threadId) return Promise.resolve(this.threadId)
+    return (this.loading ??= this.open(models, config).finally(() => { this.loading = undefined; this.waitIdle() }))
+  }
+  private leaveBackground(ids: readonly string[]) { if (ids.filter((id) => this.background.delete(id)).length) { this.emitBg(); this.waitIdle() } }
   private fail(error: unknown) { this.dismissRequests(); this.settleOpen("failed"); this.emitItem(errorItem(error)); this.untaken.returnToQueue(); this.endTurn() }
   private begin = (turn: Turn, input: readonly object[] | Promise<readonly object[]>, message?: string) => void this.startTurn(turn, input, message).catch((e) => { if (this.closed) this.leave(turn); else if (this.turn === turn) this.fail(e) })
   private rememberAbandoned(id: string) {
@@ -236,12 +282,30 @@ export class CodexSession implements DriverSession, ThreadOwner {
     t.start(turnId); if (this.closed) return this.leave(t); if (t.model) this.announce(t.model)
   }
   private leave(turn: Turn | undefined) {
+    this.clearIdle()
     turn?.end(); if (turn) this.stopTurn(turn)
+    for (const p of this.stopAgents()) void p
+    if (this.threadId) {
+      const ownTerminals = new Set(turn?.terminals)
+      for (const cmd of this.commands.values()) if (cmd.processId) ownTerminals.add(cmd.processId)
+      for (const p of ownTerminals) void this.terminate(this.threadId, p).catch(() => undefined)
+    }
+    turn?.terminals.clear()
+    this.commands.clear()
+    this.background.clear()
+    for (const [id, c] of this.children) {
+      if (c.turn?.terminals.size) {
+        for (const p of c.turn.terminals) void this.terminate(id, p).catch(() => undefined)
+        c.turn.terminals.clear()
+      }
+    }
     if (this.loaded && this.threadId) void this.server.unsubscribe(this.threadId)
     this.loaded = false; this.release?.(); this.release = undefined
     for (const id of this.children.keys()) void this.letGo(id)
+    if (this.closed && this.children.size > 0) this.scheduleChildRelease()
   }
   private run(message: string, text: string, images: readonly ImageAttachment[]) {
+    this.clearIdle()
     const turn = (this.turn = createTurn(message, text, images))
     this.emit({ kind: "status", busy: true })
     // The thread drops the command's row once the compaction shows, so the note keeps the text.
@@ -376,8 +440,10 @@ export class CodexSession implements DriverSession, ThreadOwner {
   }
 
   private item(item: CodexItem, done: boolean, turnId?: string) {
+    const wasRunning = this.subagents.running
     if (this.threadId) this.claimAgents(item, this.threadId)
     this.subagents.item(item)
+    if (wasRunning && !this.subagents.running) this.waitIdle()
     const turn = this.turn
     if (item.type === "contextCompaction" && turnId && turn?.compacts && turn.phase === "starting" && turn.id === undefined && !this.abandonedTurns.has(turnId)) {
       turn.id = turnId
@@ -389,7 +455,7 @@ export class CodexSession implements DriverSession, ThreadOwner {
       if (item.clientId) { if (turn?.message === item.clientId) turn.reportsMessages = true; this.untaken.take(item.clientId, false) }
     } else if (item.type === "fileChange") this.files.set(item.id, changedPaths(this.dir, item.changes))
     else if (item.type === "commandExecution") {
-      if (done) { this.commands.delete(item.id); this.leaveBackground([item.id]) } else this.commands.set(item.id, item)
+      if (done) { this.commands.delete(item.id); this.leaveBackground([item.id]); this.waitIdle() } else this.commands.set(item.id, item)
       if (item.processId) { if (done) turn?.terminals.delete(item.processId); else turn?.terminals.add(item.processId) }
     } else if (item.type === "agentMessage" && turn) {
       if (done) turn.streamingText.delete(item.id); else turn.streamingText.set(item.id, item.text)
@@ -410,28 +476,30 @@ export class CodexSession implements DriverSession, ThreadOwner {
   private notifyChild(method: string, params: ThreadParams) {
     const { threadId } = params
     if (threadId === undefined) return
-    const child = this.children.get(threadId), found = params.item as CodexItem | undefined
+    const child = this.children.get(threadId), found = params.item as CodexItem | undefined, wasRunning = this.subagents.running
     if (child && method === "turn/started") child.turn = { id: (params.turn as CodexTurn).id, terminals: new Set() }
     if (child && method === "turn/completed" && child.turn?.id === (params.turn as CodexTurn).id) child.turn = undefined
     if (child?.turn && found?.type === "commandExecution" && found.processId) { if (method === "item/started") child.turn.terminals.add(found.processId); else if (method === "item/completed") child.turn.terminals.delete(found.processId) }
     if (method === "item/started" || method === "item/completed") { this.claimAgents(found!, threadId); this.subagents.item(found!) }
     this.subagents.notify(threadId, method, params)
+    if (!this.closed && ((wasRunning && !this.subagents.running) || (child && method === "turn/completed"))) this.waitIdle()
     if (method === "serverRequest/resolved") this.settled(params.requestId as RequestId)
-    if (this.closed && (method === "turn/completed" || (method === "item/completed" && found?.type === "commandExecution"))) void this.letGo(threadId)
+    if ((this.closed || !this.loaded) && (method === "turn/completed" || (method === "item/completed" && found?.type === "commandExecution"))) void this.letGo(threadId)
   }
   private claimAgents(item: CodexItem, parent: string) {
     const ids = item.type === "collabAgentToolCall" ? item.receiverThreadIds : item.type === "subAgentActivity" ? [item.agentThreadId] : []
-    for (const id of ids) if (!this.children.has(id)) { this.children.set(id, { parent, release: this.server.own(id, this) }); if (this.closed) void this.letGo(id) }
+    for (const id of ids) if (!this.children.has(id)) { this.children.set(id, { parent, release: this.server.own(id, this) }); if (this.closed) { void this.letGo(id); this.scheduleChildRelease() } }
   }
-  private async letGo(id: string) {
+  private async letGo(id: string, keepAlive = true) {
     const hasKids = () => [...this.children.values()].some((c) => c.parent === id)
     if (hasKids()) return
-    const idle = await this.server.request<{ thread: { status: { type: string } } }>("thread/read", { threadId: id, includeTurns: false })
-      .then(async ({ thread }) => thread.status.type !== "active" && (await this.liveTerminals(id)).size === 0, () => false)
+    const idle = await this.server.request<{ thread: { status: { type: string } } }>("thread/read", { threadId: id, includeTurns: false }, { keepAlive })
+      .then(async ({ thread }) => thread.status.type !== "active" && (await this.liveTerminals(id)).size === 0)
+      .catch(() => true)
     const child = this.children.get(id)
     if (!idle || !child || hasKids()) return
-    this.children.delete(id); child.release(); void this.server.unsubscribe(id)
-    if (this.children.has(child.parent)) void this.letGo(child.parent)
+    this.children.delete(id); if (this.children.size === 0) this.clearChildRelease(); child.release(); void this.server.unsubscribe(id, { keepAlive })
+    if (this.children.has(child.parent)) void this.letGo(child.parent, keepAlive)
   }
 
   private context(usage: TokenUsage) {
@@ -495,7 +563,7 @@ export class CodexSession implements DriverSession, ThreadOwner {
       this.options.onUnsent?.(unread.map(({ id, text, images }) => ({ id, text, ...(images?.length ? { images } : {}) })))
     }
     this.clearTurn()
-    if (goesOn) this.startWith(unread); else this.emit({ kind: "status", busy: false })
+    if (goesOn) this.startWith(unread); else { this.emit({ kind: "status", busy: false }); this.waitIdle() }
     if (this.commands.size && this.threadId) void this.settleExited(this.threadId, [...this.commands.keys()], ended.status)
   }
   private goesOnAtCapacity(turn: Turn, ended: CodexTurn): boolean {
@@ -519,8 +587,10 @@ export class CodexSession implements DriverSession, ThreadOwner {
     if (added) this.emitBg()
   }
   private settleCommands(ids: readonly string[], status: CodexTurn["status"]) {
-    for (const id of ids) { const c = this.commands.get(id); if (c) { this.commands.delete(id); for (const item of unfinishedItems(this.dir, c, status)) this.emitItem(item) } }
+    let removed = false
+    for (const id of ids) { const c = this.commands.get(id); if (c) { this.commands.delete(id); removed = true; for (const item of unfinishedItems(this.dir, c, status)) this.emitItem(item) } }
     this.leaveBackground(ids)
+    if (removed) this.waitIdle()
   }
   private serverStatus({ name, status, error }: { name: string; status: string; error: string | null }) {
     if (status === "ready") return void this.failedServers.delete(name)

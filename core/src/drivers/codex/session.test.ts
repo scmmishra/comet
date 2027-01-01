@@ -1118,6 +1118,127 @@ test("a closed session lets go of each agent thread Codex started once it and th
   expect(unsubscribed()).toHaveLength(5)
 })
 
+test("an idle session unsubscribes after idleMs and resumes cleanly on the next message", async () => {
+  const codex = fakeAppServer()
+  codex.answer("model/list", { data: MODELS, nextCursor: null })
+  codex.answer("thread/start", { thread: { id: THREAD }, model: "gpt-6.1-sol" })
+  codex.answer("thread/resume", { thread: { id: THREAD }, model: "gpt-6.1-sol" })
+  codex.answer("turn/start", { turn: turn("inProgress", { startedAt: null }) })
+  codex.answer("thread/unsubscribe", { status: "unsubscribed" })
+  codex.answer("config/read", { config: {}, layers: null })
+  const server = new AppServer(codex.launch)
+  const session = new CodexSession(DIR, () => {}, { settings: SETTINGS, onSessionId: () => {} }, server, new ModelCatalog(server), undefined, 40)
+  session.send("First")
+  await until(() => codex.sent("turn/start").length === 1)
+  codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress") })
+  codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => codex.sent("thread/unsubscribe").length === 1, 1_000)
+  codex.notify("thread/closed", { threadId: THREAD })
+  session.send("Second")
+  await until(() => codex.sent("thread/resume").length === 1 && codex.sent("turn/start").length === 2, 1_000)
+  session.close()
+})
+
+test("idle-closing a session lets the AppServer close immediately instead of resetting its idle clock", async () => {
+  const codex = fakeAppServer()
+  codex.answer("model/list", { data: MODELS, nextCursor: null })
+  codex.answer("thread/start", { thread: { id: THREAD }, model: "gpt-6.1-sol" })
+  codex.answer("turn/start", { turn: turn("inProgress", { startedAt: null }) })
+  codex.answer("thread/unsubscribe", { status: "unsubscribed" })
+  codex.answer("config/read", { config: {}, layers: null })
+  codex.answer("thread/loaded/list", { data: [], nextCursor: null })
+  const server = new AppServer(codex.launch, "0.0.0", 5_000)
+  const session = new CodexSession(DIR, () => {}, { settings: SETTINGS, onSessionId: () => {} }, server, new ModelCatalog(server), undefined, 40)
+  session.send("First")
+  await until(() => codex.sent("turn/start").length === 1)
+  codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress") })
+  codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => codex.sent("thread/unsubscribe").length === 1, 1_000)
+  codex.notify("thread/closed", { threadId: THREAD })
+  await until(() => codex.running === 0, 1_000)
+  expect(codex.running).toBe(0)
+  session.close()
+})
+
+test("arms idle timer when settleExited clears a command that was never in background", async () => {
+  const codex = fakeAppServer()
+  codex.answer("model/list", { data: MODELS, nextCursor: null })
+  codex.answer("thread/start", { thread: { id: THREAD }, model: "gpt-6.1-sol" })
+  codex.answer("turn/start", { turn: turn("inProgress", { startedAt: null }) })
+  codex.answer("thread/backgroundTerminals/list", { data: [], nextCursor: null })
+  codex.answer("thread/unsubscribe", { status: "unsubscribed" })
+  codex.answer("config/read", { config: {}, layers: null })
+  const server = new AppServer(codex.launch)
+  const session = new CodexSession(DIR, () => {}, { settings: SETTINGS, onSessionId: () => {} }, server, new ModelCatalog(server), undefined, 40)
+  session.send("Run command")
+  await until(() => codex.sent("turn/start").length === 1)
+  codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress") })
+  codex.notify(...item("item/started", { type: "commandExecution", id: "cmd-1", command: "ls", status: "inProgress", commandActions: [], aggregatedOutput: null, exitCode: null, processId: "p1" }))
+  codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => codex.sent("thread/unsubscribe").length === 1, 1_000)
+  session.close()
+})
+
+test("closing a session stops active child turns, terminates open terminals, releases failing children, and forces stuck children free after idleMs", async () => {
+  const codex = fakeAppServer()
+  codex.answer("model/list", { data: MODELS, nextCursor: null })
+  codex.answer("thread/start", { thread: { id: THREAD }, model: "gpt-6.1-sol" })
+  codex.answer("turn/start", { turn: turn("inProgress", { startedAt: null }) })
+  codex.answer("turn/interrupt", {})
+  codex.answer("thread/backgroundTerminals/terminate", { terminated: true })
+  codex.answer("thread/unsubscribe", { status: "unsubscribed" })
+  codex.answer("config/read", { config: {}, layers: null })
+  codex.answer("thread/read", ({ threadId }: { threadId: string }) => {
+    if (threadId === "failing") throw new Error("gone")
+    return { thread: { id: threadId, status: { type: "active", activeFlags: [] } } }
+  })
+  const server = new AppServer(codex.launch)
+  const events: ThreadEvent[] = []
+  const session = new CodexSession(DIR, (event) => void events.push(event), { settings: SETTINGS, onSessionId: () => {} }, server, new ModelCatalog(server), undefined, 40)
+  session.send("Go")
+  await until(() => codex.sent("turn/start").length === 1)
+  codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress") })
+  codex.notify(...item("item/started", { type: "commandExecution", id: "cmd-p", command: "sleep 60", status: "inProgress", commandActions: [], aggregatedOutput: null, exitCode: null, processId: "p-parent" }))
+  codex.notify(...item("item/completed", { type: "collabAgentToolCall", id: "spawn", tool: "spawnAgent", status: "completed", senderThreadId: THREAD, receiverThreadIds: ["failing", "stuck"], prompt: "Work", model: null, reasoningEffort: null, agentsStates: {} }))
+  codex.notify("turn/started", { threadId: "stuck", turn: turn("inProgress", { id: "stuck-turn" }) })
+  codex.notify("item/started", { threadId: "stuck", turnId: "stuck-turn", item: { type: "commandExecution", id: "cmd-c", command: "sleep 60", status: "inProgress", commandActions: [], aggregatedOutput: null, exitCode: null, processId: "p-child" } })
+  await until(() => events.some((event) => event.kind === "item" && event.item.id === "spawn"))
+  await Bun.sleep(20)
+  session.close()
+  await until(() => codex.sent("turn/interrupt").length === 2, 1_000)
+  expect(codex.sent("turn/interrupt")).toEqual([
+    { threadId: THREAD, turnId: TURN },
+    { threadId: "stuck", turnId: "stuck-turn" },
+  ])
+  expect(codex.sent("thread/backgroundTerminals/terminate")).toEqual([
+    { threadId: THREAD, processId: "p-parent" },
+    { threadId: "stuck", processId: "p-child" },
+  ])
+  await until(() => codex.sent("thread/unsubscribe").map((p) => p.threadId).includes("failing"), 1_000)
+  await until(() => codex.sent("thread/unsubscribe").map((p) => p.threadId).includes("stuck"), 1_000)
+})
+
+test("closing a session while rewind loads its thread unsubscribes it", async () => {
+  const s = setup({ resume: THREAD })
+  s.codex.answer("thread/turns/list", {
+    data: [
+      { id: "t2", items: [{ type: "userMessage", id: "u2", clientId: "m1", content: [] }] },
+      { id: "t1", items: [{ type: "userMessage", id: "u1", clientId: "m0", content: [] }] },
+    ],
+    nextCursor: null,
+  })
+  s.codex.answer("thread/revert", {})
+  const resume = held()
+  s.codex.answer("thread/resume", resume.answer)
+  const rewinding = s.session.rewind("m1").catch(() => undefined)
+  await until(() => s.codex.sent("thread/resume").length === 1)
+  s.session.close()
+  resume.give({ thread: { id: THREAD }, model: "gpt-6.1-sol" })
+  await rewinding
+  await until(() => s.codex.sent("thread/unsubscribe").length === 1, 1_000)
+  expect(s.codex.sent("thread/unsubscribe")).toEqual([{ threadId: THREAD }])
+})
+
 function held() {
   const { promise, resolve } = Promise.withResolvers<unknown>()
   return { answer: () => promise, give: resolve }
@@ -2854,4 +2975,64 @@ test("a tab's thread shows an error, as before, when the app-server goes away wh
   await until(() => s.last("error") !== undefined)
   expect(s.last("error")).toMatchObject({ message: "Codex exited while its subagents were still running." })
   expect(s.events.findLast((event) => event.kind === "subagent.meta")).toMatchObject({ subagent: { id: "child", status: "stopped" } })
+})
+
+test("does not idle-unsubscribe while a subagent is running even if its turn/started arrived before claimAgents, then unsubscribes once it finishes", async () => {
+  const codex = fakeAppServer()
+  codex.answer("model/list", { data: MODELS, nextCursor: null })
+  codex.answer("thread/start", { thread: { id: THREAD }, model: "gpt-6.1-sol" })
+  codex.answer("turn/start", { turn: turn("inProgress", { startedAt: null }) })
+  codex.answer("thread/unsubscribe", { status: "unsubscribed" })
+  codex.answer("thread/read", { thread: { id: "early-child", status: { type: "idle" } } })
+  codex.answer("thread/backgroundTerminals/list", { data: [], nextCursor: null })
+  codex.answer("config/read", { config: {}, layers: null })
+  const server = new AppServer(codex.launch)
+  const session = new CodexSession(DIR, () => {}, { settings: SETTINGS, onSessionId: () => {} }, server, new ModelCatalog(server), undefined, 40)
+  session.send("Delegate")
+  await until(() => codex.sent("turn/start").length === 1)
+  codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress") })
+  // Child turn/started arrives before claimAgents sees receiverThreadIds.
+  codex.notify("turn/started", { threadId: "early-child", turn: turn("inProgress", { id: "t-child" }) })
+  codex.notify(...spawned("early-child"))
+  codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await Bun.sleep(120)
+  expect(codex.sent("thread/unsubscribe")).toEqual([])
+
+  codex.notify("turn/completed", { threadId: "early-child", turn: turn("completed", { id: "t-child" }) })
+  await until(() => codex.sent("thread/unsubscribe").some((p) => p.threadId === THREAD), 1_000)
+  session.close()
+})
+
+test("closing an idle session terminates background commands left from an earlier turn", async () => {
+  const codex = fakeAppServer()
+  codex.answer("model/list", { data: MODELS, nextCursor: null })
+  codex.answer("thread/start", { thread: { id: THREAD }, model: "gpt-6.1-sol" })
+  codex.answer("turn/start", { turn: turn("inProgress", { startedAt: null }) })
+  codex.answer("thread/backgroundTerminals/list", { data: [{ processId: "bg-1" }], nextCursor: null })
+  codex.answer("thread/backgroundTerminals/terminate", { terminated: true })
+  codex.answer("thread/unsubscribe", { status: "unsubscribed" })
+  codex.answer("config/read", { config: {}, layers: null })
+  const server = new AppServer(codex.launch)
+  const session = new CodexSession(DIR, () => {}, { settings: SETTINGS, onSessionId: () => {} }, server, new ModelCatalog(server), undefined, 60_000)
+  session.send("Start server")
+  await until(() => codex.sent("turn/start").length === 1)
+  codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress") })
+  codex.notify(...item("item/started", { type: "commandExecution", id: "cmd-bg", command: "npm run dev", status: "inProgress", commandActions: [], aggregatedOutput: null, exitCode: null, processId: "bg-1" }))
+  codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => codex.sent("thread/backgroundTerminals/list").length === 1)
+  await Bun.sleep(10)
+  session.close()
+  await until(() => codex.sent("thread/backgroundTerminals/terminate").length === 1, 1_000)
+  expect(codex.sent("thread/backgroundTerminals/terminate")).toEqual([{ threadId: THREAD, processId: "bg-1" }])
+})
+
+test("letGo still unsubscribes a child when thread/backgroundTerminals/list fails after thread/read succeeds", async () => {
+  const s = setup()
+  s.codex.answer("thread/read", ({ threadId }: { threadId: string }) => ({ thread: { id: threadId, status: { type: "idle" } } }))
+  s.codex.answer("thread/backgroundTerminals/list", () => { throw new Error("list unsupported") })
+  await started(s)
+  s.codex.notify(...spawned("child-list-fail"))
+  await until(() => s.items().some((found) => found.id === "call-child-list-fail"))
+  s.session.close()
+  await until(() => s.codex.sent("thread/unsubscribe").map((p) => p.threadId).includes("child-list-fail"), 1_000)
 })

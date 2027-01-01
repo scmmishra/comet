@@ -21,6 +21,8 @@ export interface InboxMessage { readonly id?: unknown; readonly sender: string; 
 export interface TranscriptUsageSnapshot { readonly model?: string; readonly last?: ContextTokenBreakdown; readonly total?: ContextTokenBreakdown }
 
 const messageFileNames = (entries: readonly string[]) => entries.filter((name) => name.endsWith(".json") && name !== READ_RECEIPTS)
+const isMissing = (error: unknown) => { const code = (error as { code?: string } | null)?.code; return code === "ENOENT" || code === "ENOTDIR" }
+const lstatOrMissing = (path: string) => lstat(path).catch((error) => { if (isMissing(error)) return undefined; throw error })
 
 export function inboxFiles(records: string): string[] | undefined {
   const dir = join(records, "messages"), stat = lstatSync(dir, { throwIfNoEntry: false })
@@ -29,10 +31,11 @@ export function inboxFiles(records: string): string[] | undefined {
   return messageFileNames(readdirSync(dir))
 }
 export async function inboxFilesAsync(records: string): Promise<string[] | undefined> {
-  const dir = join(records, "messages"), info = await lstat(dir).catch(() => undefined)
+  const dir = join(records, "messages"), info = await lstatOrMissing(dir).catch(() => null)
+  if (info === null) return undefined
   if (!info) return []
   if (!info.isDirectory()) return undefined
-  return readdir(dir).then(messageFileNames, () => undefined)
+  return readdir(dir).then(messageFileNames, (error) => (isMissing(error) ? [] : undefined))
 }
 export function inbox(records: string): InboxMessage[] | undefined {
   const names = inboxFiles(records)
@@ -104,9 +107,10 @@ export function childrenOf(sessionId: string): Children | undefined {
 export async function childrenOfAsync(sessionId: string): Promise<Children | undefined> {
   const records = recordsOf(sessionId)
   if (!records) return undefined
-  const isFolder = (path: string) => lstat(path).then((info) => info.isDirectory(), () => false)
+  const isFolder = async (path: string) => !!(await lstatOrMissing(path))?.isDirectory()
   const started = join(records, "subagents"), swarm = join(records, "swarm"), roster = join(swarm, "members.json")
-  const files = (await isFolder(started)) ? await readdir(started, { withFileTypes: true }).catch(() => []) : [], hasRoster = (await isFolder(swarm)) && (await lstat(roster).then(() => true, () => false))
+  const files = (await isFolder(started)) ? await readdir(started, { withFileTypes: true }).catch((error) => { if (isMissing(error)) return []; throw error }) : []
+  const hasRoster = (await isFolder(swarm)) && (await lstatOrMissing(roster)) !== undefined
   return childrenIn(sessionId, files, hasRoster ? await recordAsync(roster) : NO_SWARM)
 }
 
@@ -119,7 +123,7 @@ export async function removeSessionFiles(sessionId: string) {
   for (const id of ids) {
     // Records behind a link are not agy's, so they name nothing to remove.
     const records = join("brain", id, ".system_generated"), own = (await realpath(join(app, records)).catch(() => undefined)) === join(app, records)
-    const children = own ? await childrenOfAsync(id) : undefined
+    const children = own ? await childrenOfAsync(id).catch(() => undefined) : undefined
     for (const child of [...(children?.subagents ?? []), ...(children?.workers?.keys() ?? [])]) if (isUuid(child)) ids.add(child)
   }
   const names = [...ids].flatMap((id) => [...LOG_SUFFIXES.map((s) => `conversations/${id}${s}`), `brain/${id}`, `annotations/${id}.pbtxt`])

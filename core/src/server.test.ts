@@ -4,6 +4,7 @@ import { createConnection } from "node:net"
 import { homedir, tmpdir } from "node:os"
 import { basename, join, relative, resolve } from "node:path"
 import { decodePtyFrame, encodePtyInput, encodePtyTaken, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts, type PtyFrame, type RemoteServerMessage } from "@comet/protocol"
+import * as windowState from "./desktop/state"
 import * as codexRuntime from "./drivers/codex/runtime"
 import * as checkpoints from "./engine/git/checkpoints"
 import { Layouts } from "./plugins/layouts"
@@ -451,6 +452,25 @@ test("closes its clients, stops listening and removes its socket when it stops",
   expect(existsSync(socket)).toBe(false)
   await expect(fetch("http://localhost/", { unix: socket })).rejects.toThrow()
   await expect(fetch(`http://127.0.0.1:${mcpPort}/mcp`)).rejects.toThrow()
+})
+
+test("core.stop still closes socket and cleans up even when window state save throws", async () => {
+  const client = await connect()
+  const { socket } = core!
+  const { dir } = gitRepo({ "README.md": "# Comet\n" })
+  client.send({ type: "tabs.save", tabs: [tab(dir)], active: "t1" })
+  await client.next("tabs")
+  const save = spyOn(windowState, "saveWindowState").mockImplementation(() => { throw new Error("ENOSPC") })
+  const log = spyOn(console, "error").mockImplementation(() => {})
+  try {
+    core!.stop()
+    core = undefined
+    expect(existsSync(socket)).toBe(false)
+  } finally {
+    save.mockRestore()
+    log.mockRestore()
+  }
+  client.close()
 })
 
 test("refuses a caller of Comet's tools that has no session's token", async () => {

@@ -251,6 +251,7 @@ interface RecordedLaunch extends ChildLaunch { readonly startedAt: number }
 export class AntigravitySubagents {
   private readonly tracker: SubagentTracker; private readonly launches = new Map<string, RecordedLaunch>()
   private readonly pending = new Map<string, RecordedLaunch>(); private readonly transcripts = new Map<string, ChildTranscriptState>()
+  private readonly seenInSnaps = new Set<string>()
   private timer?: ReturnType<typeof setInterval>; private sessionId?: string; private syncGen = 0; private syncing = false
   processStartedAt = 0
   private queuedSync?: { readonly sessionId: string; readonly now: number }
@@ -287,7 +288,7 @@ export class AntigravitySubagents {
       void this.syncAsync(gen, sessionId, fetched, now)
       return
     }
-    this.syncSnapshots(gen, sessionId, fetched ?? [], now)
+    this.syncSnapshots(gen, sessionId, fetched, now)
   }
 
   private endAsyncSync(gen: number) {
@@ -300,8 +301,9 @@ export class AntigravitySubagents {
 
   private async syncAsync(gen: number, _sessionId: string, pendingSnaps: Promise<readonly ChildSnapshot[] | undefined>, now: number) {
     try {
-      const snaps = (await pendingSnaps) ?? []
+      const fetched = await pendingSnaps
       if (gen !== this.syncGen) return
+      const snaps = fetched ?? []
       for (const snap of snaps) {
         if (gen !== this.syncGen) return
         const cursor = this.prepareSnap(snap, now)
@@ -310,30 +312,33 @@ export class AntigravitySubagents {
         if (gen !== this.syncGen) return
         this.applySnap(snap, delta, now)
       }
+      if (fetched !== undefined) this.endMissing(fetched, now)
       this.updateTimer()
     } catch {} finally {
       this.endAsyncSync(gen)
     }
   }
 
-  private syncSnapshots(gen: number, sessionId: string, snaps: readonly ChildSnapshot[], now: number) {
+  private syncSnapshots(gen: number, sessionId: string, fetched: readonly ChildSnapshot[] | undefined, now: number) {
+    const snaps = fetched ?? []
     for (let i = 0; i < snaps.length; i++) {
       const snap = snaps[i]!, cursor = this.prepareSnap(snap, now)
       if (!cursor) continue
       const delta = this.readTranscriptFn(snap.id, cursor)
       if (isPromise(delta)) {
         this.syncing = true
-        void this.finishAsync(gen, sessionId, snaps, i, snap, delta, now)
+        void this.finishAsync(gen, sessionId, snaps, i, snap, delta, now, fetched !== undefined)
         return
       }
       this.applySnap(snap, delta, now)
     }
+    if (fetched !== undefined) this.endMissing(fetched, now)
     this.updateTimer()
   }
 
   private async finishAsync(
     gen: number, _sessionId: string, snaps: readonly ChildSnapshot[], index: number,
-    snap: ChildSnapshot, firstDelta: Promise<ChildTranscriptDelta>, now: number,
+    snap: ChildSnapshot, firstDelta: Promise<ChildTranscriptDelta>, now: number, hasSnaps: boolean,
   ) {
     try {
       const delta = await firstDelta
@@ -347,6 +352,7 @@ export class AntigravitySubagents {
         if (gen !== this.syncGen) return
         this.applySnap(next, nextDelta, now)
       }
+      if (hasSnaps) this.endMissing(snaps, now)
       this.updateTimer()
     } catch {} finally {
       this.endAsyncSync(gen)
@@ -354,6 +360,7 @@ export class AntigravitySubagents {
   }
 
   private prepareSnap(snap: ChildSnapshot, now: number): ChildTranscriptState | undefined {
+    this.seenInSnaps.add(snap.id)
     const tracked = this.tracker.get(snap.id)
     if (!tracked) {
       const l = this.claimLaunch(snap)
@@ -381,14 +388,22 @@ export class AntigravitySubagents {
   async worked(): Promise<boolean> {
     // The poll reads these transcripts now.
     if (this.syncing) return true
+    const gen = this.syncGen
+    this.syncing = true
     let worked = false
-    for (const [id, state] of this.transcripts) {
-      const { items } = await this.readTranscriptFn(id, state)
-      this.tracker.addItems(id, items, true)
-      worked ||= items.length > 0
+    try {
+      for (const [id, state] of [...this.transcripts]) {
+        if (gen !== this.syncGen) return false
+        const { items } = await this.readTranscriptFn(id, state)
+        if (gen !== this.syncGen) return false
+        this.tracker.addItems(id, items, true)
+        worked ||= items.length > 0
+      }
+      this.updateTimer()
+      return worked
+    } finally {
+      this.endAsyncSync(gen)
     }
-    this.updateTimer()
-    return worked
   }
 
   private endCalls(id: string, stopped: boolean) { const state = this.transcripts.get(id); if (state) this.tracker.addItems(id, endCalls(state, stopped), true) }
@@ -405,9 +420,21 @@ export class AntigravitySubagents {
     else if (!this.timer) { this.timer = setInterval(() => { if (this.sessionId) this.sync(this.sessionId) }, this.pollMs); this.timer.unref?.() }
   }
 
+  private endMissing(snaps: readonly ChildSnapshot[], now: number) {
+    const present = new Set(snaps.map((snap) => snap.id))
+    for (const id of [...this.seenInSnaps]) {
+      if (present.has(id)) continue
+      this.seenInSnaps.delete(id)
+      if (this.tracker.get(id)?.status === "running") {
+        this.endCalls(id, true)
+        this.tracker.end(id, "stopped", now)
+      }
+    }
+  }
+
   stopRunning(now = Date.now()) {
     for (const id of this.transcripts.keys()) this.endCalls(id, true)
-    this.syncGen++; this.syncing = false; this.queuedSync = undefined; clearInterval(this.timer); this.timer = this.sessionId = undefined; this.pending.clear(); this.launches.clear(); this.transcripts.clear(); this.tracker.stopRunning(now)
+    this.syncGen++; this.syncing = false; this.queuedSync = undefined; clearInterval(this.timer); this.timer = this.sessionId = undefined; this.pending.clear(); this.launches.clear(); this.transcripts.clear(); this.seenInSnaps.clear(); this.tracker.stopRunning(now)
   }
 
   private claimLaunch(snap: ChildSnapshot): RecordedLaunch | undefined {

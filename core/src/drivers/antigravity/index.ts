@@ -14,8 +14,11 @@ export function antigravityAgent(host: DriverHost, options: { readonly checkForU
   const models = new ModelCache(modelsPath), commands = new CommandCache(commandsPath), usage = new Usage(host.publish)
   // agy writes to its files until it exits, so they go only after that.
   const exits = new Map<string, Promise<unknown>>()
+  let state: "missing" | "signed-out" | "ready" | undefined
+  const baseHooks = antigravityHooks(host, models, usage, commands)
   const hooks: AntigravityHooks = {
-    ...antigravityHooks(host, models, usage, commands),
+    ...baseHooks,
+    signedOut: () => { state = "signed-out"; return baseHooks.signedOut() },
     exiting: (sessionId, exited) => { exits.set(sessionId, exited); void exited.finally(() => { if (exits.get(sessionId) === exited) exits.delete(sessionId) }) },
   }
   const check = options.checkForUpdate ?? ((installed, updatable) => checkForUpdate(installed, updatable))
@@ -29,7 +32,7 @@ export function antigravityAgent(host: DriverHost, options: { readonly checkForU
     try { await learnModels(process, learning(), (line) => { if (signInLink(line)) process.close() }, process.exited.then(() => { throw new Error("Antigravity exited.") })) }
     finally { reading = undefined }
   }
-  const alone = async (work: () => Promise<void>) => { holds++; tried = false; reading?.close(); try { await read; await work() } finally { holds-- } }
+  const alone = async (work: () => Promise<void>) => { holds++; tried = false; reading?.close(); try { await read; await work() } finally { holds--; usage.reset() } }
   return {
     id: "antigravity", name: "Antigravity", drawsVisuals: true, escapesMidPromptSlashCommands: true,
     features: ["steer", "rewind", "restore-files", "fork", "rename", "delete", "install", "sign-in", "mcp", "slash-commands"],
@@ -40,7 +43,7 @@ export function antigravityAgent(host: DriverHost, options: { readonly checkForU
       delete: async (_dir, sessionId) => { await exits.get(sessionId); await removeSessionFiles(sessionId) },
     },
     commands: (dir) => commands.of(dir),
-    refreshUsage: () => usage.refresh(),
+    refreshUsage: async () => { if (state !== "missing" && state !== "signed-out") await usage.refresh() },
     open: (dir, emit, cfg) => new AntigravitySession(dir, emit, cfg, hooks, host.presenter),
     install: (signal) => alone(() => installRuntime({ signal })),
     update: () => alone(() => installRuntime()),
@@ -48,10 +51,12 @@ export function antigravityAgent(host: DriverHost, options: { readonly checkForU
     async inspect() {
       const [, isSignedIn] = await Promise.all([askPathRuntime(), signedIn()])
       const runtime = resolveRuntime()
-      if (!runtime) return host.publish({ state: "missing", problem: missingProblem() })
+      if (!runtime) { state = "missing"; usage.clear(); return host.publish({ state: "missing", problem: missingProblem() }) }
       const installed = runtime.version, updatable = !!runtime.own, version = { ...(installed ? { installed } : {}), updateAvailable: false, updatable }
-      if (!isSignedIn) { tried = false; usage.clear(); host.publish({ state: "signed-out", problem: SIGN_IN_PROBLEM, version }) }
+      if (!isSignedIn) { state = "signed-out"; tried = false; usage.clear(); host.publish({ state: "signed-out", problem: SIGN_IN_PROBLEM, version }) }
       else {
+        state = "ready"
+        usage.reset()
         host.publish({ state: "ready", problem: undefined, version, models: models.options() })
         // One try is enough, since agy may refuse, until a sign-in, an install or an update.
         if (!models.complete && !tried && !reading && !holds) { tried = true; read = readModels().catch(() => undefined) }

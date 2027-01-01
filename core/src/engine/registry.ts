@@ -3,6 +3,7 @@ import { errorMessage } from "../platform/errors"
 import { NULL_PRESENTER, type CometToolPresenter, type Driver, type DriverHost, type DriverReading } from "./driver"
 import { SessionRunner } from "./session"
 import type { LoopStore } from "./store"
+import { DEFAULT_USAGE_INTERVAL_MS } from "./usage"
 
 type Send = (message: CoreMessage) => void
 type AgentAction = "update" | "install" | "signIn"
@@ -36,14 +37,17 @@ export class CommandLists {
 }
 
 export type AgentSettings = Omit<DriverHost, "publish" | "presenter" | "mirror">
-export interface AgentsOptions { readonly store: LoopStore; readonly presenter?: CometToolPresenter; readonly modelsChanged?: () => void }
+export interface AgentsOptions { readonly store: LoopStore; readonly presenter?: CometToolPresenter; readonly modelsChanged?: () => void; readonly signedOutInspectMs?: number }
 
 export class Agents {
   readonly store: LoopStore
   private readonly agents: ReadonlyMap<AgentId, Driver>
   private readonly known: Map<AgentId, AgentInfo>
   private readonly running = new Map<AgentId, { readonly action: AgentAction; readonly abort: AbortController }>()
+  private readonly inspecting = new Map<AgentId, Promise<void>>()
+  private readonly lastInspect = new Map<AgentId, number>()
   private inspected = false
+  private closed = false
   private readonly commandLists = new CommandLists()
 
   constructor(private readonly broadcast: Send, settings: AgentSettings, makers: Partial<Record<AgentId, (host: DriverHost) => Driver>> = {}, private readonly options: AgentsOptions) {
@@ -51,7 +55,7 @@ export class Agents {
     const made = AGENTS.flatMap((id): Driver[] => {
       const make = makers[id]
       if (!make) return []
-      const driver = make({ ...settings, presenter: options.presenter ?? NULL_PRESENTER, mirror: this.store, publish: (reading) => this.learn(id, reading) })
+      const driver = make({ ...settings, presenter: options.presenter ?? NULL_PRESENTER, mirror: this.store, publish: (reading) => this.learnFromDriver(id, reading) })
       return [{ ...driver, open: (dir, emit, opts) => new SessionRunner((e, o) => driver.open(dir, e, o), emit, opts, this.store.recorder(id, dir, opts)) }]
     })
     this.agents = new Map(made.map((a) => [a.id, a]))
@@ -67,12 +71,29 @@ export class Agents {
   all = (): readonly Driver[] => [...this.agents.values()]
   info = (id: AgentId) => this.known.get(id)
   forgetCommands = () => this.commandLists.forget()
-  refreshUsage = () => { for (const a of this.agents.values()) void a.refreshUsage().catch(() => undefined) }
-  close = () => { for (const a of this.agents.values()) a.close() }
+  refreshUsage = () => {
+    if (this.closed) return
+    const now = Date.now(), interval = this.options.signedOutInspectMs ?? DEFAULT_USAGE_INTERVAL_MS
+    for (const a of this.agents.values()) {
+      if (this.known.get(a.id)?.state === "signed-out") {
+        if (!this.running.has(a.id) && !this.inspecting.has(a.id) && now - (this.lastInspect.get(a.id) ?? 0) >= interval) {
+          void this.inspect(a).then(() => { if (!this.closed && this.known.get(a.id)?.state === "ready") void a.refreshUsage().catch(() => undefined) })
+        }
+        continue
+      }
+      void a.refreshUsage().catch(() => undefined)
+    }
+  }
+  close = () => {
+    this.closed = true
+    for (const { abort } of this.running.values()) abort.abort()
+    this.running.clear()
+    for (const a of this.agents.values()) a.close()
+  }
 
   send(reply: Send) {
     reply({ type: "agents", agents: [...this.known.values()] })
-    if (this.inspected) return
+    if (this.closed || this.inspected) return
     this.inspected = true
     for (const agent of this.agents.values()) void this.inspect(agent)
   }
@@ -86,6 +107,7 @@ export class Agents {
   }
 
   async run(id: AgentId, action: AgentAction) {
+    if (this.closed) return
     const agent = this.get(id), { name, state, run } = ACTIONS[action]
     if (!agent[action]) throw new Error(`${agent.name} has no ${name} Comet can run.`)
     if (this.running.has(id)) return
@@ -93,9 +115,15 @@ export class Agents {
     this.running.set(id, { action, abort })
     this.learn(id, { state, problem: undefined })
     try { await run(agent, abort.signal) } catch (error) { if (!abort.signal.aborted) throw error } finally {
+      if (!this.closed) {
+        const priorInspect = this.inspecting.get(id)
+        if (priorInspect) await priorInspect
+      }
       this.running.delete(id)
-      if (this.known.get(id)?.signInLink) this.learn(id, { signInLink: undefined })
-      await this.inspect(agent)
+      if (!this.closed) {
+        if (this.known.get(id)?.signInLink) this.learn(id, { signInLink: undefined })
+        await this.inspect(agent)
+      }
     }
   }
 
@@ -104,11 +132,24 @@ export class Agents {
     if (running && ACTIONS[running.action].stoppable) running.abort.abort()
   }
 
-  private inspect(agent: Driver) {
-    return agent.inspect().catch((error) => this.learn(agent.id, { state: "signed-out", problem: errorMessage(error) }))
+  private inspect(agent: Driver): Promise<void> {
+    if (this.closed) return Promise.resolve()
+    this.lastInspect.set(agent.id, Date.now())
+    const run = agent.inspect()
+      .catch((error) => { if (!this.closed && !this.running.has(agent.id)) this.learn(agent.id, { state: "signed-out", problem: errorMessage(error) }) })
+      .finally(() => { if (this.inspecting.get(agent.id) === run) this.inspecting.delete(agent.id) })
+    this.inspecting.set(agent.id, run)
+    return run
+  }
+
+  private learnFromDriver(id: AgentId, reading: DriverReading) {
+    // An inspect started before an action must not clobber the action's state or problem.
+    if (this.running.has(id) && reading.state !== undefined) return
+    this.learn(id, reading)
   }
 
   private learn(id: AgentId, reading: DriverReading) {
+    if (this.closed) return
     this.known.set(id, { ...this.known.get(id)!, ...reading })
     const patch: Record<string, unknown> = { id }
     for (const [k, v] of Object.entries(reading)) {

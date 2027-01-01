@@ -1,11 +1,15 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, setSystemTime, test } from "bun:test"
 import type { ModelOption } from "@comet/protocol"
 import type { DriverReading } from "../../engine/driver"
+import { Agents } from "../../engine/registry"
+import { LoopStore } from "../../engine/store"
 import { until } from "../../test-support"
 import { CodexMissing } from "./runtime"
 import { codexAgent, type CodexOptions } from "./index"
 import type { Launch } from "./server"
 import { fakeAppServer, MODELS } from "./test-app-server"
+
+afterEach(() => setSystemTime())
 
 const UNANSWERED = () => new Promise<never>(() => {})
 
@@ -212,7 +216,203 @@ test("opens each session on the one app-server, and ends it when Comet closes", 
   expect(codex.sent("thread/start")[0]).toMatchObject({ cwd: "/code/web" })
   expect(codex.launches).toBe(1)
   codexComet.close()
+  expect(codex.running).toBe(0)
   codex.answer("thread/list", { data: [], nextCursor: null })
-  await codexComet.threads.list(["/code/web"])
+  await expect(codexComet.threads.list(["/code/web"])).rejects.toThrow("The connection was closed.")
+  expect(codex.launches).toBe(1)
+})
+
+test("does not respawn an idle-closed app-server on refreshUsage and suppresses post-close callbacks", async () => {
+  const { codex, readings, agent: codexComet } = agent(undefined, { usageIntervalMs: 0, catalogRefreshMs: 20 })
+  codex.answer("account/read", { account: { type: "chatgpt", email: null, planType: "plus", workspaceName: null }, requiresOpenaiAuth: true })
+  codex.answer("model/list", { data: MODELS, nextCursor: null })
+  const futureReset = Math.floor(Date.now() / 1000) + 3600
+  codex.answer("account/rateLimits/read", { rateLimits: { ...LIMITS, primary: { ...LIMITS.primary, resetsAt: futureReset }, secondary: { ...LIMITS.secondary, resetsAt: futureReset } } })
+  await codexComet.inspect()
+  await codexComet.refreshUsage()
+  expect(codex.launches).toBe(1)
+
+  codex.hangUp()
+  await Bun.sleep(10)
+  await codexComet.refreshUsage()
+  expect(codex.launches).toBe(1)
+
+  codexComet.close()
+  const countAfterClose = readings.length
+  await Bun.sleep(40)
+  await codexComet.inspect()
+  await codexComet.refreshUsage()
+  expect(readings).toHaveLength(countAfterClose)
+  expect(codex.launches).toBe(1)
+})
+
+test("marks usageChecked even when refreshUsage rejects so a disconnected server is not respawned", async () => {
+  const { codex, agent: codexComet } = agent(undefined, { usageIntervalMs: 0 })
+  codex.answer("account/read", () => { throw new Error("offline") })
+  await expect(codexComet.refreshUsage()).rejects.toThrow("offline")
+  expect(codex.launches).toBe(1)
+  codex.hangUp()
+  await Bun.sleep(10)
+  await codexComet.refreshUsage()
+  expect(codex.launches).toBe(1)
+})
+
+test("closes an unused app-server right after a signed-out inspect and skips repeated update checks for the same version", async () => {
+  const checked: string[] = []
+  const { codex, readings, agent: codexComet } = agent(undefined, {
+    checkForUpdate: async (installed) => {
+      checked.push(installed)
+      return { installed, updateAvailable: false, updatable: false }
+    },
+  })
+  codex.answer("account/read", { account: null, requiresOpenaiAuth: true })
+  await codexComet.inspect()
+  await Bun.sleep(0)
+  expect(codex.running).toBe(0)
+  expect(checked).toEqual(["0.167.0"])
+  const versionPublishes = () => readings.filter((r) => r.version?.installed === "0.167.0" && r.version.updateAvailable === false)
+  const firstCount = versionPublishes().length
+
+  await codexComet.inspect()
+  await Bun.sleep(0)
+  expect(codex.running).toBe(0)
+  expect(checked).toEqual(["0.167.0"])
+  expect(versionPublishes()).toHaveLength(firstCount)
+})
+
+test("refreshes expired Codex usage once after idle-close and closes the unused server right after", async () => {
+  setSystemTime(new Date(1_700_000_000_000))
+  const { codex, readings, agent: codexComet } = agent(undefined, { usageIntervalMs: 0 })
+  codex.answer("account/read", { account: { type: "chatgpt", email: null, planType: "plus", workspaceName: null }, requiresOpenaiAuth: true })
+  codex.answer("model/list", { data: MODELS, nextCursor: null })
+  codex.answer("account/rateLimits/read", {
+    rateLimits: {
+      limitId: "codex",
+      limitName: null,
+      primary: { usedPercent: 80, windowDurationMins: 300, resetsAt: 1_700_000_060 },
+      secondary: null,
+    },
+  })
+  await codexComet.inspect()
+  await codexComet.refreshUsage()
+  expect(codex.launches).toBe(1)
+  expect(readings.at(-1)?.usage?.windows[0]?.percent).toBe(80)
+
+  codex.hangUp()
+  await Bun.sleep(10)
+  setSystemTime(new Date(1_700_000_030_000))
+  await codexComet.refreshUsage()
+  expect(codex.launches).toBe(1)
+
+  setSystemTime(new Date(1_700_000_120_000))
+  codex.answer("account/rateLimits/read", {
+    rateLimits: {
+      limitId: "codex",
+      limitName: null,
+      primary: { usedPercent: 0, windowDurationMins: 300, resetsAt: 1_700_018_000 },
+      secondary: null,
+    },
+  })
+  await codexComet.refreshUsage()
   expect(codex.launches).toBe(2)
+  expect(readings.at(-1)?.usage?.windows[0]?.percent).toBe(0)
+  expect(codex.running).toBe(0)
+
+  await codexComet.refreshUsage()
+  expect(codex.launches).toBe(2)
+})
+
+test("backs off expired-usage wakes after a failed refresh instead of respawning on every poll", async () => {
+  setSystemTime(new Date(1_700_000_000_000))
+  const { codex, readings, agent: codexComet } = agent(undefined, { usageIntervalMs: 0 })
+  codex.answer("account/read", { account: { type: "chatgpt", email: null, planType: "plus", workspaceName: null }, requiresOpenaiAuth: true })
+  codex.answer("model/list", { data: MODELS, nextCursor: null })
+  codex.answer("account/rateLimits/read", {
+    rateLimits: {
+      limitId: "codex",
+      limitName: null,
+      primary: { usedPercent: 80, windowDurationMins: 300, resetsAt: 1_700_000_060 },
+      secondary: null,
+    },
+  })
+  await codexComet.inspect()
+  await codexComet.refreshUsage()
+  expect(codex.launches).toBe(1)
+
+  codex.hangUp()
+  await Bun.sleep(10)
+  setSystemTime(new Date(1_700_000_120_000))
+  codex.answer("account/rateLimits/read", () => { throw new Error("offline") })
+  await expect(codexComet.refreshUsage()).rejects.toThrow("offline")
+  expect(codex.launches).toBe(2)
+  expect(codex.running).toBe(0)
+
+  setSystemTime(new Date(1_700_000_240_000))
+  await codexComet.refreshUsage()
+  expect(codex.launches).toBe(2)
+
+  setSystemTime(new Date(1_700_000_120_000 + 16 * 60_000))
+  codex.answer("account/rateLimits/read", {
+    rateLimits: {
+      limitId: "codex",
+      limitName: null,
+      primary: { usedPercent: 0, windowDurationMins: 300, resetsAt: 1_700_018_000 },
+      secondary: null,
+    },
+  })
+  await codexComet.refreshUsage()
+  expect(codex.launches).toBe(3)
+  expect(readings.at(-1)?.usage?.windows[0]?.percent).toBe(0)
+  expect(codex.running).toBe(0)
+})
+
+test("re-inspecting a signed-out Codex via Agents closes idle app-server and never clobbers a concurrent signIn", async () => {
+  const codex = fakeAppServer()
+  codex.answer("config/read", { config: {}, layers: null })
+  codex.answer("account/read", { account: null, requiresOpenaiAuth: true })
+  const store = new LoopStore(":memory:")
+  const page = "https://auth.openai.com/oauth/authorize?state=concurrent"
+  const agents = new Agents(
+    () => {},
+    { coreVersion: "0.0.0", compactIdle: () => false },
+    { codex: (host) => codexAgent(host, codex.launch, { checkForUpdate: UNANSWERED, open: () => {} }) },
+    { store, signedOutInspectMs: 20 },
+  )
+  try {
+    agents.send(() => {})
+    await until(() => agents.info("codex")?.state === "signed-out")
+    expect(codex.running).toBe(0)
+
+    await Bun.sleep(30)
+    const gate = Promise.withResolvers<void>()
+    let gatedArrived = false
+    codex.answer("account/read", async () => {
+      gatedArrived = true
+      await gate.promise
+      return { account: null, requiresOpenaiAuth: true }
+    })
+    agents.refreshUsage()
+    await until(() => gatedArrived)
+
+    const finishLogin = Promise.withResolvers<void>()
+    codex.answer("account/login/start", () => {
+      void finishLogin.promise.then(() => codex.notify("account/login/completed", { loginId: "login-c", success: true }))
+      return { type: "chatgpt", loginId: "login-c", authUrl: page }
+    })
+    const signingIn = agents.run("codex", "signIn")
+    await until(() => agents.info("codex")?.signInLink === page)
+
+    gate.resolve()
+    await Bun.sleep(20)
+    expect(agents.info("codex")).toMatchObject({ state: "signing-in", signInLink: page })
+
+    codex.answer("account/read", { account: { type: "chatgpt", email: "a@example.com", planType: "plus", workspaceName: null }, requiresOpenaiAuth: true })
+    codex.answer("model/list", { data: MODELS, nextCursor: null })
+    finishLogin.resolve()
+    await signingIn
+    expect(agents.info("codex")?.state).toBe("ready")
+  } finally {
+    agents.close()
+    store.close()
+  }
 })

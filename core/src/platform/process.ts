@@ -1,6 +1,8 @@
-import { spawn } from "./environment"
+import { drainClosedProcesses, killActiveProcessesSync, spawn, terminateProcess } from "./environment"
 import { textEnd } from "./text"
 import type { Transport } from "./json-rpc"
+
+export { drainClosedProcesses, killActiveProcessesSync, terminateProcess }
 
 export interface Process extends Transport {
   stderr(): string
@@ -14,7 +16,14 @@ export interface Spawned extends Process {
 }
 
 export function run(command: string[], options: { readonly cwd?: string; readonly env?: Record<string, string | undefined> } = {}): Spawned {
-  const child = spawn(command, { stdin: "pipe", stdout: "pipe", stderr: "pipe", ...(options.cwd ? { cwd: options.cwd } : {}), env: options.env as Record<string, string> })
+  const child = spawn(command, {
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+    ...(options.cwd ? { cwd: options.cwd } : {}),
+    env: options.env as Record<string, string>,
+    ...(process.platform !== "win32" ? { detached: true } : {}),
+  })
   let tail = "", closing = false
   const listeners: ((line: string) => void)[] = []
   const drained = (async () => {
@@ -29,11 +38,11 @@ export function run(command: string[], options: { readonly cwd?: string; readonl
     close: () => {
       if (closing) return
       closing = true
-      child.kill()
-      // The check skips an exited program so its reused pid is never signalled.
-      const timer = setTimeout(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL") }, 2000)
-      timer.unref()
-      void child.exited.then(() => clearTimeout(timer))
+      try {
+        const ended = child.stdin.end()
+        if (ended instanceof Promise) ended.catch(() => {})
+      } catch {}
+      void terminateProcess(child)
     },
     stderr: () => tail.trim(),
     onStderrLine: (listener) => void listeners.push(listener),

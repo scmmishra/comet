@@ -1,6 +1,6 @@
 import { afterAll, expect, spyOn, test } from "bun:test"
 import type { AgentVersion } from "@comet/protocol"
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { AntigravitySession } from "./session"
 import { tempFolder, until, useTempHome } from "../../test-support"
@@ -16,6 +16,8 @@ const makeHost = (publish: DriverHost["publish"] = () => {}): DriverHost => ({
 import { antigravityHome, EXECUTABLE, markInstalled, modelsPath, runtimeFolder, sessionLog, signInFolder } from "./home"
 import { antigravityAgent } from "."
 import { ModelCache } from "./models"
+
+const FAKE_AGY = join(import.meta.dir, "../../../test/wire/fakes/antigravity.ts")
 
 useTempHome()
 const saved = { PATH: process.env.PATH, COMET_ANTIGRAVITY: process.env.COMET_ANTIGRAVITY }
@@ -228,4 +230,95 @@ test("says the user's agy on the PATH is too old when Comet has no install of it
     process.env.PATH = ""
   }
   expect(readings).toEqual([{ state: "missing", problem: "The agy on your PATH is version 1.4.0, and Comet runs 1.5.1 or newer. Update it, or install Comet's own." }])
+})
+
+test("skips refreshUsage when runtime is missing or transitions from ready to signed-out", async () => {
+  const folder = tempFolder("antigravity-skip-usage")
+  const marker = join(folder, "ran")
+  const program = join(folder, "agy")
+  writeFileSync(program, `#!/bin/sh\necho ran > "${marker}"\n`, { mode: 0o755 })
+
+  const missing = antigravityAgent(makeHost(), { hasSignIn: async () => true })
+  process.env.COMET_ANTIGRAVITY = join(folder, "missing-agy")
+  try {
+    await missing.inspect()
+    await missing.refreshUsage()
+  } finally {
+    delete process.env.COMET_ANTIGRAVITY
+  }
+  expect(existsSync(marker)).toBe(false)
+
+  let signedIn = true
+  const agent = antigravityAgent(makeHost(), { hasSignIn: async () => signedIn })
+  process.env.COMET_ANTIGRAVITY = program
+  try {
+    await agent.inspect()
+    signedIn = false
+    await agent.inspect()
+    await agent.refreshUsage()
+  } finally {
+    delete process.env.COMET_ANTIGRAVITY
+  }
+  expect(existsSync(marker)).toBe(false)
+})
+
+test("skips refreshUsage after first signed-out inspect and after failed signIn, then resumes once signed in", async () => {
+  const folder = tempFolder("antigravity-signed-out-first")
+  const marker = join(folder, "ran")
+  const program = join(folder, "agy")
+  writeFileSync(program, `#!/bin/sh\necho ran >> "${marker}"\necho '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"G","buckets":[{"id":"b1","window":"5h","remaining_fraction":0.5}]}]}}}'\n`, { mode: 0o755 })
+
+  let signedIn = false
+  const agent = antigravityAgent(makeHost(), {
+    hasSignIn: async () => signedIn,
+    launch: () => { throw new Error("sign-in failed") },
+  })
+  process.env.COMET_ANTIGRAVITY = program
+  try {
+    await agent.inspect()
+    await agent.refreshUsage()
+    expect(existsSync(marker)).toBe(false)
+
+    await expect(agent.signIn!(new AbortController().signal)).rejects.toThrow("sign-in failed")
+    await agent.inspect()
+    await agent.refreshUsage()
+    expect(existsSync(marker)).toBe(false)
+
+    signedIn = true
+    await agent.inspect()
+    await agent.refreshUsage()
+    expect(existsSync(marker)).toBe(true)
+  } finally {
+    delete process.env.COMET_ANTIGRAVITY
+  }
+})
+
+test("drops the plan usage when a message finds agy signed out, and reads it no more", async () => {
+  const folder = tempFolder("antigravity-signed-out-by-message")
+  const reads = join(folder, "reads"), program = join(folder, "agy")
+  writeFileSync(program, `#!/bin/sh\n[ "$1" = usage ] && echo read >> "${reads}"\nexec "${process.execPath}" "${FAKE_AGY}" "$@"\n`, { mode: 0o755 })
+  let known: DriverReading = {}
+  const agent = antigravityAgent(makeHost((reading) => void (known = { ...known, ...reading })), {
+    checkForUpdate: async (installed) => ({ installed, updateAvailable: false, updatable: false }),
+    hasSignIn: async () => true,
+  })
+  process.env.COMET_ANTIGRAVITY = program
+  let session: ReturnType<typeof agent.open> | undefined
+  try {
+    await agent.inspect()
+    await agent.refreshUsage()
+    expect(known.usage?.windows.map((w) => w.percent)).toEqual([40])
+
+    session = agent.open(folder, () => {}, { settings: { agent: "antigravity", model: "default", permissionMode: "default" }, onSessionId: () => {}, ephemeral: true })
+    session.send("[sign-out]")
+    await until(() => known.state === "signed-out")
+    expect(known.usage).toBeUndefined()
+    await agent.refreshUsage()
+    expect(known.usage).toBeUndefined()
+    expect(readFileSync(reads, "utf8")).toBe("read\n")
+  } finally {
+    session?.close()
+    agent.close()
+    delete process.env.COMET_ANTIGRAVITY
+  }
 })

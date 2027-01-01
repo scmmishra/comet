@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
 import { realpathSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { explainEnd, lines, run, type Spawned } from "./process"
+import { drainClosedProcesses, explainEnd, lines, run, terminateProcess, type Spawned } from "./process"
+import { spawn } from "./environment"
 import { JsonRpc } from "./json-rpc"
 
 test("splits a byte stream into lines across chunks, and keeps a last line with no newline", async () => {
@@ -52,6 +53,44 @@ test("kills a program that ignores SIGTERM after its grace period", async () => 
   program.close()
   expect(await exitWithin(program.exited, 1000)).toBe("running")
   expect(await exitWithin(program.exited, 3000)).not.toBe("running")
+}, 10_000)
+
+test("closes stdin on close and kills grandchildren that ignore SIGTERM after the wrapper exits", async () => {
+  const eof = run(["/bin/sh", "-c", "trap '' TERM; cat >/dev/null; echo eof-seen"])
+  const out: string[] = []
+  const reading = (async () => { for await (const line of eof.lines) out.push(line) })()
+  await Bun.sleep(100)
+  eof.close()
+  await reading
+  expect(out).toEqual(["eof-seen"])
+
+  const wrapper = run(["/bin/sh", "-c", "sh -c \"trap '' TERM; echo \\$\\$; exec sleep 600\" & wait"])
+  let pidLine = ""
+  for await (const line of wrapper.lines) {
+    pidLine = line.trim()
+    break
+  }
+  const grandchildPid = Number(pidLine)
+  expect(grandchildPid).toBeGreaterThan(0)
+  wrapper.close()
+  await wrapper.exited
+  await Bun.sleep(2_300)
+  let alive = true
+  try { process.kill(grandchildPid, 0) } catch { alive = false }
+  expect(alive).toBe(false)
+}, 10_000)
+
+test("drainClosedProcesses waits for closing processes and force-kills them on timeout", async () => {
+  const child = spawn(["/bin/sh", "-c", "trap '' TERM; exec sleep 600"], {
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "ignore",
+    detached: true,
+  })
+  await Bun.sleep(100)
+  void terminateProcess(child, { graceMs: 10_000 })
+  await drainClosedProcesses(150)
+  expect(await exitWithin(child.exited, 1_000)).not.toBe("running")
 }, 10_000)
 
 test("hands each stderr line to its listeners, and keeps the end of stderr", async () => {

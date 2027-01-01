@@ -76,7 +76,7 @@ interface Turn {
   exitWait?: ReturnType<typeof setTimeout>
 }
 /** `listed` says that the Background card has it. A schedule has no task, so the card never does. */
-interface RunningCommand { readonly task?: BackgroundTask; listed: boolean }
+interface RunningCommand { readonly task?: BackgroundTask; readonly turnId?: string; listed: boolean }
 interface AcpRequest extends OpenRequest<unknown> {
   readonly permit?: (a: PermissionAnswer) => PermissionResponse; readonly reply?: (a: Readonly<Record<string, string>> | undefined) => unknown; readonly cancelled: unknown
 }
@@ -134,10 +134,15 @@ export class AntigravitySession implements DriverSession {
     if (ephemeralId) void Promise.resolve(process?.exited).then(() => removeSessionFiles(ephemeralId)).catch(() => undefined)
   }
 
-  private get idle() { return !!this.live && !this.turn && !this.subagents.running }
+  private get idle() { return !!this.live && !this.turn }
   private waitIdle() { this.claims.clear(); this.countIdle() }
   private get idleMs() { return this.hooks.idleMs ?? IDLE_CLOSE_MS }
-  private countIdle() { clearTimeout(this.idleTimer); if (this.idle) this.idleTimer = setTimeout(() => { if (this.idle) void this.closeIdle(this.live!) }, this.idleMs) }
+  private countIdle() {
+    clearTimeout(this.idleTimer)
+    if (!this.idle) return
+    this.idleTimer = setTimeout(() => { if (this.idle) void this.closeIdle(this.live!) }, this.idleMs)
+    this.idleTimer.unref?.()
+  }
   private async closeIdle(live: Live) {
     if (await this.worksOn(live).catch(() => true)) return this.countIdle()
     if (this.live !== live || !this.idle) return
@@ -155,7 +160,7 @@ export class AntigravitySession implements DriverSession {
   private async worksOn({ sessionId }: Live) {
     const { background } = this.hooks
     const replyDue = this.claimed("reply", !!background?.pendingReply?.(sessionId), REPLY_LIMIT_MS)
-    const childrenWork = this.claimed("children", this.subagents.commandsRun || !!background?.childrenAtWork?.(sessionId), HOLD_LIMIT_MS)
+    const childrenWork = this.claimed("children", this.subagents.running || this.subagents.commandsRun || !!background?.childrenAtWork?.(sessionId), HOLD_LIMIT_MS)
     return this.commandsRunning.size > 0 || replyDue || childrenWork || (await this.subagents.worked())
   }
   // A turn may end while a command it started still runs, and the thread then may show the command as failed.
@@ -165,7 +170,7 @@ export class AntigravitySession implements DriverSession {
     else if (call.status === "in_progress" && this.hooks.background?.runsOn?.(call)) {
       // A schedule and an MCP call have no command line. They hold agy too, but are no command to show. agy has no call that ends one command.
       const line = this.hooks.tools.command(call), task = line === undefined ? undefined : { id, label: firstLine(line), startedAt: known?.task?.startedAt ?? Date.now(), canStop: false }
-      const command = { ...(task ? { task } : {}), listed: known?.listed ?? false }
+      const command = { ...(task ? { task } : {}), ...(known?.turnId ?? this.turn?.id ? { turnId: known?.turnId ?? this.turn?.id } : {}), listed: known?.listed ?? false }
       this.commandsRunning.set(id, command)
       if (isDaemon(call)) this.list([command])
     }
@@ -186,6 +191,15 @@ export class AntigravitySession implements DriverSession {
 
   private emitItem(item: ThreadItem) { this.emit({ kind: "item", item }) }
   private emitAll(events: readonly ThreadEvent[]) { for (const event of events) this.emit(event) }
+  private clearTurnCommands(turnId: string) {
+    let removedListed = false
+    for (const [id, command] of [...this.commandsRunning]) {
+      if (command.turnId !== turnId) continue
+      this.commandsRunning.delete(id)
+      if (command.listed) removedListed = true
+    }
+    if (removedListed) this.emitBackground()
+  }
   private takeSteers(turn: Turn) { turn.steers.takeAll(); turn.steersDue = false }
   private clearTurn() { this.stop.clear(); this.turn?.after?.clear(); this.turn?.silence?.clear(); clearTimeout(this.turn?.exitWait); this.turn = undefined }
   // A reply agy holds in its inbox belongs to this turn. Concluding a failed turn ends its running calls as failed. Both keep the message as a steer.
@@ -499,7 +513,7 @@ export class AntigravitySession implements DriverSession {
   }
   private endTurn(turn: Turn, result?: { readonly isError: boolean; readonly stopped: boolean }) {
     turn.steers.returnToQueue(); const now = Date.now()
-    if (result?.stopped) { this.emitAll(this.mapper.endTools("stopped")); this.settleCompaction(turn, "stopped"); this.subagents.stopRunning(now) }
+    if (result?.stopped) { this.emitAll(this.mapper.endTools("stopped")); this.clearTurnCommands(turn.id); this.settleCompaction(turn, "stopped"); this.subagents.stopRunning(now) }
     else if (this.live) this.subagents.sync(this.live.sessionId, now)
     this.emitAll(this.mapper.finish(now))
     if (result) this.emitItem({ type: "result", id: resultId(turn.id), durationMs: now - turn.start, isError: result.isError, ...(result.stopped ? { stopped: true } : {}) })

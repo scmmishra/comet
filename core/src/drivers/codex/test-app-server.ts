@@ -44,15 +44,16 @@ export function fakeAppServer() {
             say({ id: message.id, error: { ...(error.code === undefined ? {} : { code: error.code }), message: error.reason ?? error.message, ...(error.detail ? { data: error.detail } : {}) } }),
         )
     })
-    current = { say, hangUp }
     let ended = false
+    const close = () => {
+      if (!ended) closed++
+      ended = true
+      transport.close()
+    }
+    current = { say, hangUp: close }
     return {
       ...transport,
-      close: () => {
-        if (!ended) closed++
-        ended = true
-        transport.close()
-      },
+      close,
     }
   }
 

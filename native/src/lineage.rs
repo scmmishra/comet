@@ -18,6 +18,10 @@ impl Lineage {
     pub fn show(&mut self) {
         *self = Lineage { open: true, all_earlier: false };
     }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
 }
 
 impl Comet {

@@ -12,7 +12,7 @@ import { brainFolder, modelsPath } from "./home"
 import { ModelCache } from "./models"
 import { FAKE_OPTIONS, fakeAcpAgent } from "./test-agent"
 import { CHILD_POLL_MS, HOLD_LIMIT_MS, REPLY_LIMIT_MS, SETTLE_MS, type BackgroundWork, type SilenceWatch } from "./after-prompt"
-import type { ChildTranscriptState } from "./children"
+import type { ChildSnapshot, ChildTranscriptState } from "./children"
 import type { PromptCheck } from "./prompt-outcome"
 import { START_TIMEOUT_MS, type ConfigOption, type SessionUpdate } from "./protocol"
 import { antigravityBackground, AntigravitySession, CANCEL_EXIT_GRACE_MS, type AntigravityHooks } from "./session"
@@ -2623,5 +2623,82 @@ test("a background command ends with the agy that ran it, so the next one can cl
     await land()
     await wait(IDLE_MS)
     expect(isClosed()).toBe(true)
+  })
+})
+
+test("closes agy and stops a subagent that remains running past HOLD_LIMIT_MS", async () => {
+  const hooks: Partial<AntigravityHooks> = {
+    readChildren: () => [{ id: CHILD, description: "Stuck", status: "running" }],
+    readChildTranscript: () => ({ items: [] }),
+  }
+  await idleSession({ updates: [CHILD_CALL], hooks }, async (run, isClosed) => {
+    await wait(IDLE_MS)
+    await wait(IDLE_MS)
+    expect(isClosed()).toBe(false)
+    await wait(IDLE_MS)
+    expect(isClosed()).toBe(true)
+    expect(run.events).toContainEqual(expect.objectContaining({ kind: "subagent.meta", subagent: expect.objectContaining({ id: CHILD, status: "stopped" }) }))
+  })
+})
+
+test("marks a previously seen running subagent as stopped when it vanishes from a defined snapshot list", async () => {
+  let snaps: readonly ChildSnapshot[] | undefined = [{ id: CHILD, description: "Worker", status: "running" }]
+  const hooks: Partial<AntigravityHooks> = {
+    readChildren: () => snaps,
+    readChildTranscript: () => ({ items: [] }),
+  }
+  await idleSession({ updates: [CHILD_CALL], hooks }, async (run, isClosed) => {
+    snaps = undefined
+    await wait(IDLE_MS)
+    expect(isClosed()).toBe(false)
+    snaps = []
+    await wait(IDLE_MS)
+    expect(run.events).toContainEqual(expect.objectContaining({ kind: "subagent.meta", subagent: expect.objectContaining({ id: CHILD, status: "stopped" }) }))
+    await wait(IDLE_MS)
+    expect(isClosed()).toBe(true)
+  })
+})
+
+test("clears listed background commands when a turn stops or fails", async () => {
+  await fakeTime(async () => {
+    const run = start({}, {}, undefined, antigravityBackground)
+    run.session.send("Start daemon")
+    await land()
+    run.agent().update(command("dev", "in_progress", true))
+    await land()
+    expect(background(run)).toEqual([["dev"]])
+    await run.session.interrupt()
+    run.agent().endTurn("cancelled")
+    await wait(CANCEL_EXIT_GRACE_MS)
+    await land()
+    expect(background(run)).toEqual([["dev"], []])
+    run.session.close()
+  })
+})
+
+test("stopping a later turn or hitting refusal keeps an earlier live daemon command listed", async () => {
+  await fakeTime(async () => {
+    const run = start({}, {}, undefined, antigravityBackground)
+    run.session.send("Start daemon")
+    await land()
+    run.agent().update(command("dev", "in_progress", true))
+    run.agent().endTurn()
+    await land()
+    expect(background(run)).toEqual([["dev"]])
+
+    run.session.send("Second turn")
+    await land()
+    run.agent().endTurn("refusal")
+    await land()
+    expect(background(run)).toEqual([["dev"]])
+
+    run.session.send("Third turn")
+    await land()
+    await run.session.interrupt()
+    run.agent().endTurn("cancelled")
+    await wait(CANCEL_EXIT_GRACE_MS)
+    await land()
+    expect(background(run)).toEqual([["dev"]])
+    run.session.close()
   })
 })
