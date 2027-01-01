@@ -51,7 +51,7 @@ export class RemoteBridge {
   private saveError: string | undefined
   private desiredAddresses: readonly string[] = []
   private pairing: ActivePairing | undefined
-  private watchTimer: ReturnType<typeof setInterval> | undefined
+  private watchTimer: ReturnType<typeof setTimeout> | undefined
   private stallTimer: ReturnType<typeof setInterval> | undefined
   private lastInterfaceKey: string | undefined
   private nextRetryAt = 0
@@ -66,7 +66,7 @@ export class RemoteBridge {
       backpressureLimit: options.backpressureLimit ?? 32 * 1024 * 1024, stallThresholdBytes: options.stallThresholdBytes ?? 2 * 1024 * 1024,
       stallTimeoutMs: options.stallTimeoutMs ?? 15_000, stallCheckMs: options.stallCheckMs ?? 2_000, authTimeoutMs: options.authTimeoutMs ?? 10_000,
       pairWindowMs: options.pairWindowMs ?? 120_000, pairApprovalMs: options.pairApprovalTimeoutMs ?? 60_000,
-      watchIntervalMs: options.watchIntervalMs ?? 5_000, now: options.now ?? Date.now,
+      watchIntervalMs: options.watchIntervalMs ?? 5_000, steadyWatchMs: options.watchIntervalMs ?? 30_000, now: options.now ?? Date.now,
       onAuthenticated: options.onAuthenticated, onMessage: options.onMessage, onClose: options.onClose, onStateChanged: options.onStateChanged,
     }
     this.active = options.store.enabled
@@ -131,6 +131,7 @@ export class RemoteBridge {
     this.cfg.store.setEnabled(true)
     this.saveError = undefined
     this.active = true
+    this.nextRetryAt = 0; this.retryBackoffMs = this.cfg.watchIntervalMs
     this.reconcile()
     if (!this.cfg.fixedAddresses) void this.refresh()
     return this.emitState()
@@ -203,7 +204,7 @@ export class RemoteBridge {
   private reconcile(closeCode = REMOTE_CLOSE_REJECTED, closeReason = "Remote access was turned off on this Mac.", skipAttachedClose = false): boolean {
     if (!this.active || this.stopped) {
       const had = this.listeners.size > 0 || this.sessions.size > 0 || Boolean(this.watchTimer || this.stallTimer || this.pairing || this.bindError)
-      if (this.watchTimer) { clearInterval(this.watchTimer); this.watchTimer = undefined }
+      if (this.watchTimer) { clearTimeout(this.watchTimer); this.watchTimer = undefined }
       if (this.stallTimer) { clearInterval(this.stallTimer); this.stallTimer = undefined }
       this.lastInterfaceKey = undefined
       this.clearPairing(closeReason)
@@ -213,34 +214,65 @@ export class RemoteBridge {
       this.desiredAddresses = []; this.boundPort = this.bindError = undefined
       return had
     }
-    if (!this.stallTimer) this.stallTimer = unrefInterval(() => this.checkStalledSockets(), this.cfg.stallCheckMs)
     if (this.cfg.fixedAddresses) {
       this.tailscaleStatus = { available: this.cfg.fixedAddresses.length > 0, ips: [...this.cfg.fixedAddresses] }
       return this.reconcileAddresses(this.cfg.fixedAddresses)
     }
-    if (!this.watchTimer) this.watchTimer = unrefInterval(() => this.watchTick(), this.cfg.watchIntervalMs)
     this.lastInterfaceKey ??= discoverTailscaleIps().all.join(",")
-    return this.reconcileAddresses(this.tailscaleStatus.available ? this.tailscaleStatus.ips : [])
+    const changed = this.reconcileAddresses(this.tailscaleStatus.available ? this.tailscaleStatus.ips : [])
+    if (this.listeners.size > 0 && this.listeners.size >= this.desiredAddresses.length) {
+      this.nextRetryAt = 0; this.retryBackoffMs = this.cfg.watchIntervalMs
+    }
+    if (!this.watchTimer) this.scheduleWatch(this.needsRetry() ? this.cfg.watchIntervalMs : this.cfg.steadyWatchMs)
+    return changed
+  }
+
+  private needsRetry(): boolean {
+    return this.listeners.size < this.desiredAddresses.length || (this.listeners.size === 0 && !this.tailscaleStatus.available && (this.lastInterfaceKey ?? "") !== "")
+  }
+
+  private syncStallTimer(): void {
+    const hasAttached = this.active && !this.stopped && [...this.sessions.values()].some((s) => s.phase === "attached")
+    if (hasAttached && !this.stallTimer) this.stallTimer = unrefInterval(() => this.checkStalledSockets(), this.cfg.stallCheckMs)
+    else if (!hasAttached && this.stallTimer) { clearInterval(this.stallTimer); this.stallTimer = undefined }
+  }
+
+  private scheduleWatch(delayMs = this.cfg.steadyWatchMs): void {
+    if (this.watchTimer) clearTimeout(this.watchTimer)
+    this.watchTimer = unrefTimer(() => this.watchTick(), delayMs)
   }
 
   private watchTick(): void {
+    this.watchTimer = undefined
     if (!this.active || this.stopped) return
     const key = discoverTailscaleIps().all.join(",")
     if (key !== this.lastInterfaceKey) {
       this.lastInterfaceKey = key; this.nextRetryAt = 0; this.retryBackoffMs = this.cfg.watchIntervalMs
-      return void this.refresh()
+      void this.refresh()
+      this.scheduleWatch(this.cfg.watchIntervalMs)
+      return
     }
-    if ((this.listeners.size > 0 && this.listeners.size >= this.desiredAddresses.length) || (this.listeners.size === 0 && key === "")) return
-    // If Tailscale is already marked available, retry binding any missing addresses in-process without spawning the CLI.
-    if (this.tailscaleStatus.available && this.tailscaleStatus.ips.length > 0) {
-      if (this.reconcile()) this.emitState()
+    if ((this.listeners.size > 0 && this.listeners.size >= this.desiredAddresses.length) || (this.listeners.size === 0 && key === "")) {
+      this.scheduleWatch(this.cfg.steadyWatchMs)
       return
     }
     const now = this.cfg.now()
-    if (now < this.nextRetryAt) return
-    this.nextRetryAt = now + this.retryBackoffMs
-    this.retryBackoffMs = Math.min(this.retryBackoffMs * 2, 60_000)
-    void this.refresh()
+    if (now >= this.nextRetryAt) {
+      this.nextRetryAt = now + this.retryBackoffMs
+      this.retryBackoffMs = Math.min(this.retryBackoffMs * 2, 60_000)
+      // If Tailscale is already marked available, retry binding any missing addresses in-process without spawning the CLI.
+      if (this.tailscaleStatus.available && this.tailscaleStatus.ips.length > 0) {
+        if (this.reconcile()) this.emitState()
+        if (this.listeners.size > 0 && this.listeners.size >= this.desiredAddresses.length) {
+          this.nextRetryAt = 0; this.retryBackoffMs = this.cfg.watchIntervalMs
+          this.scheduleWatch(this.cfg.steadyWatchMs)
+          return
+        }
+      } else {
+        void this.refresh()
+      }
+    }
+    this.scheduleWatch(Math.min(this.cfg.steadyWatchMs, Math.max(1, this.nextRetryAt - this.cfg.now())))
   }
 
   private async doRefresh(): Promise<void> {
@@ -253,8 +285,13 @@ export class RemoteBridge {
     this.tailscaleStatus = await this.cfg.tailscale.status()
     if (this.stopped) return
     const changed = this.reconcile()
-    if (this.active && this.listeners.size > 0 && this.listeners.size >= this.desiredAddresses.length) {
-      this.nextRetryAt = 0; this.retryBackoffMs = this.cfg.watchIntervalMs
+    if (this.active) {
+      if (this.listeners.size > 0 && this.listeners.size >= this.desiredAddresses.length) {
+        this.nextRetryAt = 0; this.retryBackoffMs = this.cfg.watchIntervalMs
+        this.scheduleWatch(this.cfg.steadyWatchMs)
+      } else if (this.needsRetry()) {
+        this.scheduleWatch(this.cfg.watchIntervalMs)
+      }
     }
     if (changed || JSON.stringify(this.tailscaleStatus) !== prevKey) this.emitState()
   }
@@ -377,6 +414,7 @@ export class RemoteBridge {
   private attachSocket(ws: ServerWebSocket<RemoteSocketData>, session: SessionState, deviceId: string, deviceName: string): void {
     if (session.authTimer) { clearTimeout(session.authTimer); session.authTimer = undefined }
     session.phase = "attached"; session.deviceId = deviceId
+    this.syncStallTimer()
     sendServer(ws, { type: "remote.ready", deviceId, deviceName })
     this.cfg.onAuthenticated(ws, deviceId)
   }
@@ -402,6 +440,7 @@ export class RemoteBridge {
     let clearedPending = false
     if (this.pairing?.pending?.ws === ws) { clearTimeout(this.pairing.pending.timer); this.pairing.pending = undefined; clearedPending = true }
     if (wasAttached) {
+      this.syncStallTimer()
       if (deviceId && opts.touch !== false && ![...this.sessions.values()].some((s) => s.phase === "attached" && s.deviceId === deviceId)) {
         try { this.cfg.store.touchDevice(deviceId, { now: this.cfg.now() }) } catch {}
       }

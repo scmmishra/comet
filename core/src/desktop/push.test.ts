@@ -245,3 +245,88 @@ test("a notice that waits for a while and is due again is not sent twice, and on
   world.notices = [notice()]
   expect(await tick()).toHaveLength(1)
 })
+
+test("arms no timer when idle or without paired devices, wakes promptly for a new notice, and backs off while at the Mac", async () => {
+  const world = {
+    now: 0, presence: AT_THE_MAC as Presence | undefined, asked: 0, notices: [] as Notice[],
+    devices: {} as Record<string, PushRegistration | undefined>, sent: [] as Sent[], changes: 0,
+    answer: (): Response | Promise<Response> => Response.json({ ok: true }),
+  }
+  const pusher = new Pusher({
+    url: "http://relay.test/v1/push", now: () => world.now, notices: () => world.notices,
+    presence: async () => (world.asked++, world.presence), changed: () => world.changes++,
+    devices: () => Object.entries(world.devices).map(([id, push]) => ({ id, push })),
+    dropPush: (id) => { world.devices[id] = undefined },
+    fetcher: async (_, init) => { world.sent.push(JSON.parse(String(init.body))); return world.answer() },
+    tickMs: 15, atMacPollMs: 100,
+  })
+  const setTimer = spyOn(globalThis, "setTimeout")
+  try {
+    pusher.start()
+    expect(setTimer).not.toHaveBeenCalled()
+
+    world.notices = [notice("approval", "r1")]
+    pusher.wake()
+    expect(setTimer).not.toHaveBeenCalled()
+
+    world.devices = { phone }
+    pusher.wake()
+    expect(setTimer).toHaveBeenCalledTimes(1)
+    expect(setTimer.mock.calls[0]?.[1]).toBe(0)
+    await Bun.sleep(20)
+    expect(world.asked).toBe(1)
+    expect(setTimer).toHaveBeenCalledTimes(2)
+    expect(setTimer.mock.calls[1]?.[1]).toBe(100)
+
+    // Repeated wake() for the same notice must not reset at-Mac backoff.
+    world.now += 40
+    pusher.wake()
+    expect(setTimer.mock.calls[2]?.[1]).toBe(60)
+
+    // A brand-new notice bypasses the older notice's at-Mac backoff and checks presence right away.
+    world.notices = [notice("approval", "r1"), notice("question", "r2")]
+    pusher.wake()
+    expect(setTimer.mock.calls[3]?.[1]).toBe(0)
+    world.presence = LOCKED
+    await Bun.sleep(20)
+    expect(world.sent).toHaveLength(2)
+
+    // Once every notice is delivered, no further timer is armed.
+    const callsAfterDone = setTimer.mock.calls.length
+    pusher.wake()
+    expect(setTimer).toHaveBeenCalledTimes(callsAfterDone)
+
+    // Near idle threshold, wait shrinks to remaining idle time (clamped to tickMs).
+    world.notices = [notice("approval", "r3")]
+    world.presence = { locked: false, idleMs: 180_000 - 40 }
+    pusher.wake()
+    await Bun.sleep(20)
+    expect(setTimer.mock.calls.at(-1)?.[1]).toBe(40)
+  } finally {
+    pusher.stop()
+    setTimer.mockRestore()
+  }
+})
+
+test("schedules retry backoff after a relay failure without intermediate ticks", async () => {
+  const world = {
+    now: 0, notices: [notice("approval", "r1")], sent: 0,
+    answer: (): Response => new Response(null, { status: 503 }),
+  }
+  const pusher = new Pusher({
+    url: "http://relay.test/v1/push", now: () => world.now, notices: () => world.notices,
+    presence: async () => LOCKED, changed: () => {},
+    devices: () => [{ id: "phone", push: phone }], dropPush: () => {},
+    fetcher: async () => { world.sent++; return world.answer() },
+  })
+  const setTimer = spyOn(globalThis, "setTimeout")
+  try {
+    pusher.start()
+    await pusher.tick()
+    expect(world.sent).toBe(1)
+    expect(setTimer.mock.calls.at(-1)?.[1]).toBe(30_000)
+  } finally {
+    pusher.stop()
+    setTimer.mockRestore()
+  }
+})

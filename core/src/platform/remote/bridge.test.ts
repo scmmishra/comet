@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { DevicesState, RemoteServerMessage, TailscaleStatus } from "@comet/protocol"
 import { createHash, randomBytes } from "node:crypto"
 import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs"
@@ -375,4 +375,68 @@ test("sends every field of a saved device to clients except its push registratio
   store.setPush(id, { token: "0f".repeat(32), key: Buffer.alloc(32, 7).toString("base64"), finished: true, phone: true })
   expect(bridge.state().devices).toEqual([{ id, name: "Phone", tailscaleNode: "phone.ts.net", tailscaleUser: "me", addedAt: 100, lastSeenAt: 100, connected: false }])
   expect(JSON.stringify(bridge.state())).not.toMatch(/token|key|push/i)
+})
+
+test("runs stallTimer only while at least one remote client is attached", async () => {
+  const setInt = spyOn(globalThis, "setInterval"), clearInt = spyOn(globalThis, "clearInterval")
+  try {
+    const store = new DeviceStore(join(tempDir, "devices-stall-timer.json")), keys = generateDeviceKeypair()
+    const dev = store.addDevice({ name: "Phone", publicKey: keys.publicKey })
+    store.setEnabled(true)
+    const { bridge } = setup({ store, stallCheckMs: 1234 })
+    const stallCalls = () => setInt.mock.calls.filter(([, ms]) => ms === 1234).length
+    expect(stallCalls()).toBe(0)
+
+    const client = await authReady(bridge.listeningPort()!, dev.id, keys)
+    expect(stallCalls()).toBe(1)
+    const clearsBefore = clearInt.mock.calls.length
+    client.ws.close()
+    await client.waitClose()
+    await until(() => clearInt.mock.calls.length > clearsBefore, 2000)
+
+    const second = await authReady(bridge.listeningPort()!, dev.id, keys)
+    expect(stallCalls()).toBe(2)
+    second.ws.close()
+    await second.waitClose()
+  } finally {
+    setInt.mockRestore()
+    clearInt.mockRestore()
+  }
+})
+
+test("backs off exponentially on persistent bind failure and recovers once the port frees", async () => {
+  const conflict = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("busy") })
+  const store = new DeviceStore(join(tempDir, "devices-bind-backoff.json"))
+  store.setEnabled(true)
+  const serve = spyOn(Bun, "serve")
+  let clock = 10_000
+  const { bridge } = setup({
+    store, port: conflict.port!, watchIntervalMs: 25, now: () => clock,
+    tailscale: { status: async () => ({ available: true, dnsName: "mac.tailnet.ts.net", ips: ["127.0.0.1"] }), whois: async () => undefined },
+  })
+  try {
+    await bridge.refresh()
+    expect(bridge.state().listening).toBe(false)
+    expect(bridge.state().error).toContain("Could not listen")
+    await until(() => serve.mock.calls.length === 2, 1000)
+    // Backoff window is now [10_000, 10_025); extra ticks must not re-attempt bind.
+    await Bun.sleep(60)
+    expect(serve.mock.calls.length).toBe(2)
+
+    // At 10_025 the retry fires and doubles the backoff window to 50ms (until 10_075).
+    clock = 10_025
+    await until(() => serve.mock.calls.length === 3, 1000)
+    clock = 10_050
+    await Bun.sleep(60)
+    expect(serve.mock.calls.length).toBe(3)
+
+    // Once the port frees and the 50ms backoff expires, the next retry binds and clears the error.
+    conflict.stop(true)
+    clock = 10_075
+    await until(() => bridge.state().listening, 2000)
+    expect(bridge.state().error).toBeUndefined()
+  } finally {
+    conflict.stop(true)
+    serve.mockRestore()
+  }
 })

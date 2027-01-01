@@ -1,7 +1,7 @@
 import { execOutput } from "./environment"
 
 const TIMEOUT_MS = 2_000
-const AWAY_AFTER_MS = 180_000
+export const AWAY_AFTER_MS = 180_000
 
 export interface Presence { readonly locked: boolean; readonly idleMs: number }
 
