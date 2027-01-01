@@ -2675,3 +2675,30 @@ test("clears listed background commands when a turn stops or fails", async () =>
     run.session.close()
   })
 })
+
+test("stopping a later turn or hitting refusal keeps an earlier live daemon command listed", async () => {
+  await fakeTime(async () => {
+    const run = start({}, {}, undefined, antigravityBackground)
+    run.session.send("Start daemon")
+    await land()
+    run.agent().update(command("dev", "in_progress", true))
+    run.agent().endTurn()
+    await land()
+    expect(background(run)).toEqual([["dev"]])
+
+    run.session.send("Second turn")
+    await land()
+    run.agent().endTurn("refusal")
+    await land()
+    expect(background(run)).toEqual([["dev"]])
+
+    run.session.send("Third turn")
+    await land()
+    await run.session.interrupt()
+    run.agent().endTurn("cancelled")
+    await wait(CANCEL_EXIT_GRACE_MS)
+    await land()
+    expect(background(run)).toEqual([["dev"]])
+    run.session.close()
+  })
+})

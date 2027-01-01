@@ -579,8 +579,10 @@ export class CodexSession implements DriverSession, ThreadOwner {
     if (added) this.emitBg()
   }
   private settleCommands(ids: readonly string[], status: CodexTurn["status"]) {
-    for (const id of ids) { const c = this.commands.get(id); if (c) { this.commands.delete(id); for (const item of unfinishedItems(this.dir, c, status)) this.emitItem(item) } }
+    let removed = false
+    for (const id of ids) { const c = this.commands.get(id); if (c) { this.commands.delete(id); removed = true; for (const item of unfinishedItems(this.dir, c, status)) this.emitItem(item) } }
     this.leaveBackground(ids)
+    if (removed) this.waitIdle()
   }
   private serverStatus({ name, status, error }: { name: string; status: string; error: string | null }) {
     if (status === "ready") return void this.failedServers.delete(name)

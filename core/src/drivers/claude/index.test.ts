@@ -49,25 +49,29 @@ test("a session that finds the account signed out tells Settings so", async () =
 test("skips refreshUsage when signed out", async () => {
   let probes = 0
   const host = { publish: () => {}, compactIdle: () => false } as unknown as DriverHost
-  const agent = claudeAgent(host, {
+  const unanswered = claudeAgent(host, {
     probe: async () => {
       probes++
-      return false as never
+      return undefined as never
     },
   })
-  await agent.inspect()
+  await unanswered.inspect()
   expect(probes).toBe(1)
-  await agent.refreshUsage()
-  expect(probes).toBe(1)
+  await unanswered.refreshUsage()
+  expect(probes).toBe(2)
 
+  let signedOutProbes = 0
   const signedOut = claudeAgent(host, {
     probe: async () => {
-      probes++
-      return true as never
+      signedOutProbes++
+      return undefined as never
     },
   })
   const session = signedOut.open("/work/app", () => {}, { settings: { agent: "claude", model: "default", permissionMode: "default" }, onSessionId: () => {} })
   ;(session as unknown as { options: { onSignedOut: () => void } }).options.onSignedOut()
   await signedOut.refreshUsage()
-  expect(probes).toBe(1)
+  expect(signedOutProbes).toBe(0)
+  ;(session as unknown as { options: { onRateLimit: (info: unknown) => void } }).options.onRateLimit({ status: "allowed", rateLimitType: "five_hour", utilization: 0.2 })
+  await signedOut.refreshUsage()
+  expect(signedOutProbes).toBe(1)
 })

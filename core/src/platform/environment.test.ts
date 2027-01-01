@@ -66,3 +66,18 @@ test("execOutput returns immediately when passed an already-aborted signal", asy
   const result = await execOutput(["/bin/sh", "-c", "echo should-not-run"], { signal: controller.signal })
   expect(result).toEqual({ code: -1, stdout: "", stderr: "", timedOut: false })
 })
+
+test("execOutput keeps timeout armed after leader exits if a grandchild still holds stdout", async () => {
+  const started = Date.now()
+  const result = await execOutput(
+    ["/bin/sh", "-c", "sh -c \"trap '' TERM; echo \\$\\$; sleep 60\" & exit 0"],
+    { timeout: 150 },
+  )
+  expect(result.timedOut).toBe(true)
+  expect(Date.now() - started).toBeLessThan(1_500)
+  const grandchildPid = Number(result.stdout.trim())
+  expect(grandchildPid).toBeGreaterThan(0)
+  await until(() => {
+    try { process.kill(grandchildPid, 0); return false } catch { return true }
+  }, 2_000)
+}, 10_000)

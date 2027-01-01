@@ -60,8 +60,11 @@ export function codexAgent(host: DriverHost, launch: Launch = launchCodex, optio
     },
     refreshUsage: async () => {
       if (closed || state === "missing" || state === "signed-out" || (usageChecked && !server.running)) return
-      await usage.refresh()
-      usageChecked = true
+      try {
+        await usage.refresh()
+      } finally {
+        usageChecked = true
+      }
     },
     signIn: (signal) => signInWithChatGpt(server, { open: (link) => { openLink(link); host.publish({ signInLink: link }) }, signal }),
     open: (dir: string, emit: Emit, opts: DriverSessionConfig) => new CodexSession(dir, emit, opts, server, catalog, host.presenter, options.idleMs),

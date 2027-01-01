@@ -29,10 +29,10 @@ export function claudeAgent(host: DriverHost, options: { readonly probe?: typeof
         host.publish({ models: modelOptions(models, await defaultEfforts(running, models)) })
         return true
       }, { skipConnectors: true })
-      if (!answered) { state = "signed-out"; host.publish({ state: "signed-out", problem: "Claude Code did not answer. Run `claude` in a terminal to see why." }) }
+      if (!answered) host.publish({ state: "signed-out", problem: "Claude Code did not answer. Run `claude` in a terminal to see why." })
     },
     open: (dir: string, emit: Emit, session: DriverSessionConfig) => new ClaudeSession(dir, emit, {
-      ...session, compactIdle: host.compactIdle, onRateLimit: (info) => usage.rateLimit(info),
+      ...session, compactIdle: host.compactIdle, onRateLimit: (info) => { state = "ready"; usage.rateLimit(info) },
       onSignedOut: () => { state = "signed-out"; usage.clear(); host.publish({ state: "signed-out", problem: SIGN_IN }) },
     }, { presenter: host.presenter }),
     async update() { await updateClaudeCode(); host.publish({ version: await claudeCodeVersion() }) },

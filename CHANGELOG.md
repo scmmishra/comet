@@ -33,7 +33,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 - Codex shuts down when idle, releases finished or failing child threads and open terminals when a session closes, stops polling usage after going idle or signing out, and no longer restarts while the core shuts down.
 - Closing a subprocess or terminal ends its whole process group, closes stdin so stdio servers exit on EOF, drains closing processes before the core exits, and stops timed-out commands from hanging on child pipes.
-- Antigravity stops waiting indefinitely on stuck or vanished subagents, clears stopped or failed background commands, and plugin runs escalate unresponsive stops to close.
+- Antigravity stops waiting indefinitely on stuck or vanished subagents, clears background commands from stopped turns, and plugin runs escalate unresponsive stops to close.
 - A hidden window pauses clock redraws and usage polling, narrow windows and Settings skip ticking hidden timers, and signed-out or missing agents skip usage polling.
 - Opening a saved thread no longer moves a draft that has only images or review comments to another thread.
 - A tab whose turn failed shows a red dot. Before, it looked like one that finished.

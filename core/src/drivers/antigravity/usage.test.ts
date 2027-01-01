@@ -182,3 +182,32 @@ test("stops polling after sign-out or unsupported usage error until reset", asyn
     expect(ranTimes()).toBe(2)
   }
 })
+
+test("drops in-flight usage reads after stop and ignores stale stop signals after reset", async () => {
+  const folder2 = tempFolder("antigravity-usage-race")
+  const gate = join(folder2, "go")
+  const program = join(folder2, "agy")
+  writeFileSync(program, `#!/bin/sh\nwhile [ ! -e '${gate}' ]; do sleep 0.02; done\necho '${output()}'\n`, { mode: 0o755 })
+  process.env.COMET_ANTIGRAVITY = program
+  const published: DriverReading[] = []
+  const usage = new Usage((reading) => void published.push(reading))
+  const inFlight = usage.refresh()
+  await Bun.sleep(50)
+  usage.stop()
+  writeFileSync(gate, "")
+  await inFlight
+  expect(published).toEqual([])
+
+  const gate2 = join(folder2, "go2")
+  writeFileSync(program, `#!/bin/sh\nwhile [ ! -e '${gate2}' ]; do sleep 0.02; done\necho 'Error: Please sign in' >&2\nexit 1\n`, { mode: 0o755 })
+  usage.reset()
+  const staleStop = usage.refresh()
+  await Bun.sleep(50)
+  usage.reset()
+  writeFileSync(gate2, "")
+  await staleStop
+  writeFileSync(program, `#!/bin/sh\necho '${output()}'\n`, { mode: 0o755 })
+  laterMinute()
+  await usage.refresh()
+  expect(published.at(-1)).toEqual({ usage: reading })
+})

@@ -138,6 +138,7 @@ export class AppServer {
   private async closeIfIdle(rpc: JsonRpc) {
     if (this.rpc !== rpc || !this.idle() || this.checkingIdle || this.renewing) return
     this.checkingIdle = true
+    const startedIdleSince = this.idleSince
     try {
       const abort = new AbortController()
       const loaded = await withTimeout(
@@ -146,6 +147,7 @@ export class AppServer {
         () => { const err = new Error(); abort.abort(err); return err },
       ).catch(() => undefined)
       if (this.rpc !== rpc || !this.idle()) return
+      if (this.idleSince !== startedIdleSince || (this.idleSince !== undefined && Date.now() - this.idleSince < this.idleMs)) return
       if (loaded?.data.length) {
         this.idleSince = Date.now()
         return

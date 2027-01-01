@@ -32,6 +32,7 @@ export class UsagePoller<T> {
   private hasValue = false
   private value!: T
   private inflight?: Promise<T>
+  private gen = 0
 
   constructor(private readonly fetchValue: () => Promise<T>, private readonly onValue: (value: T) => void, private readonly intervalMs = DEFAULT_USAGE_INTERVAL_MS) {}
 
@@ -39,20 +40,24 @@ export class UsagePoller<T> {
 
   async refresh(): Promise<void> {
     if (this.inflight) {
+      const gen = this.gen
       await this.inflight
-      if (this.hasValue) this.onValue(this.value)
+      if (gen === this.gen && this.hasValue) this.onValue(this.value)
       return
     }
     const now = Date.now()
     if (this.lastStartedAt === undefined || now - this.lastStartedAt >= this.intervalMs) {
+      const gen = this.gen
       this.lastStartedAt = now
       this.inflight = this.fetchValue().finally(() => { this.inflight = undefined })
-      this.value = await this.inflight
+      const value = await this.inflight
+      if (gen !== this.gen) return
+      this.value = value
       this.hasValue = true
     }
     if (this.hasValue) this.onValue(this.value)
   }
 
-  set(value: T) { this.value = value; this.hasValue = true; this.onValue(value) }
-  clear() { this.hasValue = false; this.lastStartedAt = undefined }
+  set(value: T) { this.gen++; this.value = value; this.hasValue = true; this.onValue(value) }
+  clear() { this.gen++; this.hasValue = false; this.lastStartedAt = undefined }
 }

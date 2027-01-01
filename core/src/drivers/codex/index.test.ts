@@ -239,3 +239,14 @@ test("does not respawn an idle-closed app-server on refreshUsage and suppresses 
   expect(readings).toHaveLength(countAfterClose)
   expect(codex.launches).toBe(1)
 })
+
+test("marks usageChecked even when refreshUsage rejects so a disconnected server is not respawned", async () => {
+  const { codex, agent: codexComet } = agent(undefined, { usageIntervalMs: 0 })
+  codex.answer("account/read", () => { throw new Error("offline") })
+  await expect(codexComet.refreshUsage()).rejects.toThrow("offline")
+  expect(codex.launches).toBe(1)
+  codex.hangUp()
+  await Bun.sleep(10)
+  await codexComet.refreshUsage()
+  expect(codex.launches).toBe(1)
+})

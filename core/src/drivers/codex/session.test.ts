@@ -1139,6 +1139,25 @@ test("an idle session unsubscribes after idleMs and resumes cleanly on the next 
   session.close()
 })
 
+test("arms idle timer when settleExited clears a command that was never in background", async () => {
+  const codex = fakeAppServer()
+  codex.answer("model/list", { data: MODELS, nextCursor: null })
+  codex.answer("thread/start", { thread: { id: THREAD }, model: "gpt-6.1-sol" })
+  codex.answer("turn/start", { turn: turn("inProgress", { startedAt: null }) })
+  codex.answer("thread/backgroundTerminals/list", { data: [], nextCursor: null })
+  codex.answer("thread/unsubscribe", { status: "unsubscribed" })
+  codex.answer("config/read", { config: {}, layers: null })
+  const server = new AppServer(codex.launch)
+  const session = new CodexSession(DIR, () => {}, { settings: SETTINGS, onSessionId: () => {} }, server, new ModelCatalog(server), undefined, 40)
+  session.send("Run command")
+  await until(() => codex.sent("turn/start").length === 1)
+  codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress") })
+  codex.notify(...item("item/started", { type: "commandExecution", id: "cmd-1", command: "ls", status: "inProgress", commandActions: [], aggregatedOutput: null, exitCode: null, processId: "p1" }))
+  codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => codex.sent("thread/unsubscribe").length === 1, 1_000)
+  session.close()
+})
+
 test("closing a session stops active child turns, terminates open terminals, releases failing children, and forces stuck children free after idleMs", async () => {
   const codex = fakeAppServer()
   codex.answer("model/list", { data: MODELS, nextCursor: null })

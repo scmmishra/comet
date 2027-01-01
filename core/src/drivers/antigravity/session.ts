@@ -76,7 +76,7 @@ interface Turn {
   exitWait?: ReturnType<typeof setTimeout>
 }
 /** `listed` says that the Background card has it. A schedule has no task, so the card never does. */
-interface RunningCommand { readonly task?: BackgroundTask; listed: boolean }
+interface RunningCommand { readonly task?: BackgroundTask; readonly turnId?: string; listed: boolean }
 interface AcpRequest extends OpenRequest<unknown> {
   readonly permit?: (a: PermissionAnswer) => PermissionResponse; readonly reply?: (a: Readonly<Record<string, string>> | undefined) => unknown; readonly cancelled: unknown
 }
@@ -170,7 +170,7 @@ export class AntigravitySession implements DriverSession {
     else if (call.status === "in_progress" && this.hooks.background?.runsOn?.(call)) {
       // A schedule and an MCP call have no command line. They hold agy too, but are no command to show. agy has no call that ends one command.
       const line = this.hooks.tools.command(call), task = line === undefined ? undefined : { id, label: firstLine(line), startedAt: known?.task?.startedAt ?? Date.now(), canStop: false }
-      const command = { ...(task ? { task } : {}), listed: known?.listed ?? false }
+      const command = { ...(task ? { task } : {}), ...(known?.turnId ?? this.turn?.id ? { turnId: known?.turnId ?? this.turn?.id } : {}), listed: known?.listed ?? false }
       this.commandsRunning.set(id, command)
       if (isDaemon(call)) this.list([command])
     }
@@ -191,18 +191,12 @@ export class AntigravitySession implements DriverSession {
 
   private emitItem(item: ThreadItem) { this.emit({ kind: "item", item }) }
   private emitAll(events: readonly ThreadEvent[]) { for (const event of events) this.emit(event) }
-  private endTools(end: "failed" | "stopped", pendingOnly = false) {
-    const events = this.mapper.endTools(end, pendingOnly)
+  private clearTurnCommands(turnId: string) {
     let removedListed = false
-    for (const event of events) {
-      if (event.kind === "item" && event.item.type === "tool") {
-        const known = this.commandsRunning.get(event.item.id)
-        if (known) {
-          this.commandsRunning.delete(event.item.id)
-          if (known.listed) removedListed = true
-        }
-      }
-      this.emit(event)
+    for (const [id, command] of [...this.commandsRunning]) {
+      if (command.turnId !== turnId) continue
+      this.commandsRunning.delete(id)
+      if (command.listed) removedListed = true
     }
     if (removedListed) this.emitBackground()
   }
@@ -262,7 +256,7 @@ export class AntigravitySession implements DriverSession {
     const silence = finished ? undefined : `The agent sent nothing for ${limitMs / 60_000} minutes, so Comet stopped it. The next message starts it again.`
     this.exitReason = failure?.message ?? silence
     live.connection.close()
-    this.endTools("failed")
+    this.emitAll(this.mapper.endTools("failed"))
     if (finished) this.takeSteers(turn)
     this.conclude(turn, false, failure, silence)
   }
@@ -316,7 +310,7 @@ export class AntigravitySession implements DriverSession {
     this.exitReason = undefined
     this.options.onExit?.(why)
     this.requests.settleAll((r) => r.cancelled); this.subagents.stopRunning()
-    if (!this.turn) { this.endTools("failed"); this.mapper.clearClosed() }
+    if (!this.turn) { this.emitAll(this.mapper.endTools("failed")); this.mapper.clearClosed() }
     else if (!this.turn.prompting) this.fail(this.turn, error)
   }
 
@@ -497,7 +491,7 @@ export class AntigravitySession implements DriverSession {
     if (this.turn !== turn) return
     if (failure?.repeats) this.emitAll(this.mapper.dropText(failure.repeats))
     const problem = failure?.message ?? unfinished
-    if (!stopped) this.endTools("failed", problem === undefined)
+    if (!stopped) this.emitAll(this.mapper.endTools("failed", problem === undefined))
     this.settleCompaction(turn, stopped ? "stopped" : problem !== undefined ? "failed" : "done")
     if (problem) this.emitItem(errorItem(problem))
     this.endTurn(turn, { isError: problem !== undefined, stopped })
@@ -512,14 +506,14 @@ export class AntigravitySession implements DriverSession {
       // The connection reports its end at once, and the process only later, after the subagents below have stopped.
       if (this.live) this.live.connection.close(); else this.process?.close()
     }
-    this.endTools("failed", error instanceof RpcError && !signIn)
+    this.emitAll(this.mapper.endTools("failed", error instanceof RpcError && !signIn))
     this.settleCompaction(turn, "failed"); this.subagents.stopRunning()
     this.emitItem(errorItem(signIn ?? error))
     this.endTurn(turn)
   }
   private endTurn(turn: Turn, result?: { readonly isError: boolean; readonly stopped: boolean }) {
     turn.steers.returnToQueue(); const now = Date.now()
-    if (result?.stopped) { this.endTools("stopped"); this.settleCompaction(turn, "stopped"); this.subagents.stopRunning(now) }
+    if (result?.stopped) { this.emitAll(this.mapper.endTools("stopped")); this.clearTurnCommands(turn.id); this.settleCompaction(turn, "stopped"); this.subagents.stopRunning(now) }
     else if (this.live) this.subagents.sync(this.live.sessionId, now)
     this.emitAll(this.mapper.finish(now))
     if (result) this.emitItem({ type: "result", id: resultId(turn.id), durationMs: now - turn.start, isError: result.isError, ...(result.stopped ? { stopped: true } : {}) })

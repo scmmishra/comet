@@ -232,17 +232,24 @@ interface Reading { readonly usage: PlanUsage | undefined; readonly problem?: st
 export class Usage {
   private readonly poller: UsagePoller<Reading>
   private stopped = false
+  private gen = 0
   constructor(private readonly publish: (reading: DriverReading) => void) {
     this.poller = new UsagePoller(async () => {
+      const gen = this.gen
       const read = await readUsage()
-      if (read?.stop) this.stopped = true
+      if (gen === this.gen && read?.stop) this.stopped = true
       return read ?? (this.poller.current?.usage ? this.poller.current : { usage: undefined, problem: "agy could not read your plan usage." })
     }, (r) => publish({ usage: r.usage, usageProblem: r.problem }), 60_000)
   }
   refresh = () => (this.stopped ? Promise.resolve() : this.poller.refresh())
-  reset() { this.stopped = false }
+  reset() { this.gen++; this.stopped = false }
   stop() { this.stopped = true; this.clear() }
-  clear() { if (this.poller.current !== undefined) { this.poller.clear(); this.publish({ usage: undefined, usageProblem: undefined }) } }
+  clear() {
+    this.gen++
+    const hadValue = this.poller.current !== undefined
+    this.poller.clear()
+    if (hadValue) this.publish({ usage: undefined, usageProblem: undefined })
+  }
 }
 async function readUsage(): Promise<Reading | undefined> {
   const runtime = resolveRuntime()

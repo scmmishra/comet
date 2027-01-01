@@ -627,7 +627,7 @@ impl Comet {
     }
 
     fn ticking(&self) -> bool {
-        if self.workspace.settings_page.is_some() {
+        if self.status == CoreState::Ready && self.workspace.settings_page.is_some() {
             return false;
         }
         let Some(tab_id) = self.workspace.active.as_deref() else {
@@ -1757,5 +1757,9 @@ mod tests {
 
         rt.update(|s, _| s.open_settings("providers"));
         assert!(!rt.state.ticking(), "settings covers the session");
+        rt.state.status = CoreState::Reconnecting { reason: "lost".into(), attempt: 1 };
+        assert!(rt.state.ticking(), "reconnecting uncovers the session even with settings_page set");
+        rt.state.status = CoreState::Stopped;
+        assert!(rt.state.ticking(), "stopped uncovers the session even with settings_page set");
     }
 }

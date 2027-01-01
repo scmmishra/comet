@@ -2,6 +2,92 @@ import type { SpawnOptions, Subprocess, SyncSubprocess } from "bun"
 
 // Bun copies the environment at start. Bun.spawn/spawnSync without `env` and Bun.which without `PATH` miss the login environment, so use these helpers.
 
+const closingProcesses = new Set<{ done: Promise<void>; forceKill: () => void }>()
+
+function groupAlive(pid: number): boolean {
+  if (process.platform === "win32") return false
+  try {
+    process.kill(-pid, 0)
+    return true
+  } catch (error) {
+    return (error as { code?: string }).code === "EPERM"
+  }
+}
+
+function signalGroup(child: Subprocess, signal: NodeJS.Signals) {
+  if (process.platform !== "win32") {
+    try {
+      process.kill(-child.pid, signal)
+      return
+    } catch {
+      // On macOS, signalling a process group that is tearing down or exiting can throw ESRCH or EPERM.
+    }
+  }
+  // Skip an exited program so its reused pid is never signalled.
+  if (child.exitCode === null && child.signalCode === null) child.kill(signal)
+}
+
+export function terminateProcess(
+  child: Subprocess,
+  options: { readonly graceMs?: number; readonly closePty?: boolean } = {},
+): Promise<void> {
+  const graceMs = options.graceMs ?? 2_000
+  const closePty = options.closePty ?? true
+  if (closePty) child.terminal?.close()
+
+  if ((child.exitCode !== null || child.signalCode !== null) && !groupAlive(child.pid)) {
+    return Promise.resolve()
+  }
+
+  let finished = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const { promise: done, resolve } = Promise.withResolvers<void>()
+  const finish = () => {
+    if (finished) return
+    finished = true
+    if (timer !== undefined) clearTimeout(timer)
+    timer = undefined
+    closingProcesses.delete(entry)
+    resolve()
+  }
+  const forceKill = () => {
+    if (finished) return
+    signalGroup(child, "SIGKILL")
+    if (closePty) child.terminal?.close()
+    finish()
+  }
+  const entry = { done, forceKill }
+
+  closingProcesses.add(entry)
+  signalGroup(child, "SIGTERM")
+
+  timer = setTimeout(forceKill, graceMs)
+  timer.unref?.()
+
+  void child.exited.then(() => {
+    // Keep the grace timer armed if grandchildren outlived the group leader.
+    if (!groupAlive(child.pid)) finish()
+  })
+  return done
+}
+
+export async function drainClosedProcesses(timeoutMs = 2_500): Promise<void> {
+  if (closingProcesses.size === 0) return
+  const entries = [...closingProcesses]
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timedOut = await Promise.race([
+    Promise.allSettled(entries.map((entry) => entry.done)).then(() => false),
+    new Promise<true>((resolve) => {
+      // Keep the drain deadline ref'd so Bun waits for forceKill and exit code during shutdown.
+      timer = setTimeout(() => resolve(true), timeoutMs)
+    }),
+  ])
+  if (timer !== undefined) clearTimeout(timer)
+  if (!timedOut) return
+  for (const entry of [...closingProcesses]) entry.forceKill()
+  await Bun.sleep(100)
+}
+
 export function spawn<const In extends SpawnOptions.Writable = "ignore", const Out extends SpawnOptions.Readable = "pipe", const Err extends SpawnOptions.Readable = "inherit">(
   command: string[],
   options: SpawnOptions.SpawnOptions<In, Out, Err> = {},
@@ -32,38 +118,15 @@ export async function execOutput(
 
   let timedOut = false
   let stopped = false
-  let killTimer: ReturnType<typeof setTimeout> | undefined
   let timeoutTimer: ReturnType<typeof setTimeout> | undefined
+  const stoppedGate = Promise.withResolvers<void>()
 
-  const signalGroup = (signal: NodeJS.Signals) => {
-    if (process.platform !== "win32") {
-      try {
-        process.kill(-child.pid, signal)
-        return
-      } catch {
-        // On macOS, signalling a process group that is tearing down or exiting can throw ESRCH or EPERM.
-      }
-    }
-    if (child.exitCode === null && child.signalCode === null) child.kill(signal)
-  }
-  const groupAlive = () => {
-    if (process.platform === "win32") return false
-    try {
-      process.kill(-child.pid, 0)
-      return true
-    } catch (error) {
-      return (error as { code?: string }).code === "EPERM"
-    }
-  }
   const stop = (becauseTimeout: boolean) => {
     if (stopped) return
     stopped = true
     timedOut = becauseTimeout
-    signalGroup("SIGTERM")
-    killTimer = setTimeout(() => {
-      signalGroup("SIGKILL")
-    }, 500)
-    killTimer.unref?.()
+    void terminateProcess(child, { graceMs: 500 })
+    stoppedGate.resolve()
   }
   const onAbort = () => stop(false)
   if (managed) {
@@ -94,35 +157,38 @@ export async function execOutput(
       // Pipe cancelled or broken during teardown.
     }
   }
-  const stdoutDone = readAll(outReader, (chunk) => { stdout += chunk })
-  const stderrDone = readAll(errReader, (chunk) => { stderr += chunk })
+  const pipesDone = Promise.all([
+    readAll(outReader, (chunk) => { stdout += chunk }),
+    readAll(errReader, (chunk) => { stderr += chunk }),
+  ])
 
-  const code = await child.exited
-  if (timeoutTimer !== undefined) clearTimeout(timeoutTimer)
-  options.signal?.removeEventListener("abort", onAbort)
-  if (killTimer !== undefined && !groupAlive()) {
-    clearTimeout(killTimer)
-    killTimer = undefined
-  }
-
-  if (stopped) {
-    let drainTimer: ReturnType<typeof setTimeout> | undefined
-    const drained = await Promise.race([
-      Promise.all([stdoutDone, stderrDone]).then(() => true),
-      new Promise<false>((resolve) => {
-        drainTimer = setTimeout(() => resolve(false), 100)
-        drainTimer.unref?.()
-      }),
+  try {
+    const code = await child.exited
+    // Keep timeout and abort armed until pipes drain so descendants holding stdio cannot hang forever.
+    const outcome = await Promise.race([
+      pipesDone.then(() => "drained" as const),
+      stoppedGate.promise.then(() => "stopped" as const),
     ])
-    if (drainTimer !== undefined) clearTimeout(drainTimer)
-    if (!drained) {
-      void outReader.cancel().catch(() => {})
-      void errReader.cancel().catch(() => {})
+    if (outcome === "stopped") {
+      let drainTimer: ReturnType<typeof setTimeout> | undefined
+      const drained = await Promise.race([
+        pipesDone.then(() => true),
+        new Promise<false>((resolve) => {
+          drainTimer = setTimeout(() => resolve(false), 100)
+          drainTimer.unref?.()
+        }),
+      ])
+      if (drainTimer !== undefined) clearTimeout(drainTimer)
+      if (!drained) {
+        void outReader.cancel().catch(() => {})
+        void errReader.cancel().catch(() => {})
+      }
     }
-  } else {
-    await Promise.all([stdoutDone, stderrDone])
+    return { code, stdout, stderr, timedOut }
+  } finally {
+    if (timeoutTimer !== undefined) clearTimeout(timeoutTimer)
+    options.signal?.removeEventListener("abort", onAbort)
   }
-  return { code, stdout, stderr, timedOut }
 }
 
 export function openUrl(url: string) {

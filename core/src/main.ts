@@ -34,9 +34,18 @@ let shuttingDown = false
 async function shutdown(restart = false) {
   if (shuttingDown) return
   shuttingDown = true
-  core?.stop()
-  await drainClosedProcesses(2_500)
-  process.exit(restart ? handOver(socket) : 0)
+  try {
+    core?.stop()
+  } catch (error) {
+    console.error(`Comet could not stop cleanly: ${errorMessage(error)}`)
+  } finally {
+    try {
+      await drainClosedProcesses(2_500)
+    } catch (error) {
+      console.error(`Comet could not drain closing processes: ${errorMessage(error)}`)
+    }
+    process.exit(restart ? handOver(socket) : 0)
+  }
 }
 
 const remoteBind = process.env.COMET_REMOTE_BIND?.split(",").map((s) => s.trim()).filter(Boolean)
