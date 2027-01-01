@@ -204,3 +204,60 @@ test("close aborts active actions and prevents post-close inspect, run, send, an
   expect(usageCalls).toBe(0)
   expect(sent).toHaveLength(sentCount)
 })
+
+test("re-inspects signed-out agents on refreshUsage at signedOutInspectMs, skipping missing and in-flight actions", async () => {
+  let signedOutInspects = 0, signedOutUsage = 0, signedIn = false
+  let missingInspects = 0, missingUsage = 0
+  let actionInspects = 0
+  let finishAction!: () => void
+  const store = openStore()
+  const sent: CoreMessage[] = []
+  const agents = new Agents(
+    (m) => sent.push(m),
+    settings,
+    {
+      claude: (host) => ({
+        ...fakeAgent("claude").make(host),
+        inspect: async () => {
+          signedOutInspects++
+          host.publish({ state: signedIn ? "ready" : "signed-out" })
+        },
+        refreshUsage: async () => { signedOutUsage++ },
+      }),
+      codex: (host) => ({
+        ...fakeAgent("codex").make(host),
+        inspect: async () => { missingInspects++; host.publish({ state: "missing" }) },
+        refreshUsage: async () => { missingUsage++ },
+      }),
+      antigravity: (host) => ({
+        ...fakeAgent("antigravity", ["sign-in"]).make(host),
+        inspect: async () => { actionInspects++; host.publish({ state: "signed-out" }) },
+        refreshUsage: async () => {},
+        signIn: () => new Promise<void>((resolve) => { finishAction = resolve }),
+      }),
+    },
+    { store, signedOutInspectMs: 30 },
+  )
+  agents.send(() => {})
+  await Bun.sleep(0)
+  expect([signedOutInspects, missingInspects, actionInspects]).toEqual([1, 1, 1])
+
+  // Start an action on antigravity so it stays busy; wait for cooldown.
+  const signingIn = agents.run("antigravity", "signIn")
+  agents.refreshUsage()
+  await Bun.sleep(0)
+  expect([signedOutInspects, signedOutUsage, missingInspects, missingUsage]).toEqual([1, 0, 1, 1])
+
+  // Flip claude to signed in and let cooldown elapse.
+  signedIn = true
+  await Bun.sleep(40)
+  agents.refreshUsage()
+  await until(() => agents.info("claude")?.state === "ready" && signedOutUsage === 1)
+  expect(signedOutInspects).toBe(2)
+  expect(missingInspects).toBe(1)
+  expect(actionInspects).toBe(1)
+
+  finishAction()
+  await signingIn
+  agents.close()
+})

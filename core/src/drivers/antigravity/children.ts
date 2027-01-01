@@ -388,14 +388,22 @@ export class AntigravitySubagents {
   async worked(): Promise<boolean> {
     // The poll reads these transcripts now.
     if (this.syncing) return true
+    const gen = this.syncGen
+    this.syncing = true
     let worked = false
-    for (const [id, state] of this.transcripts) {
-      const { items } = await this.readTranscriptFn(id, state)
-      this.tracker.addItems(id, items, true)
-      worked ||= items.length > 0
+    try {
+      for (const [id, state] of [...this.transcripts]) {
+        if (gen !== this.syncGen) return false
+        const { items } = await this.readTranscriptFn(id, state)
+        if (gen !== this.syncGen) return false
+        this.tracker.addItems(id, items, true)
+        worked ||= items.length > 0
+      }
+      this.updateTimer()
+      return worked
+    } finally {
+      this.endAsyncSync(gen)
     }
-    this.updateTimer()
-    return worked
   }
 
   private endCalls(id: string, stopped: boolean) { const state = this.transcripts.get(id); if (state) this.tracker.addItems(id, endCalls(state, stopped), true) }

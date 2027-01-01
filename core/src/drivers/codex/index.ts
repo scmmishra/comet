@@ -44,7 +44,7 @@ export function codexAgent(host: DriverHost, launch: Launch = launchCodex, optio
       if (closed) return
       host.publish({ version: { installed, updateAvailable: false, updatable: false } })
       if (installed) void check(installed).then((version) => { if (!closed) host.publish({ version }) })
-      const { account, requiresOpenaiAuth } = await server.request<AccountRead>("account/read", { refreshToken: false })
+      const { account, requiresOpenaiAuth } = await server.request<AccountRead>("account/read", { refreshToken: false }, { keepAlive: false })
       if (closed) return
       const found = codexAccount(account)
       if (!found && requiresOpenaiAuth) { state = "signed-out"; usage.clear(); return host.publish({ state: "signed-out", problem: "Sign in with your ChatGPT account to use its models.", account: found }) }

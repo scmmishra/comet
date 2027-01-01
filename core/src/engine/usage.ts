@@ -58,6 +58,9 @@ export class UsagePoller<T> {
     if (this.hasValue) this.onValue(this.value)
   }
 
-  set(value: T) { this.gen++; this.value = value; this.hasValue = true; this.onValue(value) }
+  set(value: T, options?: { readonly invalidateInflight?: boolean }) {
+    if (options?.invalidateInflight !== false) this.gen++
+    this.value = value; this.hasValue = true; this.onValue(value)
+  }
   clear() { this.gen++; this.hasValue = false; this.lastStartedAt = undefined }
 }

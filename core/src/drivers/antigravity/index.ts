@@ -18,7 +18,7 @@ export function antigravityAgent(host: DriverHost, options: { readonly checkForU
   const baseHooks = antigravityHooks(host, models, usage, commands)
   const hooks: AntigravityHooks = {
     ...baseHooks,
-    signedOut: () => { state = "signed-out"; usage.stop(); return baseHooks.signedOut() },
+    signedOut: () => { state = "signed-out"; return baseHooks.signedOut() },
     exiting: (sessionId, exited) => { exits.set(sessionId, exited); void exited.finally(() => { if (exits.get(sessionId) === exited) exits.delete(sessionId) }) },
   }
   const check = options.checkForUpdate ?? ((installed, updatable) => checkForUpdate(installed, updatable))
@@ -43,7 +43,7 @@ export function antigravityAgent(host: DriverHost, options: { readonly checkForU
       delete: async (_dir, sessionId) => { await exits.get(sessionId); await removeSessionFiles(sessionId) },
     },
     commands: (dir) => commands.of(dir),
-    refreshUsage: async () => { if (state !== "missing") await usage.refresh() },
+    refreshUsage: async () => { if (state !== "missing" && state !== "signed-out") await usage.refresh() },
     open: (dir, emit, cfg) => new AntigravitySession(dir, emit, cfg, hooks, host.presenter),
     install: (signal) => alone(() => installRuntime({ signal })),
     update: () => alone(() => installRuntime()),
@@ -53,7 +53,7 @@ export function antigravityAgent(host: DriverHost, options: { readonly checkForU
       const runtime = resolveRuntime()
       if (!runtime) { state = "missing"; usage.clear(); return host.publish({ state: "missing", problem: missingProblem() }) }
       const installed = runtime.version, updatable = !!runtime.own, version = { ...(installed ? { installed } : {}), updateAvailable: false, updatable }
-      if (!isSignedIn) { const wasReady = state === "ready"; state = "signed-out"; tried = false; if (wasReady) usage.stop(); else usage.clear(); host.publish({ state: "signed-out", problem: SIGN_IN_PROBLEM, version }) }
+      if (!isSignedIn) { state = "signed-out"; tried = false; usage.clear(); host.publish({ state: "signed-out", problem: SIGN_IN_PROBLEM, version }) }
       else {
         state = "ready"
         usage.reset()

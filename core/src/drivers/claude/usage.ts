@@ -13,6 +13,7 @@ type UsageReader = () => Promise<{ readonly usage: PlanUsage | undefined } | und
 
 export class Usage {
   private readonly poller: UsagePoller<PlanUsage | undefined>
+  private activePending?: SDKRateLimitInfo[]
   constructor(private readonly publish: (usage: PlanUsage | undefined) => void, readProbe: UsageReader | ProbeUsageRun = probe) {
     const fetchReading: UsageReader = readProbe.length === 0 && readProbe !== probe ? (readProbe as UsageReader) : async () => {
       try {
@@ -20,11 +21,32 @@ export class Usage {
         return res ? { usage: usageFromResponse(res) } : undefined
       } catch { return undefined }
     }
-    this.poller = new UsagePoller(async () => { const read = await fetchReading(); return read ? read.usage : this.poller.current }, publish)
+    this.poller = new UsagePoller(async () => {
+      const pending: SDKRateLimitInfo[] = []
+      this.activePending = pending
+      try {
+        const read = await fetchReading()
+        let base = read ? read.usage : this.poller.current
+        for (const info of pending) base = applyRateLimit(base, info)
+        return base
+      } finally {
+        if (this.activePending === pending) this.activePending = undefined
+      }
+    }, publish)
   }
   refresh = () => this.poller.refresh()
-  rateLimit(info: SDKRateLimitInfo) { const next = applyRateLimit(this.poller.current, info); if (next !== this.poller.current) this.poller.set(next) }
-  clear() { if (this.poller.current !== undefined) { this.poller.clear(); this.publish(undefined) } }
+  rateLimit(info: SDKRateLimitInfo) {
+    const next = applyRateLimit(this.poller.current, info)
+    if (next === this.poller.current) return
+    if (this.activePending) { this.activePending.push(info); this.poller.set(next, { invalidateInflight: false }) }
+    else this.poller.set(next)
+  }
+  clear() {
+    this.activePending = undefined
+    const hadValue = this.poller.current !== undefined
+    this.poller.clear()
+    if (hadValue) this.publish(undefined)
+  }
 }
 
 const usageWindow = (id: string, label: string, percent: number, resetsAt?: string | null): UsageWindow => ({ id, label, percent: clampPercent(percent), ...(resetsAt ? { resetsAt } : {}) })

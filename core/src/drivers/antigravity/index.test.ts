@@ -259,3 +259,34 @@ test("skips refreshUsage when runtime is missing or transitions from ready to si
   }
   expect(existsSync(marker)).toBe(false)
 })
+
+test("skips refreshUsage after first signed-out inspect and after failed signIn, then resumes once signed in", async () => {
+  const folder = tempFolder("antigravity-signed-out-first")
+  const marker = join(folder, "ran")
+  const program = join(folder, "agy")
+  writeFileSync(program, `#!/bin/sh\necho ran >> "${marker}"\necho '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"G","buckets":[{"id":"b1","window":"5h","remaining_fraction":0.5}]}]}}}'\n`, { mode: 0o755 })
+
+  let signedIn = false
+  const agent = antigravityAgent(makeHost(), {
+    hasSignIn: async () => signedIn,
+    launch: () => { throw new Error("sign-in failed") },
+  })
+  process.env.COMET_ANTIGRAVITY = program
+  try {
+    await agent.inspect()
+    await agent.refreshUsage()
+    expect(existsSync(marker)).toBe(false)
+
+    await expect(agent.signIn!(new AbortController().signal)).rejects.toThrow("sign-in failed")
+    await agent.inspect()
+    await agent.refreshUsage()
+    expect(existsSync(marker)).toBe(false)
+
+    signedIn = true
+    await agent.inspect()
+    await agent.refreshUsage()
+    expect(existsSync(marker)).toBe(true)
+  } finally {
+    delete process.env.COMET_ANTIGRAVITY
+  }
+})

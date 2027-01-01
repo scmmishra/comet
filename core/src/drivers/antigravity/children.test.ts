@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test"
-import type { ThreadItem } from "@comet/protocol"
+import type { ThreadEvent, ThreadItem } from "@comet/protocol"
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { tempFolder, useTempHome } from "../../test-support"
+import { tempFolder, until, useTempHome } from "../../test-support"
 import type { ToolCall } from "./protocol"
-import { childCallTitle, childrenAtWork, extractChildLaunch, readChildren, readChildrenAsync, readChildTranscript, readChildTranscriptAsync, newTranscript, startsChildren } from "./children"
+import { AntigravitySubagents, childCallTitle, childrenAtWork, extractChildLaunch, readChildren, readChildrenAsync, readChildTranscript, readChildTranscriptAsync, newTranscript, startsChildren } from "./children"
 import { brainFolder } from "./home"
 
 useTempHome()
@@ -338,4 +338,50 @@ test("readChildrenAsync and readChildTranscriptAsync match synchronous output ac
   expect(asyncState).toEqual(syncState)
   expect(await readChildTranscriptAsync(doneChild, asyncState)).toEqual({ items: [] })
   expect(await readChildTranscriptAsync("../escape", newTranscript())).toEqual({ items: [] })
+})
+
+test("sync firing while worked awaits a transcript queues instead of racing the same cursor", async () => {
+  const childId = "0b1f8d3e-ffff-4a5b-8c7d-000000000001"
+  const line1 = JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", content: "First step." })
+  const line2 = JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", status: "DONE", content: "Second step." })
+  write(childId, "logs/transcript.jsonl", `${line1}\n`)
+  const events: ThreadEvent[] = []
+  const gate = Promise.withResolvers<void>()
+  let calls = 0, active = 0, maxActive = 0
+  const subagents = new AntigravitySubagents(
+    (e) => events.push(e),
+    () => [{ id: childId, description: "Worker", status: "running" }],
+    async (id, state) => {
+      calls++
+      active++
+      maxActive = Math.max(maxActive, active)
+      if (calls === 2) await gate.promise
+      try {
+        return await readChildTranscriptAsync(id, state)
+      } finally {
+        active--
+      }
+    },
+    60_000,
+  )
+  // Seed the transcript state via initial sync.
+  subagents.sync("root", 1)
+  await until(() => calls === 1 && events.some((e) => e.kind === "subagent.items" && e.items.length === 1))
+
+  // Append line2, start worked() which blocks on gate, and fire sync() while worked() is in flight.
+  write(childId, "logs/transcript.jsonl", `${line1}\n${line2}\n`)
+  const workedPromise = subagents.worked()
+  await until(() => calls === 2)
+  subagents.sync("root", 2)
+  await Bun.sleep(15)
+  expect(calls).toBe(2)
+
+  gate.resolve()
+  expect(await workedPromise).toBe(true)
+  await until(() => calls === 3)
+  expect(maxActive).toBe(1)
+
+  const texts = events.flatMap((e) => (e.kind === "subagent.items" ? e.items.flatMap((i) => (i.type === "text" ? [i.text] : [])) : []))
+  expect(texts).toEqual(["First step.", "Second step."])
+  subagents.stopRunning()
 })

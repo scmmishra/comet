@@ -143,3 +143,39 @@ test("Usage clears cached reading when rate_limits_available is false, keeps it 
   usage.clear()
   expect(published).toHaveLength(countAfterClear)
 })
+
+test("merges a rate-limit event arriving during the first probe onto the full probe result and suppresses late publishes after clear", async () => {
+  const gate = Promise.withResolvers<{ readonly usage: PlanUsage | undefined } | undefined>()
+  const published: (PlanUsage | undefined)[] = []
+  const usage = new Usage((u) => void published.push(u), () => gate.promise)
+
+  const first = usage.refresh()
+  usage.rateLimit({ status: "allowed", rateLimitType: "five_hour", utilization: 0.5 })
+  expect(published).toEqual([{ windows: [{ id: "five_hour", label: "Session", percent: 50 }] }])
+
+  gate.resolve({
+    usage: {
+      windows: [
+        { id: "five_hour", label: "Session", percent: 40 },
+        { id: "seven_day", label: "This week", percent: 25 },
+      ],
+    },
+  })
+  await first
+  expect(published.at(-1)).toEqual({
+    windows: [
+      { id: "five_hour", label: "Session", percent: 50 },
+      { id: "seven_day", label: "This week", percent: 25 },
+    ],
+  })
+
+  setSystemTime(new Date(Date.now() + 61_000))
+  const gate2 = Promise.withResolvers<{ readonly usage: PlanUsage | undefined } | undefined>()
+  const clearedPublished: (PlanUsage | undefined)[] = []
+  const usage2 = new Usage((u) => void clearedPublished.push(u), () => gate2.promise)
+  const second = usage2.refresh()
+  usage2.clear()
+  gate2.resolve({ usage: { windows: [{ id: "five_hour", label: "Session", percent: 10 }] } })
+  await second
+  expect(clearedPublished).toEqual([])
+})

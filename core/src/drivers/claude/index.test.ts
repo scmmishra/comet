@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test"
 import type { DriverHost } from "../../engine/driver"
+import { Agents } from "../../engine/registry"
+import { LoopStore } from "../../engine/store"
+import { until } from "../../test-support"
 import { claudeAgent } from "./index"
 
 process.env.COMET_CLAUDE ||= "/usr/bin/true"
@@ -74,4 +77,48 @@ test("skips refreshUsage when signed out", async () => {
   ;(session as unknown as { options: { onRateLimit: (info: unknown) => void } }).options.onRateLimit({ status: "allowed", rateLimitType: "five_hour", utilization: 0.2 })
   await signedOut.refreshUsage()
   expect(signedOutProbes).toBe(1)
+})
+
+test("recovers Claude usage after a terminal sign-in once signedOutInspectMs elapses", async () => {
+  let signedIn = false, probes = 0
+  const published: unknown[] = []
+  const store = new LoopStore(":memory:")
+  try {
+    const agents = new Agents(
+      (m) => published.push(m),
+      { coreVersion: "0.0.0", compactIdle: () => false },
+      {
+        claude: (host) =>
+          claudeAgent(host, {
+            probe: async (_dir, read) => {
+              probes++
+              return read({
+                initializationResult: async () => ({ models: [], account: signedIn ? { email: "ada@example.com" } : { tokenSource: "none" } }),
+                usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => ({
+                  rate_limits_available: true,
+                  rate_limits: { five_hour: { utilization: 35, resets_at: null } },
+                }),
+              } as never)
+            },
+          }),
+      },
+      { store, signedOutInspectMs: 30 },
+    )
+    agents.send(() => {})
+    await until(() => agents.info("claude")?.state === "signed-out")
+    expect(probes).toBe(1)
+
+    agents.refreshUsage()
+    await Bun.sleep(10)
+    expect(probes).toBe(1)
+
+    signedIn = true
+    await Bun.sleep(35)
+    agents.refreshUsage()
+    await until(() => agents.info("claude")?.state === "ready" && agents.info("claude")?.usage?.windows[0]?.percent === 35)
+    expect(probes).toBe(3)
+    agents.close()
+  } finally {
+    store.close()
+  }
 })
