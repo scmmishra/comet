@@ -110,13 +110,13 @@ pub fn heading(title: &str, nodes: &[Node]) -> String {
 }
 
 /// The agent's mark, with a dot in the status's colour in a hole at its corner.
-pub fn mark(subagent: &SubagentMeta, thread_agent: &str, size: f32, k: &Kit) -> El {
+pub fn mark(subagent: &SubagentMeta, thread_agent: &str, size: f32, live: bool, k: &Kit) -> El {
     let at = |sixteenths: f32| sixteenths * size / 16.0;
     let status = Status::of(subagent);
     let dot = el().key(format!("dot-{status:?}")).absolute(at(11.0), at(11.0)).size(at(7.0), at(7.0)).radius(at(3.5)).fill(status.look(k).1);
     let dot = match status {
-        Status::NeedsYou => motion::breathe(dot),
-        Status::Running => motion::pulse(dot),
+        Status::NeedsYou if live => motion::breathe(dot),
+        Status::Running if live => motion::pulse(dot),
         _ => dot,
     };
     el().size(size, size)
@@ -124,7 +124,7 @@ pub fn mark(subagent: &SubagentMeta, thread_agent: &str, size: f32, k: &Kit) -> 
         .child(dot)
 }
 
-pub fn row(subagent: &SubagentMeta, thread_agent: &str, now: f64, k: &Kit) -> El {
+pub fn row(subagent: &SubagentMeta, thread_agent: &str, now: f64, live: bool, k: &Kit) -> El {
     let status = Status::of(subagent);
     let (word, ink) = status.look(k);
     let (words, ink) = if status == Status::NeedsYou { (Some(word.to_owned()), ink) } else { (elapsed(subagent, now), k.c.text_faint) };
@@ -137,7 +137,7 @@ pub fn row(subagent: &SubagentMeta, thread_agent: &str, now: f64, k: &Kit) -> El
         .radius(7.0)
         .hover(k.c.bg_base)
         .role("button")
-        .child(mark(subagent, thread_agent, 16.0, k))
+        .child(mark(subagent, thread_agent, 16.0, live, k))
         .child(text(format::one_line(&subagent.description)).font(crate::theme::text(13.0)).color(k.c.text_base).truncate().grow(1.0).help_when_truncated(subagent.description.clone()))
         .children(words.map(|words| text(words).font(crate::theme::figures(12.0)).color(ink)))
         .child(icon(&ic::CHEVRON_RIGHT, icons::SIZE).color(k.c.text_faint))
@@ -149,9 +149,9 @@ pub fn indented(row: El, level: usize, k: &Kit) -> El {
     rune::row().w_full().pl(level as f32 * INDENT).children(guides.collect::<Vec<_>>()).child(row)
 }
 
-pub fn menu_item(node: &Node, thread_agent: &str, now: f64, k: &Kit) -> MenuItem {
+pub fn menu_item(node: &Node, thread_agent: &str, now: f64, live: bool, k: &Kit) -> MenuItem {
     let &Node { subagent, level } = node;
-    let lead = rune::row().pl(level as f32 * INDENT).child(mark(subagent, thread_agent, 14.0, k));
+    let lead = rune::row().pl(level as f32 * INDENT).child(mark(subagent, thread_agent, 14.0, live, k));
     let item = MenuItem::new(format::one_line(&subagent.description)).lead(lead);
     match Status::of(subagent) {
         // rune-kit gives every badge one ink, so only the dot is amber.

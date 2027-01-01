@@ -94,7 +94,7 @@ export class DeviceStore {
   private config: StoredConfig
   private corruptError: string | undefined
 
-  constructor(path = join(instanceHome(), "devices.json"), keys = memoryKey()) {
+  constructor(path = join(instanceHome(), "devices.json"), keys = memoryKey(), private readonly onUnlocked?: () => void) {
     this.path = path
     this.keys = keys
     const loaded = loadConfig(path)
@@ -169,6 +169,7 @@ export class DeviceStore {
     try { this.key = (await this.keys.find()) ?? (await this.keys.make()) } catch (error) { console.error(errorMessage(error)) }
     this.unlocking = false
     try { this.commit({ ...this.config, devices: this.key ? openAll(this.config.devices, this.key) : this.config.devices }) } catch (error) { console.error(`Comet could not save its paired devices: ${errorMessage(error)}`) }
+    if (this.key && this.config.devices.some((d) => d.push)) this.onUnlocked?.()
   }
 
   private updateDevice(id: string, patch: () => Partial<StoredDevice>): StoredDevice | undefined {

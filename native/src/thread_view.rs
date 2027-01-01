@@ -125,7 +125,8 @@ pub fn thread(s: &Comet, tab: &str, dark: bool, lane: Option<Lane>) -> El {
         .on_mount(move |s: &mut Comet, tx: &mut Tx| land(s, &mount_tab, tx))
         .children(forked)
         .child(list);
-    col().w_full().grow(1.0).min_h(0.0).child(scroll).children(thread.away_from_end.then(|| scroll_to_end(&key, thread, lane, k))).children(crate::thread_find::bar(s, tab, k).map(|bar| crate::thread_find::over_lane(bar, lane)))
+    let live = s.status == crate::shell::CoreState::Ready;
+    col().w_full().grow(1.0).min_h(0.0).child(scroll).children(thread.away_from_end.then(|| scroll_to_end(&key, thread, lane, live, k))).children(crate::thread_find::bar(s, tab, k).map(|bar| crate::thread_find::over_lane(bar, lane)))
 }
 
 fn land(s: &Comet, tab: &str, tx: &mut Tx) {
@@ -157,23 +158,24 @@ pub fn make_room(s: &mut Comet, tab: &str, height: f32, tx: &mut Tx) {
 }
 
 /// What goes on past the end of what shows, else where a press leads.
-fn below(thread: &Thread, k: &Kit) -> (&'static str, El) {
-    let asks = || el().size(PILL_MARK, PILL_MARK).center().child(motion::breathe(el().size(7.0, 7.0).radius(3.5).fill(k.c.warning.fg)));
+fn below(thread: &Thread, live: bool, k: &Kit) -> (&'static str, El) {
+    let dot = |color| el().size(PILL_MARK, PILL_MARK).center().child(el().size(7.0, 7.0).radius(3.5).fill(color));
+    let asks = || el().size(PILL_MARK, PILL_MARK).center().child(if live { motion::breathe(el().size(7.0, 7.0).radius(3.5).fill(k.c.warning.fg)) } else { el().size(7.0, 7.0).radius(3.5).fill(k.c.warning.fg) });
     if thread.approvals().next().is_some() {
         ("Needs approval", asks())
     } else if thread.pending_question().is_some() {
         ("Needs an answer", asks())
     } else if thread.busy {
-        ("Working", Spinner::new().size(PILL_MARK).build(k))
+        ("Working", if live { Spinner::new().size(PILL_MARK).build(k) } else { dot(k.c.text_muted) })
     } else {
         (SCROLL_TO_END, icon(&ic::CHEVRON_DOWN, crate::icons::SIZE).color(k.c.text_muted))
     }
 }
 
-fn scroll_to_end(thread_key: &str, thread: &Thread, lane: Option<Lane>, k: &Kit) -> El {
+fn scroll_to_end(thread_key: &str, thread: &Thread, lane: Option<Lane>, live: bool, k: &Kit) -> El {
     const FACE: &str = "scroll-to-end-face";
     let key = thread_key.to_owned();
-    let (words, mark) = below(thread, k);
+    let (words, mark) = below(thread, live, k);
     let face = row().key(words).gap(6.0).items_center().child(mark).child(text(words).font(crate::theme::text(12.0)).color(k.c.text_muted));
     let face = row().key(FACE).child(motion::drop_in(face));
     let pill = row()
@@ -283,7 +285,7 @@ fn hash_row(c: &Ctx, r: &ThreadRow, h: &mut DefaultHasher) {
                 }
             }
         }
-        ThreadRow::Working { since, .. } => since.map(|since| working_seconds(c.s.now_ms, since)).hash(h),
+        ThreadRow::Working { since, .. } => (since.map(|since| working_seconds(c.s.now_ms, since)), c.s.status == crate::shell::CoreState::Ready).hash(h),
     }
 }
 
@@ -529,7 +531,8 @@ fn working_view(c: &Ctx, since: Option<f64>) -> El {
         Some(since) => format!("Working for {}", format::duration(working_seconds(c.s.now_ms, since) as f64 * 1000.0)),
         None => "Working…".to_owned(),
     };
-    row().gap(8.0).items_center().child(Spinner::new().size(SPINNER).build(c.k)).child(small(label).font(crate::theme::figures(13.0)).color(c.k.c.text_faint))
+    let mark = if c.s.status == crate::shell::CoreState::Ready { Spinner::new().size(SPINNER).build(c.k) } else { el().size(SPINNER, SPINNER).center().child(el().size(7.0, 7.0).radius(3.5).fill(c.k.c.text_faint)) };
+    row().gap(8.0).items_center().child(mark).child(small(label).font(crate::theme::figures(13.0)).color(c.k.c.text_faint))
 }
 
 fn compaction_view(c: &Ctx, status: &str, pre: Option<f64>, post: Option<f64>, error: Option<&str>) -> El {
@@ -1486,5 +1489,31 @@ mod tests {
         send(&mut rt, json!({ "type": "session.event", "tabId": "a", "event": { "kind": "stopping", "since": 1.0, "unresponsive": false } }));
         assert!(stays_clear(&mut rt, "x39", "stop-notice"), "a stop that waits");
         assert_eq!(rt.scroll_at_bottom(THREAD), Some(true));
+    }
+
+    #[test]
+    fn reconnecting_core_rebuilds_memoized_working_row_and_stops_spinner_frames() {
+        let mut rt = runtime(1);
+        let has_static_dot = |rt: &Runtime<Comet>| {
+            let elements = rt.elements();
+            let row = elements.iter().find(|e| e.key.as_deref() == Some("w1")).expect("working row");
+            let inside = format!("{}/", row.path);
+            elements.iter().any(|e| e.path.starts_with(&inside) && e.rect[2] == 7.0 && e.rect[3] == 7.0)
+        };
+        send(&mut rt, json!({ "type": "session.event", "tabId": "a", "event": { "kind": "status", "busy": true } }));
+        send(&mut rt, json!({ "type": "session.rows", "tabId": "a", "rows": [{ "type": "working", "id": "w1", "since": 0.0 }] }));
+        rt.frame(1.0 / 60.0);
+        assert!(!has_static_dot(&rt));
+        let ready_version = version_at(&rt.state, 0, 0.0);
+
+        rt.update(|s, tx| s.receive_in(crate::core::Event::Reconnecting { reason: "lost".into(), attempt: 1 }, tx));
+        assert!(rt.state.threads.get("a").unwrap().has_working_row());
+        assert_ne!(version_at(&rt.state, 0, 0.0), ready_version);
+
+        rt.frame(1.0 / 60.0);
+        assert!(has_static_dot(&rt), "reconnecting working row must replace the animating Spinner with a static dot");
+        rt.frame(2.0);
+        rt.schedule_pending_wakes();
+        assert!(rt.wake_deadline().is_none(), "reconnecting working row must schedule no wake");
     }
 }

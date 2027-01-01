@@ -35,6 +35,9 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Closing a subprocess or terminal ends its whole process group, closes stdin so stdio servers exit on EOF, drains closing processes before the core exits, and stops timed-out commands from hanging on child pipes.
 - Antigravity stops waiting indefinitely on stuck or vanished subagents, clears background commands from stopped turns, and plugin runs escalate unresponsive stops to close.
 - A hidden window pauses clock redraws and usage polling, narrow windows and Settings skip ticking hidden timers, and signed-out or missing agents skip usage polling.
+- Push notifications and remote access timers wake only when needed: `Pusher` arms no idle interval and backs off while you are at the Mac, and `RemoteBridge` runs stall checks only while a client is attached and backs off on bind failures and steady Tailscale checks.
+- Hidden or covered WebKit pages detach and suspend media and JavaScript, background page events no longer trigger unnecessary redraws, and closing a file tab releases its page view even before a load finishes.
+- A timed-out core startup is killed and paused instead of respawning in a loop, OAuth sign-in waits on `poll(2)` and cancels on disconnect or early failure, terminal edge-drag scrolling stops on reconnect or hide, and a stopped or reconnecting core halts live ticks and spinning indicators.
 - Opening a saved thread no longer moves a draft that has only images or review comments to another thread.
 - A tab whose turn failed shows a red dot. Before, it looked like one that finished.
 - The first Escape shows its ring also while the round button sends a message.

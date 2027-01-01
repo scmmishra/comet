@@ -26,10 +26,11 @@ async function open(project = tempFolder("storefront")) {
   await until(() => agents.info("codex")?.state === "ready")
   const tools = new ToolSessions(() => "http://127.0.0.1:0/mcp")
   // What `notices` says at each moment the core asks whether to keep the Mac awake.
-  const world = { now: 1_000, asked: [] as string[][], sent: [] as CoreMessage[] }
+  const world = { now: 1_000, asked: [] as string[][], notices: [] as string[][], sent: [] as CoreMessage[] }
   const window = (desktop = openDesktop({
     broadcast: (message) => world.sent.push(message), terminals: new Terminals({ output: () => {}, exit: () => {} }), agents, loopStore: store, delegations: new Delegations(agents, { tools }), tools, now: () => world.now,
-    tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {}, onActiveTurnsChanged: () => world.asked.push(due()),
+    tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {},
+    onActiveTurnsChanged: () => world.asked.push(due()), onNoticesChanged: () => world.notices.push(due()),
   }))
   const due = () => window.sessions.notices().filter((notice) => notice.due).map(({ kind }) => kind as string)
   const ask = (message: ClientMessage) => dispatch(window.handlers, message, () => {})
@@ -261,4 +262,30 @@ test("only a thread's agent can notify the user, and not a delegated task's", as
   const task = await delegate()
   expect(names(task)).not.toContain("notify_user")
   await expect(notify("Done.", task)).rejects.toThrow("Comet has no tool called notify_user.")
+})
+
+test("wakes notice listeners when undo-close restores a tab with a live turn notice", async () => {
+  const { window, ask, send, turn, world, due } = await open()
+  const savedTab = window.store.tab("a")
+  await send()
+  turn().finish()
+  expect(due()).toEqual(["finished"])
+  await ask({ type: "tabs.save", tabs: [], active: undefined })
+  expect(due()).toEqual([])
+  world.notices.length = 0
+  await ask({ type: "tabs.save", tabs: [savedTab], active: "a" })
+  expect(world.notices.at(-1)).toEqual(["finished"])
+})
+
+test("wakes notice listeners when openKey rebinds a tab onto a busy plugin thread with an open approval", async () => {
+  const { window, send, turn, world, due } = await open()
+  await window.sessions.openKey("a", { key: "k1", title: "K1" })
+  await send()
+  turn().emit(item(permission))
+  expect(due()).toEqual(["approval"])
+  await window.sessions.openKey("a", { key: "k2", title: "K2" })
+  expect(due()).toEqual([])
+  world.notices.length = 0
+  await window.sessions.openKey("a", { key: "k1", title: "K1" })
+  expect(world.notices.at(-1)).toEqual(["approval"])
 })

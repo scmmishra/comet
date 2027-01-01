@@ -79,12 +79,20 @@ pub fn id(key: &str) -> Option<&str> {
 }
 
 impl Terminals {
+    pub fn clear_drag(&mut self) {
+        self.edge = None;
+        self.pressed = None;
+    }
+
     // A new core has none of the old one's shells, so each one opens again.
     pub fn on_reconnect(&mut self) {
         self.screens.clear();
         self.shells.clear();
         self.taken.clear();
         self.told_host = None;
+        self.reported = None;
+        self.updates.clear();
+        self.clear_drag();
         self.built.get_mut().clear();
         self.pointed.clear_checks();
     }
@@ -392,6 +400,9 @@ impl Comet {
 
     pub fn terminals_window_focus(&mut self, focused: bool) {
         self.terminals.behind = !focused;
+        if !focused {
+            self.terminals.edge = None;
+        }
     }
 
     fn follow_use(&mut self) -> bool {

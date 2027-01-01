@@ -14,6 +14,7 @@ export interface StoreHooks {
   readonly threadShown: (tabId: string, threadKey: string | undefined) => void
   readonly tabMoved?: (tabId: string) => void
   readonly projectsLeft?: (projects: readonly string[]) => void
+  readonly onNoticesChanged?: () => void
 }
 export const publicSessionId = (row: Pick<MirroredThreadMeta, "id" | "nativeSessionId" | "replayReason">): string | undefined =>
   row.nativeSessionId ?? (row.replayReason ? row.id : undefined)
@@ -91,7 +92,7 @@ export class Store {
   queue(tabId: string): { readonly messages: readonly WaitingMessage[]; readonly held: boolean } { const id = this.threadIdOf(tabId); return id ? this.loopStore.getQueue(id) : NO_QUEUE }
   keepsQueued(tabId: string, id: string) { const threadId = this.threadIdOf(tabId); return !!threadId && this.loopStore.hasQueueItem(threadId, id) }
   nextQueued(tabId: string) { const q = this.queue(tabId); return q.held ? undefined : q.messages[0] }
-  setQueueHeldFor(threadId: string, held: boolean) { if (this.loopStore.setQueueHeld(threadId, held)) this.broadcastQueueFor(threadId) }
+  setQueueHeldFor(threadId: string, held: boolean) { if (this.loopStore.setQueueHeld(threadId, held)) { this.broadcastQueueFor(threadId); this.hooks.onNoticesChanged?.() } }
   setQueueHeld(tabId: string, held: boolean) { const id = this.threadIdOf(tabId); if (id) this.setQueueHeldFor(id, held) }
   broadcastQueueFor(threadId: string) {
     const { messages, held } = this.loopStore.getQueue(threadId)
@@ -110,12 +111,14 @@ export class Store {
     const prevTabs = change.tabs ? this.state.tabs : undefined
     this.state = { ...this.state, ...change }; this.dirty = true; this.generation++
     this.scheduleSave()
-    if (!change.tabs) return
-    for (const id of this.shown.keys()) if (!this.findTab(id)) this.shown.delete(id)
-    for (const p of this.staleSpace) if (!this.state.tabs.some((t) => t.project === p)) this.staleSpace.delete(p)
-    this.hooks.tabsChanged()
-    const left = [...new Set(prevTabs!.map((t) => t.project))].filter((p) => !this.state.tabs.some((t) => t.project === p))
-    if (left.length) this.hooks.projectsLeft?.(left)
+    if (change.tabs) {
+      for (const id of this.shown.keys()) if (!this.findTab(id)) this.shown.delete(id)
+      for (const p of this.staleSpace) if (!this.state.tabs.some((t) => t.project === p)) this.staleSpace.delete(p)
+      this.hooks.tabsChanged()
+      const left = [...new Set(prevTabs!.map((t) => t.project))].filter((p) => !this.state.tabs.some((t) => t.project === p))
+      if (left.length) this.hooks.projectsLeft?.(left)
+    }
+    if (change.tabThreads !== undefined || change.tabs !== undefined || change.active !== undefined) this.hooks.onNoticesChanged?.()
   }
 
   flush() {
@@ -206,6 +209,7 @@ export class Store {
   setQueueFor(threadId: string, messages: readonly WaitingMessage[], held = this.loopStore.isQueueHeld(threadId)) {
     this.loopStore.setQueue(threadId, messages, held)
     this.broadcastQueueFor(threadId)
+    this.hooks.onNoticesChanged?.()
   }
   prependQueueFor(threadId: string, messages: readonly WaitingMessage[], held?: boolean) { this.setQueueFor(threadId, [...messages, ...this.loopStore.getQueue(threadId).messages], held) }
   /** Moves the user's messages to the thread that takes this one's place. A report stays with the thread that delegated its task. */
@@ -222,7 +226,7 @@ export class Store {
   }
   removeQueue(tabId: string, id: string) {
     const threadId = this.threadIdOf(tabId)
-    if (threadId && this.loopStore.removeQueueItem(threadId, id) !== "missing") this.broadcastQueueFor(threadId)
+    if (threadId && this.loopStore.removeQueueItem(threadId, id) !== "missing") { this.broadcastQueueFor(threadId); this.hooks.onNoticesChanged?.() }
   }
   threadFacts(tabId: string): CoreMessage[] {
     const news = threadNews(tabId, {}, this.thread(tabId)), { messages, held } = this.queue(tabId)

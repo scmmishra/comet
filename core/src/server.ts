@@ -163,7 +163,8 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   )
   const commands = new CommandsByFolder((dir, list) => broadcast(project(dir, "commands", list)), terminals)
   // As with the MCP sign-ins, a Comet with its own COMET_HOME leaves the Keychain alone.
-  const deviceStore = new DeviceStore(undefined, process.env.COMET_HOME ? memoryKey() : keychainKey("Comet push registration key"))
+  const noticesChanged = () => { if (!stopped) { updatePower(); pusher?.wake() } }
+  const deviceStore = new DeviceStore(undefined, process.env.COMET_HOME ? memoryKey() : keychainKey("Comet push registration key"), noticesChanged)
   const power = new PowerAssertion(powerOptions)
   let ui: ReturnType<typeof startPlugins> | undefined
   const binaryReplies = new WeakMap<Send, (frame: Uint8Array) => void>()
@@ -204,7 +205,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
       if (!stopped && draining && activeWorkCount() === 0) requestShutdown()
     })
   }
-  const onWorkChanged = () => { if (stopped) return; updatePower(); publishStatus(); maybeFinishDrain() }
+  const onWorkChanged = () => { if (stopped) return; updatePower(); pusher?.wake(); publishStatus(); maybeFinishDrain() }
 
   const desktop = openDesktop({
     broadcast, terminals, agents, loopStore, delegations, tools, mcpGateway,
@@ -230,6 +231,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
       answeredByClient.get(reply)?.add(id)
     },
     onActiveTurnsChanged: onWorkChanged,
+    onNoticesChanged: noticesChanged,
   })
   ui = startPlugins({
     broadcast, store: desktop.store, report,
@@ -326,19 +328,19 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     "mcp.server.cancel": (m) => mcpServers.cancel(m.name),
     "mcp.server.start": (m, reply) => mcpServers.start(m.name, reply),
     "devices.get": async (_, reply) => { await remoteBridge.refresh(); reply({ type: "devices.state", state: remoteBridge.state() }) },
-    "devices.toggle": (m) => { try { remoteBridge.setEnabled(m.enabled) } finally { updatePower() } },
+    "devices.toggle": (m) => { try { remoteBridge.setEnabled(m.enabled) } finally { updatePower(); pusher?.wake() } },
     "devices.awake": (m) => { remoteBridge.setStayAwakePluggedIn(m.stayAwakePluggedIn); updatePower() },
     "devices.pair.start": () => { remoteBridge.startPairing() },
     "devices.pair.cancel": () => { remoteBridge.cancelPairing() },
     "devices.pair.approve": (m) => { remoteBridge.approvePairing(m.id, m.name) },
     "devices.pair.decline": (m) => { remoteBridge.declinePairing(m.id) },
     "devices.rename": (m) => { remoteBridge.renameDevice(m.id, m.name) },
-    "devices.remove": (m) => { remoteBridge.removeDevice(m.id); updatePower() },
+    "devices.remove": (m) => { remoteBridge.removeDevice(m.id); updatePower(); pusher?.wake() },
     "push.register": (m, reply) => {
       const { origin } = wsState.get(replyToSocket.get(reply)!)!
       if (origin.kind === "local") throw new Error("Only a paired device can register for notifications.")
       deviceStore.setPush(origin.deviceId, m.push)
-      updatePower()
+      updatePower(); pusher?.wake()
     },
     "core.status": (_, reply) => reply(statusFor(wsState.get(replyToSocket.get(reply)!))),
     "core.stop": (m) => {

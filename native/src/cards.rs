@@ -244,7 +244,7 @@ fn subagents_card(s: &Comet, tab: &TabInfo, k: &Kit) -> Option<El> {
     let rows = nodes.iter().map(|node| {
         let (tab_id, id) = (tab.id.clone(), node.subagent.id.clone());
         let open = s.detail.as_ref().is_some_and(|x| x.shows(&id));
-        let row = subagents::row(node.subagent, &tab.agent, s.now_ms, k)
+        let row = subagents::row(node.subagent, &tab.agent, s.now_ms, s.status == crate::shell::CoreState::Ready, k)
             .key(format!("subagent-{id}"))
             .fill(if open { k.c.bg_base } else { rune::Color::TRANSPARENT })
             .expanded(open)

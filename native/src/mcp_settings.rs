@@ -51,6 +51,7 @@ struct Form {
 impl McpPage {
     pub fn forget_asked(&mut self) {
         self.job = None;
+        self.oauth.clear();
         if let Some(form) = &mut self.form {
             form.saving = false;
         }
@@ -58,6 +59,22 @@ impl McpPage {
 }
 
 impl Comet {
+    pub fn mcp_error(&mut self, message: &str) {
+        let page = &mut self.settings.mcp;
+        let matched_job = matches!(&page.job, Some(ClientMessage::McpServerSignIn { name, .. }) if message == format!("Comet could not sign in to {name}"));
+        let mut dropped = false;
+        page.oauth.retain(|name, pending| {
+            let matches = !pending.seen && message == format!("Comet could not sign in to {name}");
+            if matches {
+                dropped = true;
+            }
+            !matches
+        });
+        if matched_job || dropped {
+            page.job = None;
+        }
+    }
+
     pub fn take_mcp_servers(&mut self, servers: Vec<McpServerListing>, problem: Option<String>, tx: Option<&mut Tx>) {
         let page = &mut self.settings.mcp;
         page.open.retain(|name| servers.iter().any(|server| server.name == *name));
@@ -68,7 +85,15 @@ impl Comet {
         }
         page.oauth.retain(|name, pending| {
             let server = servers.iter().find(|server| server.name == *name);
-            !pending.listener.is_done() && server.is_some_and(|server| server.signing_in || !pending.seen)
+            !pending.listener.is_done()
+                && server.is_some_and(|server| {
+                    server.signing_in
+                        || (!pending.seen
+                            && matches!(server.form, McpServerForm::Url { .. })
+                            && server.status != "connected"
+                            && server.status != "failed"
+                            && server.status != "disabled")
+                })
         });
         let mut unopened = Vec::new();
         for server in servers.iter().filter(|server| server.signing_in) {
@@ -575,6 +600,21 @@ mod tests {
     }
 
     #[test]
+    fn two_stale_idle_listings_keep_the_listener_until_signing_in() {
+        let mut s = Comet::default();
+        s.start_mcp_sign_in("linear");
+        s.take_mcp_servers(vec![listing("linear")], None, None);
+        assert!(s.settings.mcp.job.is_none());
+        s.take_mcp_servers(vec![listing("linear")], None, None);
+        assert!(s.settings.mcp.oauth.contains_key("linear"));
+        assert!(!s.settings.mcp.oauth["linear"].seen);
+        s.take_mcp_servers(vec![signing_in("linear")], None, None);
+        assert!(s.settings.mcp.oauth["linear"].seen && s.settings.mcp.oauth["linear"].opened);
+        s.take_mcp_servers(vec![listing("linear")], None, None);
+        assert!(!s.settings.mcp.oauth.contains_key("linear"));
+    }
+
+    #[test]
     fn a_removed_server_or_an_ended_listener_drops_the_sign_in() {
         let mut s = Comet::default();
         s.start_mcp_sign_in("linear");
@@ -615,5 +655,42 @@ mod tests {
 
     fn signing_in(name: &str) -> McpServerListing {
         McpServerListing { signing_in: true, sign_in_link: Some("https://example.com/authorize".into()), ..listing(name) }
+    }
+
+    #[test]
+    fn disconnect_early_error_and_failed_listing_drop_the_oauth_listener() {
+        let mut s = Comet::default();
+        s.start_mcp_sign_in("linear");
+        assert!(s.settings.mcp.oauth.contains_key("linear"));
+        s.settings.mcp.forget_asked();
+        assert!(s.settings.mcp.oauth.is_empty());
+
+        s.start_mcp_sign_in("linear");
+        s.mcp_error("Comet could not sign in to linear");
+        assert!(s.settings.mcp.oauth.is_empty());
+        assert!(s.settings.mcp.job.is_none());
+
+        s.start_mcp_sign_in("linear");
+        let failed = McpServerListing { status: "failed".into(), ..listing("linear") };
+        s.take_mcp_servers(vec![failed], None, None);
+        assert!(s.settings.mcp.oauth.is_empty());
+    }
+
+    #[test]
+    fn stale_listing_for_needs_auth_server_with_stored_credentials_keeps_oauth_listener() {
+        let mut s = Comet::default();
+        s.start_mcp_sign_in("linear");
+        let stale = McpServerListing { signed_in: true, status: "needs-auth".into(), ..listing("linear") };
+        s.take_mcp_servers(vec![stale], None, None);
+        assert!(s.settings.mcp.oauth.contains_key("linear"));
+        assert!(!s.settings.mcp.oauth["linear"].seen);
+
+        let started = McpServerListing { signed_in: true, status: "needs-auth".into(), ..signing_in("linear") };
+        s.take_mcp_servers(vec![started], None, None);
+        assert!(s.settings.mcp.oauth["linear"].seen && s.settings.mcp.oauth["linear"].opened);
+
+        let connected = McpServerListing { signed_in: true, status: "connected".into(), ..listing("linear") };
+        s.take_mcp_servers(vec![connected], None, None);
+        assert!(!s.settings.mcp.oauth.contains_key("linear"));
     }
 }

@@ -122,7 +122,7 @@ pub fn menu(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<El
     }
     let item = |node: &Node| {
         let (tab_id, id) = (tab.id.clone(), node.subagent.id.clone());
-        subagents::menu_item(node, &tab.agent, s.now_ms, k).key(format!("lineage-subagent-{id}")).on_select(move |s: &mut Comet| {
+        subagents::menu_item(node, &tab.agent, s.now_ms, s.status == crate::shell::CoreState::Ready, k).key(format!("lineage-subagent-{id}")).on_select(move |s: &mut Comet| {
             close(s);
             s.open_subagent(&tab_id, &id, From::Menu);
         })

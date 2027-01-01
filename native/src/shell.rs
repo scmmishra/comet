@@ -243,11 +243,18 @@ impl Comet {
     }
 
     fn core_away(&mut self, status: CoreState) {
+        let reconnecting = matches!(status, CoreState::Reconnecting { .. });
         self.status = status;
         self.core_status = None;
         self.asks_lost = true;
         self.rewind.refused();
         self.workspace.awaiting_core_tabs = true;
+        self.settings.mcp.forget_asked();
+        self.terminals.clear_drag();
+        if !reconnecting {
+            self.threads.reset_live();
+            self.approvals.forget();
+        }
     }
 
     fn consume_launch(&mut self, dir: String, id: String) {
@@ -594,6 +601,7 @@ impl Comet {
             CoreMessage::ReviewShow { tab_id, scope, path } => self.show_review(&tab_id, &scope, path),
             CoreMessage::Setups { setups, req_id } => self.take_setups_req(setups, req_id),
             CoreMessage::Error { message, detail, req_id } => {
+                self.mcp_error(&message);
                 let mut listed = false;
                 if let Some(id) = req_id.as_deref() {
                     listed = self.drafts.fail_file_search(id, &message) || self.fail_palette_files(id, &message);
@@ -627,7 +635,7 @@ impl Comet {
     }
 
     fn ticking(&self) -> bool {
-        if self.status == CoreState::Ready && self.workspace.settings_page.is_some() {
+        if self.status != CoreState::Ready || self.workspace.settings_page.is_some() {
             return false;
         }
         let Some(tab_id) = self.workspace.active.as_deref() else {
@@ -875,6 +883,16 @@ pub fn select_label_widths(mut s: Comet, select: &str) -> Vec<f32> {
 }
 
 impl Comet {
+    pub fn settings_open(&self) -> bool {
+        self.status == CoreState::Ready && self.workspace.settings_page.is_some()
+    }
+
+    pub fn cards_visible(&self) -> bool {
+        matches!(self.status, CoreState::Ready | CoreState::Reconnecting { .. } | CoreState::Stopped)
+            && self.workspace.active_tab().is_some()
+            && !self.settings_open()
+    }
+
     fn window_focus(&mut self, focused: bool) {
         self.notifier.focused = focused;
         self.terminals_window_focus(focused);
@@ -905,7 +923,7 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
     let dark = s.dark(cx);
     s.terminals.drawn(dark);
     let card = |key: &str, child: El| col().key(key.to_owned()).w_frac(1.0).grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0).fill(k.c.bg_base).radius(PANEL_RADIUS).clip_rounded(PANEL_RADIUS).border(1.0, k.c.border_muted).padding(1.0).child(child);
-    let settings_open = s.status == CoreState::Ready && w.settings_page.is_some();
+    let settings_open = s.settings_open();
     let cards = match (&s.status, w.active_tab()) {
         (CoreState::Ready | CoreState::Reconnecting { .. } | CoreState::Stopped, Some(tab)) => {
             let mut covered = Vec::new();
@@ -1758,8 +1776,37 @@ mod tests {
         rt.update(|s, _| s.open_settings("providers"));
         assert!(!rt.state.ticking(), "settings covers the session");
         rt.state.status = CoreState::Reconnecting { reason: "lost".into(), attempt: 1 };
-        assert!(rt.state.ticking(), "reconnecting uncovers the session even with settings_page set");
+        assert!(!rt.state.ticking(), "reconnecting must not keep ticking");
         rt.state.status = CoreState::Stopped;
-        assert!(rt.state.ticking(), "stopped uncovers the session even with settings_page set");
+        assert!(!rt.state.ticking(), "stopped core must not keep ticking");
+    }
+
+    #[test]
+    fn stopped_and_reconnecting_core_stop_ticks_and_clear_or_freeze_live_state() {
+        let mut rt = runtime(vec![tab("a", "First")], "a");
+        get(&mut rt, serde_json::json!({ "type": "session.event", "tabId": "a", "event": { "kind": "status", "busy": true } }));
+        get(&mut rt, serde_json::json!({ "type": "session.rows", "tabId": "a", "rows": [{ "type": "working", "id": "w1", "since": 0.0 }] }));
+        get(&mut rt, serde_json::json!({ "type": "session.event", "tabId": "a", "event": { "kind": "background", "tasks": [{ "id": "b1", "label": "dev", "startedAt": 0.0 }] } }));
+        get(&mut rt, serde_json::json!({ "type": "session.event", "tabId": "a", "event": { "kind": "subagent", "subagent": { "id": "s1", "description": "Scan", "type": "Explore", "status": "running", "background": true, "startedAt": 0.0, "toolUses": 0, "items": [] } } }));
+        get(&mut rt, serde_json::json!({ "type": "session.event", "tabId": "a", "event": { "kind": "item", "item": { "type": "permission", "id": "p1", "requestId": "r1", "tool": "Bash", "kind": "command", "detail": "ls", "allowSession": true } } }));
+        assert!(rt.state.ticking());
+
+        rt.update(|s, tx| s.receive_in(Event::Reconnecting { reason: "lost".into(), attempt: 1 }, tx));
+        assert!(!rt.state.ticking());
+        assert_eq!(rt.state.threads.get("a").unwrap().approvals().count(), 1, "reconnect keeps visible requests");
+
+        rt.update(|s, tx| s.receive_in(Event::Stopped, tx));
+        let thread = rt.state.threads.get("a").unwrap();
+        assert!(!thread.busy);
+        assert!(!thread.has_working_row());
+        assert!(thread.rows.is_empty());
+        assert!(thread.background.is_empty());
+        assert!(thread.subagents.is_empty());
+        assert_eq!(thread.approvals().count(), 0);
+        assert!(!rt.state.ticking());
+        // Advance past any wake queued before Event::Stopped; poll must schedule nothing new.
+        rt.frame(2.0);
+        rt.schedule_pending_wakes();
+        assert!(rt.wake_deadline().is_none());
     }
 }

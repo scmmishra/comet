@@ -15,9 +15,17 @@ pub struct Edge {
 
 impl Comet {
     pub(super) fn terminal_drag(&mut self, id: &str, phase: Phase, (x, y): (f32, f32), clicks: u32, button: PointerButton, mods: Mods) {
+        if phase == Phase::Up {
+            self.terminals.edge = None;
+        }
         let spot = self.terminals.spot(x, y);
         let host = self.core_info.as_ref().map(|c| c.hostname.as_str());
-        let Some(screen) = self.terminals.screens.get_mut(id) else { return };
+        let Some(screen) = self.terminals.screens.get_mut(id) else {
+            if phase == Phase::Up {
+                self.terminals.pressed = None;
+            }
+            return;
+        };
         let tracks = screen.mode().mouse;
         let tracking = tracks && !mods.shift;
         let event = match (phase, self.terminals.pressed) {
@@ -58,6 +66,10 @@ impl Comet {
 
     pub(super) fn scroll_at_edge(&mut self, tx: &mut Tx) -> bool {
         let Some(edge) = &mut self.terminals.edge else { return false };
+        if !tx.window_visible() || !self.terminals.screens.contains_key(&edge.id) {
+            self.terminals.edge = None;
+            return false;
+        }
         let now = tx.clock();
         let due = *edge.due.get_or_insert(now);
         if now < due {
@@ -283,5 +295,43 @@ mod tests {
         rt.update(|s, _| at_once(s, Phase::Up, (PAD, -5.0), Mods::default()));
         rt.frame(0.06);
         assert_eq!(offset(&rt), 2);
+    }
+
+    #[test]
+    fn reconnect_missing_screen_and_hidden_window_clear_edge_drag() {
+        let mut rt = super::super::tests::running("line\r\n".repeat(20).as_bytes());
+        rt.frame(0.1);
+        rt.update(|s, _| at_once(s, Phase::Down, at(3, 2), Mods::default()));
+        rt.update(|s, _| at_once(s, Phase::Move, (PAD, -5.0), Mods::default()));
+        assert!(rt.state.terminals.edge.is_some());
+        rt.update(|s, _| s.terminals.on_reconnect());
+        assert!(rt.state.terminals.edge.is_none());
+
+        rt.update(|s, _| s.terminals.edge = Some(Edge { id: "t".into(), at: (PAD, -5.0), past: -5.0, due: None }));
+        rt.update(|s, _| at_once(s, Phase::Up, (PAD, -5.0), Mods::default()));
+        assert!(rt.state.terminals.edge.is_none());
+
+        let mut hidden = super::super::tests::running("line\r\n".repeat(20).as_bytes());
+        hidden.set_live_visible(false);
+        hidden.state.terminals.edge = Some(Edge { id: "t".into(), at: (PAD, -5.0), past: -5.0, due: None });
+        hidden.frame(0.1);
+        assert!(hidden.state.terminals.edge.is_none());
+        hidden.schedule_pending_wakes();
+        assert!(hidden.wake_deadline().is_none(), "hidden window schedules no wake for edge drag");
+    }
+
+    #[test]
+    fn window_blur_clears_edge_drag_but_preserves_pressed_mouse_release() {
+        let mut s = comet(b"\x1b[?1000h\x1b[?1006h");
+        let (x, y) = at(2, 1);
+        s.terminal_drag("t", Phase::Down, (x, y), 1, PointerButton::Primary, Mods::default());
+        assert_eq!(sent(&s), ["\x1b[<0;3;2M"]);
+        s.terminals.edge = Some(Edge { id: "t".into(), at: (PAD, -5.0), past: -5.0, due: None });
+        s.terminals_window_focus(false);
+        assert!(s.terminals.edge.is_none());
+        assert!(s.terminals.pressed.is_some());
+        s.terminal_drag("t", Phase::Up, (x, y), 1, PointerButton::Primary, Mods::default());
+        assert_eq!(sent(&s), ["\x1b[<0;3;2m"]);
+        assert!(s.terminals.pressed.is_none());
     }
 }

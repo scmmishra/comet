@@ -58,6 +58,7 @@ export interface SessionHooks {
   readonly stale: (project: string, part: ProjectPart) => void; readonly turnEnded: (tabId: string, threadKey: string, outcome: TurnOutcome) => void
   readonly projectClosed?: (project: string) => void
   readonly onActiveTurnsChanged?: () => void
+  readonly onNoticesChanged?: () => void
   readonly now?: () => number
 }
 
@@ -94,7 +95,7 @@ export class Sessions {
     "session.forceStop": ({ tabId }) => { const l = this.liveOf(tabId); if (l?.session.forceStop()) this.close(...this.store.tabsShowing(l.threadId).map((t) => t.id)) },
     "queue.send": ({ tabId, id }) => this.sendQueued(tabId, id),
     "queue.remove": ({ tabId, id }, reply) => this.removeQueued(tabId, id, reply),
-    "queue.resume": ({ tabId }) => { this.store.setQueueHeld(tabId, false); this.sendNextQueued(tabId) },
+    "queue.resume": ({ tabId }) => { this.store.setQueueHeld(tabId, false); this.sendNextQueued(tabId); this.hooks.onNoticesChanged?.() },
     "tasks.stop": async ({ tabId, ids }) => { const l = this.liveOf(tabId); if (!l) return; const rest = ids.filter((id) => !l.handoffs.stopTask(id)); this.syncCanStop(l); if (rest.length) await l.session.stopTasks?.(rest) },
     "subagent.load": ({ tabId, id }, reply) => {
       const threadId = this.store.threadIdOf(tabId), subagent = this.liveOf(tabId)?.liveState.subagents.get(id) ?? (threadId && this.savedInFull(threadId, [id])[0])
@@ -116,7 +117,11 @@ export class Sessions {
     return own ?? (id ? this.store.tabsShowing(id).map((t) => this.starting.get(t.id)).find(Boolean) : undefined)
   }
   private push(threadId: string, events: readonly ThreadEvent[]) { for (const { id } of this.store.tabsShowing(threadId)) for (const event of events) this.coalescer.push(id, event) }
-  private take(live: Live, event: ThreadEvent) { const told = live.liveState.take(event); if (this.sessions.get(live.threadId) === live) this.push(live.threadId, told) }
+  private take(live: Live, event: ThreadEvent) {
+    const told = live.liveState.take(event)
+    if (this.sessions.get(live.threadId) === live) this.push(live.threadId, told)
+    if (event.kind === "subagent" || event.kind === "subagent.meta" || (event.kind === "item" && (event.item.type === "permission" || event.item.type === "question"))) this.hooks.onNoticesChanged?.()
+  }
 
   flush(tabId: string) { this.coalescer.flush(tabId) }
   hasLive(tabId: string) { return !!this.liveOf(tabId)?.liveState.active }
@@ -222,7 +227,7 @@ export class Sessions {
     // No new turn of this session comes to clear the list a client still shows.
     this.push(live.threadId, live.liveState.subagents.clear())
     this.sessions.delete(live.threadId)
-    this.releaseProjectIfUnused(live.project); this.notifyActiveTurns()
+    this.releaseProjectIfUnused(live.project); this.notifyActiveTurns(); this.hooks.onNoticesChanged?.()
   }
   closeAll() {
     this.coalescer.close(); this.starting.clear()
@@ -246,6 +251,7 @@ export class Sessions {
     if (count === this.lastActiveTurns) return
     this.lastActiveTurns = count
     this.hooks.onActiveTurnsChanged?.()
+    this.hooks.onNoticesChanged?.()
   }
   /** What the user may need to hear of, for each thread that a tab shows. */
   notices(): Notice[] {
@@ -392,14 +398,16 @@ export class Sessions {
   private removeQueued(tabId: string, id: string, reply: Send) {
     const removed = this.store.queue(tabId).messages.find((m) => m.id === id), starting = this.startingOf(tabId), going = starting?.id === id
     this.store.removeQueue(tabId, id)
-    if (!removed?.newWorktree || (starting?.newWorktree && !going)) return
+    if (!removed?.newWorktree || (starting?.newWorktree && !going)) { this.hooks.onNoticesChanged?.(); return }
     reply({ type: "worktree.waitEnded", tabId, again: true })
     if (going) { starting.settled = "removed"; for (const [tab, entry] of this.starting) if (entry === starting) this.starting.delete(tab); this.notifyActiveTurns(); this.sendNextQueued(tabId) }
+    this.hooks.onNoticesChanged?.()
   }
   private sendNextQueued(tabId: string) {
     if (this.startingOf(tabId) || this.liveOf(tabId)?.session.busy) return
     const next = this.store.nextQueued(tabId)
     if (next) this.start(tabId, next).catch((e) => this.hooks.broadcast({ type: "error", message: "Comet could not send a queued message", detail: errorMessage(e) }))
+    else this.hooks.onNoticesChanged?.()
   }
 
   leaveAgent(tabId: string, left: TabInfo) {
@@ -518,7 +526,7 @@ export class Sessions {
       // The answer waits in the thread's queue, which outlives the session.
       this.store.setQueueFor(threadId, [...ls.getQueue(threadId).messages, news]); this.sendNextFor(threadId)
     }
-    const taskEnded = () => onceReady((live) => { this.syncCanStop(live); this.closeIfUnshown(live) })
+    const taskEnded = () => onceReady((live) => { this.syncCanStop(live); this.closeIfUnshown(live); this.hooks.onNoticesChanged?.() })
     const subagents = { callerOf: (meta: CallMeta) => created?.session.callerOf?.(meta), runs: (id: string) => { const found = created?.liveState.subagents.get(id); return found?.status === "running" && !found.agent } }
     const handoffs = this.hooks.delegations.open({ threadId, wake, taskEnded, subagents, escapesMidPromptSlashCommands: agent.escapesMidPromptSlashCommands, project, settings: () => created?.settings ?? tab, emit: (e) => onceReady((live) => {
       this.take(live, e)
@@ -590,15 +598,17 @@ export class Sessions {
       const opens = stopped || (event.kind === "status" && event.busy && !liveState.busy) || (event.kind === "item" && event.item.type === "user" && !event.item.waiting)
       // The next turn may start at once, from the queue, and end before a device has heard the agent's message. So only a failure or a stop takes its place.
       const noticed = this.turnNotices.get(threadId), message = noticed?.kind === "message" && this.now() - noticed.at < TURN_NOTICE_MS
-      if (kind && liveState.busy && !liveState.isStopping) { if (kind === "failed" || (!message && !session.notified)) this.turnNotices.set(threadId, { kind, at: this.now() }) }
+      let noticeChanged = false
+      if (kind && liveState.busy && !liveState.isStopping) { if (kind === "failed" || (!message && !session.notified)) { this.turnNotices.set(threadId, { kind, at: this.now() }); noticeChanged = true } }
       else if (opens) {
         session.notified = false
-        if (stopped || !message) this.turnNotices.delete(threadId)
+        if (stopped || !message) { noticeChanged = this.turnNotices.delete(threadId) }
       }
       // Taken also while no tab shows the thread, so it shows the turn so far when it comes back.
       const shown: ThreadEvent = event.kind === "item" ? { ...event, item: unwrapUserItem(event.item) } : event.kind === "status" ? { ...event, canStop: busy(session) } : event
       const told = liveState.take(shown)
       if (event.kind === "status" || event.kind === "subagent" || event.kind === "subagent.meta" || ended) this.notifyActiveTurns()
+      if (noticeChanged || ended || event.kind === "status" || event.kind === "stopping" || event.kind === "subagent" || event.kind === "subagent.meta" || (event.kind === "item" && (event.item.type === "permission" || event.item.type === "question" || event.item.type === "result"))) this.hooks.onNoticesChanged?.()
       if (!current()) return
       if (event.kind === "context") this.store.updateThreadFor(threadId, { context: event.reading ?? undefined })
       if (!this.store.primaryTab(threadId)) { if (ended) this.closeIfUnshown(session); return }
@@ -638,6 +648,7 @@ export class Sessions {
         if (session.notified) throw new Error("This turn already sent the user a notification. Each turn can send one.")
         session.notified = true
         this.turnNotices.set(threadId, { kind: "message", message, at: this.now() })
+        this.hooks.onNoticesChanged?.()
         for (const { id } of this.store.tabsShowing(threadId)) this.hooks.broadcast({ type: "thread.notice", tabId: id, message })
       }),
     ]
