@@ -203,9 +203,9 @@ export class CodexSession implements DriverSession, ThreadOwner {
   private closeIdle() {
     this.clearIdle()
     if (!this.loaded) return
-    if (this.threadId) void this.server.unsubscribe(this.threadId)
+    if (this.threadId) void this.server.unsubscribe(this.threadId, { keepAlive: false })
     this.loaded = false; this.release?.(); this.release = undefined
-    for (const id of this.children.keys()) void this.letGo(id)
+    for (const id of this.children.keys()) void this.letGo(id, false)
   }
   private scheduleChildRelease() {
     if (this.childReleaseTimer !== undefined || !this.closed || this.children.size === 0) return
@@ -215,7 +215,7 @@ export class CodexSession implements DriverSession, ThreadOwner {
       for (const [id, child] of [...this.children]) {
         this.children.delete(id)
         child.release()
-        void this.server.unsubscribe(id)
+        void this.server.unsubscribe(id, { keepAlive: false })
       }
     }, this.idleMs)
     this.childReleaseTimer.unref?.()
@@ -490,16 +490,16 @@ export class CodexSession implements DriverSession, ThreadOwner {
     const ids = item.type === "collabAgentToolCall" ? item.receiverThreadIds : item.type === "subAgentActivity" ? [item.agentThreadId] : []
     for (const id of ids) if (!this.children.has(id)) { this.children.set(id, { parent, release: this.server.own(id, this) }); if (this.closed) { void this.letGo(id); this.scheduleChildRelease() } }
   }
-  private async letGo(id: string) {
+  private async letGo(id: string, keepAlive = true) {
     const hasKids = () => [...this.children.values()].some((c) => c.parent === id)
     if (hasKids()) return
-    const idle = await this.server.request<{ thread: { status: { type: string } } }>("thread/read", { threadId: id, includeTurns: false })
+    const idle = await this.server.request<{ thread: { status: { type: string } } }>("thread/read", { threadId: id, includeTurns: false }, { keepAlive })
       .then(async ({ thread }) => thread.status.type !== "active" && (await this.liveTerminals(id)).size === 0)
       .catch(() => true)
     const child = this.children.get(id)
     if (!idle || !child || hasKids()) return
-    this.children.delete(id); if (this.children.size === 0) this.clearChildRelease(); child.release(); void this.server.unsubscribe(id)
-    if (this.children.has(child.parent)) void this.letGo(child.parent)
+    this.children.delete(id); if (this.children.size === 0) this.clearChildRelease(); child.release(); void this.server.unsubscribe(id, { keepAlive })
+    if (this.children.has(child.parent)) void this.letGo(child.parent, keepAlive)
   }
 
   private context(usage: TokenUsage) {

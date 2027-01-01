@@ -13,6 +13,7 @@ import { Usage } from "./usage"
 
 // Codex lists only its skills. Comet runs /compact itself, with `thread/compact/start`.
 const COMPACT: Skill = { name: "compact", description: "Compact the conversation context", builtin: true, ownProject: false, group: "Codex" }
+const EXPIRY_WAKE_BACKOFF_MS = 15 * 60_000
 export interface CodexOptions { readonly checkForUpdate?: (installed: string) => Promise<AgentVersion>; readonly catalogRefreshMs?: number; readonly open?: (link: string) => void; readonly usageIntervalMs?: number; readonly idleMs?: number }
 
 export function codexAgent(host: DriverHost, launch: Launch = launchCodex, options: CodexOptions = {}): Driver {
@@ -20,7 +21,7 @@ export function codexAgent(host: DriverHost, launch: Launch = launchCodex, optio
   const usage = new Usage(server, (reading) => host.publish({ usage: reading }), options.usageIntervalMs)
   const openLink = options.open ?? openUrl, check = options.checkForUpdate ?? checkForUpdate
   let state: "missing" | "signed-out" | "ready" | undefined, refresh: ReturnType<typeof setTimeout> | undefined
-  let usageChecked = false, closed = false, versionChecked = false, checkedVersion: string | undefined
+  let usageChecked = false, closed = false, versionChecked = false, checkedVersion: string | undefined, expiryWakeUntil = 0
   const readConfig = (dir?: string) => server.request<{ config: CodexConfig }>("config/read", { includeLayers: false, ...(dir ? { cwd: dir } : {}) }).then((r) => r.config, () => undefined)
   const listModels = async (models: Promise<readonly CodexModel[]>) => modelOptions(...(await Promise.all([models, readConfig()])))
   return {
@@ -60,6 +61,7 @@ export function codexAgent(host: DriverHost, launch: Launch = launchCodex, optio
       }
       state = "ready"
       usageChecked = false
+      expiryWakeUntil = 0
       const models = await listModels(catalog.read())
       if (closed) return
       host.publish({ state: "ready", problem: undefined, account: found, models })
@@ -70,10 +72,14 @@ export function codexAgent(host: DriverHost, launch: Launch = launchCodex, optio
     },
     refreshUsage: async () => {
       if (closed || state === "missing" || state === "signed-out") return
-      const wakeForExpiry = usageChecked && !server.running && usage.expired
+      const wakeForExpiry = usageChecked && !server.running && usage.expired && Date.now() >= expiryWakeUntil
       if (usageChecked && !server.running && !wakeForExpiry) return
       try {
         await usage.refresh()
+        expiryWakeUntil = wakeForExpiry && usage.expired ? Date.now() + EXPIRY_WAKE_BACKOFF_MS : 0
+      } catch (error) {
+        if (wakeForExpiry) expiryWakeUntil = Date.now() + EXPIRY_WAKE_BACKOFF_MS
+        throw error
       } finally {
         usageChecked = true
         if (wakeForExpiry) server.closeIfUnused()

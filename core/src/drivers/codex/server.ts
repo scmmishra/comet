@@ -23,7 +23,7 @@ export const launchCodex: Launch = Object.assign(() => {
 
 type Listener = (params: never) => void
 interface Connection { readonly rpc: JsonRpc; readonly version?: string; readonly ended: Promise<never>; readonly binary?: string }
-interface Closing { readonly resolver: PromiseWithResolvers<void>; timer?: ReturnType<typeof setTimeout> }
+interface Closing { readonly resolver: PromiseWithResolvers<void>; timer?: ReturnType<typeof setTimeout>; idleClose?: boolean }
 
 export class AppServer {
   private connection?: Promise<Connection>; private rpc?: JsonRpc; private busy = 0; private renewing?: Promise<void>
@@ -84,21 +84,24 @@ export class AppServer {
       return this.request<T>(method, params, options)
     }
   }
-  async unsubscribe(threadId: string): Promise<void> {
-    this.hasActivity = true; this.activity++
+  async unsubscribe(threadId: string, options?: { readonly keepAlive?: boolean }): Promise<void> {
+    const keepAlive = options?.keepAlive ?? true
+    if (keepAlive) { this.hasActivity = true; this.activity++ }
     const pending = this.closings.get(threadId), closing: Closing = pending ?? { resolver: Promise.withResolvers<void>() }
+    if (!keepAlive) closing.idleClose = true
     this.closings.set(threadId, closing)
-    const status = await this.request<{ status: string }>("thread/unsubscribe", { threadId }).then((r) => r.status, () => undefined)
+    const status = await this.request<{ status: string }>("thread/unsubscribe", { threadId }, { keepAlive }).then((r) => r.status, () => undefined)
+    const after = () => { if (closing.idleClose) this.closeIfUnused(); else this.scheduleIdle() }
     if (status === undefined || status === "notLoaded" || (status === "notSubscribed" && !pending)) {
       this.forgetClosing(threadId, closing)
-      this.scheduleIdle()
+      after()
       return
     }
     if (this.closings.get(threadId) === closing && closing.timer === undefined) {
       // Bound closing waits in case Codex never sends thread/closed.
       closing.timer = setTimeout(() => {
         this.forgetClosing(threadId, closing)
-        this.scheduleIdle()
+        after()
       }, CLOSE_TIMEOUT_MS)
       closing.timer.unref?.()
     }
@@ -221,7 +224,7 @@ export class AppServer {
   private route(method: string, params: ThreadParams) {
     if (method === "thread/closed" && params?.threadId !== undefined) {
       const c = this.closings.get(params.threadId)
-      if (c) { this.forgetClosing(params.threadId, c); this.scheduleIdle() }
+      if (c) { this.forgetClosing(params.threadId, c); if (c.idleClose) this.closeIfUnused(); else this.scheduleIdle() }
     }
     const owner = params?.threadId === undefined ? undefined : this.owners.get(params.threadId)
     if (owner) return owner.notify(method, params)

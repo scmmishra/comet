@@ -521,13 +521,25 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
       stopped = true
       for (const pending of awaitingHello.values()) clearTimeout(pending.timer)
       awaitingHello.clear()
+      const run = (fn?: () => void) => {
+        try { fn?.() } catch (error) { console.error(`Comet stop step failed: ${errorMessage(error)}`) }
+      }
       // Tell connected clients whether this stop was intentional (4002) before tearing down the server.
-      if (intentionalStop) clients.closeAll(CLOSE_CORE_STOPPED, CORE_STOPPED)
-      remoteBridge.stop(intentionalStop)
-      pusher?.stop(); power.stop()
-      desktop.stop(); mcpServers.close(); engine.close(); stopWatching(); stopWatchingSettings(); stopWatchingReleases?.(); plugins.stop(); terminals.closeAll()
-      server.stop(true); mcpServer.stop(true)
-      cleanupSocketFiles(unix)
+      if (intentionalStop) run(() => clients.closeAll(CLOSE_CORE_STOPPED, CORE_STOPPED))
+      run(() => remoteBridge.stop(intentionalStop))
+      run(() => pusher?.stop())
+      run(() => power.stop())
+      run(() => desktop.stop())
+      run(() => mcpServers.close())
+      run(() => engine.close())
+      run(stopWatching)
+      run(stopWatchingSettings)
+      run(stopWatchingReleases)
+      run(() => plugins.stop())
+      run(() => terminals.closeAll())
+      run(() => server.stop(true))
+      run(() => mcpServer.stop(true))
+      run(() => cleanupSocketFiles(unix))
     },
   }
   return core

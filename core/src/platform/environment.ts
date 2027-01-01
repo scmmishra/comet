@@ -42,18 +42,20 @@ export function terminateProcess(
 
   let finished = false
   let timer: ReturnType<typeof setTimeout> | undefined
+  let poll: ReturnType<typeof setInterval> | undefined
   const { promise: done, resolve } = Promise.withResolvers<void>()
   const finish = () => {
     if (finished) return
     finished = true
     if (timer !== undefined) clearTimeout(timer)
-    timer = undefined
+    if (poll !== undefined) clearInterval(poll)
+    timer = poll = undefined
     closingProcesses.delete(entry)
     resolve()
   }
   const forceKill = () => {
     if (finished) return
-    signalGroup(child, "SIGKILL")
+    if (groupAlive(child.pid) || (child.exitCode === null && child.signalCode === null)) signalGroup(child, "SIGKILL")
     if (closePty) child.terminal?.close()
     finish()
   }
@@ -66,8 +68,13 @@ export function terminateProcess(
   timer.unref?.()
 
   void child.exited.then(() => {
-    // Keep the grace timer armed if grandchildren outlived the group leader.
-    if (!groupAlive(child.pid)) finish()
+    // Keep the grace timer armed if grandchildren outlived the group leader, and finish promptly once they exit.
+    if (!groupAlive(child.pid)) return finish()
+    if (finished || poll !== undefined) return
+    poll = setInterval(() => {
+      if (!groupAlive(child.pid)) finish()
+    }, 50)
+    poll.unref?.()
   })
   return done
 }

@@ -1139,6 +1139,27 @@ test("an idle session unsubscribes after idleMs and resumes cleanly on the next 
   session.close()
 })
 
+test("idle-closing a session lets the AppServer close immediately instead of resetting its idle clock", async () => {
+  const codex = fakeAppServer()
+  codex.answer("model/list", { data: MODELS, nextCursor: null })
+  codex.answer("thread/start", { thread: { id: THREAD }, model: "gpt-6.1-sol" })
+  codex.answer("turn/start", { turn: turn("inProgress", { startedAt: null }) })
+  codex.answer("thread/unsubscribe", { status: "unsubscribed" })
+  codex.answer("config/read", { config: {}, layers: null })
+  codex.answer("thread/loaded/list", { data: [], nextCursor: null })
+  const server = new AppServer(codex.launch, "0.0.0", 5_000)
+  const session = new CodexSession(DIR, () => {}, { settings: SETTINGS, onSessionId: () => {} }, server, new ModelCatalog(server), undefined, 40)
+  session.send("First")
+  await until(() => codex.sent("turn/start").length === 1)
+  codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress") })
+  codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => codex.sent("thread/unsubscribe").length === 1, 1_000)
+  codex.notify("thread/closed", { threadId: THREAD })
+  await until(() => codex.running === 0, 1_000)
+  expect(codex.running).toBe(0)
+  session.close()
+})
+
 test("arms idle timer when settleExited clears a command that was never in background", async () => {
   const codex = fakeAppServer()
   codex.answer("model/list", { data: MODELS, nextCursor: null })

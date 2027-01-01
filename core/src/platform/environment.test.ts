@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { chmodSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
-import { drainClosedProcesses, execOutput, killActiveProcessesSync, spawn, spawnSync, which } from "./environment"
+import { drainClosedProcesses, execOutput, killActiveProcessesSync, spawn, spawnSync, terminateProcess, which } from "./environment"
 import { tempFolder, until } from "../test-support"
 
 const CORE_SRC = resolve(import.meta.dir, "..")
@@ -58,6 +58,25 @@ test("execOutput returns promptly on timeout even when a grandchild holds pipes 
   await until(() => {
     try { process.kill(grandchildPid, 0); return false } catch { return true }
   }, 2_000)
+}, 10_000)
+
+test("terminateProcess finishes promptly once a grandchild exits after the leader instead of waiting the full graceMs", async () => {
+  const child = spawn(
+    ["/bin/sh", "-c", "sh -c 'sleep 60 & p=$!; trap \"kill $p 2>/dev/null; sleep 0.15; exit 0\" TERM; echo ready; wait $p' & child=$!; trap 'exit 0' TERM; wait $child"],
+    { stdin: "ignore", stdout: "pipe", stderr: "ignore", detached: true },
+  )
+  const reader = child.stdout.getReader()
+  const decoder = new TextDecoder()
+  let seen = ""
+  while (!seen.includes("ready")) {
+    const { value, done } = await reader.read()
+    if (done) break
+    seen += decoder.decode(value, { stream: true })
+  }
+  reader.releaseLock()
+  const started = Date.now()
+  await terminateProcess(child, { graceMs: 3_000 })
+  expect(Date.now() - started).toBeLessThan(1_500)
 }, 10_000)
 
 test("execOutput returns immediately when passed an already-aborted signal", async () => {

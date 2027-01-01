@@ -322,6 +322,50 @@ test("refreshes expired Codex usage once after idle-close and closes the unused 
   expect(codex.launches).toBe(2)
 })
 
+test("backs off expired-usage wakes after a failed refresh instead of respawning on every poll", async () => {
+  setSystemTime(new Date(1_700_000_000_000))
+  const { codex, readings, agent: codexComet } = agent(undefined, { usageIntervalMs: 0 })
+  codex.answer("account/read", { account: { type: "chatgpt", email: null, planType: "plus", workspaceName: null }, requiresOpenaiAuth: true })
+  codex.answer("model/list", { data: MODELS, nextCursor: null })
+  codex.answer("account/rateLimits/read", {
+    rateLimits: {
+      limitId: "codex",
+      limitName: null,
+      primary: { usedPercent: 80, windowDurationMins: 300, resetsAt: 1_700_000_060 },
+      secondary: null,
+    },
+  })
+  await codexComet.inspect()
+  await codexComet.refreshUsage()
+  expect(codex.launches).toBe(1)
+
+  codex.hangUp()
+  await Bun.sleep(10)
+  setSystemTime(new Date(1_700_000_120_000))
+  codex.answer("account/rateLimits/read", () => { throw new Error("offline") })
+  await expect(codexComet.refreshUsage()).rejects.toThrow("offline")
+  expect(codex.launches).toBe(2)
+  expect(codex.running).toBe(0)
+
+  setSystemTime(new Date(1_700_000_240_000))
+  await codexComet.refreshUsage()
+  expect(codex.launches).toBe(2)
+
+  setSystemTime(new Date(1_700_000_120_000 + 16 * 60_000))
+  codex.answer("account/rateLimits/read", {
+    rateLimits: {
+      limitId: "codex",
+      limitName: null,
+      primary: { usedPercent: 0, windowDurationMins: 300, resetsAt: 1_700_018_000 },
+      secondary: null,
+    },
+  })
+  await codexComet.refreshUsage()
+  expect(codex.launches).toBe(3)
+  expect(readings.at(-1)?.usage?.windows[0]?.percent).toBe(0)
+  expect(codex.running).toBe(0)
+})
+
 test("re-inspecting a signed-out Codex via Agents closes idle app-server and never clobbers a concurrent signIn", async () => {
   const codex = fakeAppServer()
   codex.answer("config/read", { config: {}, layers: null })
