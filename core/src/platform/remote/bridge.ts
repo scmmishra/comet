@@ -131,7 +131,7 @@ export class RemoteBridge {
     this.cfg.store.setEnabled(true)
     this.saveError = undefined
     this.active = true
-    this.nextRetryAt = 0; this.retryBackoffMs = this.cfg.watchIntervalMs
+    this.resetBackoff()
     this.reconcile()
     if (!this.cfg.fixedAddresses) void this.refresh()
     return this.emitState()
@@ -220,12 +220,14 @@ export class RemoteBridge {
     }
     this.lastInterfaceKey ??= discoverTailscaleIps().all.join(",")
     const changed = this.reconcileAddresses(this.tailscaleStatus.available ? this.tailscaleStatus.ips : [])
-    if (this.listeners.size > 0 && this.listeners.size >= this.desiredAddresses.length) {
-      this.nextRetryAt = 0; this.retryBackoffMs = this.cfg.watchIntervalMs
-    }
-    if (!this.watchTimer) this.scheduleWatch(this.needsRetry() ? this.cfg.watchIntervalMs : this.cfg.steadyWatchMs)
+    if (this.fullyBound()) this.resetBackoff()
+    if (!this.watchTimer) this.scheduleWatch(this.needsRetry() ? this.nextWatchDelay() : this.cfg.steadyWatchMs)
     return changed
   }
+
+  private fullyBound(): boolean { return this.listeners.size > 0 && this.listeners.size >= this.desiredAddresses.length }
+  private resetBackoff(): void { this.nextRetryAt = 0; this.retryBackoffMs = this.cfg.watchIntervalMs }
+  private nextWatchDelay(): number { return this.nextRetryAt > 0 ? Math.min(this.cfg.steadyWatchMs, Math.max(1, this.nextRetryAt - this.cfg.now())) : this.cfg.watchIntervalMs }
 
   private needsRetry(): boolean {
     return this.listeners.size < this.desiredAddresses.length || (this.listeners.size === 0 && !this.tailscaleStatus.available && (this.lastInterfaceKey ?? "") !== "")
@@ -247,12 +249,12 @@ export class RemoteBridge {
     if (!this.active || this.stopped) return
     const key = discoverTailscaleIps().all.join(",")
     if (key !== this.lastInterfaceKey) {
-      this.lastInterfaceKey = key; this.nextRetryAt = 0; this.retryBackoffMs = this.cfg.watchIntervalMs
+      this.lastInterfaceKey = key; this.resetBackoff()
       void this.refresh()
       this.scheduleWatch(this.cfg.watchIntervalMs)
       return
     }
-    if ((this.listeners.size > 0 && this.listeners.size >= this.desiredAddresses.length) || (this.listeners.size === 0 && key === "")) {
+    if (this.fullyBound() || (this.listeners.size === 0 && key === "")) {
       this.scheduleWatch(this.cfg.steadyWatchMs)
       return
     }
@@ -263,8 +265,8 @@ export class RemoteBridge {
       // If Tailscale is already marked available, retry binding any missing addresses in-process without spawning the CLI.
       if (this.tailscaleStatus.available && this.tailscaleStatus.ips.length > 0) {
         if (this.reconcile()) this.emitState()
-        if (this.listeners.size > 0 && this.listeners.size >= this.desiredAddresses.length) {
-          this.nextRetryAt = 0; this.retryBackoffMs = this.cfg.watchIntervalMs
+        if (this.fullyBound()) {
+          this.resetBackoff()
           this.scheduleWatch(this.cfg.steadyWatchMs)
           return
         }
@@ -272,7 +274,7 @@ export class RemoteBridge {
         void this.refresh()
       }
     }
-    this.scheduleWatch(Math.min(this.cfg.steadyWatchMs, Math.max(1, this.nextRetryAt - this.cfg.now())))
+    this.scheduleWatch(this.nextWatchDelay())
   }
 
   private async doRefresh(): Promise<void> {
@@ -286,12 +288,11 @@ export class RemoteBridge {
     if (this.stopped) return
     const changed = this.reconcile()
     if (this.active) {
-      if (this.listeners.size > 0 && this.listeners.size >= this.desiredAddresses.length) {
-        this.nextRetryAt = 0; this.retryBackoffMs = this.cfg.watchIntervalMs
+      if (this.fullyBound()) {
+        this.resetBackoff()
         this.scheduleWatch(this.cfg.steadyWatchMs)
       } else if (this.needsRetry()) {
-        const wait = this.nextRetryAt > 0 ? Math.min(this.cfg.steadyWatchMs, Math.max(1, this.nextRetryAt - this.cfg.now())) : this.cfg.watchIntervalMs
-        this.scheduleWatch(wait)
+        this.scheduleWatch(this.nextWatchDelay())
       }
     }
     if (changed || JSON.stringify(this.tailscaleStatus) !== prevKey) this.emitState()
