@@ -96,7 +96,7 @@ export async function drainClosedProcesses(timeoutMs = 2_500): Promise<void> {
   ])
   if (timer !== undefined) clearTimeout(timer)
   if (!timedOut) return
-  for (const entry of closingProcesses) entry.forceKill()
+  for (const entry of [...closingProcesses]) entry.forceKill()
   await Bun.sleep(100)
 }
 

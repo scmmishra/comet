@@ -230,7 +230,7 @@ export class CodexSession implements DriverSession, ThreadOwner {
   private announce(model: string) { const name = modelName(this.models, model); if (name && name !== this.announced) { this.announced = name; this.emit({ kind: "init", model: name }) } }
   private load = (models: readonly CodexModel[], config: CodexConfig | undefined) => {
     if (this.loaded && this.threadId) return Promise.resolve(this.threadId)
-    return (this.loading ??= this.open(models, config).catch((e) => { this.loading = undefined; throw e }).finally(() => { this.loading = undefined }))
+    return (this.loading ??= this.open(models, config).finally(() => { this.loading = undefined; this.waitIdle() }))
   }
   private leaveBackground(ids: readonly string[]) { if (ids.filter((id) => this.background.delete(id)).length) { this.emitBg(); this.waitIdle() } }
   private fail(error: unknown) { this.dismissRequests(); this.settleOpen("failed"); this.emitItem(errorItem(error)); this.untaken.returnToQueue(); this.endTurn() }
@@ -287,10 +287,12 @@ export class CodexSession implements DriverSession, ThreadOwner {
     for (const p of this.stopAgents()) void p
     if (this.threadId && turn?.terminals.size) {
       for (const p of turn.terminals) void this.terminate(this.threadId, p).catch(() => undefined)
+      turn.terminals.clear()
     }
     for (const [id, c] of this.children) {
       if (c.turn?.terminals.size) {
         for (const p of c.turn.terminals) void this.terminate(id, p).catch(() => undefined)
+        c.turn.terminals.clear()
       }
     }
     if (this.loaded && this.threadId) void this.server.unsubscribe(this.threadId)
@@ -426,13 +428,8 @@ export class CodexSession implements DriverSession, ThreadOwner {
       if (resume && threadGone(error, resume)) { this.threadId = undefined; if (!this.closed) this.options.onSessionLost?.(); throw conversationLost("Codex") }
       throw error
     })
-    this.threadModel = res.model; this.threadId = res.thread.id
-    if (this.closed) {
-      if (!this.turn) { this.loaded = false; void this.server.unsubscribe(res.thread.id) }
-      else this.loaded = true
-      return res.thread.id
-    }
-    this.loaded = true
+    this.threadModel = res.model; this.loaded = true; this.threadId = res.thread.id
+    if (this.closed) return res.thread.id
     this.release = this.server.own(res.thread.id, this)
     if (res.thread.id !== resume) this.options.onSessionId(res.thread.id)
     return res.thread.id
@@ -480,7 +477,7 @@ export class CodexSession implements DriverSession, ThreadOwner {
     if (method === "item/started" || method === "item/completed") { this.claimAgents(found!, threadId); this.subagents.item(found!) }
     this.subagents.notify(threadId, method, params)
     if (method === "serverRequest/resolved") this.settled(params.requestId as RequestId)
-    if (this.closed && (method === "turn/completed" || (method === "item/completed" && found?.type === "commandExecution"))) void this.letGo(threadId)
+    if ((this.closed || !this.loaded) && (method === "turn/completed" || (method === "item/completed" && found?.type === "commandExecution"))) void this.letGo(threadId)
   }
   private claimAgents(item: CodexItem, parent: string) {
     const ids = item.type === "collabAgentToolCall" ? item.receiverThreadIds : item.type === "subAgentActivity" ? [item.agentThreadId] : []
