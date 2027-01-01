@@ -260,51 +260,51 @@ test("arms no timer when idle or without paired devices, wakes promptly for a ne
     fetcher: async (_, init) => { world.sent.push(JSON.parse(String(init.body))); return world.answer() },
     tickMs: 15, atMacPollMs: 100,
   })
-  const setTimer = spyOn(globalThis, "setTimeout")
+  const arm = spyOn(pusher as unknown as { arm(ms: number): void }, "arm")
   try {
     pusher.start()
-    expect(setTimer).not.toHaveBeenCalled()
+    expect(arm).not.toHaveBeenCalled()
 
-    world.notices = [notice("approval", "r1")]
+    world.notices = [notice("failed", "f1")]
     pusher.wake()
-    expect(setTimer).not.toHaveBeenCalled()
+    expect(arm).not.toHaveBeenCalled()
 
     world.devices = { phone }
     pusher.wake()
-    expect(setTimer).toHaveBeenCalledTimes(1)
-    expect(setTimer.mock.calls[0]?.[1]).toBe(0)
+    expect(arm).toHaveBeenCalledTimes(1)
+    expect(arm.mock.calls[0]?.[0]).toBe(0)
     await Bun.sleep(20)
     expect(world.asked).toBe(1)
-    expect(setTimer).toHaveBeenCalledTimes(2)
-    expect(setTimer.mock.calls[1]?.[1]).toBe(100)
+    expect(arm).toHaveBeenCalledTimes(2)
+    expect(arm.mock.calls[1]?.[0]).toBe(100)
 
     // Repeated wake() for the same notice must not reset at-Mac backoff.
     world.now += 40
     pusher.wake()
-    expect(setTimer.mock.calls[2]?.[1]).toBe(60)
+    expect(arm.mock.calls[2]?.[0]).toBe(60)
 
     // A brand-new notice bypasses the older notice's at-Mac backoff and checks presence right away.
-    world.notices = [notice("approval", "r1"), notice("question", "r2")]
+    world.notices = [notice("failed", "f1"), notice("message", "m2")]
     pusher.wake()
-    expect(setTimer.mock.calls[3]?.[1]).toBe(0)
+    expect(arm.mock.calls[3]?.[0]).toBe(0)
     world.presence = LOCKED
     await Bun.sleep(20)
     expect(world.sent).toHaveLength(2)
 
     // Once every notice is delivered, no further timer is armed.
-    const callsAfterDone = setTimer.mock.calls.length
+    const callsAfterDone = arm.mock.calls.length
     pusher.wake()
-    expect(setTimer).toHaveBeenCalledTimes(callsAfterDone)
+    expect(arm).toHaveBeenCalledTimes(callsAfterDone)
 
     // Near idle threshold, wait shrinks to remaining idle time (clamped to tickMs).
-    world.notices = [notice("approval", "r3")]
+    world.notices = [notice("failed", "f3")]
     world.presence = { locked: false, idleMs: 180_000 - 40 }
     pusher.wake()
     await Bun.sleep(20)
-    expect(setTimer.mock.calls.at(-1)?.[1]).toBe(40)
+    expect(arm.mock.calls.at(-1)?.[0]).toBe(40)
   } finally {
     pusher.stop()
-    setTimer.mockRestore()
+    arm.mockRestore()
   }
 })
 
@@ -319,15 +319,15 @@ test("schedules retry backoff after a relay failure without intermediate ticks",
     devices: () => [{ id: "phone", push: phone }], dropPush: () => {},
     fetcher: async () => { world.sent++; return world.answer() },
   })
-  const setTimer = spyOn(globalThis, "setTimeout")
+  const arm = spyOn(pusher as unknown as { arm(ms: number): void }, "arm")
   try {
     pusher.start()
     await pusher.tick()
     expect(world.sent).toBe(1)
-    expect(setTimer.mock.calls.at(-1)?.[1]).toBe(30_000)
+    expect(arm.mock.calls.at(-1)?.[0]).toBe(30_000)
   } finally {
     pusher.stop()
-    setTimer.mockRestore()
+    arm.mockRestore()
   }
 })
 
@@ -361,5 +361,46 @@ test("wake across transient empty notices keeps delivered marks and does not dup
     expect(world.sent).toHaveLength(1)
   } finally {
     pusher.stop()
+  }
+})
+
+test("caps at-Mac presence polling at tickMs while an approval or question notice is pending", async () => {
+  const world = {
+    now: 0,
+    presence: AT_THE_MAC as Presence | undefined,
+    notices: [notice("approval", "a1")] as Notice[],
+  }
+  const pusher = new Pusher({
+    url: "http://relay.test/v1/push",
+    now: () => world.now,
+    notices: () => world.notices,
+    presence: async () => world.presence,
+    changed: () => {},
+    devices: () => [{ id: "phone", push: phone }],
+    dropPush: () => {},
+    fetcher: async () => new Response(),
+    tickMs: 15,
+    atMacPollMs: 100,
+  })
+  const arm = spyOn(pusher as unknown as { arm(ms: number): void }, "arm")
+  try {
+    pusher.start()
+    await pusher.tick()
+    expect(arm.mock.calls.at(-1)?.[0]).toBe(15)
+
+    world.notices = [notice("question", "q1")]
+    await pusher.tick()
+    expect(arm.mock.calls.at(-1)?.[0]).toBe(15)
+
+    world.notices = [notice("failed", "f1")]
+    await pusher.tick()
+    expect(arm.mock.calls.at(-1)?.[0]).toBe(100)
+
+    world.notices = [notice("failed", "f1"), notice("approval", "a2")]
+    await pusher.tick()
+    expect(arm.mock.calls.at(-1)?.[0]).toBe(15)
+  } finally {
+    pusher.stop()
+    arm.mockRestore()
   }
 })

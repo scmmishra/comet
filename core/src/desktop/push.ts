@@ -133,7 +133,8 @@ export class Pusher {
       if (typeof told === "number" && told > now) candidate = told - now
       else if (this.lastPresent) {
         const remaining = Math.max(0, AWAY_AFTER_MS - this.lastPresent.presence.idleMs)
-        const wait = Math.min(this.hooks.atMacPollMs, Math.max(this.hooks.tickMs, remaining))
+        const cap = notice.kind === "approval" || notice.kind === "question" ? this.hooks.tickMs : this.hooks.atMacPollMs
+        const wait = Math.min(cap, Math.max(this.hooks.tickMs, remaining))
         candidate = Math.max(0, wait - Math.max(0, now - this.lastPresent.at))
       } else candidate = 0
       if (delay === undefined || candidate < delay) delay = candidate

@@ -925,6 +925,43 @@ test("does not re-push a delivered turn across undo-close, and delivers an undel
     client.close()
   }), 30_000)
 
+test("pushes a pending approval within tickMs after locking the Mac instead of waiting for atMacPollMs", () =>
+  withFakeCodex(async () => {
+    const devices = new DeviceStore(), sent: { token: string }[] = [], { dir } = gitRepo({ "README.md": "# Comet\n" })
+    devices.addDevice({ name: "Phone", publicKey: generateDeviceKeypair().publicKey })
+    devices.setEnabled(true)
+    const file = join(process.env.COMET_HOME!, "devices.json")
+    const saved = JSON.parse(readFileSync(file, "utf8"))
+    saved.devices[0].push = { token: "0f".repeat(32), key: Buffer.alloc(32, 7).toString("base64"), finished: true, phone: true }
+    writeFileSync(file, JSON.stringify(saved))
+    let locked = false, presenceChecks = 0
+    core = begin({
+      remote: { port: 0, bindAddresses: ["127.0.0.1"] },
+      power: { platform: "darwin", spawn: () => ({ kill: () => {} }) },
+      push: {
+        url: "http://relay.test/v1/push",
+        tickMs: 40,
+        atMacPollMs: 5_000,
+        presence: async () => { presenceChecks++; return { locked, idleMs: 0 } },
+        fetcher: async (_, init) => { sent.push(JSON.parse(String(init.body))); return new Response() },
+      },
+    })
+    const client = await connect(true)
+    client.send({ type: "tabs.save", tabs: [{ ...tab(dir), agent: "codex" }], active: "t1" })
+    client.send({ type: "session.send", tabId: "t1", text: "[ask-permission]", newWorktree: false })
+    await until(
+      () => client.messages.some((m) => m.type === "session.event" && m.event.kind === "item" && m.event.item.type === "permission" && !m.event.item.answered) && presenceChecks >= 1,
+      8_000,
+    )
+    expect(sent).toHaveLength(0)
+
+    locked = true
+    const lockedAt = Date.now()
+    await until(() => sent.length === 1, 1_500)
+    expect(Date.now() - lockedAt).toBeLessThan(1_500)
+    client.close()
+  }), 20_000)
+
 test("does not register focus on hello so blurring the Mac still updates layout focus while other clients connect", async () => {
   const focus = spyOn(Layouts.prototype, "setClientFocus")
   const { a, b } = await twoClients()
