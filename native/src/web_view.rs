@@ -1,12 +1,21 @@
 use rune::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rune::{Key, KeyEvent, Mods, NativeView, Tx, Waker};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr::NonNull;
 use std::time::Duration;
 
 /// The slot enters the window with the first frame that draws it. Nothing says so, so Comet looks again after one.
 const FIRST_FRAME: Duration = Duration::from_millis(50);
+const MAX_HIDDEN_EVENTS: usize = 64;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WakeMode {
+    #[default]
+    Front,
+    TabStrip,
+    Hidden,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum WebEvent {
@@ -49,6 +58,7 @@ pub enum FindFrom {
 struct Inbox {
     events: RefCell<Vec<WebEvent>>,
     waker: Waker,
+    wake: Cell<WakeMode>,
 }
 
 struct Raw {
@@ -62,17 +72,42 @@ pub struct WebView {
     raw: Option<Raw>,
     pub slot: NativeView,
     waited: bool,
+    active: Cell<bool>,
+    wake: Cell<WakeMode>,
 }
 
 impl WebView {
     pub fn new() -> WebView {
-        WebView { raw: None, slot: NativeView::new(), waited: false }
+        WebView { raw: None, slot: NativeView::new(), waited: false, active: Cell::new(true), wake: Cell::new(WakeMode::Front) }
+    }
+
+    pub fn set_active(&self, active: bool, wake: WakeMode) {
+        self.wake.set(wake);
+        if let Some(raw) = &self.raw {
+            // SAFETY: `inbox` lives until `raw` drops and is only accessed on the main thread.
+            unsafe { &*raw.inbox }.wake.set(wake);
+        }
+        if self.active.replace(active) != active {
+            // SAFETY: `web` is live.
+            self.with(|web| unsafe { comet_webview_set_active(web, active) });
+        }
+    }
+
+    #[cfg(test)]
+    pub fn active_state(&self) -> (bool, WakeMode) {
+        (self.active.get(), self.wake.get())
     }
 
     /// Makes the page once the slot is in the window, and says whether there is one to load into.
     pub fn ready(&mut self, kind: WebKind, waker: &Waker, tx: &mut Tx) -> bool {
         if self.raw.is_none() && self.slot.in_window() {
-            self.raw = Raw::new(&self.slot, kind, waker.clone());
+            self.raw = Raw::new(&self.slot, kind, waker.clone(), self.wake.get());
+            if let Some(raw) = &self.raw
+                && !self.active.get()
+            {
+                // SAFETY: `web` is live.
+                unsafe { comet_webview_set_active(raw.web.as_ptr(), false) };
+            }
         } else if self.raw.is_none() && !std::mem::replace(&mut self.waited, true) {
             tx.wake_after(FIRST_FRAME);
         }
@@ -126,9 +161,9 @@ impl WebView {
 }
 
 impl Raw {
-    fn new(slot: &NativeView, kind: WebKind, waker: Waker) -> Option<Raw> {
+    fn new(slot: &NativeView, kind: WebKind, waker: Waker, wake: WakeMode) -> Option<Raw> {
         let RawWindowHandle::AppKit(handle) = slot.window_handle().ok()?.as_raw() else { return None };
-        let inbox = Box::into_raw(Box::new(Inbox { events: RefCell::default(), waker }));
+        let inbox = Box::into_raw(Box::new(Inbox { events: RefCell::default(), waker, wake: Cell::new(wake) }));
         // SAFETY: a slot in a window has a live NSView, and is only ever there on the main thread.
         let web = unsafe { comet_webview_new(handle.ns_view.as_ptr(), kind == WebKind::Browser, inbox.cast(), on_event) };
         Some(Raw { web: NonNull::new(web)?, inbox })
@@ -179,13 +214,30 @@ unsafe extern "C" fn on_event(ctx: *mut c_void, event: c_int, text: *const c_cha
         TYPED => WebEvent::Typed,
         _ => return,
     };
-    inbox.events.borrow_mut().push(event);
-    (inbox.waker)();
+    let mode = inbox.wake.get();
+    if mode != WakeMode::Front && matches!(event, WebEvent::OpenFile(_) | WebEvent::OpenUrl(_) | WebEvent::Found { .. } | WebEvent::Key(_) | WebEvent::Typed) {
+        return;
+    }
+    let wakes = match mode {
+        WakeMode::Front => true,
+        WakeMode::TabStrip => matches!(event, WebEvent::Title(_) | WebEvent::Address(_)),
+        WakeMode::Hidden => false,
+    };
+    let mut events = inbox.events.borrow_mut();
+    if mode != WakeMode::Front && events.len() >= MAX_HIDDEN_EVENTS {
+        events.remove(0);
+    }
+    events.push(event);
+    drop(events);
+    if wakes {
+        (inbox.waker)();
+    }
 }
 
 unsafe extern "C" {
     fn comet_webview_new(parent: *mut c_void, browser: bool, ctx: *mut c_void, callback: unsafe extern "C" fn(*mut c_void, c_int, *const c_char, c_int)) -> *mut c_void;
     fn comet_webview_free(web: *mut c_void);
+    fn comet_webview_set_active(web: *mut c_void, active: bool);
     fn comet_webview_load_file(web: *mut c_void, path: *const c_char, folder: *const c_char);
     fn comet_webview_load_address(web: *mut c_void, address: *const c_char);
     fn comet_webview_go(web: *mut c_void, forward: bool);

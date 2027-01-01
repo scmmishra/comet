@@ -3,7 +3,7 @@ use super::FileKind;
 use crate::pane_tabs::PaneTab;
 use crate::protocol::TabInfo;
 use crate::shell::Comet;
-use crate::web_view::{WebEvent, WebKind, WebView};
+use crate::web_view::{WakeMode, WebEvent, WebKind, WebView};
 use rune::{El, KeyEvent, Tx, Waker, col};
 use rune_kit::{ButtonVariant, Kit};
 use std::collections::HashMap;
@@ -21,6 +21,7 @@ struct Page {
 
 struct FilePage {
     web: WebView,
+    path: String,
     shown: Option<Page>,
     error: Option<String>,
 }
@@ -41,7 +42,7 @@ impl Pages {
 
     pub fn keep(&mut self, tabs: &[TabInfo]) {
         let open = |path: &str| tabs.iter().any(|t| t.files.iter().any(|f| f.path == path));
-        if self.file.as_ref().and_then(|file| file.shown.as_ref()).is_some_and(|page| !open(&page.path)) {
+        if self.file.as_ref().is_some_and(|file| !open(&file.path)) {
             self.file = None;
         }
         self.browsers.retain(|id, _| tabs.iter().any(|t| t.pages.iter().any(|page| page.id == *id)));
@@ -68,23 +69,46 @@ impl Comet {
         }
     }
 
+    fn sync_web_visibility(&self, tx: &Tx) {
+        let visible = tx.window_visible() && !(self.status == crate::shell::CoreState::Ready && self.workspace.settings_page.is_some());
+        let front_file = visible && self.page_in_front().is_some();
+        if let Some(file) = &self.panel.pages.file {
+            file.web.set_active(front_file, if front_file { WakeMode::Front } else { WakeMode::Hidden });
+        }
+        let active_pane = visible.then(|| self.workspace.active_tab().filter(|t| t.panel_open == Some(true))).flatten();
+        for (id, browser) in &self.panel.pages.browsers {
+            let front = visible && self.pane_shows(id);
+            let in_strip = active_pane.is_some_and(|t| t.pages.iter().any(|p| p.id == *id));
+            let wake = if front { WakeMode::Front } else if in_strip { WakeMode::TabStrip } else { WakeMode::Hidden };
+            browser.web.set_active(front, wake);
+        }
+    }
+
     pub fn poll_pages(&mut self, tx: &mut Tx) -> bool {
         let Some(waker) = self.panel.pages.waker.clone() else { return false };
+        self.sync_web_visibility(tx);
         let mut changed = self.take_page_events(tx);
-        if let Some(page) = self.page_in_front() {
-            changed |= self.panel.pages.file.is_none();
-            let file = self.panel.pages.file.get_or_insert_with(|| FilePage { web: WebView::new(), shown: None, error: None });
-            if file.web.ready(WebKind::File, &waker, tx) && file.shown.as_ref() != Some(&page) {
-                match &file.shown {
-                    // After a failed load the view still has the page before it, which a reload would bring back.
-                    Some(shown) if file.error.is_none() && (&shown.path, &shown.folder) == (&page.path, &page.folder) => file.web.reload(),
-                    _ => file.web.load_file(&page.path, &page.folder),
+        if tx.window_visible() {
+            if let Some(page) = self.page_in_front() {
+                let created = self.panel.pages.file.is_none();
+                changed |= created;
+                let file = self.panel.pages.file.get_or_insert_with(|| FilePage { web: WebView::new(), path: page.path.clone(), shown: None, error: None });
+                if file.web.ready(WebKind::File, &waker, tx) && file.shown.as_ref() != Some(&page) {
+                    match &file.shown {
+                        // After a failed load the view still has the page before it, which a reload would bring back.
+                        Some(shown) if file.error.is_none() && (&shown.path, &shown.folder) == (&page.path, &page.folder) => file.web.reload(),
+                        _ => file.web.load_file(&page.path, &page.folder),
+                    }
+                    file.path = page.path.clone();
+                    file.shown = Some(page);
+                    file.error = None;
                 }
-                file.shown = Some(page);
-                file.error = None;
+                if created {
+                    self.sync_web_visibility(tx);
+                }
             }
+            self.load_browser(&waker, tx);
         }
-        self.load_browser(&waker, tx);
         changed
     }
 
@@ -93,14 +117,14 @@ impl Comet {
         for (id, browser) in &self.panel.pages.browsers {
             events.extend(browser.web.take_events().into_iter().map(|event| (Some(id.clone()), event)));
         }
-        let changed = events.iter().any(|(_, event)| *event != WebEvent::Typed);
+        let mut changed = false;
         for (browser, event) in events {
-            self.hear_page(browser, event, tx);
+            changed |= self.hear_page(browser, event, tx);
         }
-        changed
+        changed && tx.window_visible() && !(self.status == crate::shell::CoreState::Ready && self.workspace.settings_page.is_some())
     }
 
-    fn hear_page(&mut self, browser: Option<String>, event: WebEvent, tx: &mut Tx) {
+    fn hear_page(&mut self, browser: Option<String>, event: WebEvent, tx: &mut Tx) -> bool {
         // A page behind another one may change, but it opens nothing and takes no key.
         let front = match &browser {
             Some(id) => self.pane_shows(id),
@@ -110,11 +134,18 @@ impl Comet {
             (event @ (WebEvent::Address(_) | WebEvent::Title(_) | WebEvent::State(_) | WebEvent::Failed(_)), Some(id)) => self.take_browser_event(&id, event),
             (WebEvent::Failed(words), None) => {
                 if let Some(file) = &mut self.panel.pages.file {
+                    let changed = file.error.as_deref() != Some(words.as_str());
                     file.error = Some(words);
+                    return changed && front;
                 }
+                false
             }
-            (event, _) if front => self.take_page_event(event, tx),
-            _ => {}
+            (event, _) if front => {
+                let changed = !matches!(event, WebEvent::Typed);
+                self.take_page_event(event, tx);
+                changed
+            }
+            _ => false,
         }
     }
 
@@ -259,7 +290,9 @@ mod tests {
             assert_eq!(rt.presented_focus_key(), Some(PAGE));
             if typed {
                 let page = id.clone();
-                rt.update(move |s, tx| s.hear_page(Some(page), WebEvent::Typed, tx));
+                rt.update(move |s, tx| {
+                    s.hear_page(Some(page), WebEvent::Typed, tx);
+                });
                 settle(&mut rt);
                 crate::keyboard::tests::typed_ago(&mut rt, ago);
             }
@@ -274,8 +307,10 @@ mod tests {
     #[test]
     fn a_page_that_stops_says_so_until_it_loads_again() {
         let mut rt = opened("/code/x/a.html", None, json!({ "text": "<p>", "stamp": "1" }));
-        rt.state.panel.pages.file = Some(FilePage { web: WebView::new(), shown: rt.state.page_in_front(), error: None });
-        run(&mut rt, |s, tx| s.hear_page(None, WebEvent::Failed("The page stopped working.".into()), tx));
+        rt.state.panel.pages.file = Some(FilePage { web: WebView::new(), path: "/code/x/a.html".into(), shown: rt.state.page_in_front(), error: None });
+        run(&mut rt, |s, tx| {
+            s.hear_page(None, WebEvent::Failed("The page stopped working.".into()), tx);
+        });
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("The page stopped working.")) && rt.find(PAGE).is_none());
         click(&mut rt, "page-retry");
         assert!(rt.find("page-retry").is_none() && rt.find(PAGE).is_some());
@@ -298,5 +333,106 @@ mod tests {
         assert_eq!(rt.state.workspace.tabs[0].files.len(), 2);
         click(&mut rt, "pane-new");
         assert!(rt.state.page_in_front().is_none());
+    }
+
+    #[test]
+    fn closing_a_file_tab_drops_its_file_page_even_when_shown_is_none() {
+        let mut rt = opened("/code/x/a.html", None, json!({ "text": "<p>", "stamp": "1" }));
+        rt.state.panel.pages.file = Some(FilePage { web: WebView::new(), path: "/code/x/a.html".into(), shown: None, error: Some("boom".into()) });
+        run(&mut rt, |s, _| s.reload_file_page());
+        assert!(rt.state.panel.pages.file.as_ref().unwrap().shown.is_none());
+        let id = rt.state.workspace.tabs[0].files[0].id.clone();
+        rt.update(move |s, _| s.close_pane_tab("t", &id));
+        assert!(rt.state.panel.pages.file.is_none());
+
+        let mut rt = opened("/code/x/b.html", None, json!({ "text": "<p>", "stamp": "1" }));
+        rt.state.panel.pages.file = Some(FilePage { web: WebView::new(), path: "/code/x/b.html".into(), shown: None, error: None });
+        let id = rt.state.workspace.tabs[0].files[0].id.clone();
+        rt.update(move |s, _| s.close_pane_tab("t", &id));
+        assert!(rt.state.panel.pages.file.is_none());
+    }
+
+    #[test]
+    fn sync_web_visibility_tracks_front_tab_strip_panel_settings_and_hidden_window() {
+        let mut rt = opened("/code/x/a.html", None, json!({ "text": "<p>", "stamp": "1" }));
+        rt.state.panel.pages.file = Some(FilePage { web: WebView::new(), path: "/code/x/a.html".into(), shown: rt.state.page_in_front(), error: None });
+        run(&mut rt, |s, _| s.open_address("t", "http://localhost:3000/"));
+        let b1 = rt.state.workspace.tabs[0].pages[0].id.clone();
+        run(&mut rt, |s, _| s.open_address("t", "http://localhost:4000/"));
+        let b2 = rt.state.workspace.tabs[0].pages[1].id.clone();
+        let file_id = rt.state.workspace.tabs[0].files[0].id.clone();
+
+        let state = |rt: &mut Runtime<Comet>| {
+            let out = std::sync::Arc::new(std::sync::Mutex::new((None, None, None)));
+            let slot = out.clone();
+            let (b1, b2) = (b1.clone(), b2.clone());
+            rt.update(move |s, tx| {
+                s.sync_web_visibility(tx);
+                *slot.lock().unwrap() = (
+                    s.panel.pages.file.as_ref().map(|f| f.web.active_state()),
+                    s.panel.pages.browsers.get(&b1).map(|b| b.web.active_state()),
+                    s.panel.pages.browsers.get(&b2).map(|b| b.web.active_state()),
+                );
+            });
+            *out.lock().unwrap()
+        };
+
+        assert_eq!(state(&mut rt), (Some((false, WakeMode::Hidden)), Some((false, WakeMode::TabStrip)), Some((true, WakeMode::Front))));
+
+        rt.update(move |s, _| s.edit(|w| w.front_in_pane("t", &file_id)));
+        assert_eq!(state(&mut rt), (Some((true, WakeMode::Front)), Some((false, WakeMode::TabStrip)), Some((false, WakeMode::TabStrip))));
+
+        run(&mut rt, |s, _| s.open_tab(crate::workspace::Place::End, "/code/other".into()));
+        assert_eq!(state(&mut rt), (Some((false, WakeMode::Hidden)), Some((false, WakeMode::Hidden)), Some((false, WakeMode::Hidden))));
+
+        run(&mut rt, |s, _| s.edit(|w| w.show_tab_at(0)));
+        run(&mut rt, |s, _| s.toggle_panel());
+        assert_eq!(state(&mut rt), (Some((false, WakeMode::Hidden)), Some((false, WakeMode::Hidden)), Some((false, WakeMode::Hidden))));
+
+        run(&mut rt, |s, _| s.toggle_panel());
+        run(&mut rt, |s, _| s.open_settings("providers"));
+        assert_eq!(state(&mut rt), (Some((false, WakeMode::Hidden)), Some((false, WakeMode::Hidden)), Some((false, WakeMode::Hidden))));
+
+        run(&mut rt, |s, _| s.close_settings());
+        rt.set_live_visible(false);
+        assert_eq!(state(&mut rt), (Some((false, WakeMode::Hidden)), Some((false, WakeMode::Hidden)), Some((false, WakeMode::Hidden))));
+    }
+
+    #[test]
+    fn background_and_hidden_browser_events_update_state_without_requesting_redraw() {
+        let mut rt = window();
+        run(&mut rt, |s, _| s.open_address("t", "http://localhost:3000/"));
+        let b1 = rt.state.workspace.tabs[0].pages[0].id.clone();
+        run(&mut rt, |s, _| s.open_address("t", "http://localhost:4000/"));
+        let b2 = rt.state.workspace.tabs[0].pages[1].id.clone();
+
+        let results = std::sync::Arc::new(std::sync::Mutex::new([false; 5]));
+        let slot = results.clone();
+        let b1_a = b1.clone();
+        let b2_a = b2.clone();
+        rt.update(move |s, tx| {
+            let mut r = slot.lock().unwrap();
+            r[0] = s.hear_page(Some(b1_a.clone()), WebEvent::State(crate::web_view::WebState { loading: true, ..Default::default() }), tx);
+            r[1] = s.hear_page(Some(b1_a.clone()), WebEvent::Failed("offline".into()), tx);
+            r[2] = s.hear_page(Some(b1_a), WebEvent::Title("Tab One".into()), tx);
+            r[3] = s.hear_page(Some(b2_a), WebEvent::State(crate::web_view::WebState { loading: true, ..Default::default() }), tx);
+        });
+        let [state_bg, failed_bg, title_strip, state_front, _] = *results.lock().unwrap();
+        assert!(!state_bg && !failed_bg, "background State/Failed must not trigger redraw");
+        assert!(title_strip, "title change on visible tab strip triggers redraw");
+        assert!(state_front, "front state change triggers redraw");
+        assert_eq!(rt.state.panel.pages.browsers[&b1].error.as_deref(), Some("offline"));
+        assert_eq!(rt.state.panel.pages.browsers[&b1].title, "Tab One");
+
+        // Switch workspace tab so both browsers are hidden.
+        run(&mut rt, |s, _| s.open_tab(crate::workspace::Place::End, "/code/other".into()));
+        let slot = results.clone();
+        let b2_b = b2.clone();
+        rt.update(move |s, tx| {
+            slot.lock().unwrap()[4] = s.hear_page(Some(b2_b), WebEvent::Title("Hidden Title".into()), tx);
+        });
+        let title_hidden = results.lock().unwrap()[4];
+        assert!(!title_hidden, "inactive workspace tab title change must not trigger redraw");
+        assert_eq!(rt.state.panel.pages.browsers[&b2].title, "Hidden Title");
     }
 }

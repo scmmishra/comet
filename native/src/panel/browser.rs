@@ -17,9 +17,9 @@ pub struct Browser {
     /// Whether the web view was told to load the tab's address.
     asked: bool,
     address: TextEdit,
-    title: String,
+    pub(super) title: String,
     state: WebState,
-    error: Option<String>,
+    pub(super) error: Option<String>,
 }
 
 impl Browser {
@@ -87,24 +87,34 @@ impl Comet {
         }
     }
 
-    pub(super) fn take_browser_event(&mut self, id: &str, event: WebEvent) {
-        let front = self.pane_shows(id);
-        let Some(browser) = self.panel.pages.browsers.get_mut(id) else { return };
+    pub(super) fn take_browser_event(&mut self, id: &str, event: WebEvent) -> bool {
+        let active_pane = self.workspace.active_tab().filter(|t| t.panel_open == Some(true));
+        let front = active_pane.is_some_and(|t| self.pane_front(t).id() == id);
+        let in_strip = active_pane.is_some_and(|t| t.pages.iter().any(|p| p.id == id));
+        let Some(browser) = self.panel.pages.browsers.get_mut(id) else { return false };
         match event {
             // After a failed load the view goes back to the address before it. The tab stays at the one that failed.
             WebEvent::Address(url) if browser.asked && browser.error.is_none() && address::is_web(&url) => {
                 if !browser.address.focused {
                     browser.address = TextEdit::new(&url);
                 }
-                if self.workspace.page(id).is_some_and(|page| page.url != url) {
+                let title_empty = browser.title.is_empty();
+                let url_changed = self.workspace.page(id).is_some_and(|page| page.url != url);
+                if url_changed {
                     self.edit(|w| w.move_page(id, &url));
                     if front {
                         self.page_changed();
                     }
                 }
+                front || (in_strip && title_empty && url_changed)
             }
-            WebEvent::Title(title) => browser.title = title,
+            WebEvent::Title(title) => {
+                let changed = browser.title != title;
+                browser.title = title;
+                changed && in_strip
+            }
             WebEvent::State(state) => {
+                let changed = browser.state != state;
                 let starts = state.loading && !browser.state.loading;
                 browser.state = state;
                 if starts {
@@ -113,9 +123,14 @@ impl Comet {
                 if starts && front {
                     self.page_changed();
                 }
+                changed && front
             }
-            WebEvent::Failed(words) => browser.error = Some(words),
-            _ => {}
+            WebEvent::Failed(words) => {
+                let changed = browser.error.as_deref() != Some(words.as_str());
+                browser.error = Some(words);
+                changed && front
+            }
+            _ => false,
         }
     }
 
@@ -242,7 +257,11 @@ mod tests {
 
     fn hears(rt: &mut Runtime<Comet>, events: Vec<WebEvent>) {
         let id = page(rt).id;
-        rt.update(move |s, _| events.into_iter().for_each(|event| s.take_browser_event(&id, event)));
+        rt.update(move |s, _| {
+            events.into_iter().for_each(|event| {
+                s.take_browser_event(&id, event);
+            });
+        });
         settle(rt);
     }
 
