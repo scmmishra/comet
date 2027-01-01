@@ -16,6 +16,7 @@ static const NSTimeInterval PRESS_LASTS = 1;
 @property(nonatomic, strong) CometWebContent *view;
 @property(nonatomic, weak) NSView *container;
 @property(nonatomic) BOOL active;
+@property(nonatomic) BOOL hadFocus;
 @property(nonatomic) BOOL browser;
 @property(nonatomic) void *ctx;
 @property(nonatomic) CometWebViewCallback callback;
@@ -179,6 +180,7 @@ void comet_webview_free(CometWebView *web) {
   page.callback = NULL;
   page.ctx = NULL;
   page.container = nil;
+  page.hadFocus = NO;
   if (page.browser) for (NSString *path in observed()) [page.view removeObserver:page forKeyPath:path];
   page.view.navigationDelegate = nil;
   page.view.UIDelegate = nil;
@@ -186,22 +188,27 @@ void comet_webview_free(CometWebView *web) {
   [page.view removeFromSuperview];
 }
 
-void comet_webview_set_active(CometWebView *web, bool active) {
+void comet_webview_set_active(CometWebView *web, bool active, bool restore_focus) {
   CometPage *page = page_of(web);
   BOOL next = active ? YES : NO;
   if (page.active == next) return;
   page.active = next;
   if (!next) {
+    NSResponder *responder = page.view.window.firstResponder;
+    page.hadFocus = [responder isKindOfClass:[NSView class]] && [(NSView *)responder isDescendantOf:page.view];
     if (@available(macOS 12.0, *)) [page.view setAllMediaPlaybackSuspended:YES completionHandler:nil];
     [page.view removeFromSuperview];
     page.view.hidden = YES;
   } else {
+    BOOL restore = page.hadFocus && restore_focus;
+    page.hadFocus = NO;
     if (page.container && page.view.superview != page.container) {
       page.view.frame = page.container.bounds;
       [page.container addSubview:page.view];
     }
     page.view.hidden = NO;
     if (@available(macOS 12.0, *)) [page.view setAllMediaPlaybackSuspended:NO completionHandler:nil];
+    if (restore && page.view.window) [page.view.window makeFirstResponder:page.view];
   }
 }
 

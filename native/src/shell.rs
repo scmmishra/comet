@@ -883,6 +883,16 @@ pub fn select_label_widths(mut s: Comet, select: &str) -> Vec<f32> {
 }
 
 impl Comet {
+    pub fn settings_open(&self) -> bool {
+        self.status == CoreState::Ready && self.workspace.settings_page.is_some()
+    }
+
+    pub fn cards_visible(&self) -> bool {
+        matches!(self.status, CoreState::Ready | CoreState::Reconnecting { .. } | CoreState::Stopped)
+            && self.workspace.active_tab().is_some()
+            && !self.settings_open()
+    }
+
     fn window_focus(&mut self, focused: bool) {
         self.notifier.focused = focused;
         self.terminals_window_focus(focused);
@@ -913,7 +923,7 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
     let dark = s.dark(cx);
     s.terminals.drawn(dark);
     let card = |key: &str, child: El| col().key(key.to_owned()).w_frac(1.0).grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0).fill(k.c.bg_base).radius(PANEL_RADIUS).clip_rounded(PANEL_RADIUS).border(1.0, k.c.border_muted).padding(1.0).child(child);
-    let settings_open = s.status == CoreState::Ready && w.settings_page.is_some();
+    let settings_open = s.settings_open();
     let cards = match (&s.status, w.active_tab()) {
         (CoreState::Ready | CoreState::Reconnecting { .. } | CoreState::Stopped, Some(tab)) => {
             let mut covered = Vec::new();

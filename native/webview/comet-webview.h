@@ -35,7 +35,7 @@ typedef void (*CometWebViewCallback)(void *ctx, CometWebViewEvent event, const c
 // its links lead. Otherwise the view shows one file, keeps nothing, and tells of each link that leaves it.
 CometWebView *comet_webview_new(void *parent, bool browser, void *ctx, CometWebViewCallback callback);
 void comet_webview_free(CometWebView *web);
-void comet_webview_set_active(CometWebView *web, bool active);
+void comet_webview_set_active(CometWebView *web, bool active, bool restore_focus);
 void comet_webview_load_file(CometWebView *web, const char *path, const char *folder);
 void comet_webview_load_address(CometWebView *web, const char *address);
 void comet_webview_go(CometWebView *web, bool forward);

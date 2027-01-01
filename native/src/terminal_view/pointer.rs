@@ -319,4 +319,19 @@ mod tests {
         hidden.schedule_pending_wakes();
         assert!(hidden.wake_deadline().is_none(), "hidden window schedules no wake for edge drag");
     }
+
+    #[test]
+    fn window_blur_clears_edge_drag_but_preserves_pressed_mouse_release() {
+        let mut s = comet(b"\x1b[?1000h\x1b[?1006h");
+        let (x, y) = at(2, 1);
+        s.terminal_drag("t", Phase::Down, (x, y), 1, PointerButton::Primary, Mods::default());
+        assert_eq!(sent(&s), ["\x1b[<0;3;2M"]);
+        s.terminals.edge = Some(Edge { id: "t".into(), at: (PAD, -5.0), past: -5.0, due: None });
+        s.terminals_window_focus(false);
+        assert!(s.terminals.edge.is_none());
+        assert!(s.terminals.pressed.is_some());
+        s.terminal_drag("t", Phase::Up, (x, y), 1, PointerButton::Primary, Mods::default());
+        assert_eq!(sent(&s), ["\x1b[<0;3;2m"]);
+        assert!(s.terminals.pressed.is_none());
+    }
 }

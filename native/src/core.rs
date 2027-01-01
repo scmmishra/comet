@@ -313,6 +313,11 @@ enum ConnectError {
     Stopped,
 }
 
+enum CoreStarter {
+    Launchd(String),
+    Child { child: std::process::Child, log_path: PathBuf },
+}
+
 #[cfg(test)]
 fn connect_or_spawn(setup: &Setup, home_override: Option<&Path>, socket: &Path, external: bool) -> Result<WebSocket<UnixStream>, ConnectError> {
     connect_or_spawn_within(setup, home_override, socket, external, None, START_TIMEOUT)
@@ -326,28 +331,48 @@ fn connect_or_spawn_within(setup: &Setup, home_override: Option<&Path>, socket: 
     if external {
         return Err(ConnectError::Connect(format!("Could not connect to the core at {}: {first}", socket.display())));
     }
-    let launched = launch_agent_plist(setup, socket, external).is_some_and(|plist| start_via_launchd(&plist));
-    let mut spawned = if launched { None } else { Some(spawn_detached(setup, home_override, socket)?) };
+    let starter = match launch_agent_plist(setup, socket, external).and_then(|plist| start_via_launchd(&plist)) {
+        Some(target) => CoreStarter::Launchd(target),
+        None => {
+            let (child, log_path) = spawn_detached(setup, home_override, socket)?;
+            CoreStarter::Child { child, log_path }
+        }
+    };
+    wait_for_started(starter, socket, control, timeout, &stop_launchd_job)
+}
+
+fn wait_for_started(mut starter: CoreStarter, socket: &Path, control: Option<&Control>, timeout: Duration, bootout: &dyn Fn(&str)) -> Result<WebSocket<UnixStream>, ConnectError> {
     let deadline = Instant::now() + timeout;
     loop {
         std::thread::sleep(START_POLL);
-        if control.is_some_and(|(state, _)| {
+        let (stopped, paused) = control.map_or((false, false), |(state, _)| {
             let s = state.lock().unwrap();
-            s.stopped || s.paused
-        }) {
-            if let Some((child, _)) = spawned.take() {
-                terminate_spawned(child);
+            (s.stopped, s.paused)
+        });
+        match &starter {
+            CoreStarter::Child { .. } if stopped || paused => {
+                if let CoreStarter::Child { child, .. } = starter {
+                    terminate_spawned(child);
+                }
+                return Err(ConnectError::Stopped);
             }
-            return Err(ConnectError::Stopped);
+            CoreStarter::Launchd(_) if stopped => return Err(ConnectError::Stopped),
+            _ => {}
         }
         let e = match link::connect_unix(socket) {
             Ok(ws) => {
-                reap(spawned.take());
+                if paused {
+                    stop_connected_core(ws);
+                    return Err(ConnectError::Stopped);
+                }
+                if let CoreStarter::Child { child, .. } = starter {
+                    reap(child);
+                }
                 return Ok(ws);
             }
             Err(e) => e,
         };
-        if let Some((child, log_path)) = &mut spawned
+        if let CoreStarter::Child { child, log_path } = &mut starter
             && let Ok(Some(status)) = child.try_wait()
         {
             // A core that lost the socket to one already starting exits at once, so the socket may serve now.
@@ -357,13 +382,32 @@ fn connect_or_spawn_within(setup: &Setup, home_override: Option<&Path>, socket: 
             return Err(ConnectError::Spawn(format!("The core exited before it started ({status}). Its log is {}.", log_path.display())));
         }
         if Instant::now() >= deadline {
-            if let Some((child, _)) = spawned.take() {
-                terminate_spawned(child);
-            }
-            let log_path = socket.parent().unwrap_or(Path::new(".")).join(LOG_FILE);
-            return Err(ConnectError::Spawn(format!("The core did not start in time: {e}. Its log is {}.", log_path.display())));
+            return match starter {
+                CoreStarter::Child { child, log_path } => {
+                    terminate_spawned(child);
+                    Err(ConnectError::Spawn(format!("The core did not start in time: {e}. Its log is {}.", log_path.display())))
+                }
+                CoreStarter::Launchd(target) if paused => {
+                    bootout(&target);
+                    Err(ConnectError::Stopped)
+                }
+                CoreStarter::Launchd(_) => Err(ConnectError::Connect(format!("The core did not start in time: {e}"))),
+            };
         }
     }
+}
+
+fn stop_launchd_job(target: &str) {
+    let _ = Command::new("/bin/launchctl").args(["bootout", target]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+fn stop_connected_core(mut socket: WebSocket<UnixStream>) {
+    if link::handshake(&mut socket, env!("CARGO_PKG_VERSION"), MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, HANDSHAKE_TIMEOUT).is_ok() {
+        let data = serde_json::to_string(&ClientMessage::CoreStop { when_idle: false, restart: false }).expect("a client message encodes");
+        let _ = socket.send(tungstenite::Message::text(data));
+        let _ = socket.flush();
+    }
+    let _ = socket.close(None);
 }
 
 fn terminate_spawned(mut child: std::process::Child) {
@@ -387,12 +431,10 @@ fn terminate_spawned(mut child: std::process::Child) {
 }
 
 // The core outlives the app. This thread only reaps it if it exits while the app runs.
-fn reap(spawned: Option<(std::process::Child, PathBuf)>) {
-    if let Some((mut child, _)) = spawned {
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-    }
+fn reap(mut child: std::process::Child) {
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
 }
 
 fn spawn_detached(setup: &Setup, home_override: Option<&Path>, socket: &Path) -> Result<(std::process::Child, PathBuf), ConnectError> {
@@ -429,14 +471,15 @@ fn launch_agent_plist_in(setup: &Setup, socket: &Path, external: bool, user_home
     plist.is_file().then_some(plist)
 }
 
-fn start_via_launchd(plist: &Path) -> bool {
+fn start_via_launchd(plist: &Path) -> Option<String> {
     // SAFETY: getuid has no preconditions and cannot fail.
     let uid = unsafe { libc::getuid() };
     let domain = format!("gui/{uid}");
     let target = format!("{domain}/{LAUNCH_AGENT_LABEL}");
     let launchctl = |args: &[&std::ffi::OsStr]| Command::new("/bin/launchctl").args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success());
     // kickstart fails when the agent is not loaded, as after a logout or `launchctl bootout`.
-    launchctl(&["kickstart".as_ref(), target.as_ref()]) || launchctl(&["bootstrap".as_ref(), domain.as_ref(), plist.as_os_str()])
+    let started = launchctl(&["kickstart".as_ref(), target.as_ref()]) || launchctl(&["bootstrap".as_ref(), domain.as_ref(), plist.as_os_str()]);
+    started.then_some(target)
 }
 
 fn connect_and_run(setup: &Setup, (home_override, socket, external): (&Option<&Path>, &Path, bool), queued: &Inbox, control: &Control, attempt: &mut u32, on_event: &dyn Fn(Event)) -> RunOutcome {
@@ -560,6 +603,58 @@ pub(crate) mod tests {
         let alive = unsafe { libc::kill(pid, 0) } == 0;
         assert!(!alive, "timed-out core process must be killed and reaped");
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn launchd_timeout_returns_connect_without_bootout() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let socket = short_socket("launchd-timeout");
+        let booted_out = AtomicBool::new(false);
+        let result = wait_for_started(CoreStarter::Launchd("gui/501/app.comet.core".into()), &socket, None, Duration::from_millis(120), &|_| {
+            booted_out.store(true, Ordering::SeqCst);
+        });
+        assert!(matches!(result, Err(ConnectError::Connect(reason)) if reason.contains("did not start in time")));
+        assert!(!booted_out.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn launchd_paused_stops_connected_core_and_returns_stopped() {
+        use std::os::unix::net::UnixListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tungstenite::Message;
+        let socket = short_socket("launchd-paused");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let mut ws = fake_core(&listener);
+            loop {
+                if let Message::Text(text) = ws.read().unwrap() {
+                    break serde_json::from_str::<serde_json::Value>(&text).unwrap();
+                }
+            }
+        });
+        let control = Control::default();
+        control.0.lock().unwrap().paused = true;
+        let booted_out = AtomicBool::new(false);
+        let result = wait_for_started(CoreStarter::Launchd("gui/501/app.comet.core".into()), &socket, Some(&control), START_TIMEOUT, &|_| {
+            booted_out.store(true, Ordering::SeqCst);
+        });
+        assert!(matches!(result, Err(ConnectError::Stopped)));
+        assert!(!booted_out.load(Ordering::SeqCst));
+        assert_eq!(server.join().unwrap(), serde_json::json!({ "type": "core.stop" }));
+        let _ = std::fs::remove_file(&socket);
+    }
+
+    #[test]
+    fn launchd_paused_timeout_calls_bootout_and_returns_stopped() {
+        let socket = short_socket("launchd-paused-timeout");
+        let control = Control::default();
+        control.0.lock().unwrap().paused = true;
+        let booted_out = Mutex::new(None);
+        let result = wait_for_started(CoreStarter::Launchd("gui/501/app.comet.core".into()), &socket, Some(&control), Duration::from_millis(120), &|target| {
+            *booted_out.lock().unwrap() = Some(target.to_owned());
+        });
+        assert!(matches!(result, Err(ConnectError::Stopped)));
+        assert_eq!(booted_out.into_inner().unwrap().as_deref(), Some("gui/501/app.comet.core"));
     }
 
     fn fake_core(listener: &std::os::unix::net::UnixListener) -> WebSocket<UnixStream> {

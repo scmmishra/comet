@@ -401,7 +401,7 @@ impl Comet {
     pub fn terminals_window_focus(&mut self, focused: bool) {
         self.terminals.behind = !focused;
         if !focused {
-            self.terminals.clear_drag();
+            self.terminals.edge = None;
         }
     }
 

@@ -69,18 +69,23 @@ impl Comet {
         }
     }
 
+    fn pages_visible(&self, tx: &Tx) -> bool {
+        tx.window_visible() && self.cards_visible()
+    }
+
     fn sync_web_visibility(&self, tx: &Tx) {
-        let visible = tx.window_visible() && !(self.status == crate::shell::CoreState::Ready && self.workspace.settings_page.is_some());
+        let visible = self.pages_visible(tx);
+        let restore_focus = tx.focus_within(PAGE);
         let front_file = visible && self.page_in_front().is_some();
         if let Some(file) = &self.panel.pages.file {
-            file.web.set_active(front_file, if front_file { WakeMode::Front } else { WakeMode::Hidden });
+            file.web.set_active(front_file, if front_file { WakeMode::Front } else { WakeMode::Hidden }, front_file && restore_focus);
         }
         let active_pane = visible.then(|| self.workspace.active_tab().filter(|t| t.panel_open == Some(true))).flatten();
         for (id, browser) in &self.panel.pages.browsers {
             let front = visible && self.pane_shows(id);
             let in_strip = active_pane.is_some_and(|t| t.pages.iter().any(|p| p.id == *id));
             let wake = if front { WakeMode::Front } else if in_strip { WakeMode::TabStrip } else { WakeMode::Hidden };
-            browser.web.set_active(front, wake);
+            browser.web.set_active(front, wake, front && restore_focus);
         }
     }
 
@@ -88,8 +93,7 @@ impl Comet {
         let Some(waker) = self.panel.pages.waker.clone() else { return false };
         self.sync_web_visibility(tx);
         let mut changed = self.take_page_events(tx);
-        let visible = tx.window_visible() && !(self.status == crate::shell::CoreState::Ready && self.workspace.settings_page.is_some());
-        if visible {
+        if self.pages_visible(tx) {
             if let Some(page) = self.page_in_front() {
                 let created = self.panel.pages.file.is_none();
                 changed |= created;
@@ -122,7 +126,7 @@ impl Comet {
         for (browser, event) in events {
             changed |= self.hear_page(browser, event, tx);
         }
-        changed && tx.window_visible() && !(self.status == crate::shell::CoreState::Ready && self.workspace.settings_page.is_some())
+        changed && self.pages_visible(tx)
     }
 
     fn hear_page(&mut self, browser: Option<String>, event: WebEvent, tx: &mut Tx) -> bool {
@@ -435,5 +439,34 @@ mod tests {
         let title_hidden = results.lock().unwrap()[4];
         assert!(!title_hidden, "inactive workspace tab title change must not trigger redraw");
         assert_eq!(rt.state.panel.pages.browsers[&b2].title, "Hidden Title");
+    }
+
+    #[test]
+    fn non_card_core_states_hide_web_views_and_suppress_redraw() {
+        let mut rt = opened("/code/x/a.html", None, json!({ "text": "<p>", "stamp": "1" }));
+        rt.state.panel.pages.file = Some(FilePage { web: WebView::new(), path: "/code/x/a.html".into(), shown: rt.state.page_in_front(), error: None });
+        run(&mut rt, |s, _| s.open_address("t", "http://localhost:3000/"));
+        let b = rt.state.workspace.tabs[0].pages[0].id.clone();
+
+        for status in [
+            crate::shell::CoreState::Starting,
+            crate::shell::CoreState::Failed("boom".into()),
+            crate::shell::CoreState::Incompatible("old".into()),
+        ] {
+            let out = std::sync::Arc::new(std::sync::Mutex::new((None, None, true)));
+            let slot = out.clone();
+            let b_id = b.clone();
+            rt.update(move |s, tx| {
+                s.status = status;
+                s.sync_web_visibility(tx);
+                let redrew = s.take_page_events(tx);
+                *slot.lock().unwrap() = (
+                    s.panel.pages.file.as_ref().map(|f| f.web.active_state()),
+                    s.panel.pages.browsers.get(&b_id).map(|br| br.web.active_state()),
+                    redrew,
+                );
+            });
+            assert_eq!(*out.lock().unwrap(), (Some((false, WakeMode::Hidden)), Some((false, WakeMode::Hidden)), false));
+        }
     }
 }

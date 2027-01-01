@@ -83,14 +83,12 @@ impl Comet {
                 pending.seen = true;
             }
         }
-        let pending_job = page.job.clone();
         page.oauth.retain(|name, pending| {
             let server = servers.iter().find(|server| server.name == *name);
             !pending.listener.is_done()
                 && server.is_some_and(|server| {
                     server.signing_in
                         || (!pending.seen
-                            && matches!(&pending_job, Some(ClientMessage::McpServerSignIn { name: job_name, .. }) if job_name == name)
                             && matches!(server.form, McpServerForm::Url { .. })
                             && !server.signed_in
                             && server.status != "failed"
@@ -599,6 +597,21 @@ mod tests {
         assert!(s.settings.mcp.oauth["linear"].seen);
         s.take_mcp_servers(vec![listing("linear")], None, None);
         assert!(!s.settings.mcp.oauth.contains_key("linear"), "an idle listing after signing in drops it");
+    }
+
+    #[test]
+    fn two_stale_idle_listings_keep_the_listener_until_signing_in() {
+        let mut s = Comet::default();
+        s.start_mcp_sign_in("linear");
+        s.take_mcp_servers(vec![listing("linear")], None, None);
+        assert!(s.settings.mcp.job.is_none());
+        s.take_mcp_servers(vec![listing("linear")], None, None);
+        assert!(s.settings.mcp.oauth.contains_key("linear"));
+        assert!(!s.settings.mcp.oauth["linear"].seen);
+        s.take_mcp_servers(vec![signing_in("linear")], None, None);
+        assert!(s.settings.mcp.oauth["linear"].seen && s.settings.mcp.oauth["linear"].opened);
+        s.take_mcp_servers(vec![listing("linear")], None, None);
+        assert!(!s.settings.mcp.oauth.contains_key("linear"));
     }
 
     #[test]
