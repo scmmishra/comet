@@ -849,7 +849,7 @@ test("keeps the Mac awake after a turn until the end reached the device, or the 
     let awake = false, locked = false
     core = begin({
       remote: { port: 0, bindAddresses: ["127.0.0.1"] }, power: { platform: "darwin", spawn: () => { awake = true; return { kill: () => { awake = false } } } },
-      push: { url: "http://relay.test/v1/push", presence: async () => ({ locked, idleMs: 0 }), fetcher: async (_, init) => { sent.push(JSON.parse(String(init.body))); return new Response() } },
+      push: { url: "http://relay.test/v1/push", tickMs: 50, atMacPollMs: 50, presence: async () => ({ locked, idleMs: 0 }), fetcher: async (_, init) => { sent.push(JSON.parse(String(init.body))); return new Response() } },
     })
     const client = await connect(true)
     client.send({ type: "tabs.save", tabs: [{ ...tab(dir), agent: "codex" }], active: "t1" })

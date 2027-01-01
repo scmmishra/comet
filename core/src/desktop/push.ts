@@ -37,6 +37,8 @@ export interface PushSource {
   readonly url: string
   readonly fetcher?: (url: string, init: RequestInit) => Promise<Response>
   readonly presence?: () => Promise<Presence | undefined>
+  readonly tickMs?: number
+  readonly atMacPollMs?: number
 }
 export interface PusherHooks extends PushSource {
   readonly notices: () => readonly Notice[]
@@ -45,8 +47,6 @@ export interface PusherHooks extends PushSource {
   /** Called after each tick, since the hold on the Mac's sleep may have ended. */
   readonly changed: () => void
   readonly now?: () => number
-  readonly tickMs?: number
-  readonly atMacPollMs?: number
 }
 interface Target { readonly id: string; readonly push: PushRegistration }
 
