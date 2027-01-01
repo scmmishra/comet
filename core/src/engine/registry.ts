@@ -55,7 +55,7 @@ export class Agents {
     const made = AGENTS.flatMap((id): Driver[] => {
       const make = makers[id]
       if (!make) return []
-      const driver = make({ ...settings, presenter: options.presenter ?? NULL_PRESENTER, mirror: this.store, publish: (reading) => this.learn(id, reading) })
+      const driver = make({ ...settings, presenter: options.presenter ?? NULL_PRESENTER, mirror: this.store, publish: (reading) => this.learnFromDriver(id, reading) })
       return [{ ...driver, open: (dir, emit, opts) => new SessionRunner((e, o) => driver.open(dir, e, o), emit, opts, this.store.recorder(id, dir, opts)) }]
     })
     this.agents = new Map(made.map((a) => [a.id, a]))
@@ -115,6 +115,10 @@ export class Agents {
     this.running.set(id, { action, abort })
     this.learn(id, { state, problem: undefined })
     try { await run(agent, abort.signal) } catch (error) { if (!abort.signal.aborted) throw error } finally {
+      if (!this.closed) {
+        const priorInspect = this.inspecting.get(id)
+        if (priorInspect) await priorInspect
+      }
       this.running.delete(id)
       if (!this.closed) {
         if (this.known.get(id)?.signInLink) this.learn(id, { signInLink: undefined })
@@ -132,10 +136,16 @@ export class Agents {
     if (this.closed) return Promise.resolve()
     this.lastInspect.set(agent.id, Date.now())
     const run = agent.inspect()
-      .catch((error) => { if (!this.closed) this.learn(agent.id, { state: "signed-out", problem: errorMessage(error) }) })
+      .catch((error) => { if (!this.closed && !this.running.has(agent.id)) this.learn(agent.id, { state: "signed-out", problem: errorMessage(error) }) })
       .finally(() => { if (this.inspecting.get(agent.id) === run) this.inspecting.delete(agent.id) })
     this.inspecting.set(agent.id, run)
     return run
+  }
+
+  private learnFromDriver(id: AgentId, reading: DriverReading) {
+    // An inspect started before an action must not clobber the action's state or problem.
+    if (this.running.has(id) && reading.state !== undefined) return
+    this.learn(id, reading)
   }
 
   private learn(id: AgentId, reading: DriverReading) {

@@ -20,7 +20,7 @@ export function codexAgent(host: DriverHost, launch: Launch = launchCodex, optio
   const usage = new Usage(server, (reading) => host.publish({ usage: reading }), options.usageIntervalMs)
   const openLink = options.open ?? openUrl, check = options.checkForUpdate ?? checkForUpdate
   let state: "missing" | "signed-out" | "ready" | undefined, refresh: ReturnType<typeof setTimeout> | undefined
-  let usageChecked = false, closed = false
+  let usageChecked = false, closed = false, versionChecked = false, checkedVersion: string | undefined
   const readConfig = (dir?: string) => server.request<{ config: CodexConfig }>("config/read", { includeLayers: false, ...(dir ? { cwd: dir } : {}) }).then((r) => r.config, () => undefined)
   const listModels = async (models: Promise<readonly CodexModel[]>) => modelOptions(...(await Promise.all([models, readConfig()])))
   return {
@@ -42,12 +42,22 @@ export function codexAgent(host: DriverHost, launch: Launch = launchCodex, optio
         throw error
       }
       if (closed) return
-      host.publish({ version: { installed, updateAvailable: false, updatable: false } })
-      if (installed) void check(installed).then((version) => { if (!closed) host.publish({ version }) })
+      if (!versionChecked || installed !== checkedVersion) {
+        versionChecked = true
+        checkedVersion = installed
+        host.publish({ version: { installed, updateAvailable: false, updatable: false } })
+        if (installed) void check(installed).then((version) => { if (!closed) host.publish({ version }) })
+      }
       const { account, requiresOpenaiAuth } = await server.request<AccountRead>("account/read", { refreshToken: false }, { keepAlive: false })
       if (closed) return
       const found = codexAccount(account)
-      if (!found && requiresOpenaiAuth) { state = "signed-out"; usage.clear(); return host.publish({ state: "signed-out", problem: "Sign in with your ChatGPT account to use its models.", account: found }) }
+      if (!found && requiresOpenaiAuth) {
+        state = "signed-out"
+        usage.clear()
+        host.publish({ state: "signed-out", problem: "Sign in with your ChatGPT account to use its models.", account: found })
+        server.closeIfUnused()
+        return
+      }
       state = "ready"
       usageChecked = false
       const models = await listModels(catalog.read())
@@ -59,11 +69,14 @@ export function codexAgent(host: DriverHost, launch: Launch = launchCodex, optio
       }, options.catalogRefreshMs ?? 3000)
     },
     refreshUsage: async () => {
-      if (closed || state === "missing" || state === "signed-out" || (usageChecked && !server.running)) return
+      if (closed || state === "missing" || state === "signed-out") return
+      const wakeForExpiry = usageChecked && !server.running && usage.expired
+      if (usageChecked && !server.running && !wakeForExpiry) return
       try {
         await usage.refresh()
       } finally {
         usageChecked = true
+        if (wakeForExpiry) server.closeIfUnused()
       }
     },
     signIn: (signal) => signInWithChatGpt(server, { open: (link) => { openLink(link); host.publish({ signInLink: link }) }, signal }),

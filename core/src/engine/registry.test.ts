@@ -261,3 +261,104 @@ test("re-inspects signed-out agents on refreshUsage at signedOutInspectMs, skipp
   await signingIn
   agents.close()
 })
+
+test("background inspect finishing during or after an action does not overwrite signing-in or ready", async () => {
+  // Subcase A: stale inspect finishes while signIn is still active.
+  let inspectCount = 0
+  let staleGate = Promise.withResolvers<void>()
+  let finishAction!: () => void
+  let postActionReady = false
+  let view: AgentInfo[] = []
+  const store = openStore()
+  const take = (message: CoreMessage) => {
+    if (message.type === "agents") view = [...message.agents]
+    else if (message.type === "agent.patch") view = view.map((a) => (a.id === message.id ? applyPatch(a, message) : a))
+  }
+  const agents = new Agents(
+    take,
+    settings,
+    {
+      codex: (host) => ({
+        ...fakeAgent("codex", ["sign-in"]).make(host),
+        inspect: async () => {
+          const n = ++inspectCount
+          if (n === 1) { host.publish({ state: "signed-out" }); return }
+          if (n === 2) {
+            await staleGate.promise
+            host.publish({ state: "signed-out", problem: "stale" })
+            return
+          }
+          host.publish({ state: postActionReady ? "ready" : "signed-out", problem: undefined })
+        },
+        signIn: () => new Promise<void>((resolve) => {
+          host.publish({ signInLink: "https://auth.openai.com/live" })
+          finishAction = resolve
+        }),
+      }),
+    },
+    { store, signedOutInspectMs: 10 },
+  )
+  agents.send(take)
+  await until(() => agents.info("codex")?.state === "signed-out")
+  await Bun.sleep(20)
+
+  agents.refreshUsage()
+  await until(() => inspectCount === 2)
+  const signingIn = agents.run("codex", "signIn")
+  await until(() => agents.info("codex")?.signInLink === "https://auth.openai.com/live")
+
+  staleGate.resolve()
+  await Bun.sleep(10)
+  expect(view.find((a) => a.id === "codex")).toMatchObject({ state: "signing-in", signInLink: "https://auth.openai.com/live" })
+  expect(view.find((a) => a.id === "codex")?.problem).toBeUndefined()
+
+  postActionReady = true
+  finishAction()
+  await signingIn
+  expect(view.find((a) => a.id === "codex")?.state).toBe("ready")
+
+  // Subcase B: signIn finishes while stale inspect is still in flight.
+  postActionReady = false
+  let bInspectCount = 0
+  const bGate = Promise.withResolvers<void>()
+  let bFinishAction!: () => void
+  const agentsB = new Agents(
+    take,
+    settings,
+    {
+      codex: (host) => ({
+        ...fakeAgent("codex", ["sign-in"]).make(host),
+        inspect: async () => {
+          const n = ++bInspectCount
+          if (n === 1) { host.publish({ state: "signed-out" }); return }
+          if (n === 2) {
+            await bGate.promise
+            host.publish({ state: "signed-out", problem: "late-stale" })
+            return
+          }
+          host.publish({ state: "ready", problem: undefined })
+        },
+        signIn: () => new Promise<void>((resolve) => { bFinishAction = resolve }),
+      }),
+    },
+    { store, signedOutInspectMs: 10 },
+  )
+  agentsB.send(take)
+  await until(() => agentsB.info("codex")?.state === "signed-out")
+  await Bun.sleep(20)
+
+  agentsB.refreshUsage()
+  await until(() => bInspectCount === 2)
+  const signingInB = agentsB.run("codex", "signIn")
+  bFinishAction()
+  await Bun.sleep(10)
+  expect(agentsB.info("codex")?.state).toBe("signing-in")
+
+  bGate.resolve()
+  await signingInB
+  expect(agentsB.info("codex")?.state).toBe("ready")
+  expect(agentsB.info("codex")?.problem).toBeUndefined()
+
+  agents.close()
+  agentsB.close()
+})

@@ -21,6 +21,10 @@ export class Usage {
     })
   }
 
+  get expired(): boolean {
+    const now = Date.now()
+    return this.poller.current?.windows.some((w) => w.resetsAt !== undefined && Date.parse(w.resetsAt) <= now) ?? false
+  }
   refresh = () => this.poller.refresh()
   clear() { this.snapshot = undefined; if (this.poller.current !== undefined) this.poller.set(undefined) }
 

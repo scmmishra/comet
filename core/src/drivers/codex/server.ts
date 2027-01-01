@@ -28,11 +28,20 @@ interface Closing { readonly resolver: PromiseWithResolvers<void>; timer?: Retur
 export class AppServer {
   private connection?: Promise<Connection>; private rpc?: JsonRpc; private busy = 0; private renewing?: Promise<void>
   private idleTimer?: ReturnType<typeof setTimeout>; private idleSince?: number; private checkingIdle = false
+  private disposed = false; private hasActivity = false; private activity = 0
   private readonly owners = new Map<string, ThreadOwner>(); private readonly listeners = new Map<string, Set<Listener>>(); private readonly closings = new Map<string, Closing>()
   constructor(private readonly launch: Launch, private readonly coreVersion = "0.0.0", private readonly idleMs = IDLE_CLOSE_MS) {}
 
   get running() { return this.rpc !== undefined }
-  close() { this.cancelIdle(true); this.rpc?.close() }
+  close() { this.disposed = true; this.cancelIdle(true); this.rpc?.close() }
+  closeIfUnused() {
+    if (!this.rpc || !this.idle() || this.checkingIdle || this.renewing) return
+    if (!this.hasActivity) {
+      this.rpc.close(new Error("Codex was idle, so Comet stopped it. The next request starts it again."))
+      return
+    }
+    void this.closeIfIdle(this.rpc, true)
+  }
   async version() { await this.renew(); return (await this.connect()).version }
   whileRunning<T>(work: () => Promise<T>) { return this.using(async () => Promise.race([work(), (await this.connect()).ended])) }
 
@@ -76,6 +85,7 @@ export class AppServer {
     }
   }
   async unsubscribe(threadId: string): Promise<void> {
+    this.hasActivity = true; this.activity++
     const pending = this.closings.get(threadId), closing: Closing = pending ?? { resolver: Promise.withResolvers<void>() }
     this.closings.set(threadId, closing)
     const status = await this.request<{ status: string }>("thread/unsubscribe", { threadId }).then((r) => r.status, () => undefined)
@@ -95,6 +105,7 @@ export class AppServer {
   }
   isOwned(threadId: string) { return this.owners.has(threadId) }
   own(threadId: string, owner: ThreadOwner) {
+    this.hasActivity = true; this.activity++
     this.owners.set(threadId, owner)
     this.cancelIdle(true)
     return () => {
@@ -112,7 +123,10 @@ export class AppServer {
 
   private soleUser = (owner?: ThreadOwner) => this.busy === 1 && [...this.owners.values()].every((current) => current === owner)
   private idle = () => this.busy === 0 && this.owners.size === 0 && this.closings.size === 0
-  private connect = () => (this.connection ??= this.open().catch((error) => { this.connection = undefined; throw error }))
+  private connect = () => {
+    if (this.disposed) return Promise.reject(new Error("The connection was closed."))
+    return (this.connection ??= this.open().catch((error) => { this.connection = undefined; throw error }))
+  }
   private forgetClosing(threadId: string, closing: Closing) {
     if (closing.timer !== undefined) clearTimeout(closing.timer)
     closing.timer = undefined
@@ -125,7 +139,7 @@ export class AppServer {
     if (resetClock) this.idleSince = undefined
   }
   private scheduleIdle() {
-    if (!this.rpc || !this.idle() || this.checkingIdle || this.renewing || this.idleTimer !== undefined) return
+    if (this.disposed || !this.rpc || !this.idle() || this.checkingIdle || this.renewing || this.idleTimer !== undefined) return
     this.idleSince ??= Date.now()
     const waitMs = Math.max(0, this.idleMs - (Date.now() - this.idleSince))
     const rpc = this.rpc
@@ -135,10 +149,10 @@ export class AppServer {
     }, waitMs)
     this.idleTimer.unref?.()
   }
-  private async closeIfIdle(rpc: JsonRpc) {
+  private async closeIfIdle(rpc: JsonRpc, immediate = false) {
     if (this.rpc !== rpc || !this.idle() || this.checkingIdle || this.renewing) return
     this.checkingIdle = true
-    const startedIdleSince = this.idleSince
+    const startedIdleSince = this.idleSince, startedActivity = this.activity
     try {
       const abort = new AbortController()
       const loaded = await withTimeout(
@@ -146,8 +160,8 @@ export class AppServer {
         5_000,
         () => { const err = new Error(); abort.abort(err); return err },
       ).catch(() => undefined)
-      if (this.rpc !== rpc || !this.idle()) return
-      if (this.idleSince !== startedIdleSince || (this.idleSince !== undefined && Date.now() - this.idleSince < this.idleMs)) return
+      if (this.rpc !== rpc || !this.idle() || this.activity !== startedActivity) return
+      if (!immediate && (this.idleSince !== startedIdleSince || (this.idleSince !== undefined && Date.now() - this.idleSince < this.idleMs))) return
       if (loaded?.data.length) {
         this.idleSince = Date.now()
         return
@@ -159,10 +173,10 @@ export class AppServer {
     }
   }
   private using<T>(work: () => Promise<T>, keepAlive = true): Promise<T> {
-    if (keepAlive) this.cancelIdle(true)
+    if (keepAlive) { this.hasActivity = true; this.activity++; this.cancelIdle(true) }
     const runWork = async () => {
       this.busy++
-      if (keepAlive) this.cancelIdle(true)
+      if (keepAlive) { this.hasActivity = true; this.activity++; this.cancelIdle(true) }
       try { return await work() } finally {
         this.busy--
         if (keepAlive) this.idleSince = Date.now()
@@ -222,6 +236,7 @@ export class AppServer {
   private lost(rpc: JsonRpc, error: Error) {
     if (this.rpc !== rpc) return
     this.cancelIdle(true)
+    this.hasActivity = false
     this.rpc = this.connection = undefined
     const owners = new Set(this.owners.values())
     this.owners.clear()
