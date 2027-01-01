@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test"
 import type { ThreadEvent, ThreadItem } from "@comet/protocol"
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { tempFolder, until, useTempHome } from "../../test-support"
 import type { ToolCall } from "./protocol"
+import { recordsOf } from "./brain"
 import { AntigravitySubagents, childCallTitle, childrenAtWork, extractChildLaunch, readChildren, readChildrenAsync, readChildTranscript, readChildTranscriptAsync, newTranscript, startsChildren } from "./children"
 import { brainFolder } from "./home"
 
@@ -384,4 +385,47 @@ test("sync firing while worked awaits a transcript queues instead of racing the 
   const texts = events.flatMap((e) => (e.kind === "subagent.items" ? e.items.flatMap((i) => (i.type === "text" ? [i.text] : [])) : []))
   expect(texts).toEqual(["First step.", "Second step."])
   subagents.stopRunning()
+})
+
+test("treats non-ENOENT I/O errors in childrenOfAsync as unreadable so endMissing keeps live subagents and their later results", async () => {
+  const root = "0b1f8d3e-1234-4a5b-8c7d-000000000001"
+  const sub = child("SUBAGENT_STATE_ALIVE", root)
+  const line1 = JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_command", args: { CommandLine: '"echo ok"' } }] })
+  const line2 = JSON.stringify({ step_index: 2, type: "GENERIC", status: "DONE", content: "ok" })
+  write(sub, "logs/transcript.jsonl", `${line1}\n`)
+  const events: ThreadEvent[] = []
+  let readFinished = 0
+  const subagents = new AntigravitySubagents(
+    (e) => events.push(e),
+    async (id) => {
+      try {
+        return await readChildrenAsync(id)
+      } finally {
+        readFinished++
+      }
+    },
+    readChildTranscriptAsync,
+    60_000,
+  )
+  const subagentsDir = join(recordsOf(root)!, "subagents")
+  try {
+    subagents.sync(root, 1)
+    await until(() => readFinished === 1 && subagents.running && events.some((e) => e.kind === "subagent.items" && e.items.length === 1))
+
+    chmodSync(subagentsDir, 0o000)
+    expect(await readChildrenAsync(root)).toBeUndefined()
+    subagents.sync(root, 2)
+    await until(() => readFinished === 2)
+    await Bun.sleep(10)
+    expect(subagents.running).toBe(true)
+    expect(events.some((e) => e.kind === "subagent.meta" && e.subagent.status === "stopped")).toBe(false)
+
+    chmodSync(subagentsDir, 0o755)
+    write(sub, "logs/transcript.jsonl", `${line1}\n${line2}\n`)
+    subagents.sync(root, 3)
+    await until(() => events.some((e) => e.kind === "subagent.items" && e.items.some((i) => i.type === "tool" && i.result?.output === "ok")))
+  } finally {
+    chmodSync(subagentsDir, 0o755)
+    subagents.stopRunning()
+  }
 })

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { chmodSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
-import { drainClosedProcesses, execOutput, spawn, spawnSync, which } from "./environment"
+import { drainClosedProcesses, execOutput, killActiveProcessesSync, spawn, spawnSync, which } from "./environment"
 import { tempFolder, until } from "../test-support"
 
 const CORE_SRC = resolve(import.meta.dir, "..")
@@ -93,6 +93,22 @@ test("drainClosedProcesses stops an in-flight timeout-only execOutput child and 
   const result = await running
   expect(result.timedOut).toBe(false)
   expect(Date.now() - started).toBeLessThan(2_500)
+  const grandchildPid = Number(result.stdout.trim())
+  expect(grandchildPid).toBeGreaterThan(0)
+  await until(() => {
+    try { process.kill(grandchildPid, 0); return false } catch { return true }
+  }, 2_000)
+}, 10_000)
+
+test("killActiveProcessesSync synchronously kills an in-flight detached execOutput child and its SIGTERM-ignoring grandchild", async () => {
+  const running = execOutput(
+    ["/bin/sh", "-c", "sh -c \"trap '' TERM; echo \\$\\$; sleep 60\" & child=$!; trap 'exit 0' TERM; wait $child"],
+    { timeout: 60_000 },
+  )
+  await Bun.sleep(150)
+  killActiveProcessesSync()
+  const result = await running
+  expect(result.timedOut).toBe(false)
   const grandchildPid = Number(result.stdout.trim())
   expect(grandchildPid).toBeGreaterThan(0)
   await until(() => {

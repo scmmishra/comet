@@ -227,23 +227,41 @@ async function tar(args: string[]) {
   return stdout
 }
 
+const STOP_BACKOFF_MS = 15 * 60_000
+const runtimeKey = (r: Runtime | undefined) => (r ? `${r.command}\0${r.version ?? ""}` : "")
+
 interface UsageBucket { readonly id: string; readonly name?: string; readonly window?: string; readonly remaining_fraction?: number; readonly reset_time?: string }
 interface Reading { readonly usage: PlanUsage | undefined; readonly problem?: string; readonly stop?: true }
 export class Usage {
   private readonly poller: UsagePoller<Reading>
-  private stopped = false
+  private stoppedUntil = 0
+  private stoppedRuntime?: string
   private gen = 0
   constructor(private readonly publish: (reading: DriverReading) => void) {
     this.poller = new UsagePoller(async () => {
       const gen = this.gen
       const read = await readUsage()
-      if (gen === this.gen && read?.stop) this.stopped = true
+      if (gen === this.gen && read?.stop) {
+        this.stoppedUntil = Date.now() + STOP_BACKOFF_MS
+        this.stoppedRuntime = runtimeKey(resolveRuntime())
+      }
       return read ?? (this.poller.current?.usage ? this.poller.current : { usage: undefined, problem: "agy could not read your plan usage." })
     }, (r) => publish({ usage: r.usage, usageProblem: r.problem }), 60_000)
   }
-  refresh = () => (this.stopped ? Promise.resolve() : this.poller.refresh())
-  reset() { this.gen++; this.stopped = false }
-  stop() { this.stopped = true; this.clear() }
+  refresh = () => {
+    if (this.stoppedUntil > 0) {
+      if (this.stoppedUntil === Number.POSITIVE_INFINITY) return Promise.resolve()
+      const current = runtimeKey(resolveRuntime())
+      if (Date.now() < this.stoppedUntil && current === this.stoppedRuntime) return Promise.resolve()
+      const changed = current !== this.stoppedRuntime
+      this.stoppedUntil = 0
+      this.stoppedRuntime = undefined
+      if (changed) this.poller.clear()
+    }
+    return this.poller.refresh()
+  }
+  reset() { this.gen++; this.stoppedUntil = 0; this.stoppedRuntime = undefined }
+  stop() { this.stoppedUntil = Number.POSITIVE_INFINITY; this.stoppedRuntime = undefined; this.clear() }
   clear() {
     this.gen++
     const hadValue = this.poller.current !== undefined

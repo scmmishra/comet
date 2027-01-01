@@ -72,6 +72,11 @@ export function terminateProcess(
   return done
 }
 
+export function killActiveProcessesSync(): void {
+  for (const stop of [...activeManagedProcesses]) stop()
+  for (const entry of [...closingProcesses]) entry.forceKill()
+}
+
 export async function drainClosedProcesses(timeoutMs = 2_500): Promise<void> {
   for (const stop of [...activeManagedProcesses]) stop()
   if (closingProcesses.size === 0) return

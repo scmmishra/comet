@@ -4,7 +4,7 @@ import { COMPILED } from "./platform/core-files"
 import { bundledCommand, linkCommand } from "./platform/command-line-tool"
 import { errorMessage } from "./platform/errors"
 import { takeLoginEnvironment } from "./platform/login-environment"
-import { drainClosedProcesses } from "./platform/process"
+import { drainClosedProcesses, killActiveProcessesSync } from "./platform/process"
 import { LATEST_RELEASE } from "./platform/releases"
 import { handOver } from "./platform/service"
 import { CoreAlreadyRunningError, defaultSocketPath, prepareSocketPath, socketPathFromArgs, writeCoreMeta } from "./platform/socket"
@@ -31,7 +31,7 @@ await environment.ready
 
 let core: CoreServer | undefined
 let shuttingDown = false
-async function shutdown(restart = false) {
+async function shutdown(restart = false, exitCode = 0) {
   if (shuttingDown) return
   shuttingDown = true
   try {
@@ -44,7 +44,7 @@ async function shutdown(restart = false) {
     } catch (error) {
       console.error(`Comet could not drain closing processes: ${errorMessage(error)}`)
     }
-    process.exit(restart ? handOver(socket) : 0)
+    process.exit(restart ? handOver(socket) : exitCode)
   }
 }
 
@@ -60,6 +60,11 @@ core = startCore({ unix: socket, onShutdown: shutdown, ...(remote ? { remote } :
 writeCoreMeta(socket, { pid: process.pid, socket, version: CORE_VERSION, startedAt })
 process.on("SIGTERM", () => void shutdown())
 process.on("SIGINT", () => void shutdown())
+process.on("uncaughtException", (error) => {
+  console.error(`Uncaught exception in Comet core: ${errorMessage(error)}`)
+  void shutdown(false, 1)
+})
+process.on("exit", () => killActiveProcessesSync())
 console.log(JSON.stringify({ socket, pid: process.pid } satisfies CoreReady))
 
 setTimeout(() => {

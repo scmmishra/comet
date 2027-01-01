@@ -211,3 +211,44 @@ test("drops in-flight usage reads after stop and ignores stale stop signals afte
   await usage.refresh()
   expect(published.at(-1)).toEqual({ usage: reading })
 })
+
+test("retries after sign-in backoff expires and recovers once signed in, or immediately when the resolved runtime changes", async () => {
+  writeFileSync(runs, "")
+  fakeAgy({ stderr: "Error: Please sign in to view account usage.", code: 1 })
+  const published: DriverReading[] = []
+  const usage = new Usage((reading) => void published.push(reading))
+  await usage.refresh()
+  expect(ranTimes()).toBe(1)
+  expect(published.at(-1)?.usageProblem).toBe("Sign in to Antigravity to see your plan usage.")
+
+  laterMinute()
+  await usage.refresh()
+  expect(ranTimes()).toBe(1)
+
+  fakeAgy({ stdout: output() })
+  setSystemTime(new Date(Date.now() + 16 * 60_000))
+  await usage.refresh()
+  expect(ranTimes()).toBe(2)
+  expect(published.at(-1)).toEqual({ usage: reading })
+
+  // Switching to a different resolved runtime clears the stop backoff immediately.
+  const folderOld = tempFolder("antigravity-usage-old")
+  const oldAgy = join(folderOld, "agy-old")
+  const newAgy = join(folderOld, "agy-new")
+  const runs2 = join(folderOld, "runs2")
+  writeFileSync(oldAgy, `#!/bin/sh\necho old >> '${runs2}'\necho 'error: unexpected argument "usage"' >&2\nexit 2\n`, { mode: 0o755 })
+  writeFileSync(newAgy, `#!/bin/sh\necho new >> '${runs2}'\necho '${output()}'\n`, { mode: 0o755 })
+  process.env.COMET_ANTIGRAVITY = oldAgy
+  const published2: DriverReading[] = []
+  const usage2 = new Usage((reading) => void published2.push(reading))
+  await usage2.refresh()
+  expect(readFileSync(runs2, "utf8")).toBe("old\n")
+  laterMinute()
+  await usage2.refresh()
+  expect(readFileSync(runs2, "utf8")).toBe("old\n")
+
+  process.env.COMET_ANTIGRAVITY = newAgy
+  await usage2.refresh()
+  expect(readFileSync(runs2, "utf8")).toBe("old\nnew\n")
+  expect(published2.at(-1)).toEqual({ usage: reading })
+})

@@ -1,8 +1,8 @@
-import { drainClosedProcesses, spawn, terminateProcess } from "./environment"
+import { drainClosedProcesses, killActiveProcessesSync, spawn, terminateProcess } from "./environment"
 import { textEnd } from "./text"
 import type { Transport } from "./json-rpc"
 
-export { drainClosedProcesses, terminateProcess }
+export { drainClosedProcesses, killActiveProcessesSync, terminateProcess }
 
 export interface Process extends Transport {
   stderr(): string
